@@ -107,6 +107,8 @@ const WIRING = {
     // forms
     insertCheckboxControl: { target: "panel", implemented: true }, insertDatePickerControl: { target: "panel", implemented: true },
     insertDropdownControl: { target: "panel", implemented: true }, insertPlainTextControl: { target: "panel", implemented: true },
+    // protection
+    encrypt: { target: "panel", implemented: true }, "protect-document": { target: "panel", implemented: true },
   },
   sheet: {
     cut: { target: "router", implemented: true }, copy: { target: "router", implemented: true },
