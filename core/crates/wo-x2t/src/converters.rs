@@ -723,6 +723,171 @@ impl FormatConverter for TxtToDocxConverter {
     }
 }
 
+/// Converts Word 2003 flat XML (WordML) → DOCX.
+///
+/// Word 2003's single-file XML has a `<?mso-application progid="Word.Document"?>`
+/// PI and a `w:wordDocument` root whose namespace URL varies between releases;
+/// extraction is local-name based so any variant is accepted. Non-Word XML
+/// (e.g. SpreadsheetML `ss:Workbook`) fails loudly instead of producing an
+/// empty docx (OO core parity: OfficeFileFormatChecker2.cpp:1673-1701).
+pub struct Word2003XmlToDocxConverter;
+
+impl FormatConverter for Word2003XmlToDocxConverter {
+    fn source_format(&self) -> &str {
+        "xml"
+    }
+
+    fn target_format(&self) -> &str {
+        "docx"
+    }
+
+    fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        let text = std::str::from_utf8(data).map_err(|_| {
+            ConversionError::Parse("not Word 2003 XML: input is not valid UTF-8".to_string())
+        })?;
+
+        // Loud gate (contract): anything without a wordDocument root is not
+        // Word 2003 XML — name what was found instead of emitting an empty docx.
+        let raw_root = first_element_name(text).ok_or_else(|| {
+            ConversionError::Parse("not Word 2003 XML: no root element found".to_string())
+        })?;
+        if local_name(raw_root) != "wordDocument" {
+            return Err(ConversionError::Parse(format!(
+                "not Word 2003 XML: root is {}",
+                raw_root
+            )));
+        }
+
+        let paragraphs = extract_word2003_paragraphs(text);
+
+        let txt_doc = TxtDocument {
+            lines: paragraphs,
+            encoding: Encoding::Utf8,
+            had_bom: false,
+        };
+
+        let ooxml_doc = txt_to_ooxml(&txt_doc);
+
+        OoxmlSerializer::new()
+            .serialize(&ooxml_doc)
+            .map_err(|e| ConversionError::Serialize(e.to_string()))
+    }
+}
+
+fn local_name(name: &str) -> &str {
+    match name.split_once(':') {
+        Some((_, local)) => local,
+        None => name,
+    }
+}
+
+fn parse_tag(tag: &str) -> (bool, bool, &str) {
+    let is_closing = tag.starts_with('/');
+    let body = tag.trim_start_matches('/');
+    let is_self_closing = body.ends_with('/');
+    let body = body.trim_end_matches('/');
+    let name = body.split_whitespace().next().unwrap_or("");
+    (is_closing, is_self_closing, name)
+}
+
+/// End offset of the tag opening at `open` (which points at `<`); attribute
+/// values are skipped so embedded `>` cannot end the tag early.
+fn tag_end(xml: &str, open: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut j = open + 1;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'>' {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Name (possibly prefixed) of the first element, skipping the XML
+/// declaration, processing instructions, comments and DOCTYPE.
+fn first_element_name(xml: &str) -> Option<&str> {
+    let mut i = 0;
+    while i < xml.len() {
+        let open = xml[i..].find('<')? + i;
+        let end = tag_end(xml, open)?;
+        let tag = &xml[open + 1..end];
+        if !tag.starts_with('?') && !tag.starts_with('!') {
+            let (_, _, name) = parse_tag(tag);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        i = end + 1;
+    }
+    None
+}
+
+/// Paragraph texts of a flat Word 2003 XML document: elements with local
+/// name `p` open paragraphs, text inside descendants with local name `t`
+/// accumulates into the open paragraph, runs concatenate in document order.
+fn extract_word2003_paragraphs(xml: &str) -> Vec<String> {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_p = false;
+    let mut in_t = false;
+
+    let mut i = 0;
+    while i < xml.len() {
+        let open = match xml[i..].find('<') {
+            Some(off) => i + off,
+            None => break,
+        };
+        if in_t && open > i {
+            current.push_str(&xml[i..open]);
+        }
+        let end = match tag_end(xml, open) {
+            Some(end) => end,
+            None => break,
+        };
+        let tag = &xml[open + 1..end];
+        i = end + 1;
+
+        if tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        let (is_closing, is_self_closing, name) = parse_tag(tag);
+        match local_name(name) {
+            "p" => {
+                if is_closing {
+                    if in_p {
+                        paragraphs.push(std::mem::take(&mut current));
+                        in_p = false;
+                        in_t = false;
+                    }
+                } else if !is_self_closing {
+                    in_p = true;
+                    in_t = false;
+                    current.clear();
+                }
+            }
+            "t" if in_p => {
+                if is_closing {
+                    in_t = false;
+                } else if !is_self_closing {
+                    in_t = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    paragraphs
+}
+
 /// Converts HTML → DOCX.
 pub struct HtmlToDocxConverter;
 
@@ -8833,6 +8998,67 @@ mod tests {
         assert!(content.contains("Line 1"), "missing 'Line 1'");
         assert!(content.contains("Line 2"), "missing 'Line 2'");
         assert!(content.contains("Line 3"), "missing 'Line 3'");
+    }
+
+    // ── Word2003XmlToDocx ─────────────────────────────────────────────
+
+    #[test]
+    fn test_word2003_xml_to_docx_basic() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<?mso-application progid="Word.Document"?>
+<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml">
+  <w:body>
+    <w:p><w:r><w:t>First Word 2003 paragraph</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Second Word 2003 paragraph</w:t></w:r></w:p>
+  </w:body>
+</w:wordDocument>"#;
+        let converter = Word2003XmlToDocxConverter;
+        assert_eq!(converter.source_format(), "xml");
+        assert_eq!(converter.target_format(), "docx");
+        let result = converter.convert(xml.as_bytes()).unwrap();
+        assert_eq!(result[0], 0x50); // PK header — docx zip
+        assert_eq!(result[1], 0x4B);
+        let cursor = std::io::Cursor::new(&result);
+        let mut archive = zip::ZipArchive::new(cursor).unwrap();
+        let mut doc_file = archive.by_name("word/document.xml").unwrap();
+        let mut content = String::new();
+        std::io::Read::read_to_string(&mut doc_file, &mut content).unwrap();
+        assert!(
+            content.contains("First Word 2003 paragraph"),
+            "missing first paragraph in word/document.xml"
+        );
+        assert!(
+            content.contains("Second Word 2003 paragraph"),
+            "missing second paragraph in word/document.xml"
+        );
+    }
+
+    #[test]
+    fn test_word2003_xml_rejects_non_word() {
+        let xml = r#"<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <ss:Worksheet ss:Name="Sheet1"><ss:Table><ss:Row><ss:Cell><ss:Data>42</ss:Data></ss:Cell></ss:Row></ss:Table></ss:Worksheet>
+</ss:Workbook>"#;
+        let converter = Word2003XmlToDocxConverter;
+        let err = converter
+            .convert(xml.as_bytes())
+            .expect_err("SpreadsheetML must not convert to docx");
+        match err {
+            ConversionError::Parse(msg) => {
+                assert!(
+                    msg.contains("not Word 2003 XML"),
+                    "error must name the gate: {}",
+                    msg
+                );
+                assert!(
+                    msg.contains("ss:Workbook"),
+                    "error must name the found root: {}",
+                    msg
+                );
+            }
+            other => panic!("expected ConversionError::Parse, got: {:?}", other),
+        }
     }
 
     // ── HtmlToDocx ────────────────────────────────────────────────────
