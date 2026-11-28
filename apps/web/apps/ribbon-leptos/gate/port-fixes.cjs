@@ -101,7 +101,7 @@ async function run() {
     await page.click('#ops-font button[title="#ffff00"]');
     await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('highlight ok (#ffff00'), null, { timeout: 5000 });
     const pickStatus = await page.textContent('#status');
-    const rendered = pickStatus === 'highlight ok (#ffff00 — rendered)';
+    const rendered = pickStatus === 'highlight ok (#ffff00)'; // HIGHLIGHT-RENDER (campaign 2a): the exact ok text
     const stored = pickStatus === 'highlight ok (#ffff00 — stored, not rendered yet)';
     log(rendered || stored ? `PASS highlight pick status — «${pickStatus}»` : `FAIL highlight pick status — «${pickStatus}»`);
     const stillOpen = await page.locator('#ops-font.open').count();
