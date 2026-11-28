@@ -1,0 +1,8 @@
+/* Format Painter — ribbon/ops module "clipboard" (copyStyle).
+   While the painter is ARMED the document carries `body.format-painter` and the pages show a
+   crosshair cursor: the next drag selects, and the mouseup paints the copied run formatting
+   onto the selection (Word's Format Painter). Specificity beats index.html's `.page{cursor:text}`. */
+body.format-painter .page,
+body.format-painter .page canvas {
+  cursor: crosshair;
+}

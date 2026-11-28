@@ -493,7 +493,7 @@ impl LayoutEngine {
                                 para,
                                 BlockPath::BodyBlock(bi),
                                 cursor_y,
-                                list_indent_px,
+                                pl.content_x + list_indent_px,
                                 0.0, // no first-line indent for list paragraphs
                                 max_row_w,
                                 max_content_y,
@@ -535,15 +535,16 @@ impl LayoutEngine {
                                 .indent_first_line
                                 .map(|v| v as f32 * PT_TO_PX / 20.0);
 
-                            let indent_left_px = indent_left * PT_TO_PX;
-                            let indent_first_px = indent_first.unwrap_or(0.0) * PT_TO_PX;
+                            // already px (twips / 20 = pt, × PT_TO_PX) — never scale again
+                            let indent_left_px = indent_left;
+                            let indent_first_px = indent_first.unwrap_or(0.0);
                             let max_row_w = pl.content_width - indent_left_px;
 
                             let (laid_paras, para_h) = self.layout_paragraph(
                                 para,
                                 BlockPath::BodyBlock(bi),
                                 cursor_y,
-                                indent_left_px,
+                                pl.content_x + indent_left_px,
                                 indent_first_px,
                                 max_row_w,
                                 max_content_y,
@@ -572,7 +573,7 @@ impl LayoutEngine {
                             para,
                             BlockPath::BodyBlock(bi),
                             cursor_y,
-                            indent_left_px,
+                            pl.content_x + indent_left_px,
                             indent_first_px,
                             max_row_w,
                             max_content_y,
@@ -794,7 +795,7 @@ impl LayoutEngine {
         if chunks.is_empty() {
             let empty_line = LaidOutLine {
                 chars: vec![],
-                x: 0.0,
+                x: indent_px,
                 y: cursor_y + base_lh_px * 0.8,
                 width: 0.0,
                 height: base_lh_px,
@@ -1196,7 +1197,7 @@ mod tests {
         let c = highlight_color("yellow").unwrap();
         assert!((c.r - 1.0).abs() < 0.01 && (c.g - 1.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("darkGreen").unwrap();
-        assert!((c.r - 128.0 / 255.0).abs() < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01);
+        assert!(c.r < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("lightGray").unwrap();
         assert!((c.r - 192.0 / 255.0).abs() < 0.01 && (c.b - 192.0 / 255.0).abs() < 0.01);
         // Hex (with or without `#`, any case) passes through the same parser.
@@ -1258,6 +1259,48 @@ mod tests {
         assert!(
             r > 240 && g > 240 && b > 240,
             "unexpected fill: ({r},{g},{b})"
+        );
+    }
+
+    /// Body text starts at the page margin, and a paragraph's indent (twips) is scaled to px
+    /// ONCE: 720 twips left (0.5" = 48 px) + 240 twips first line (16 px) after the 96 px margin.
+    #[test]
+    fn test_body_text_starts_at_the_margin_with_a_single_indent_scale() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let para = |left: Option<i32>, first: Option<i32>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "indent me".into(),
+                ..Default::default()
+            });
+            p.properties.indent_left = left;
+            p.properties.indent_first_line = first;
+            p
+        };
+        let first_glyph_x = |body: &DocxBody| {
+            LayoutEngine::new().layout_document(body, "A4", "portrait", 72.0)[0].paragraphs[0].lines
+                [0]
+            .chars[0]
+                .x
+        };
+
+        let mut plain = DocxBody::default();
+        plain.blocks.push(DocxBlock::Paragraph(para(None, None)));
+        assert!(
+            (first_glyph_x(&plain) - 96.0).abs() < 0.01,
+            "the first glyph sits at the 1\" margin, not glued to the paper edge: x {}",
+            first_glyph_x(&plain)
+        );
+
+        let mut indented = DocxBody::default();
+        indented
+            .blocks
+            .push(DocxBlock::Paragraph(para(Some(720), Some(240))));
+        assert!(
+            (first_glyph_x(&indented) - (96.0 + 48.0 + 16.0)).abs() < 0.01,
+            "960 twips of indent = 64 px once, not 85 (scaled twice): x {}",
+            first_glyph_x(&indented)
         );
     }
 }

@@ -607,17 +607,22 @@ mod host_tests {
         let (ui, _) = ui_with_doc();
         // The blank doc has no glyphs (the hit-test finds nothing), so put one char in.
         ui.doc().insert_text("x").expect("insert");
-        let c0 = ui
-            .doc()
-            .click(0, 300.0, 110.0)
-            .expect("click on first line");
+        // Click LEFT of the single glyph (in the paper margin): the nearest boundary is the
+        // glyph's left edge — a click at x = 300 would be at/beyond the LINE END.
+        let c0 = ui.doc().click(0, 80.0, 110.0).expect("click on first line");
         assert!(c0.found, "click finds the first line at the 1\" margin");
+        assert!(
+            (c0.x - 96.0).abs() < 0.5,
+            "the line starts at the 1\" left margin (96 px), not at the paper edge: x {}",
+            c0.x
+        );
         let out = exec(&cmd("pageMargins", Some("2 in")), &ui).expect("owned");
         assert_eq!(out.as_ref().unwrap(), "pageMargins ok (2 in)");
-        // The first line moved DOWN one inch with the margin — click there and re-measure.
+        // The first line moved DOWN and RIGHT one inch with the margin — click just inside the
+        // new margin (left of the glyph) and re-measure the line start.
         let c1 = ui
             .doc()
-            .click(0, 300.0, c0.y + 96.0)
+            .click(0, 80.0, c0.y + 96.0)
             .expect("click after margin change");
         assert!(c1.found, "click finds the first line at the 2\" margin");
         assert!(
@@ -626,12 +631,11 @@ mod host_tests {
             c0.y,
             c1.y
         );
-        // The engine lays body text at the paragraph indent: the page margin does NOT shift the
-        // line x (it moves the block down and narrows the wrap width). Assert that honestly
-        // instead of faking an x-shift — the same click hits the same x before and after.
+        // The left margin moves the line's x by exactly as much as its y: body text starts at
+        // content_x + paragraph indent (the same origin table cells get).
         assert!(
-            (c1.x - c0.x).abs() < 0.5,
-            "line x is margin-independent in this engine: {} → {}",
+            (c1.x - c0.x - 96.0).abs() < 0.5,
+            "the left margin moves the line right exactly one inch: x {} → {}",
             c0.x,
             c1.x
         );

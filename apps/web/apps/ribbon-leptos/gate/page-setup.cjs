@@ -122,11 +122,14 @@ const log = (m) => {
   await page.locator('.page').first().click();
   await page.keyboard.type('margin probe');
   await page.waitForTimeout(150);
-  await page.locator('.page').first().click({ position: { x: 300, y: 110 } });
+  // Click just inside the 1" margin: the nearest-glyph rule snaps the caret to the line START.
+  await page.locator('.page').first().click({ position: { x: 98, y: 110 } });
   await page.waitForSelector('.caret');
   const c0 = await caretXY();
   await check('caret sits on the first line (~110 px down at 1" margin)',
     c0.y > 85 && c0.y < 125, `caret y=${c0.y.toFixed(1)} x=${c0.x.toFixed(1)}`);
+  await check('the line starts at the 1" left margin (96 px), not at the paper edge',
+    Math.abs(c0.x - 96) < 1, `caret x=${c0.x.toFixed(1)}`);
 
   prev = await status();
   await page.click('#page-margins');
@@ -141,14 +144,15 @@ const log = (m) => {
   await check('margins do NOT resize the canvas (793×1123)', cv.w === 793 && cv.h === 1123,
     `${cv.w}×${cv.h}`);
 
-  // The first line moved DOWN exactly one inch (96 px at 96 dpi): click there and re-measure.
-  await page.locator('.page').first().click({ position: { x: 300, y: Math.round(c0.y) + 96 } });
+  // The first line moved DOWN and RIGHT exactly one inch (96 px at 96 dpi): click just inside
+  // the new margin and re-measure the line start.
+  await page.locator('.page').first().click({ position: { x: 194, y: Math.round(c0.y) + 96 } });
   await page.waitForTimeout(150);
   const c1 = await caretXY();
   await check('first line moved down exactly 96 px (1" more margin)',
     Math.abs(c1.y - c0.y - 96) < 3, `caret y ${c0.y.toFixed(1)} → ${c1.y.toFixed(1)} (Δ=${(c1.y - c0.y).toFixed(1)})`);
-  await check('line x is margin-independent in this engine (unchanged)',
-    Math.abs(c1.x - c0.x) < 1, `caret x ${c0.x.toFixed(1)} → ${c1.x.toFixed(1)}`);
+  await check('the left margin moves the line right exactly 96 px (body text starts at content_x)',
+    Math.abs(c1.x - c0.x - 96) < 1, `caret x ${c0.x.toFixed(1)} → ${c1.x.toFixed(1)} (Δ=${(c1.x - c0.x).toFixed(1)})`);
 
   // Round trip: back to 1 in, the first line returns to its original y.
   await page.click('#page-margins');
@@ -156,11 +160,13 @@ const log = (m) => {
   await page.click('#ops-page-setup [data-margin="1 in"]');
   await page.waitForTimeout(150);
   await expectStatus('choosing 1 in says pageMargins ok (1 in)', 'pageMargins ok (1 in)');
-  await page.locator('.page').first().click({ position: { x: 300, y: Math.round(c0.y) } });
+  await page.locator('.page').first().click({ position: { x: 98, y: Math.round(c0.y) } });
   await page.waitForTimeout(150);
   const c2 = await caretXY();
   await check('1 in restores the first line (Δ ≤ 3 px)',
     Math.abs(c2.y - c0.y) <= 3, `caret y ${c0.y.toFixed(1)} → ${c2.y.toFixed(1)}`);
+  await check('1 in moves the line back to the 96 px margin',
+    Math.abs(c2.x - c0.x) < 1, `caret x ${c0.x.toFixed(1)} → ${c2.x.toFixed(1)}`);
 
   // ── (4) the panel closes (Escape) ───────────────────────────────────────────────────────
   await page.keyboard.press('Escape');

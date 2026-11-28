@@ -1406,6 +1406,17 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
         vec![Vec::new(); pages.len()]
     };
 
+    // The model paragraph behind each laid-out one (via its `path`) carries what a navigation
+    // pane needs and the pure geometry does not: the heading level and the text. One clone of
+    // the edited body, lock released immediately (callers lock DOC_STORE, never DOC_MODEL).
+    let model_body: DocxBody = DOC_MODEL_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .and_then(|doc| doc.docx_body.as_ref().cloned())
+        .unwrap_or_default();
+
     let pages_json: Vec<serde_json::Value> = pages
         .iter()
         .enumerate()
@@ -1414,6 +1425,7 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                 page.paragraphs
                     .iter()
                     .map(|para| {
+                        let (outline_level, text) = paragraph_outline_and_text(&model_body, para);
                         let lines: Vec<serde_json::Value> =
                             para.lines
                                 .iter()
@@ -1440,6 +1452,8 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                             "lines": lines,
                             "y": (para.y * 100.0).round() / 100.0,
                             "height": (para.height * 100.0).round() / 100.0,
+                            "outlineLevel": outline_level,
+                            "text": text,
                         })
                     })
                     .collect();
@@ -1455,6 +1469,49 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
         .collect();
 
     serde_json::to_string(&pages_json).map_err(|e| format!("JSON serialization failed: {}", e))
+}
+
+/// `(outline level, first 80 characters)` of a laid-out paragraph — the navigation pane's
+/// entry, embedded in the layout JSON as `outlineLevel` / `text`. The MODEL paragraph behind
+/// the laid-out one ([`LaidOutParagraph::path`]) is the source of truth: its `outline_level`
+/// wins; when there is no model paragraph the level is derived from the laid-out `style_id`
+/// (`Heading<n>` / `heading <n>`), else `None` (JSON `null`).
+fn paragraph_outline_and_text(body: &DocxBody, para: &LaidOutParagraph) -> (Option<u32>, String) {
+    let (outline_level, text) = match paragraph_at(body, para.path) {
+        Some(model) => (
+            model.properties.outline_level,
+            model
+                .runs
+                .iter()
+                .flat_map(|r| r.text.chars())
+                .collect::<String>(),
+        ),
+        // No model paragraph at this path (a cell the layout laid out differently?): the
+        // laid-out glyphs are the text and the style decides the level.
+        None => (
+            None,
+            para.lines
+                .iter()
+                .flat_map(|l| l.chars.iter().map(|c| c.ch))
+                .collect::<String>(),
+        ),
+    };
+    let level = outline_level.or_else(|| heading_level_from_style(para.style_id.as_deref()));
+    (level, text.chars().take(80).collect())
+}
+
+/// Heading level parsed from a style id alone: `Heading1` … `Heading 3` (case-insensitive,
+/// spaces allowed), anything else `None`. Used only when the model paragraph is unreachable.
+fn heading_level_from_style(style_id: Option<&str>) -> Option<u32> {
+    let lowered = style_id?.trim().to_ascii_lowercase();
+    let rest = lowered.strip_prefix("heading")?.trim();
+    let n: u32 = rest
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    (1..=9).contains(&n).then_some(n)
 }
 
 /// Render a laid-out page to a canvas.
@@ -1573,6 +1630,10 @@ fn hit_test_position(
         .get(page_index as usize)
         .ok_or_else(|| format!("Page index {} out of bounds", page_index))?;
 
+    // The caret sits BETWEEN glyphs, so the nearest glyph BOUNDARY wins: the left edge of every
+    // glyph plus the line's end (where typing leaves the caret). The boundaries are the layout's
+    // real advances, so clicking the caret's own x returns that same caret (idempotent). The
+    // former nearest-CENTRE rule assumed 8 px glyphs and drifted up to half a glyph per click.
     let mut best_para = 0usize;
     let mut best_line = 0usize;
     let mut best_char = 0usize;
@@ -1584,38 +1645,36 @@ fn hit_test_position(
     for (pi, para) in page.paragraphs.iter().enumerate() {
         for (li, line) in para.lines.iter().enumerate() {
             for (ci, ch) in line.chars.iter().enumerate() {
-                let cx = ch.x;
-                let cy = ch.y;
-                let ch_w = 8.0; // approximate char width
-                let ch_h = ch.font_size_pt * 1.2;
-                // Distance to character center
-                let dx = x - (cx + ch_w * 0.5);
-                let dy = y - (cy + ch_h * 0.5);
+                let dx = x - ch.x;
+                let dy = y - (ch.y + ch.font_size_pt * 0.6);
                 let dist = dx * dx + dy * dy;
                 if dist < best_dist {
                     best_dist = dist;
                     best_para = pi;
                     best_line = li;
                     best_char = ci;
-                    best_x = cx;
-                    best_y = cy;
+                    best_x = ch.x;
+                    best_y = ch.y;
                     found = true;
                 }
             }
-        }
-    }
-
-    // A click at or beyond the right edge of the line's last glyph puts the caret AFTER it.
-    // The nearest-centre rule above can only ever return a glyph's left edge, so the
-    // end-of-line position (where typing leaves the caret) would be unreachable by clicking —
-    // a "click the caret back" restore lands one glyph short.
-    if found {
-        let line = &page.paragraphs[best_para].lines[best_line];
-        if !line.chars.is_empty() {
-            let right = line.x + line.width; // the line's text extent = sum of the glyph advances
-            if best_char + 1 == line.chars.len() && x >= right - 0.5 {
-                best_char = line.chars.len();
-                best_x = right;
+            // The boundary AFTER the last glyph. A click at or beyond the line's right edge lands
+            // here, so the end-of-line position (where typing leaves the caret) is reachable by
+            // clicking the caret back — a "click the caret back" restore no longer lands short.
+            if let Some(last) = line.chars.last() {
+                let right = line.x + line.width; // the line's text extent = sum of the glyph advances
+                let dx = x - right;
+                let dy = y - (last.y + last.font_size_pt * 0.6);
+                let dist = dx * dx + dy * dy;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_para = pi;
+                    best_line = li;
+                    best_char = line.chars.len();
+                    best_x = right;
+                    best_y = last.y;
+                    found = true;
+                }
             }
         }
     }
@@ -5294,6 +5353,7 @@ mod tests {
                             bold: false,
                             italic: false,
                             underline: false,
+                            highlight: None,
                         })
                         .collect(),
                     x: 96.0,
@@ -5329,6 +5389,91 @@ mod tests {
             assert_eq!(pos.char_idx, 11, "x={x}");
             assert!((pos.x - end).abs() < 0.01, "x={x}: caret x {}", pos.x);
         }
+    }
+
+    /// The rule is idempotent on REAL geometry: clicking the x of any caret position returns that
+    /// position, whatever the glyph widths. The old nearest-centre rule assumed 8 px glyphs, so
+    /// on a 12 px glyph it answered "the previous glyph" when its own left edge was clicked.
+    #[test]
+    fn hit_test_clicking_a_caret_position_returns_that_caret() {
+        let mut pages = one_line_page("ab");
+        let line = &mut pages[0].paragraphs[0].lines[0];
+        line.chars[1].x = 108.0; // 'a' is 12 px wide, 'b' 3 px — as a real layout produces
+        line.width = 15.0;
+        let line_y = 96.0 + 12.0 * 1.2 * 0.5;
+
+        for (ci, x) in [(0, 96.0), (1, 108.0), (2, 111.0)] {
+            let (pos, found) = hit_test_position(&pages, 0, x, line_y).unwrap();
+            assert!(found);
+            assert_eq!(
+                (pos.char_idx, pos.x),
+                (ci, x),
+                "clicking the caret's own x={x}"
+            );
+        }
+        // The right half of a glyph puts the caret AFTER it (conventional), a tie goes left.
+        let (pos, _) = hit_test_position(&pages, 0, 104.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (1, 108.0));
+        let (pos, _) = hit_test_position(&pages, 0, 102.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (0, 96.0));
+    }
+
+    #[test]
+    fn navigation_outline_and_text_come_from_the_model_paragraph() {
+        // The model: a heading paragraph (outline_level, as the Heading buttons set it) and a
+        // plain one. The laid-out paragraphs point at them via their block paths.
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Top".into(),
+                ..Default::default()
+            }],
+            properties: DocxParagraphProperties {
+                outline_level: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "a".repeat(120),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let laid = |path: BlockPath, style_id: Option<&str>| LaidOutParagraph {
+            lines: Vec::new(),
+            y: 96.0,
+            height: 18.0,
+            style_id: style_id.map(str::to_string),
+            path,
+        };
+
+        // outline_level wins, text is the model run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(0), Some("Heading1")));
+        assert_eq!(level, Some(1));
+        assert_eq!(text, "Top");
+
+        // No outline_level → style fallback; the text is truncated at 80 characters.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Heading 2")));
+        assert_eq!(level, Some(2));
+        assert_eq!(text.chars().count(), 80);
+
+        // Neither → null level (the JSON gets `null`), text still the run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Normal")));
+        assert_eq!(level, None);
+        assert_eq!(text, "a".repeat(80));
+
+        // No model paragraph at the path at all: level from the laid-out style, glyphs as text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), Some("heading3")));
+        assert_eq!(level, Some(3));
+        assert_eq!(text, "");
+        let (level, _) = paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), None));
+        assert_eq!(level, None);
     }
 
     #[test]
