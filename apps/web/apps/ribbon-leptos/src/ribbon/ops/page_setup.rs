@@ -609,10 +609,7 @@ mod host_tests {
         ui.doc().insert_text("x").expect("insert");
         // Click LEFT of the single glyph (in the paper margin): the nearest boundary is the
         // glyph's left edge — a click at x = 300 would be at/beyond the LINE END.
-        let c0 = ui
-            .doc()
-            .click(0, 80.0, 110.0)
-            .expect("click on first line");
+        let c0 = ui.doc().click(0, 80.0, 110.0).expect("click on first line");
         assert!(c0.found, "click finds the first line at the 1\" margin");
         assert!(
             (c0.x - 96.0).abs() < 0.5,

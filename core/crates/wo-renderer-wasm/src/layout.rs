@@ -403,17 +403,20 @@ impl LayoutEngine {
                     let line_h_pt = default_fs * spacing_line_factor;
 
                     // Layout the paragraph
-                    let max_row_w = pl.content_width - indent_left * PT_TO_PX;
+                    // `indent_left`/`indent_first` are already px (twips / 20 = pt, × PT_TO_PX —
+                    // the same conversion `spacing_before` gets just above); scaling them again
+                    // here made every paragraph indent a third too wide.
+                    let max_row_w = pl.content_width - indent_left;
                     // Body text starts at the page's left margin (content_x) + the paragraph
                     // indent — the same origin table cells get (`cell_x`). Without it every line
                     // hugs the paper's left edge while the top margin is honoured.
-                    let text_x = pl.content_x + indent_left * PT_TO_PX;
+                    let text_x = pl.content_x + indent_left;
                     let (laid_paras, para_h) = self.layout_paragraph(
                         para,
                         BlockPath::BodyBlock(bi),
                         cursor_y,
                         text_x,
-                        indent_first.unwrap_or(0.0) * PT_TO_PX,
+                        indent_first.unwrap_or(0.0),
                         max_row_w,
                         max_content_y,
                         default_fs,
@@ -1080,6 +1083,48 @@ mod tests {
         assert!(
             r > 240 && g > 240 && b > 240,
             "unexpected fill: ({r},{g},{b})"
+        );
+    }
+
+    /// Body text starts at the page margin, and a paragraph's indent (twips) is scaled to px
+    /// ONCE: 720 twips left (0.5" = 48 px) + 240 twips first line (16 px) after the 96 px margin.
+    #[test]
+    fn test_body_text_starts_at_the_margin_with_a_single_indent_scale() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let para = |left: Option<i32>, first: Option<i32>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "indent me".into(),
+                ..Default::default()
+            });
+            p.properties.indent_left = left;
+            p.properties.indent_first_line = first;
+            p
+        };
+        let first_glyph_x = |body: &DocxBody| {
+            LayoutEngine::new().layout_document(body, "A4", "portrait", 72.0)[0].paragraphs[0].lines
+                [0]
+            .chars[0]
+                .x
+        };
+
+        let mut plain = DocxBody::default();
+        plain.blocks.push(DocxBlock::Paragraph(para(None, None)));
+        assert!(
+            (first_glyph_x(&plain) - 96.0).abs() < 0.01,
+            "the first glyph sits at the 1\" margin, not glued to the paper edge: x {}",
+            first_glyph_x(&plain)
+        );
+
+        let mut indented = DocxBody::default();
+        indented
+            .blocks
+            .push(DocxBlock::Paragraph(para(Some(720), Some(240))));
+        assert!(
+            (first_glyph_x(&indented) - (96.0 + 48.0 + 16.0)).abs() < 0.01,
+            "960 twips of indent = 64 px once, not 85 (scaled twice): x {}",
+            first_glyph_x(&indented)
         );
     }
 }
