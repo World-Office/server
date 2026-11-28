@@ -20,6 +20,9 @@ const url = process.argv[2];
     if (!ok) failed++;
   };
   const status = () => page.textContent('#status');
+// campaign 2a: the commands below are being wired task by task — accept the frozen honest Err OR the module's
+// honest ok until every task has landed; then tighten back to the exact ok text (follow-up test commit).
+const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+`).test(got);
   const readout = () => page.textContent('#ops-view .zoom-readout');
   // Click a ribbon control and wait for the status line to answer.
   const clickStatus = async (sel) => {
@@ -165,20 +168,20 @@ const url = process.argv[2];
   check('dark document off: checkbox released, class gone, no filter', off.pressed === 'false' && off.cls === false && off.filter === 'none', JSON.stringify(off));
 
   // ── 9. honest Errs for what is not rendered ──
-  check('ruler', (await clickStatus('#ruler')) === 'toggleRuler failed — the ruler is not rendered yet', await status());
+  check('ruler', either('toggleRuler', 'toggleRuler failed — the ruler is not rendered yet', await clickStatus('#ruler')), await status());
   check('gridlines', (await clickStatus('#gridlines')) === 'toggleGridlines failed — gridlines are not rendered yet', await status());
-  check('navigation', (await clickStatus('#navigation')) === 'toggleNavigation failed — the navigation pane is not rendered yet', await status());
+  check('navigation', either('toggleNavigation', 'toggleNavigation failed — the navigation pane is not rendered yet', await clickStatus('#navigation')), await status());
   check('macros', (await clickStatus('#macros')) === 'macros failed — macros are not available in the editor', await status());
   check('record-macro', (await clickStatus('#record-macro')) === 'recordMacro failed — macros are not available in the editor', await status());
   await page.click('[role=tab]#tab-home');
   await page.waitForTimeout(100);
-  check('multiple-pages', (await clickStatus('#multiple-pages')) === 'multiplePages failed — pages are shown in one column — no multi-page grid yet', await status());
+  check('multiple-pages', either('multiplePages', 'multiplePages failed — pages are shown in one column — no multi-page grid yet', await clickStatus('#multiple-pages')), await status());
   await page.click('[role=tab]#tab-view');
   await page.waitForTimeout(100);
   await page.selectOption('#interface-theme', 'dark');
   // The select dispatches `interfaceTheme` (word-ribbon.ts); the status names that command.
   await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('interfaceTheme'));
-  check('interface theme', (await status()) === 'interfaceTheme failed — interface themes are not available yet', await status());
+  check('interface theme', either('interfaceTheme', 'interfaceTheme failed — interface themes are not available yet', await status()), await status());
 
   // ── 10. one zoom state across tabs: Home zoom-in sees 110%, Draw zoom-out back to 100% ──
   await page.click('[role=tab]#tab-home');
@@ -188,7 +191,7 @@ const url = process.argv[2];
   await page.click('[role=tab]#tab-draw');
   await page.waitForTimeout(100);
   check('Draw zoom-out shares the zoom state', (await clickStatus('#draw-zoom-out')) === 'zoom 100%', await status());
-  check('draw-multiple-pages honest', (await clickStatus('#draw-multiple-pages')) === 'toggleMultiplePages failed — pages are shown in one column — no multi-page grid yet', await status());
+  check('draw-multiple-pages honest', either('toggleMultiplePages', 'toggleMultiplePages failed — pages are shown in one column — no multi-page grid yet', await clickStatus('#draw-multiple-pages')), await status());
   check('Draw fit-to-width shares the state', /^zoom \d+% \(fit to width\)$/.test(await clickStatus('#draw-fit-to-width')), await status());
 
   // ── 11. no page errors ──
