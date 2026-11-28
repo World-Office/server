@@ -11,6 +11,7 @@ use ribbon::engine::Doc;
 use ribbon::group::RibbonGroup;
 use ribbon::{spec, tabbar::TabBar};
 use types::RibbonContext;
+use wasm_bindgen::JsCast;
 
 /// Blank document, same template the editors open for "New" (assets/templates/new/en-US).
 /// Embedded: no fetch, no server round-trip, a 7.7 KB cost inside the module.
@@ -63,6 +64,11 @@ pub fn woProbe(what: String) -> String {
             .map(|f| f.to_string())
             .unwrap_or_else(|e| e),
         "selected" => d.selected_text(),
+        // Line count via a probe that does NOT disturb the layout: insert-nothing style would
+        // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
+        // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.
+        // So: parse the layout the app itself rendered at boot — stored at open time.
+        "lines" => BOOT_LAYOUT.with(|l| l.borrow().clone()),
         "dark" => d
             .page_rgba(0, 793, 1123)
             .map(|px| px.chunks(4).filter(|p| p[0] < 128).count().to_string())
@@ -116,14 +122,21 @@ pub fn App() -> impl IntoView {
     let status = RwSignal::new("opening document…".to_string());
     // The page view. Fed by the ribbon's Effect below and by the editor's own input handlers.
     let view = editor::PageView::new();
-    let opened = Doc::open(BLANK_DOCX).and_then(|d| d.layout().map(|l| (d, l)));
+    // The document to open: the one `?doc=<url>` named (fetched before mount), else the blank one.
+    let boot = BOOT.with(|b| b.borrow().clone());
+    let opened = Doc::open(boot.bytes.as_deref().unwrap_or(BLANK_DOCX))
+        .and_then(|d| d.layout().map(|l| (d, l)));
     match opened {
         Ok((d, l)) => {
             view.refresh(&pressed, &d, &l);
             APP_HANDLE.with(|h| *h.borrow_mut() = d.handle());
             doc.set(Some(d.handle()));
+            if let Some(n) = line_count(&l) {
+                BOOT_LAYOUT.with(|b| *b.borrow_mut() = n.to_string());
+            }
             std::mem::forget(d); // the handle outlives this scope; released on page unload
-            status.set("ready".to_string());
+                                 // A failed `?doc` fetch opened the blank document instead — the status line says so.
+            status.set(boot.note.unwrap_or_else(|| "ready".to_string()));
         }
         Err(e) => status.set(format!("engine: open failed — {e}")),
     }
@@ -205,6 +218,84 @@ pub fn woSetEditMode(on: bool) {
     });
 }
 
+/// Lines in a layout JSON document ({pages:[{paragraphs:[{lines:[…]}]}]}) — `woProbe("lines")`.
+fn line_count(layout_json: &str) -> Option<usize> {
+    let v = serde_json::from_str::<serde_json::Value>(layout_json).ok()?;
+    let pages = v.as_array()?; // the app layout is a top-level ARRAY of pages, not {"pages":…}
+    Some(pages.iter().fold(0, |n, p| {
+        n + p["paragraphs"].as_array().map_or(0, |ps| {
+            ps.iter()
+                .fold(0, |m, q| m + q["lines"].as_array().map_or(0, |l| l.len()))
+        })
+    }))
+}
+
+thread_local! {
+    /// The line count of the layout the app itself rendered at open time (`woProbe("lines")`).
+    /// Re-running `layout_document` here would clobber the engine's edited-layout cache.
+    static BOOT_LAYOUT: std::cell::RefCell<String> =
+        std::cell::RefCell::new("lines: no layout".to_string());
+}
+
+thread_local! {
+    /// `?doc=<url>`: the document fetched before the app mounts, and the status-line note
+    /// for when that fetch failed and the blank document was opened instead.
+    static BOOT: std::cell::RefCell<BootDoc> = BootDoc::new().into();
+}
+
+#[derive(Clone)]
+struct BootDoc {
+    bytes: Option<Vec<u8>>,
+    note: Option<String>,
+}
+
+impl BootDoc {
+    fn new() -> Self {
+        Self {
+            bytes: None,
+            note: None,
+        }
+    }
+}
+
+/// `GET url` → bytes. Plain web-sys so the crate stays ONE wasm module (no JS glue).
+async fn fetch_doc(url: &str) -> Result<Vec<u8>, String> {
+    let win = web_sys::window().ok_or("no window")?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("GET");
+    let req = web_sys::Request::new_with_str_and_init(url, &init)
+        .map_err(|_| format!("{url}: request rejected"))?;
+    let resp = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .map_err(|_| format!("{url}: network error"))?;
+    let resp: web_sys::Response = resp
+        .dyn_into()
+        .map_err(|_| "fetch returned no response".to_string())?;
+    if !resp.ok() {
+        return Err(format!("{} {}", resp.status(), url));
+    }
+    let body = wasm_bindgen_futures::JsFuture::from(
+        resp.array_buffer()
+            .map_err(|_| "body is not bytes".to_string())?,
+    )
+    .await
+    .map_err(|_| format!("{url}: body read failed"))?;
+    Ok(js_sys::Uint8Array::new(&body).to_vec())
+}
+
+/// `?name=value` from a query string, percent-decoded, without js-sys types (str-sized locals).
+fn param(q: &str, name: &str) -> Option<String> {
+    let decoded = js_sys::decode_uri_component(q).ok()?;
+    let decoded = decoded.as_string()?;
+    for pair in decoded.trim_start_matches('?').split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == name {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
@@ -229,5 +320,27 @@ pub fn start() {
             &wasm_bindgen::closure::Closure::<dyn Fn(bool)>::new(woSetEditMode).into_js_value(),
         );
     }
-    leptos::mount::mount_to_body(App);
+    // `?doc=<url>`: fetch that document BEFORE mounting (the app opens one document, once).
+    // A failed fetch is not fatal — the app mounts with the blank document and says so.
+    let doc_url = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|q| param(&q, "doc"));
+    let mount = || leptos::mount::mount_to_body(App);
+    match doc_url {
+        Some(u) => wasm_bindgen_futures::spawn_local(async move {
+            let boot = match fetch_doc(&u).await {
+                Ok(bytes) => BootDoc {
+                    bytes: Some(bytes),
+                    note: None,
+                },
+                Err(e) => BootDoc {
+                    bytes: None,
+                    note: Some(format!("doc fetch failed — {e}")),
+                },
+            };
+            BOOT.with(|b| *b.borrow_mut() = boot);
+            mount();
+        }),
+        None => mount(),
+    }
 }
