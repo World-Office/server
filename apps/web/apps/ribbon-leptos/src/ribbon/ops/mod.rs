@@ -16,10 +16,17 @@ pub mod clipboard;
 pub mod find_replace;
 pub mod font;
 pub mod insert_text;
+pub mod marks;
+pub mod multipage;
+pub mod navigation;
 pub mod page_setup;
+pub mod para_deco;
+pub mod para_text;
 pub mod paragraph;
 pub mod review;
+pub mod ruler;
 pub mod structure;
+pub mod theme;
 pub mod tools;
 pub mod view;
 
@@ -60,10 +67,17 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     clipboard::exec(cmd, ui)
         .or_else(|| find_replace::exec(cmd, ui))
         .or_else(|| page_setup::exec(cmd, ui))
+        .or_else(|| para_deco::exec(cmd, ui))
+        .or_else(|| para_text::exec(cmd, ui))
         .or_else(|| font::exec(cmd, ui))
+        .or_else(|| marks::exec(cmd, ui))
+        .or_else(|| multipage::exec(cmd, ui))
+        .or_else(|| navigation::exec(cmd, ui))
         .or_else(|| paragraph::exec(cmd, ui))
         .or_else(|| structure::exec(cmd, ui))
+        .or_else(|| theme::exec(cmd, ui))
         .or_else(|| review::exec(cmd, ui))
+        .or_else(|| ruler::exec(cmd, ui))
         .or_else(|| insert_text::exec(cmd, ui))
         .or_else(|| tools::exec(cmd, ui))
         .or_else(|| view::exec(cmd, ui))
@@ -245,10 +259,17 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <clipboard::Panel ui/>
         <find_replace::Panel ui/>
         <font::Panel ui/>
+        <marks::Panel ui/>
+        <multipage::Panel ui/>
+        <navigation::Panel ui/>
         <paragraph::Panel ui/>
         <structure::Panel ui/>
+        <theme::Panel ui/>
         <review::Panel ui/>
+        <ruler::Panel ui/>
         <page_setup::Panel ui/>
+        <para_deco::Panel ui/>
+        <para_text::Panel ui/>
         <tools::Panel ui/>
         <insert_text::Panel ui/>
         <view::Panel ui/>
@@ -288,11 +309,18 @@ mod tests {
             ("clipboard", clipboard::OWNED),
             ("find_replace", find_replace::OWNED),
             ("page_setup", page_setup::OWNED),
+            ("para_deco", para_deco::OWNED),
+            ("para_text", para_text::OWNED),
             ("font", font::OWNED),
+            ("marks", marks::OWNED),
+            ("multipage", multipage::OWNED),
+            ("navigation", navigation::OWNED),
             ("insert_text", insert_text::OWNED),
             ("paragraph", paragraph::OWNED),
             ("structure", structure::OWNED),
+            ("theme", theme::OWNED),
             ("review", review::OWNED),
+            ("ruler", ruler::OWNED),
             ("tools", tools::OWNED),
             ("view", view::OWNED),
         ]

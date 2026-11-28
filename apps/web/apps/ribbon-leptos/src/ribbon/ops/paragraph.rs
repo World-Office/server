@@ -1,33 +1,13 @@
-//! Paragraph ops (`ribbon::ops`): lineSpacing, multilevelList, changeCase, setTextDirection,
-//! toggleNonprinting, shading, borders.
-//!
-//! `lineSpacing` is the ONLY one wired to the engine (via `Doc::exec` with the `lineSpacing`
-//! command and a factor string). The rest answer honest `Err`s: the engine has no op for
-//! multi-level lists, case changes, text direction, shading, borders, or formatting marks.
+//! Paragraph ops (`ribbon::ops`): lineSpacing — wired to the engine through `Doc::exec` with
+//! a factor string. Shading, borders, case change, list level, text direction and formatting
+//! marks live in their own modules (`para_deco`, `para_text`, `marks`), each owning its files.
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &[
-    "changeCase",
-    "lineSpacing",
-    "multilevelList",
-    "setTextDirection",
-    "toggleNonprinting",
-    "shading",
-    "borders",
-];
-
-/// Honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
-/// the command name themselves).
-const ERR_MULTILEVEL: &str = "the engine has no list-level op";
-const ERR_CHANGE_CASE: &str = "the engine has no case-change op";
-const ERR_TEXT_DIRECTION: &str = "the engine has no text-direction op";
-const ERR_SHADING: &str = "the engine has no shading op";
-const ERR_BORDERS: &str = "the engine has no borders op";
-const ERR_NONPRINTING: &str = "formatting marks are not rendered yet";
+pub const OWNED: &[&str] = &["lineSpacing"];
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
@@ -35,12 +15,6 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     }
     match cmd.command {
         "lineSpacing" => line_spacing(cmd, ui),
-        "multilevelList" => Some(Err(ERR_MULTILEVEL.into())),
-        "changeCase" => Some(Err(ERR_CHANGE_CASE.into())),
-        "setTextDirection" => Some(Err(ERR_TEXT_DIRECTION.into())),
-        "toggleNonprinting" => Some(Err(ERR_NONPRINTING.into())),
-        "shading" => Some(Err(ERR_SHADING.into())),
-        "borders" => Some(Err(ERR_BORDERS.into())),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Some(Err(format!(
@@ -88,15 +62,7 @@ mod tests {
 
     #[test]
     fn owned_commands_are_exactly_the_module_contract() {
-        for c in [
-            "lineSpacing",
-            "multilevelList",
-            "changeCase",
-            "setTextDirection",
-            "toggleNonprinting",
-            "shading",
-            "borders",
-        ] {
+        for c in ["lineSpacing"].iter().copied() {
             assert!(owns(c), "`{c}` must be owned by the paragraph module");
         }
         // Other modules' names are NOT ours (disjoint by contract). `lineSpacing` IS ours and
@@ -132,27 +98,6 @@ mod tests {
             assert!(
                 result.is_err() || result.as_ref().is_ok_and(|&f| f <= 0.0),
                 "{v} should be unparsable or non-positive"
-            );
-        }
-    }
-
-    #[test]
-    fn status_texts_are_honest() {
-        for (command, msg) in [
-            ("multilevelList", ERR_MULTILEVEL),
-            ("changeCase", ERR_CHANGE_CASE),
-            ("setTextDirection", ERR_TEXT_DIRECTION),
-            ("shading", ERR_SHADING),
-            ("borders", ERR_BORDERS),
-            ("toggleNonprinting", ERR_NONPRINTING),
-        ] {
-            assert!(
-                !msg.starts_with(command),
-                "Err for {command} must not start with the command name: {msg:?}"
-            );
-            assert!(
-                !msg.contains(" ok "),
-                "Err for {command} must not claim success"
             );
         }
     }

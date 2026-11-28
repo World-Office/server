@@ -1,6 +1,7 @@
 //! View ops (`ribbon::ops`): zoomIn, zoomOut, zoomTo100, fitToWidth, fitToPage and
-//! toggleDarkDocument — plus honest `Err`s for what the editor does not render yet (multiple
-//! pages, ruler, gridlines, navigation pane, interface themes, macros).
+//! toggleDarkDocument — plus honest `Err`s for gridlines and macros. Multiple pages, the ruler,
+//! the navigation pane and the interface theme live in their own modules (`multipage`, `ruler`,
+//! `navigation`, `theme`), each owning its files.
 //!
 //! Zoom is HOST-SIDE: the engine has no zoom op and the canvas bitmap never changes. The module
 //! keeps one factor (1.0 = 100%) in a signal created by [`Panel`] (a signal can only be made
@@ -32,13 +33,8 @@ pub const OWNED: &[&str] = &[
     "zoomTo100",
     "fitToPage",
     "fitToWidth",
-    "multiplePages",
-    "toggleMultiplePages",
     "toggleDarkDocument",
-    "toggleRuler",
     "toggleGridlines",
-    "toggleNavigation",
-    "interfaceTheme",
     "macros",
     "recordMacro",
     "pauseMacroRecording",
@@ -61,11 +57,7 @@ const FIT_PAGE_TEXT: &str = "fit to page";
 
 /// The honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
 /// the command name themselves).
-const ERR_MULTIPLE_PAGES: &str = "pages are shown in one column — no multi-page grid yet";
-const ERR_RULER: &str = "the ruler is not rendered yet";
 const ERR_GRIDLINES: &str = "gridlines are not rendered yet";
-const ERR_NAVIGATION: &str = "the navigation pane is not rendered yet";
-const ERR_THEMES: &str = "interface themes are not available yet";
 const ERR_MACROS: &str = "macros are not available in the editor";
 const ERR_NO_PANEL: &str = "the view panel is not mounted";
 
@@ -86,11 +78,7 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         "fitToWidth" => fit(Fit::Width),
         "fitToPage" => fit(Fit::Page),
         "toggleDarkDocument" => toggle_dark_document(cmd.value.as_deref()),
-        "multiplePages" | "toggleMultiplePages" => Err(ERR_MULTIPLE_PAGES.into()),
-        "toggleRuler" => Err(ERR_RULER.into()),
         "toggleGridlines" => Err(ERR_GRIDLINES.into()),
-        "toggleNavigation" => Err(ERR_NAVIGATION.into()),
-        "interfaceTheme" => Err(ERR_THEMES.into()),
         "macros" | "recordMacro" | "pauseMacroRecording" => Err(ERR_MACROS.into()),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
