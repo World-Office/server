@@ -1,0 +1,101 @@
+/* insert_text: the Date & Time / Symbol popup (position:absolute — a flex child of .app would
+   push the editor down). Injected by the module (`include_str!`) and linked from index.html
+   once that list is re-scoped; identical rules, so a double load is harmless. */
+.ops-panel#ops-insert-text {
+    display: none;
+    position: absolute;
+    top: 40px;
+    left: 0;
+    z-index: 100;
+    width: 300px;
+    box-sizing: border-box;
+    background: var(--wo-bg-panel, #f9f9f9);
+    border: 1px solid #ccc;
+    padding: 10px;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+    border-radius: 4px;
+    font-family: sans-serif;
+    color: #222;
+    user-select: none;
+}
+.ops-panel#ops-insert-text.open {
+    display: block;
+}
+.it-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+}
+.it-title {
+    font-weight: 600;
+}
+.it-close {
+    border: 1px solid transparent;
+    background: transparent;
+    cursor: pointer;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0 6px;
+    color: #444;
+}
+.it-close:hover {
+    border-color: #c5c5c5;
+    background: #e9e9e9;
+}
+.it-section {
+    padding: 6px 0;
+    opacity: 0.55;
+}
+.it-section.active {
+    opacity: 1;
+}
+.it-section .it-label {
+    font-size: 11px;
+    color: #555;
+    margin-bottom: 4px;
+}
+.it-section.active .it-label {
+    color: #000;
+    font-weight: 600;
+}
+.it-dates {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.it-date {
+    text-align: left;
+    padding: 4px 8px;
+    border: 1px solid #ccc;
+    background: #fff;
+    cursor: pointer;
+    font: inherit;
+    color: #222;
+}
+.it-date:hover {
+    background: #e9f1fb;
+    border-color: #9bc0e6;
+}
+.it-symbols {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+}
+.it-sym {
+    width: 100%;
+    height: 28px;
+    border: 1px solid #ccc;
+    background: #fff;
+    cursor: pointer;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0;
+    color: #222;
+}
+.it-sym:hover {
+    background: #e9f1fb;
+    border-color: #9bc0e6;
+}

@@ -17,8 +17,8 @@ pub mod find_replace;
 pub mod font;
 pub mod paragraph;
 // pub mod structure; (replace this line with `pub mod structure;`)
+pub mod insert_text;
 pub mod review;
-// pub mod insert_text; (replace this line with `pub mod insert_text;`)
 pub mod tools;
 pub mod view;
 
@@ -63,7 +63,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         .or_else(|| paragraph::exec(cmd, ui))
         // structure: replace this line with `.or_else(|| structure::exec(cmd, ui))`
         .or_else(|| review::exec(cmd, ui))
-        // insert_text: replace this line with `.or_else(|| insert_text::exec(cmd, ui))`
+        .or_else(|| insert_text::exec(cmd, ui))
         .or_else(|| tools::exec(cmd, ui))
         .or_else(|| view::exec(cmd, ui))
 }
@@ -80,7 +80,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <review::Panel ui/>
         // page_setup::Panel (replace this line with `<page_setup::Panel ui/>`)
         <tools::Panel ui/>
-        // insert_text::Panel (replace this line with `<insert_text::Panel ui/>`)
+        <insert_text::Panel ui/>
         <view::Panel ui/>
     }
 }
@@ -154,6 +154,7 @@ mod tests {
             ("clipboard", clipboard::OWNED),
             ("find_replace", find_replace::OWNED),
             ("font", font::OWNED),
+            ("insert_text", insert_text::OWNED),
             ("paragraph", paragraph::OWNED),
             ("review", review::OWNED),
             ("tools", tools::OWNED),
