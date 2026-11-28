@@ -10,6 +10,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  check-generated:
+    name: Check generated ribbon files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+        timeout-minutes: 5
+
+      - name: Check ribbon spec is up to date
+        run: node tools/gen-ribbon-spec.mjs --check
+        timeout-minutes: 5
+
+      - name: Check lucide icons are up to date
+        run: node tools/gen-lucide-icons.mjs --check
+        timeout-minutes: 5
+
   build-wasm-x2t:
     name: Build wo-x2t-wasm
     runs-on: ubuntu-latest
