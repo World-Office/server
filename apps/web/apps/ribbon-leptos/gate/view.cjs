@@ -176,8 +176,9 @@ const url = process.argv[2];
   await page.click('[role=tab]#tab-view');
   await page.waitForTimeout(100);
   await page.selectOption('#interface-theme', 'dark');
-  await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('interface-theme'));
-  check('interface theme', (await status()) === 'interface-theme failed — interface themes are not available yet', await status());
+  // The select dispatches `interfaceTheme` (word-ribbon.ts); the status names that command.
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('interfaceTheme'));
+  check('interface theme', (await status()) === 'interfaceTheme failed — interface themes are not available yet', await status());
 
   // ── 10. one zoom state across tabs: Home zoom-in sees 110%, Draw zoom-out back to 100% ──
   await page.click('[role=tab]#tab-home');

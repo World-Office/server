@@ -1,4 +1,4 @@
-// Gate probe for tools module: wordCount, setDocumentLanguage, draw-language-select, toggleSpellCheck
+// Gate probe for tools module: wordCount, setDocumentLanguage (Plugins + Draw selects), toggleSpellCheck
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -167,12 +167,12 @@ const check = (name, ok, detail = '') => {
       `dx=${dx.toFixed(1)}, dy=${dy.toFixed(1)}`);
   }
 
-  // ── 5. draw-language-select: honest Err ──
+  // ── 5. Draw language select (`#draw-language-select`, dispatches setDocumentLanguage): honest Err ──
   await page.locator('#draw-language-select').selectOption({ index: 0 });
   await page.waitForTimeout(200);
-  const drawLangStatus = await wait_status('draw-language-select failed');
+  const drawLangStatus = await wait_status('setDocumentLanguage failed');
   check('draw-language-select failed with honest Err', 
-    drawLangStatus === 'draw-language-select failed — the document language is a display value only — the engine has no language op',
+    drawLangStatus === 'setDocumentLanguage failed — the document language is a display value only — the engine has no language op',
     `status: ${drawLangStatus}`);
 
   // ── 6. draw-spell-checking: honest Err ──

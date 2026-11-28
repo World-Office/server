@@ -1,5 +1,6 @@
 // Gate probe for paragraph ops: line-spacing select → line pitch grows ≥2.5×,
-// honest Errs for multilevelList, changeCase, text-direction, toggleNonprinting, shading, borders.
+// honest Errs for multilevelList, changeCase, setTextDirection, toggleNonprinting, shading, borders.
+// Statuses name the COMMAND that ran (word-ribbon.ts `onChange`), not the control id.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -73,7 +74,7 @@ const url = process.argv[2];
   await page.selectOption('#line-spacing', '1');
   await page.waitForTimeout(200);
   let s = await status();
-  await check('line-spacing 1 status', s === 'line-spacing ok (1)', s);
+  await check('line-spacing 1 status', s === 'lineSpacing ok (1)', s);
 
   // Navigate up and down again to get new positions
   await page.keyboard.press('ArrowUp');
@@ -90,7 +91,7 @@ const url = process.argv[2];
   await page.selectOption('#line-spacing', '3');
   await page.waitForTimeout(200);
   s = await status();
-  await check('line-spacing 3 status', s === 'line-spacing ok (3)', s);
+  await check('line-spacing 3 status', s === 'lineSpacing ok (3)', s);
 
   // Re-measure pitch
   await page.keyboard.press('ArrowUp');
@@ -115,7 +116,7 @@ const url = process.argv[2];
   await page.selectOption('#line-spacing', '1');
   await page.waitForTimeout(200);
   s = await status();
-  await check('line-spacing back to 1 status', s === 'line-spacing ok (1)', s);
+  await check('line-spacing back to 1 status', s === 'lineSpacing ok (1)', s);
 
   // Re-measure
   await page.keyboard.press('ArrowUp');
@@ -158,8 +159,8 @@ const url = process.argv[2];
   await page.waitForTimeout(150);
   s = await status();
   await check(
-    'text-direction honest Err',
-    s === 'text-direction failed — the engine has no text-direction op',
+    'setTextDirection honest Err',
+    s === 'setTextDirection failed — the engine has no text-direction op',
     s
   );
 
