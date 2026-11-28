@@ -64,13 +64,14 @@ function lum(rgbStr) {
 
   // Helper to check pixel color on page canvas
   const getPagePixel = async (x, y) => {
-    return page.evaluate((x, y) => {
+    // playwright: one argument only — (x, y) travel as one object
+    return page.evaluate(({ x, y }) => {
       const c = document.querySelector('.page canvas');
       if (!c) return null;
       const ctx = c.getContext('2d');
       const data = ctx.getImageData(x, y, 1, 1).data;
       return { r: data[0], g: data[1], b: data[2], a: data[3] };
-    }, x, y);
+    }, { x, y });
   };
 
   // ── 1. Boot → default office theme ──
@@ -157,6 +158,8 @@ function lum(rgbStr) {
 
   // ── 7. No page errors ──
   check('no page errors', errors.length === 0, errors.join('; '));
+
+  await browser.close(); // without it chromium keeps node alive until the gate's 300 s limit kills it
 
   console.log(`THEME: ${failed} failed`);
   process.exitCode = failed ? 1 : 0;

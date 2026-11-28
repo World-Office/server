@@ -66,9 +66,10 @@ body {
     border-bottom: 1px solid var(--wo-chrome-border) !important;
 }
 
-/* Pages container background */
-.pages {
-    background: var(--wo-chrome-bg) !important;
+/* Pages container follows the chrome — except under View › Dark Document, whose own rule
+   (.dark-document .pages in ops-view.css) keeps the inverted paper. */
+body:not(.dark-document) .pages {
+    background: var(--wo-chrome-bg);
 }
 
 /* Tab strip */
