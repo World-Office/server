@@ -1,0 +1,77 @@
+/* ribbon/ops module "ruler": the horizontal ruler above page 1 — margin bands, ticks every
+   1/8 in, inch numbers and the caret paragraph's indent markers. Loaded (include_str!) from
+   src/ribbon/ops/ruler.rs; index.html is out of scope. Loaded after the base styles, equal
+   specificity wins. */
+
+/* The bar takes no room while hidden. Shown, it is as wide as the page and sits ABOVE page 1
+   inside .pages (ruler.rs moves the node there) — the same centered, scrolled context, and the
+   same ZOOM: styles/ops-view.css scales .page with `zoom: var(--wo-zoom, 1)`, so the ruler gets
+   the identical rule and tracks the page at every factor. */
+#ops-ruler {
+  display: none;
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
+  height: 22px;
+  background: #fcfcfc;
+  border: 1px solid #b6b6b6;
+  border-bottom: 1px solid #8f8f8f;
+  font: 9px/9px "Segoe UI", Arial, sans-serif;
+  color: #555;
+  user-select: none;
+  cursor: default;
+  zoom: var(--wo-zoom, 1);
+}
+#ops-ruler.shown {
+  display: block;
+}
+
+/* (1) the margins, as shaded bands (marginPx of page 0, left and right). */
+.rl-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #dedede;
+}
+
+/* (2) ticks: every 1/8 in = 12 px, longer every 1/2 in, longest every inch (a number joins). */
+.rl-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 5px;
+  background: #909090;
+}
+.rl-tick.half {
+  height: 9px;
+  background: #6a6a6a;
+}
+.rl-tick.inch {
+  height: 13px;
+  background: #444;
+}
+.rl-num {
+  position: absolute;
+  top: 1px;
+  line-height: 9px;
+  transform: translateX(-50%);
+}
+
+/* (3) the caret paragraph's indent markers (the numbers live in data-left-px /
+   data-first-px): first-line indent points down from the top, left indent points up from the
+   bottom — Word's arrangement. */
+.rl-mark {
+  position: absolute;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
+.rl-mark-first {
+  top: 0;
+  border-top: 6px solid #1f6fb2;
+}
+.rl-mark-left {
+  bottom: 0;
+  border-bottom: 6px solid #1f6fb2;
+}
