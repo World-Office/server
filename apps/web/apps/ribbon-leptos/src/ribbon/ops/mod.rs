@@ -68,6 +68,175 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         .or_else(|| view::exec(cmd, ui))
 }
 
+/// The register of ribbon commands nothing can answer yet — each with its honest reason.
+///
+/// `lib.rs`'s final arm (`Ok(None)` from the engine, `None` from every module) looks the command
+/// up here and reports `"<command> (not available — <reason>)"` instead of the old dead
+/// `"<command> (not an engine op yet)"`: a user clicking *Insert > Chart* deserves to learn the
+/// engine has no chart model, not that the ribbon forgot the command. Sorted by command name
+/// (`reason` binary-searches it; asserted in the tests). The register is exactly the sweep's
+/// dead set minus what PAGE-SETUP / STRUCTURE-OPS / INSERT-TEXT made alive — a command that
+/// comes alive must leave this table in the same commit (the sweep gate fails otherwise).
+pub const UNAVAILABLE: &[(&str, &str)] = &[
+    (
+        "addTocText",
+        "table of contents needs fields — not in the engine",
+    ),
+    ("ai-assistant", "ai features are not wired up yet"),
+    ("aiChatbot", "ai features are not wired up yet"),
+    ("aiGrammarSpelling", "ai features are not wired up yet"),
+    ("aiSettings", "ai features are not wired up yet"),
+    ("aiSummarization", "ai features are not wired up yet"),
+    ("aiTranslation", "ai features are not wired up yet"),
+    ("alignObjects", "the engine has no shape model to align"),
+    (
+        "backgroundPlugins",
+        "plugins are not available in the editor",
+    ),
+    ("bringForward", "the engine has no shape model to reorder"),
+    (
+        "chart3DRotation",
+        "the engine has no chart model (no 3-D view of it)",
+    ),
+    (
+        "chartAdvancedSettings",
+        "the engine has no chart model (no settings beyond the type)",
+    ),
+    (
+        "chartElements",
+        "the engine has no chart model (no elements to add)",
+    ),
+    (
+        "chartHeight",
+        "the engine has no chart model (nothing to size)",
+    ),
+    (
+        "chartType",
+        "the engine has no chart model (no type to pick)",
+    ),
+    (
+        "chartWidth",
+        "the engine has no chart model (nothing to size)",
+    ),
+    (
+        "chartWrapping",
+        "the engine has no chart model (nothing for the text to wrap)",
+    ),
+    (
+        "closeHeaderFooter",
+        "headers and footers are not in the engine",
+    ),
+    ("columns", "the engine has no column layout"),
+    (
+        "differentFirstPage",
+        "headers and footers are not in the engine",
+    ),
+    (
+        "differentOddEven",
+        "headers and footers are not in the engine",
+    ),
+    (
+        "documentColors",
+        "the engine has no theme model (document colors come from the theme)",
+    ),
+    (
+        "drawEraser",
+        "the engine has no ink or shape model to erase",
+    ),
+    (
+        "editChartData",
+        "the engine has no chart model (no data to edit)",
+    ),
+    ("editFooter", "headers and footers are not in the engine"),
+    ("editHeader", "headers and footers are not in the engine"),
+    ("groupObjects", "the engine has no shape model to group"),
+    ("highlightCode", "plugins are not available in the editor"),
+    ("hyphenation", "the engine has no hyphenation"),
+    ("image", "the engine has no image model"),
+    ("insertBookmark", "the engine has no bookmark model"),
+    (
+        "insertCaption",
+        "captions need fields — not in the engine (a caption numbers through a SEQ field)",
+    ),
+    ("insertChart", "the engine has no chart model"),
+    (
+        "insertContentControl",
+        "the engine has no content-control model",
+    ),
+    (
+        "insertCrossReference",
+        "cross-references need bookmarks and fields — not in the engine",
+    ),
+    ("insertEndnote", "the engine has no endnote model"),
+    ("insertFootnote", "the engine has no footnote model"),
+    ("insertIndex", "indexes need fields — not in the engine"),
+    (
+        "insertIndexEntry",
+        "indexes need fields — not in the engine",
+    ),
+    ("insertShape", "the engine has no shape model"),
+    (
+        "insertSmartArt",
+        "the engine has no shape model (SmartArt is a shape diagram)",
+    ),
+    (
+        "insertTableOfFigures",
+        "table of contents needs fields — not in the engine",
+    ),
+    (
+        "insertToc",
+        "table of contents needs fields — not in the engine",
+    ),
+    ("lineNumbers", "the engine has no line numbering"),
+    ("link", "the engine has no hyperlink model"),
+    ("mendeley", "plugins are not available in the editor"),
+    ("mergeShapes", "the engine has no shape model to merge"),
+    ("ocr", "plugins are not available in the editor"),
+    (
+        "openBreaksPanel",
+        "the engine has only the page and section break ops (no breaks panel)",
+    ),
+    ("openTheme", "the engine has no theme model"),
+    ("pageColor", "the engine has no page background"),
+    ("photoEditor", "plugins are not available in the editor"),
+    ("pluginManager", "plugins are not available in the editor"),
+    ("removeFooter", "headers and footers are not in the engine"),
+    ("removeHeader", "headers and footers are not in the engine"),
+    ("sendBackward", "the engine has no shape model to reorder"),
+    ("speech", "plugins are not available in the editor"),
+    ("speechInput", "plugins are not available in the editor"),
+    ("thesaurus", "plugins are not available in the editor"),
+    ("translator", "plugins are not available in the editor"),
+    (
+        "updateChartData",
+        "the engine has no chart model (no data to update)",
+    ),
+    ("updateIndex", "indexes need fields — not in the engine"),
+    (
+        "updateToc",
+        "table of contents needs fields — not in the engine",
+    ),
+    (
+        "watermark",
+        "headers and footers are not in the engine (a watermark lives in the header)",
+    ),
+    (
+        "wrapping",
+        "the engine has no floating objects for the text to wrap around",
+    ),
+    ("youtube", "plugins are not available in the editor"),
+    ("zotero", "plugins are not available in the editor"),
+];
+
+/// Why a command cannot be answered, if it is on the [`UNAVAILABLE`] register. `lib.rs`'s
+/// dead-command arm renders `"<command> (not available — <reason>)"`.
+pub fn reason(command: &str) -> Option<&'static str> {
+    UNAVAILABLE
+        .binary_search_by_key(&command, |e| e.0)
+        .ok()
+        .map(|i| UNAVAILABLE[i].1)
+}
+
 /// Every module's DOM, mounted once by `App`. A module's panel is its own business.
 #[component]
 pub fn Panels(ui: Ui) -> impl IntoView {
@@ -89,60 +258,24 @@ pub fn Panels(ui: Ui) -> impl IntoView {
 mod tests {
     use super::*;
     use crate::ribbon::commands::{command_to_format, structure_op_for_command};
+    use crate::types::Kind;
 
-    /// Every command name the ribbon can dispatch (the generated spec) plus the value-less
-    /// forms the panels add. The engine's domain is derived FROM this list, so a new engine
-    /// op in `commands.rs` needs no edit here.
-    const ALL_RIBBON_COMMANDS: &[&str] = &[
-        "bold",
-        "italic",
-        "underline",
-        "strike",
-        "strikethrough",
-        "subscript",
-        "superscript",
-        "fontSize",
-        "fontFamily",
-        "textColor",
-        "highlight",
-        "highlightColor",
-        "lineSpacing",
-        "bulletList",
-        "orderedList",
-        "alignLeft",
-        "alignCenter",
-        "alignRight",
-        "alignJustify",
-        "outdent",
-        "indent",
-        "undo",
-        "redo",
-        "selectAll",
-        "cut",
-        "copy",
-        "paste",
-        "copyStyle",
-        "find",
-        "replace",
-        "line-spacing",
-        "zoomIn",
-        "zoomOut",
-        "zoomTo100",
-        "fitToPage",
-        "fitToWidth",
-        "toggleTrackChanges",
-        "protect-document",
-    ];
+    /// True when the ENGINE answers the command (`Doc::exec`): undo/redo, a formatting op or a
+    /// structure op. Derived from `commands.rs`, so a new engine op needs no edit here.
+    fn is_engine_op(c: &str) -> bool {
+        c == "undo"
+            || c == "redo"
+            || structure_op_for_command(c).is_some()
+            || command_to_format(c, Some("x")).is_some()
+            || command_to_format(c, None).is_some()
+    }
 
-    /// The commands the engine answers BEFORE any module is asked (`Doc::exec`).
+    /// The commands the engine answers BEFORE any module is asked (`Doc::exec`) — the spec
+    /// commands filtered through [`is_engine_op`].
     fn engine_commands() -> Vec<&'static str> {
-        let mut v: Vec<&'static str> = ["undo", "redo"]
+        let mut v: Vec<&'static str> = spec_commands()
             .into_iter()
-            .chain(ALL_RIBBON_COMMANDS.iter().copied().filter(|c| {
-                structure_op_for_command(c).is_some()
-                    || command_to_format(c, Some("x")).is_some()
-                    || command_to_format(c, None).is_some()
-            }))
+            .filter(|c| is_engine_op(c))
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -220,6 +353,83 @@ mod tests {
             let mut sorted = owned.to_vec();
             sorted.sort_unstable();
             assert_eq!(sorted.len(), owned.len(), "`{name}`: a command owned twice");
+        }
+    }
+
+    /// The UNAVAILABLE register is sorted (reason() binary-searches it) with no duplicate command.
+    #[test]
+    fn unavailable_register_is_sorted_and_unique() {
+        let mut sorted: Vec<&str> = UNAVAILABLE.iter().map(|e| e.0).collect();
+        let len = sorted.len();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            len,
+            "a command is registered UNAVAILABLE twice"
+        );
+        assert_eq!(
+            sorted,
+            UNAVAILABLE.iter().map(|e| e.0).collect::<Vec<_>>(),
+            "UNAVAILABLE must stay sorted by command"
+        );
+    }
+
+    /// Every command name the generated spec can dispatch, exactly as `control::render_control`
+    /// dispatches it: a Button/ColorPicker's `command`; a Checkbox/Select's `command` (else its
+    /// id — the no-op checkboxes); a Dropdown's FIRST item command (what a click dispatches).
+    fn spec_commands() -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = Vec::new();
+        for tab in crate::ribbon::spec::tabs() {
+            for g in tab.groups {
+                for c in g.controls {
+                    match &c.kind {
+                        Kind::Button { command, .. } | Kind::ColorPicker { command, .. } => {
+                            v.push(command);
+                        }
+                        Kind::Checkbox { command, .. } | Kind::Select { command, .. } => {
+                            v.push(command.unwrap_or(c.id));
+                        }
+                        Kind::Dropdown { items, .. } => {
+                            if let Some(cmd) = items.iter().find_map(|i| i.command) {
+                                v.push(cmd);
+                            }
+                        }
+                        Kind::Separator | Kind::Spacer => {}
+                    }
+                }
+            }
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Every spec command is answered by EXACTLY ONE of: a module's OWNED, the engine's domain
+    /// (`command_to_format` / `structure_op_for_command` / undo / redo), or UNAVAILABLE. Zero
+    /// would be a command the ribbon dispatches into the void (the DEAD regression the sweep
+    /// gate measures); a sanctioned engine overlap (`ENGINE_OVERLAP` — the module says MORE
+    /// than the engine's generic `ok`) counts as the module's one answer, never two.
+    #[test]
+    fn every_spec_command_is_owned_engine_or_unavailable() {
+        let engine = engine_commands();
+        let owned: Vec<&'static str> = module_sets()
+            .iter()
+            .flat_map(|(_, o)| o.iter().copied())
+            .collect();
+        for c in spec_commands() {
+            let in_owned = owned.contains(&c);
+            let in_engine = engine.contains(&c);
+            let in_unavail = reason(c).is_some();
+            assert!(
+                !in_unavail || (!in_owned && !in_engine),
+                "spec command `{c}` is on the UNAVAILABLE register and ALSO answered by {} — the command is alive, remove it from UNAVAILABLE",
+                if in_owned { "a module" } else { "the engine" }
+            );
+            assert!(
+                in_owned || in_engine || in_unavail,
+                "spec command `{c}` is answered by NOTHING — the ribbon dispatches it into the void; own it in a module, register it in UNAVAILABLE, or map it in commands.rs"
+            );
         }
     }
 }
