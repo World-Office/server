@@ -63,11 +63,18 @@ impl Doc {
         Ok(Some(layout))
     }
 
+    // page_setup: add `pub fn set_page_setup(&self, size, orientation, margin_pt)` here —
+    // replacing the `PAGE` const with a per-document value (ADR-F6). Own lines, see below.
+
     /// Run formatting at the cursor, as the engine reports it (drives the toggled buttons).
     pub fn run_formatting(&self) -> Result<serde_json::Value, String> {
         wo_renderer_wasm::get_run_formatting(self.0)
             .and_then(|j| serde_json::from_str(&j).map_err(|e| e.to_string()))
     }
+
+    // structure: add `pub fn structure(&self, op: &str) -> Result<String, String>` here
+    // (apply_structure_op + the PAGE args, like `key` below). Keep it on its own lines: the
+    // page-setup task adds `set_page_setup` just above this comment — parallel work must merge.
 
     // ── Editing: the canvas host's input path (same flow as the React CanvasEditor) ────────
 

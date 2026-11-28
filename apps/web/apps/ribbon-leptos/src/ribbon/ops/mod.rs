@@ -13,9 +13,12 @@
 //! Gates judge pixels and the engine (`window.woProbe`), not the status text.
 pub mod clipboard;
 pub mod find_replace;
+// pub mod page_setup; (replace this line with `pub mod page_setup;`)
 pub mod font;
 pub mod paragraph;
+// pub mod structure; (replace this line with `pub mod structure;`)
 pub mod review;
+// pub mod insert_text; (replace this line with `pub mod insert_text;`)
 pub mod tools;
 pub mod view;
 
@@ -55,9 +58,12 @@ impl Ui {
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     clipboard::exec(cmd, ui)
         .or_else(|| find_replace::exec(cmd, ui))
+        // page_setup: replace this line with `.or_else(|| page_setup::exec(cmd, ui))`
         .or_else(|| font::exec(cmd, ui))
         .or_else(|| paragraph::exec(cmd, ui))
+        // structure: replace this line with `.or_else(|| structure::exec(cmd, ui))`
         .or_else(|| review::exec(cmd, ui))
+        // insert_text: replace this line with `.or_else(|| insert_text::exec(cmd, ui))`
         .or_else(|| tools::exec(cmd, ui))
         .or_else(|| view::exec(cmd, ui))
 }
@@ -69,9 +75,12 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <clipboard::Panel ui/>
         <find_replace::Panel ui/>
         <font::Panel ui/>
+        // structure::Panel (replace this line with `<structure::Panel ui/>`)
         <paragraph::Panel ui/>
         <review::Panel ui/>
+        // page_setup::Panel (replace this line with `<page_setup::Panel ui/>`)
         <tools::Panel ui/>
+        // insert_text::Panel (replace this line with `<insert_text::Panel ui/>`)
         <view::Panel ui/>
     }
 }
@@ -182,7 +191,7 @@ mod tests {
         for (name, owned) in module_sets() {
             for c in owned.iter().filter(|c| engine.contains(c)) {
                 assert!(
-                    ENGINE_OVERLAP.contains(&&(name, *c)),
+                    ENGINE_OVERLAP.contains(&(name, *c)),
                     "module `{name}` owns `{c}` which the engine also answers — add it to ENGINE_OVERLAP with a reason, or stop owning it (ADR-F3)"
                 );
             }

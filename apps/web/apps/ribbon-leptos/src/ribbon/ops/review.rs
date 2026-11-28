@@ -198,7 +198,6 @@ mod tests {
             doc: h,
             view: PageView::new(),
             pressed: crate::ribbon::control::Pressed::default(),
-            cmd: RwSignal::new(None),
             status: RwSignal::new(String::new()),
         };
         (d, ui)
