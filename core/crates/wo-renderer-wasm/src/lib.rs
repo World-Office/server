@@ -2378,17 +2378,27 @@ pub fn handle_key_event(
 
 /// Insert a character into concatenated run text at `char_idx` (char index).
 fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
+    // The run at an offset is THE run in `apply_formatting_at_cursor` / `get_run_formatting`:
+    // the last run that starts at or before `char_idx` (zero-length runs before it do not own
+    // the offset). Otherwise bold-then-type on a blank `["", ""]` bolds run 1 and types into 0.
     let mut global_c = 0usize;
-    for run in runs.iter_mut() {
-        let run_len = run.text.chars().count();
-        if global_c + run_len >= char_idx {
-            let insert_idx = char_idx - global_c;
+    let mut target = runs.len().saturating_sub(1);
+    for (ri, run) in runs.iter().enumerate() {
+        if global_c + run.text.chars().count() > char_idx || ri == runs.len() - 1 {
+            target = ri;
+            break;
+        }
+        global_c += run.text.chars().count();
+    }
+    let offset = global_c;
+    if let Some(run) = runs.get_mut(target) {
+        {
+            let insert_idx = char_idx - offset;
             let mut chars: Vec<char> = run.text.chars().collect();
             chars.insert(insert_idx.min(chars.len()), ch);
             run.text = chars.into_iter().collect();
             return;
         }
-        global_c += run_len;
     }
     if runs.is_empty() {
         runs.push(DocxRun {
@@ -3516,6 +3526,17 @@ pub fn get_run_formatting(doc_handle: u32) -> Result<String, String> {
             break;
         }
         global_c += run_len;
+    }
+    // At a run boundary the caret is "in" the run that starts there — but right after typing
+    // that is the empty "next char" run. Report the text the user can see: the run ending at
+    // the caret, when the one at the caret is empty.
+    if para.runs[target_run_idx].text.is_empty()
+        && para
+            .runs
+            .get(target_run_idx.wrapping_sub(1))
+            .is_some_and(|r| !r.text.is_empty())
+    {
+        target_run_idx -= 1;
     }
 
     let run = para.runs.get(target_run_idx);
@@ -5302,6 +5323,55 @@ mod tests {
         // Should not panic
         let result = release_document(99999);
         assert!(result.is_ok());
+    }
+
+    /// `get_run_formatting` at end-of-text: caret-only applies land on the run the caret is
+    /// in, and right after typing that is the text run itself. Reports the run that ENDS at
+    /// the caret when the one starting there is empty (the "next char" run after a split).
+    /// (Host canvases have no fonts, so this is a model-state test; pixels are the gate's job.)
+    #[test]
+    fn run_formatting_at_end_of_text_reports_the_text_run() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "sample text", sz, or, m).unwrap();
+        set_selection_anchor(h, 0, 0);
+        apply_formatting(h, r#"{"fontSize":40}"#, sz, or, m).unwrap();
+        let fmt = || -> serde_json::Value {
+            serde_json::from_str(&get_run_formatting(h).unwrap()).unwrap()
+        };
+        assert_eq!(fmt()["fontSize"], 40, "ranged apply: the text run");
+        // The ranged apply cleared the anchor (editor convention) — a second apply is
+        // caret-only, and the caret at end-of-text is still in the text run.
+        apply_formatting(h, r#"{"textColor":"ff0000"}"#, sz, or, m).unwrap();
+        assert_eq!(fmt()["fontSize"], 40, "text run keeps its size");
+        assert_eq!(
+            fmt()["textColor"],
+            "ff0000",
+            "caret at end of text = still the text run"
+        );
+        release_document(h).ok();
+    }
+
+    /// The regression the step-back above must NOT cause: on a blank document (two empty runs)
+    /// bold-then-type must still bold the typed character, and the probe must say so.
+    #[test]
+    fn bold_then_type_on_a_blank_document_is_reported_bold() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        let fmt = || -> serde_json::Value {
+            serde_json::from_str(&get_run_formatting(h).unwrap()).unwrap()
+        };
+        assert_eq!(fmt()["bold"], false, "blank: nothing is bold");
+        apply_formatting(h, r#"{"bold":true}"#, sz, or, m).unwrap();
+        insert_text(h, "x", sz, or, m).unwrap();
+        assert_eq!(
+            fmt()["bold"],
+            true,
+            "the character typed after bold is bold"
+        );
+        release_document(h).ok();
     }
 
     #[test]
