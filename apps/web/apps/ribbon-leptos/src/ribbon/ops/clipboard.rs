@@ -22,7 +22,7 @@ use wasm_bindgen::JsValue;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
-const OWNED: &[&str] = &[
+pub const OWNED: &[&str] = &[
     "cut",
     "copy",
     "paste",

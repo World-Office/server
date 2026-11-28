@@ -17,7 +17,7 @@ use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
 
 /// Every command this module owns — disjoint from the engine's ops and from the other modules.
-pub const COMMANDS: &[&str] = &[
+pub const OWNED: &[&str] = &[
     "toggleTrackChanges",
     "chat",
     "acceptChange",
@@ -69,7 +69,7 @@ fn unavailable(command: &str) -> Option<&'static str> {
 }
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
-    if !COMMANDS.contains(&cmd.command) {
+    if !OWNED.contains(&cmd.command) {
         return None; // not ours: the next module answers
     }
     Some(match cmd.command {
@@ -260,12 +260,12 @@ mod tests {
 
     #[test]
     fn owned_commands_are_never_engine_ops_and_have_no_duplicates() {
-        assert_eq!(COMMANDS.len(), 18);
-        let mut sorted = COMMANDS.to_vec();
+        assert_eq!(OWNED.len(), 18);
+        let mut sorted = OWNED.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), COMMANDS.len(), "a command owned twice");
-        for c in COMMANDS {
+        assert_eq!(sorted.len(), OWNED.len(), "a command owned twice");
+        for c in OWNED {
             assert!(
                 command_to_format(c, Some("true")).is_none(),
                 "{c} must not be a formatting op"
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn every_owned_command_answers_honestly() {
-        for c in COMMANDS {
+        for c in OWNED {
             if *c != "protect-document" {
                 assert!(unavailable(c).is_some(), "{c} has no answer");
             }
@@ -295,7 +295,7 @@ mod tests {
         );
         // Nothing else starts with its own command name — the status line already prefixes
         // "<command> failed — " ("chat is not wired up yet" is the spec's wording).
-        for c in COMMANDS {
+        for c in OWNED {
             if let Some(m) = unavailable(c) {
                 assert_eq!(m.starts_with(c), *c == "chat", "{c}: {m}");
             }

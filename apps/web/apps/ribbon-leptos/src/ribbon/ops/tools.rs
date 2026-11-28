@@ -18,12 +18,7 @@ use leptos::prelude::*;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
-const OWNED: &[&str] = &[
-    "wordCount",
-    "setDocumentLanguage",
-    "draw-language-select",
-    "toggleSpellCheck",
-];
+pub const OWNED: &[&str] = &["wordCount", "setDocumentLanguage", "toggleSpellCheck"];
 
 /// The honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
 /// the command name themselves).
@@ -38,8 +33,14 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     }
     match cmd.command {
         "wordCount" => word_count(ui),
-        "setDocumentLanguage" => Some(Err(ERR_NO_LANGUAGE_OP.into())),
-        "draw-language-select" => Some(Err(ERR_DISPLAY_ONLY.into())),
+        // Both language selects dispatch `setDocumentLanguage` (word-ribbon.ts); the Draw one
+        // is a display value, so its honest reason differs. Ownership is by NAME; the id only
+        // picks the wording.
+        "setDocumentLanguage" => Some(Err(if cmd.id == "draw-language-select" {
+            ERR_DISPLAY_ONLY.into()
+        } else {
+            ERR_NO_LANGUAGE_OP.into()
+        })),
         "toggleSpellCheck" => Some(Err(ERR_NO_SPELLING.into())),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
@@ -175,14 +176,13 @@ mod tests {
 
     #[test]
     fn owned_commands_are_exactly_the_module_contract() {
-        for c in [
-            "wordCount",
-            "setDocumentLanguage",
-            "draw-language-select",
-            "toggleSpellCheck",
-        ] {
+        for c in ["wordCount", "setDocumentLanguage", "toggleSpellCheck"] {
             assert!(owns(c), "`{c}` must be owned by the tools module");
         }
+        assert!(
+            !owns("draw-language-select"),
+            "the Draw select dispatches `setDocumentLanguage` — ids are not owned"
+        );
         // Engine ops and other modules' names are NOT ours (disjoint by contract).
         for c in [
             "bold", "undo", "redo", "fontSize", "cut", "copy", "paste", "zoomIn", "",
@@ -197,7 +197,6 @@ mod tests {
         // would read "wordCount failed — wordCount …".
         for (command, msg) in [
             ("setDocumentLanguage", ERR_NO_LANGUAGE_OP),
-            ("draw-language-select", ERR_DISPLAY_ONLY),
             ("toggleSpellCheck", ERR_NO_SPELLING),
         ] {
             assert!(

@@ -4,6 +4,12 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::Event;
 
+/// The command names this module answers (the `Some` cases of [`exec`]); everything else is
+/// `None`. These are the names the generated spec dispatches for the Home > Font controls
+/// (`word-ribbon.ts` `onChange`), and `lib.rs` asks this module BEFORE the engine for them so
+/// the status can say what the engine actually did (`20 pt`, `Aptos — no embedded face …`).
+pub const OWNED: &[&str] = &["fontFamily", "fontSize", "highlight", "textColor"];
+
 const EMBEDDED: &[&str] = &["Liberation Sans"];
 
 thread_local! {
@@ -12,6 +18,9 @@ thread_local! {
 }
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
+    if !owns(cmd.command) {
+        return None;
+    }
     match cmd.command {
         "fontSize" => {
             let val = cmd.value.as_deref().unwrap_or("");
@@ -85,8 +94,16 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             });
             Some(Ok("pick a color".into()))
         }
-        _ => None,
+        _ => Some(Err(format!(
+            "internal: `{}` is owned but not dispatched",
+            cmd.command
+        ))),
     }
+}
+
+/// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
+fn owns(command: &str) -> bool {
+    OWNED.contains(&command)
 }
 
 fn parse_pt(s: &str) -> Option<u32> {

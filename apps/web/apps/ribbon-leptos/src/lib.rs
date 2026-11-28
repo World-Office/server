@@ -145,7 +145,6 @@ pub fn App() -> impl IntoView {
         doc: doc.try_get().flatten().unwrap_or(0),
         view,
         pressed,
-        cmd,
         status,
     };
 
@@ -166,19 +165,26 @@ pub fn App() -> impl IntoView {
         let pressed_ro =
             ribbon::control::Pressed::new(pressed.try_with(|p| p.clone()).unwrap_or_default());
         let d = Doc::from_handle(h);
-        match d.exec(&c, &pressed_ro) {
-            Ok(Some(l)) => {
-                view.refresh(&pressed, &d, &l);
-                editor::focus_input(); // ribbon buttons steal focus on click
-                status.set(format!("{} ok", c.command));
-            }
-            // Not an engine op: ask the command modules (clipboard, view, …) — same honesty rule.
-            Ok(None) => match ribbon::ops::exec(&c, &ui) {
-                Some(Ok(s)) => status.set(s),
-                Some(Err(e)) => status.set(format!("{} failed — {e}", c.command)),
-                None => status.set(format!("{} (not an engine op yet)", c.command)),
+        // Modules first for the names they OWN: a module that takes a name the engine could
+        // also apply (font size, line spacing) adds what the engine cannot say — the size in
+        // pt, the fallback face, the factor. Everything else is the engine's, then the
+        // modules' for the rest. Same honesty rule on every branch.
+        let outcome = match ribbon::ops::exec(&c, &ui) {
+            Some(r) => Some(r),
+            None => match d.exec(&c, &pressed_ro) {
+                Ok(Some(l)) => {
+                    view.refresh(&pressed, &d, &l);
+                    editor::focus_input(); // ribbon buttons steal focus on click
+                    Some(Ok(format!("{} ok", c.command)))
+                }
+                Ok(None) => None,
+                Err(e) => Some(Err(e)),
             },
-            Err(e) => status.set(format!("{} failed — {e}", c.command)),
+        };
+        match outcome {
+            Some(Ok(s)) => status.set(s),
+            Some(Err(e)) => status.set(format!("{} failed — {e}", c.command)),
+            None => status.set(format!("{} (not an engine op yet)", c.command)),
         }
     });
 

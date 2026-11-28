@@ -24,7 +24,7 @@ use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
-const OWNED: &[&str] = &["find", "replace"];
+pub const OWNED: &[&str] = &["find", "replace"];
 
 /// `exec`'s Ok texts (lib.rs puts them into `#status` verbatim).
 const OPEN_FIND: &str = "find: type a term";

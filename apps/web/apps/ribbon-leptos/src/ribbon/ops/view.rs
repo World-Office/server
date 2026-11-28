@@ -26,7 +26,7 @@ use web_sys::HtmlElement;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
-const OWNED: &[&str] = &[
+pub const OWNED: &[&str] = &[
     "zoomIn",
     "zoomOut",
     "zoomTo100",
@@ -38,7 +38,7 @@ const OWNED: &[&str] = &[
     "toggleRuler",
     "toggleGridlines",
     "toggleNavigation",
-    "interface-theme",
+    "interfaceTheme",
     "macros",
     "recordMacro",
     "pauseMacroRecording",
@@ -90,7 +90,7 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         "toggleRuler" => Err(ERR_RULER.into()),
         "toggleGridlines" => Err(ERR_GRIDLINES.into()),
         "toggleNavigation" => Err(ERR_NAVIGATION.into()),
-        "interface-theme" => Err(ERR_THEMES.into()),
+        "interfaceTheme" => Err(ERR_THEMES.into()),
         "macros" | "recordMacro" | "pauseMacroRecording" => Err(ERR_MACROS.into()),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).

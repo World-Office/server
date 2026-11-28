@@ -258,7 +258,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("font-family"),
+                                command: Some("fontFamily"),
                             },
                         },
                         Control {
@@ -330,7 +330,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("font-size"),
+                                command: Some("fontSize"),
                             },
                         },
                         Control {
@@ -340,7 +340,7 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::ColorPicker {
                                 color: "#000000",
-                                command: "text-color",
+                                command: "textColor",
                             },
                         },
                         Control {
@@ -350,7 +350,7 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::ColorPicker {
                                 color: "#ffff00",
-                                command: "highlight-color",
+                                command: "highlight",
                             },
                         },
                         Control {
@@ -484,7 +484,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "1.15",
-                                command: Some("line-spacing"),
+                                command: Some("lineSpacing"),
                             },
                         },
                         Control {
@@ -508,7 +508,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("text-direction"),
+                                command: Some("setTextDirection"),
                             },
                         },
                         Control {
@@ -1287,7 +1287,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "en-US",
-                                command: Some("draw-language-select"),
+                                command: Some("setDocumentLanguage"),
                             },
                         },
                         Control {
@@ -2479,7 +2479,7 @@ pub fn tabs() -> Vec<Tab> {
                                 },
                             ],
                             value: "office",
-                            command: Some("interface-theme"),
+                            command: Some("interfaceTheme"),
                         },
                     }],
                 },
@@ -3061,7 +3061,7 @@ pub fn tabs() -> Vec<Tab> {
                                 },
                             ],
                             value: "",
-                            command: Some("chart-type"),
+                            command: Some("chartType"),
                         },
                     }],
                 },
@@ -3108,7 +3108,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-wrapping"),
+                                command: Some("chartWrapping"),
                             },
                         },
                         Control {
@@ -3169,7 +3169,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-width"),
+                                command: Some("chartWidth"),
                             },
                         },
                         Control {
@@ -3197,7 +3197,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-height"),
+                                command: Some("chartHeight"),
                             },
                         },
                     ],

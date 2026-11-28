@@ -1,4 +1,4 @@
-//! Paragraph ops (`ribbon::ops`): line-spacing, multilevelList, changeCase, text-direction,
+//! Paragraph ops (`ribbon::ops`): lineSpacing, multilevelList, changeCase, setTextDirection,
 //! toggleNonprinting, shading, borders.
 //!
 //! `lineSpacing` is the ONLY one wired to the engine (via `Doc::exec` with the `lineSpacing`
@@ -10,11 +10,11 @@ use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-const OWNED: &[&str] = &[
-    "line-spacing",
-    "multilevelList",
+pub const OWNED: &[&str] = &[
     "changeCase",
-    "text-direction",
+    "lineSpacing",
+    "multilevelList",
+    "setTextDirection",
     "toggleNonprinting",
     "shading",
     "borders",
@@ -34,10 +34,10 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         return None;
     }
     match cmd.command {
-        "line-spacing" => line_spacing(cmd, ui),
+        "lineSpacing" => line_spacing(cmd, ui),
         "multilevelList" => Some(Err(ERR_MULTILEVEL.into())),
         "changeCase" => Some(Err(ERR_CHANGE_CASE.into())),
-        "text-direction" => Some(Err(ERR_TEXT_DIRECTION.into())),
+        "setTextDirection" => Some(Err(ERR_TEXT_DIRECTION.into())),
         "toggleNonprinting" => Some(Err(ERR_NONPRINTING.into())),
         "shading" => Some(Err(ERR_SHADING.into())),
         "borders" => Some(Err(ERR_BORDERS.into())),
@@ -55,25 +55,20 @@ fn owns(command: &str) -> bool {
     OWNED.contains(&command)
 }
 
-/// line-spacing: set paragraph line spacing factor.
-/// Ribbon Select value is a factor string without units: "1", "1.15", "1.5", "2", "2.5", "3".
-/// Parse f32 > 0, then dispatch to the engine as `lineSpacing` (camelCase).
+/// `lineSpacing`: set the paragraph line spacing factor. The Select's value is a unit-less
+/// factor ("1", "1.15", "1.5", "2"); the engine's `commands.rs` turns it into 240ths.
+/// This module answers the ribbon's `lineSpacing` BEFORE the engine's generic path so the
+/// status can carry the factor — `lib.rs` asks the modules first for owned names.
 fn line_spacing(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     let value = cmd.value.as_deref().unwrap_or("");
     let factor: f32 = match value.parse::<f32>() {
         Ok(f) if f > 0.0 => f,
         _ => return Some(Err("bad spacing factor".into())),
     };
-    // Dispatch to the engine with the engine command name "lineSpacing"
-    let engine_cmd = Cmd {
-        id: "line-spacing",
-        command: "lineSpacing",
-        value: Some(factor.to_string()),
-    };
-    match ui.doc().exec(&engine_cmd, &ui.pressed) {
+    match ui.doc().exec(cmd, &ui.pressed) {
         Ok(Some(layout)) => {
             ui.refresh(&layout);
-            Some(Ok(format!("line-spacing ok ({})", factor)))
+            Some(Ok(format!("lineSpacing ok ({})", factor)))
         }
         Ok(None) => Some(Err("lineSpacing is not an engine op".into())),
         Err(e) => Some(Err(e)),
@@ -94,18 +89,18 @@ mod tests {
     #[test]
     fn owned_commands_are_exactly_the_module_contract() {
         for c in [
-            "line-spacing",
+            "lineSpacing",
             "multilevelList",
             "changeCase",
-            "text-direction",
+            "setTextDirection",
             "toggleNonprinting",
             "shading",
             "borders",
         ] {
             assert!(owns(c), "`{c}` must be owned by the paragraph module");
         }
-        // Engine ops and other modules' names are NOT ours (disjoint by contract).
-        // The engine command "lineSpacing" (camelCase) is NOT the ribbon command we own.
+        // Other modules' names are NOT ours (disjoint by contract). `lineSpacing` IS ours and
+        // also an engine op: the one sanctioned overlap — see `ops::tests` and ADR-F3.
         for c in [
             "bold",
             "undo",
@@ -113,7 +108,6 @@ mod tests {
             "fontSize",
             "wordCount",
             "zoomIn",
-            "lineSpacing", // engine command, not ribbon command
             "",
         ] {
             assert!(!owns(c), "`{c}` must NOT be owned by the paragraph module");
@@ -147,7 +141,7 @@ mod tests {
         for (command, msg) in [
             ("multilevelList", ERR_MULTILEVEL),
             ("changeCase", ERR_CHANGE_CASE),
-            ("text-direction", ERR_TEXT_DIRECTION),
+            ("setTextDirection", ERR_TEXT_DIRECTION),
             ("shading", ERR_SHADING),
             ("borders", ERR_BORDERS),
             ("toggleNonprinting", ERR_NONPRINTING),
@@ -168,7 +162,7 @@ mod tests {
         // The success status embeds the factor
         // Parse 1.5
         let factor: f32 = "1.5".parse().unwrap();
-        let expected = "line-spacing ok (1.5)".to_string();
-        assert_eq!(format!("line-spacing ok ({})", factor), expected);
+        let expected = "lineSpacing ok (1.5)".to_string();
+        assert_eq!(format!("lineSpacing ok ({})", factor), expected);
     }
 }
