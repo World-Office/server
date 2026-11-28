@@ -93,6 +93,13 @@ pub struct LaidOutChar {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Text-highlight fill behind the glyph (Word "text highlight color",
+    /// `run.highlight`). Parsed once per run at layout time — never per frame.
+    ///
+    /// NOTE for constructors: this struct is built exhaustively in two
+    /// `#[cfg(test)]` helpers (`lib.rs` `one_line_page`,
+    /// `selection_rects_tests.rs` `line`) — they need `highlight: None`.
+    pub highlight: Option<Color>,
 }
 
 /// A laid-out line containing characters.
@@ -589,6 +596,7 @@ impl LayoutEngine {
             bold: bool,
             italic: bool,
             underline: bool,
+            highlight: Option<Color>,
         }
 
         let chunks: Vec<FormattedChunk> = para
@@ -619,6 +627,7 @@ impl LayoutEngine {
                     bold: r.bold,
                     italic: r.italic,
                     underline: r.underline.is_some(),
+                    highlight: r.highlight.as_deref().and_then(highlight_color),
                 }
             })
             .collect();
@@ -794,6 +803,7 @@ impl LayoutEngine {
                     bold: chunk.bold,
                     italic: chunk.italic,
                     underline: chunk.underline,
+                    highlight: chunk.highlight,
                 });
                 cur_x += ch_w;
 
@@ -859,6 +869,14 @@ impl LayoutEngine {
                     let color = parse_color_hex(&lc.color).unwrap_or(Color::BLACK);
                     let text = lc.ch.to_string();
                     let font_size_px = (lc.font_size_pt * PT_TO_PX) as f64;
+                    // Text highlight: a filled band behind THIS glyph (x .. advance, the line
+                    // box), painted before the ink so the glyph stays readable on top.
+                    if let Some(hc) = lc.highlight {
+                        let advance =
+                            self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
+                        canvas.set_fill(wo_renderer::color::Paint::Color(hc));
+                        canvas.fill_rect(lc.x, lc.y, advance, line.height);
+                    }
                     let y_pos = (lc.y + lc.font_size_pt * PT_TO_PX * 0.8) as f64;
                     canvas.draw_text_weighted(
                         &text,
@@ -891,6 +909,35 @@ impl LayoutEngine {
 }
 
 // ── Color parsing ────────────────────────────────────────────────────
+
+/// Word "text highlight color" → the fill painted behind the glyph. The Word palette names
+/// map to their classic RGB values (`yellow`, `darkGreen`, …); a hex string (with or without
+/// `#`) passes through; `none` and an absent value mean no fill — exactly `w:highlight
+/// w:val="none"` semantics.
+fn highlight_color(name: &str) -> Option<Color> {
+    let t = name.trim().trim_start_matches('#');
+    let lower = t.to_ascii_lowercase();
+    let hex = match lower.as_str() {
+        "" | "none" => return None,
+        "yellow" => "FFFF00",
+        "green" => "00FF00",
+        "cyan" => "00FFFF",
+        "magenta" => "FF00FF",
+        "blue" => "0000FF",
+        "red" => "FF0000",
+        "darkblue" => "000080",
+        "darkcyan" => "008080",
+        "darkgreen" => "008000",
+        "darkmagenta" => "800080",
+        "darkred" => "800000",
+        "darkyellow" => "808000",
+        "gray" | "grey" => "808080",
+        "lightgray" | "lightgrey" => "C0C0C0",
+        "black" => "000000",
+        other => other,
+    };
+    parse_color_hex(hex)
+}
 
 fn parse_color_hex(hex: &str) -> Option<Color> {
     let hex = hex.trim_start_matches('#');
@@ -959,5 +1006,76 @@ mod tests {
         let c = parse_color_hex("#00FF00").unwrap();
         assert!((c.g - 1.0).abs() < 0.01);
         assert!(parse_color_hex("invalid").is_none());
+    }
+
+    #[test]
+    fn test_highlight_color_names() {
+        // Word names → their classic RGB values.
+        let c = highlight_color("yellow").unwrap();
+        assert!((c.r - 1.0).abs() < 0.01 && (c.g - 1.0).abs() < 0.01 && c.b < 0.01);
+        let c = highlight_color("darkGreen").unwrap();
+        assert!((c.r - 128.0 / 255.0).abs() < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01);
+        let c = highlight_color("lightGray").unwrap();
+        assert!((c.r - 192.0 / 255.0).abs() < 0.01 && (c.b - 192.0 / 255.0).abs() < 0.01);
+        // Hex (with or without `#`, any case) passes through the same parser.
+        let c = highlight_color("#FFFF00").unwrap();
+        assert!((c.r - 1.0).abs() < 0.01 && (c.g - 1.0).abs() < 0.01);
+        assert!(highlight_color("ffff00").is_some());
+        // `none` (and nothing) means no fill — `w:highlight w:val="none"`.
+        assert!(highlight_color("none").is_none());
+        assert!(highlight_color("").is_none());
+        assert!(highlight_color("not-a-color").is_none());
+    }
+
+    /// A run with `highlight` laid out → every `LaidOutChar` carries the parsed fill, and the
+    /// painter really puts it on the canvas before the glyph (pixel check, host rasterizer).
+    #[test]
+    fn test_highlight_laid_out_and_painted() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let para_with_highlight = |hl: Option<&str>| {
+            let mut para = DocxParagraph::default();
+            let mut run = DocxRun::default();
+            run.text = "hello".into();
+            run.highlight = hl.map(|s| s.to_string());
+            para.runs.push(run);
+            para
+        };
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(DocxBlock::Paragraph(para_with_highlight(Some("FFFF00"))));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+        assert!(
+            line.chars.iter().all(|c| c.highlight.is_some()),
+            "layout must parse the highlight once per run, not per frame"
+        );
+
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        let c0 = &line.chars[0];
+        let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
+        assert!(
+            r > 200 && g > 200 && b < 80,
+            "no yellow fill behind the glyph: got ({r},{g},{b})"
+        );
+
+        // Without a highlight nothing is filled: the same spot stays white.
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(DocxBlock::Paragraph(para_with_highlight(Some("none"))));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+        assert!(line.chars.iter().all(|c| c.highlight.is_none()));
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        let c0 = &line.chars[0];
+        let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
+        assert!(
+            r > 240 && g > 240 && b > 240,
+            "unexpected fill: ({r},{g},{b})"
+        );
     }
 }

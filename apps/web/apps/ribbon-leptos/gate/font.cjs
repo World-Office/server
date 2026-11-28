@@ -103,47 +103,46 @@ async function run() {
       log(`FAIL text-color pixels — red: ${redPixels}, dark: ${darkAfter} vs ${darkBefore}`);
     }
 
-    // 5. Highlight Color
+    // 5. Highlight Color — same re-select (the red ranged apply collapsed the selection), then
+    // open the panel (the button carries the bar colour as value but only OPENS; the swatch
+    // applies). The engine paints the fill behind the glyphs (wo-renderer-wasm layout.rs), so
+    // the status is the EXACT ok and the yellow count must be real (this used to be the
+    // XFAIL "stored, not rendered yet").
+    await page.keyboard.press('Control+A');
     await page.click('#highlight-color');
-    await page.waitForSelector('#ops-font.open');
+    await page.waitForSelector('#ops-font.open[data-color="highlight"]');
     await page.click('button[title="#ffff00"]');
     await page.waitForFunction((prev) => {
       const s = document.querySelector('#status').textContent;
       return s && s.startsWith('highlight ok (#ffff00');
     }, 'text-color ok (#ff0000)');
     const highStatus = await page.textContent('#status');
-    
-    const isRendered = highStatus === 'highlight ok (#ffff00 — rendered)';
-    const isStored = highStatus === 'highlight ok (#ffff00 — stored, not rendered yet)';
 
-    if (isRendered || isStored) {
+    if (highStatus === 'highlight ok (#ffff00)') {
       log(`PASS highlight status — ${highStatus}`);
     } else {
       log(`FAIL highlight status — got ${highStatus}`);
     }
 
-    const yellowPixels = await page.evaluate(() => {
-      const c = document.querySelector('.page canvas');
-      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-      let count = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        if (d[i] > 200 && d[i+1] > 200 && d[i+2] < 110) count++;
-      }
-      return count;
-    });
+    // The refresh schedules the canvas repaint — poll a little, then judge the pixels.
+    let yellowPixels = 0;
+    for (let i = 0; i < 20 && yellowPixels === 0; i++) {
+      await page.waitForTimeout(100);
+      yellowPixels = await page.evaluate(() => {
+        const c = document.querySelector('.page canvas');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let count = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i] > 200 && d[i+1] > 200 && d[i+2] < 110) count++;
+        }
+        return count;
+      });
+    }
 
-    if (isRendered) {
-      if (yellowPixels > 0) {
-        log(`PASS highlight rendering — ${yellowPixels} yellow pixels`);
-      } else {
-        log(`FAIL highlight rendering — 0 yellow pixels`);
-      }
-    } else if (isStored) {
-      if (yellowPixels === 0) {
-        log(`XFAIL highlight rendering — 0 yellow pixels`);
-      } else {
-        log(`FAIL highlight stored but pixels found — ${yellowPixels}`);
-      }
+    if (yellowPixels > 0) {
+      log(`PASS highlight rendering — ${yellowPixels} yellow pixels`);
+    } else {
+      log(`FAIL highlight rendering — 0 yellow pixels`);
     }
 
     // 6. Escape to hide
