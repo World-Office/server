@@ -184,7 +184,12 @@ pub fn App() -> impl IntoView {
         match outcome {
             Some(Ok(s)) => status.set(s),
             Some(Err(e)) => status.set(format!("{} failed — {e}", c.command)),
-            None => status.set(format!("{} (not an engine op yet)", c.command)),
+            // Nothing answers: say WHY, from the UNAVAILABLE register (honest reasons), or the
+            // old generic text for a command nothing knows about.
+            None => match ribbon::ops::reason(c.command) {
+                Some(r) => status.set(format!("{} (not available — {r})", c.command)),
+                None => status.set(format!("{} (not an engine op yet)", c.command)),
+            },
         }
     });
 

@@ -1,111 +1,13 @@
 {
- "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port fb231de2, 2026-11-28, 194 controls). gate/sweep.cjs asserts this set both ways: a DEAD control missing here is a regression (or a new control without a handler — add it); a control registered here that answers is alive — remove it from the register.",
+ "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port, 2026-11-28, 194 controls). No control is DEAD any more: a command nothing answers reports `\"<command> (not available — <reason>)\"` from ribbon::ops::UNAVAILABLE (class other), so the honest gap lives in that table, with its reason, and is unit-tested against the spec. gate/sweep.cjs asserts this set both ways: a control answering `(not an engine op yet)` is a regression (a new control without a handler or a register entry — add one); a control registered here that answers is alive — remove it from the register.",
  "counts": {
   "controls": 194,
-  "DEAD": 81,
-  "err": 51,
-  "ok": 36,
-  "other": 25,
-  "NO-DISPATCH": 1
+  "DEAD": 0,
+  "err": 58,
+  "ok": 37,
+  "other": 99,
+  "NO-DISPATCH": 0
  },
- "DEAD": {
-  "Insert": [
-   "insert-table",
-   "insert-image",
-   "insert-shape",
-   "insert-smart-art",
-   "insert-chart",
-   "insert-link",
-   "insert-text-box",
-   "insert-text-art",
-   "insert-drop-cap",
-   "text-from-file",
-   "insert-equation",
-   "insert-symbol",
-   "insert-content-control"
-  ],
-  "Draw": [
-   "draw-eraser"
-  ],
-  "Layout": [
-   "page-orientation",
-   "page-size",
-   "page-margins",
-   "columns",
-   "line-numbers",
-   "hyphenation",
-   "wrapping",
-   "bring-forward",
-   "send-backward",
-   "align",
-   "group",
-   "merge-shapes",
-   "watermark",
-   "page-color",
-   "colors",
-   "breaks",
-   "document-theme",
-   "different-first-page",
-   "different-odd-even",
-   "edit-header",
-   "edit-footer",
-   "insert-page-number",
-   "insert-date-time",
-   "insert-field",
-   "close-header-footer",
-   "remove-header",
-   "remove-footer"
-  ],
-  "References": [
-   "insert-toc",
-   "add-toc-text",
-   "update-toc",
-   "insert-footnote",
-   "insert-endnote",
-   "insert-bookmark",
-   "insert-caption",
-   "insert-cross-reference",
-   "insert-table-of-figures",
-   "mark-index-entry",
-   "insert-index",
-   "update-index"
-  ],
-  "Plugins": [
-   "plugin-manager",
-   "background-plugins",
-   "photo-editor",
-   "youtube",
-   "ocr",
-   "translator",
-   "mendeley",
-   "thesaurus",
-   "highlight-code",
-   "zotero",
-   "speech",
-   "speech-input"
-  ],
-  "AI": [
-   "ai-settings",
-   "ai-chatbot",
-   "ai-summarization",
-   "ai-translation",
-   "ai-grammar-spelling",
-   "ai-assistant-panel"
-  ],
-  "Chart Design": [
-   "chart-elements",
-   "edit-chart-data",
-   "update-chart-data",
-   "chart-type",
-   "chart-wrapping",
-   "chart-advanced-settings",
-   "chart-3d-rotation",
-   "chart-width",
-   "chart-height",
-   "chart-advanced-settings"
-  ]
- },
- "NO-DISPATCH": [
-  "Home:highlight-color"
- ]
+ "DEAD": {},
+ "NO-DISPATCH": []
 }
