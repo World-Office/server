@@ -28,11 +28,17 @@ done
 [ -n "$PORT" ] || { echo "gate: no free port in 8700-8799"; exit 2; }
 /usr/bin/python3 -m http.server "$PORT" --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
 SRV=$!
-trap 'kill "$SRV" 2>/dev/null || true' EXIT
+PROBE_PID=
+trap 'kill "$SRV" "${PROBE_PID:-$SRV}" 2>/dev/null || true' EXIT
+# A TERM/INT/HUP sent to THIS pid alone (an operator's `kill <pid>`, a stuck-attempt kill) does not run
+# the EXIT trap by default — and bash defers a trap while a FOREGROUND child runs. So exit explicitly on
+# the signal and wait for the probe in the background: `wait` IS interruptible.
+trap 'exit 143' TERM INT HUP
 sleep 0.7
 # A probe that never exits (browser.close() hanging after a crash) must fail loudly, not hang the
 # gate — and the agent waiting on it — forever.
-NODE_PATH="$E2E_NM" timeout -k 5 300 node "$PROBE" "http://127.0.0.1:$PORT/"
-rc=$?
+NODE_PATH="$E2E_NM" timeout -k 5 300 node "$PROBE" "http://127.0.0.1:$PORT/" &
+PROBE_PID=$!
+wait "$PROBE_PID" && rc=0 || rc=$?
 [ "$rc" -ne 124 ] || echo "gate: probe did not exit within 300s (browser.close() hang?) — killed"
 exit "$rc"
