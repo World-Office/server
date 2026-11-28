@@ -13,9 +13,9 @@
 //! Gates judge pixels and the engine (`window.woProbe`), not the status text.
 pub mod clipboard;
 pub mod find_replace;
-// pub mod page_setup; (replace this line with `pub mod page_setup;`)
 pub mod font;
 pub mod insert_text;
+pub mod page_setup;
 pub mod paragraph;
 pub mod review;
 pub mod structure;
@@ -58,7 +58,7 @@ impl Ui {
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     clipboard::exec(cmd, ui)
         .or_else(|| find_replace::exec(cmd, ui))
-        // page_setup: replace this line with `.or_else(|| page_setup::exec(cmd, ui))`
+        .or_else(|| page_setup::exec(cmd, ui))
         .or_else(|| font::exec(cmd, ui))
         .or_else(|| paragraph::exec(cmd, ui))
         .or_else(|| structure::exec(cmd, ui))
@@ -78,7 +78,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <paragraph::Panel ui/>
         <structure::Panel ui/>
         <review::Panel ui/>
-        // page_setup::Panel (replace this line with `<page_setup::Panel ui/>`)
+        <page_setup::Panel ui/>
         <tools::Panel ui/>
         <insert_text::Panel ui/>
         <view::Panel ui/>
@@ -153,6 +153,7 @@ mod tests {
         vec![
             ("clipboard", clipboard::OWNED),
             ("find_replace", find_replace::OWNED),
+            ("page_setup", page_setup::OWNED),
             ("font", font::OWNED),
             ("insert_text", insert_text::OWNED),
             ("paragraph", paragraph::OWNED),

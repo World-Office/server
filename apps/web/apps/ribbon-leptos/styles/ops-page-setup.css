@@ -1,0 +1,75 @@
+/* Page-setup ops module — the small panel the page-size / page-margins buttons open (the
+   orientation button toggles without it). Injected by the module (`include_str!`); index.html
+   links one file per module once that list is re-scoped — identical rules, so a double load
+   is harmless. */
+.ops-panel#ops-page-setup {
+    display: none;
+    position: absolute;
+    /* Below the ribbon (toolbar ≈ 146 px tall): the panel must not cover the three Page
+       Setup buttons that open it — a click on them while it is open would only ever reach
+       the panel (z-index 100), so the openers would be unreachable until Escape. */
+    top: 150px;
+    left: 0;
+    z-index: 100;
+    width: 340px;
+    box-sizing: border-box;
+    background: var(--wo-bg-panel, #f9f9f9);
+    border: 1px solid #ccc;
+    padding: 10px;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+    border-radius: 4px;
+    font-family: sans-serif;
+    color: #222;
+    user-select: none;
+}
+.ops-panel#ops-page-setup.open {
+    display: block;
+}
+.ps-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+.ps-title {
+    font-size: 12px;
+    font-weight: 600;
+}
+.ps-close {
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    color: #555;
+    padding: 2px 4px;
+}
+.ps-close:hover {
+    color: #111;
+}
+.ps-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+}
+.ps-label {
+    flex: 0 0 76px;
+    font-size: 11px;
+    color: #444;
+}
+.ps-btn {
+    font: inherit;
+    font-size: 11px;
+    padding: 3px 8px;
+    border: 1px solid #bbb;
+    border-radius: 3px;
+    background: #fff;
+    cursor: pointer;
+    color: #222;
+}
+.ps-btn:hover {
+    border-color: #666;
+    background: #eef4fc;
+}

@@ -1,15 +1,44 @@
 //! Engine layer: owns the document handle and routes a ribbon `Cmd` to the engine crate.
 //! Every call is a plain Rust function call into `wo_renderer_wasm` — same wasm module.
 //!
-//! ponytail: one document, fixed A4/portrait/72pt. Page setup becomes a parameter when the
-//! Layout tab's page-size controls are wired (they exist in the spec as buttons today).
+//! The page setup (ADR-F6: size / orientation / margin_pt) is a PER-DOCUMENT value the Doc
+//! carries — default A4/portrait/72 pt (1"). Every layout-returning engine call reads it
+//! through [`Doc::page`]; the page-setup module (`ribbon::ops::page_setup`) changes it via
+//! [`Doc::set_page_setup`].
 
 use crate::ribbon::commands::{command_to_format, structure_op_for_command};
 use crate::ribbon::control::Cmd;
 use crate::ribbon::control::Pressed;
 
-/// Page setup shared by every layout-returning engine call.
-const PAGE: (&str, &str, f32) = ("A4", "portrait", 72.0);
+/// Page setup shared by every layout-returning engine call (ADR-F6). `size`/`orientation` are
+/// `&'static str` on purpose: every value comes from the page-setup module's static preset
+/// tables (A4/A3/Letter/Legal, portrait/landscape), so per-call reads are copies, not
+/// allocations — the engine's `page_dimensions_pt` falls back to A4 for unknown names anyway.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSetup {
+    pub size: &'static str,
+    pub orientation: &'static str,
+    pub margin_pt: f32,
+}
+
+impl Default for PageSetup {
+    fn default() -> Self {
+        Self {
+            size: "A4",
+            orientation: "portrait",
+            margin_pt: 72.0, // 1"
+        }
+    }
+}
+
+thread_local! {
+    /// Page setup PER DOCUMENT HANDLE. `Doc` is re-wrapped around the live handle all over the
+    /// app (`ui.doc()` builds a fresh wrapper per call), so the value cannot live in the
+    /// wrapper — it is keyed by the stable engine handle. Entries of released handles are not
+    /// cleaned (bounded by the handful of documents opened per page load).
+    static PAGE_SETUPS: std::cell::RefCell<std::collections::HashMap<u32, PageSetup>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
 
 /// A live document in the engine. Dropping it releases the engine-side model.
 pub struct Doc(u32, bool /* release_on_drop */);
@@ -35,14 +64,14 @@ impl Doc {
     /// DOC_STORE, not the edited model). Init only: calling it after an edit re-lays out the
     /// blank original and clobbers the engine's layout cache — the view goes white.
     pub fn layout(&self) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::layout_document(self.0, s, o, m)
     }
 
     /// Execute a ribbon command against the document. Returns the new layout JSON on success.
     /// Commands the engine cannot execute (panels, store, UI) are `Ok(None)` — handled upstream.
     pub fn exec(&self, cmd: &Cmd, pressed: &Pressed) -> Result<Option<String>, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         let h = self.0;
         let v = cmd.value.as_deref();
         let layout = if let Some(fmt) = command_to_format(cmd.command, v) {
@@ -63,8 +92,48 @@ impl Doc {
         Ok(Some(layout))
     }
 
-    // page_setup: add `pub fn set_page_setup(&self, size, orientation, margin_pt)` here —
-    // replacing the `PAGE` const with a per-document value (ADR-F6). Own lines, see below.
+    // ── Page setup (ADR-F6): the per-document value the Layout tab's Page Setup group edits ──
+
+    /// The page setup this document is laid out with (default A4/portrait/72 pt).
+    pub fn page_setup(&self) -> PageSetup {
+        PAGE_SETUPS
+            .with(|m| m.borrow().get(&self.0).copied())
+            .unwrap_or_default()
+    }
+
+    /// `(size, orientation, margin_pt)` — the tuple every layout-returning engine call wants.
+    fn page(&self) -> (&'static str, &'static str, f32) {
+        let p = self.page_setup();
+        (p.size, p.orientation, p.margin_pt)
+    }
+
+    /// Change the page setup — partial: `None` keeps the current value. Stores it under the
+    /// handle and RE-LAYS OUT the edited model with the new geometry, returning the layout JSON
+    /// like every mutating call. The re-layout goes through a no-op `apply_formatting("{}")`
+    /// because the public `layout_document` reads the PRISTINE `DOC_STORE` bytes, not the
+    /// edited model (see [`Self::layout`]); an empty format object changes no run, so the
+    /// model is untouched. Like every formatting call it collapses a selection.
+    pub fn set_page_setup(
+        &self,
+        size: Option<&'static str>,
+        orientation: Option<&'static str>,
+        margin_pt: Option<f32>,
+    ) -> Result<String, String> {
+        let cur = self.page_setup();
+        let next = PageSetup {
+            size: size.unwrap_or(cur.size),
+            orientation: orientation.unwrap_or(cur.orientation),
+            margin_pt: margin_pt.unwrap_or(cur.margin_pt),
+        };
+        PAGE_SETUPS.with(|m| m.borrow_mut().insert(self.0, next));
+        wo_renderer_wasm::apply_formatting(
+            self.0,
+            "{}",
+            next.size,
+            next.orientation,
+            next.margin_pt,
+        )
+    }
 
     /// Run formatting at the cursor, as the engine reports it (drives the toggled buttons).
     pub fn run_formatting(&self) -> Result<serde_json::Value, String> {
@@ -78,7 +147,7 @@ impl Doc {
     /// commands go through `exec`; this is the direct path for modules that own a command the
     /// engine maps under a DIFFERENT name (`structure.rs` owns `insertTable` → "insert-table").
     pub fn structure(&self, op: &str) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::apply_structure_op(self.0, op, s, o, m)
     }
 
@@ -88,14 +157,14 @@ impl Doc {
     /// which the engine interprets itself. Typed TEXT goes through [`Self::insert_text`]:
     /// `handle_key_event` only inserts single-BYTE keys, which silently drops "ü"/"é".
     pub fn key(&self, key: &str, ctrl: bool, shift: bool) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::handle_key_event(self.0, key, ctrl, shift, s, o, m)
     }
 
     /// Insert text at the cursor — the path for typed characters AND IME commits. '\n' breaks
     /// the paragraph. Pushes undo history.
     pub fn insert_text(&self, text: &str) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::insert_text(self.0, text, s, o, m)
     }
 
@@ -134,7 +203,7 @@ impl Doc {
 
     /// Delete the selection (cut, without the clipboard part).
     pub fn delete_selection(&self) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::delete_selection(self.0, s, o, m)
     }
 
