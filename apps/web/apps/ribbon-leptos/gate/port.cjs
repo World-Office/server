@@ -60,10 +60,12 @@ const ok = (m) => console.log('port-gate ok: ' + m)
   // (paste used to be the example; since the clipboard module it IS an engine op — the AI tab's
   // settings button is owned by no module)
   await page.click('[role=tab]#tab-ai')
+  // REASONS: a command nothing answers names itself and says WHY (ops::UNAVAILABLE) — never
+  // the old dead "not an engine op yet", never a fake ok.
   await page.click('#toolbar [data-command="aiSettings"]')
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('not an engine op yet'), null, { timeout: 5000 })
-    .catch(async () => fail('aiSettings should be reported as not-an-engine-op: ' + (await page.textContent('#status'))))
-  ok('aiSettings → honestly reported as "not an engine op yet"')
+  await page.waitForFunction(() => /^aiSettings \(not available — .+\)$/.test(document.querySelector('#status').textContent), null, { timeout: 5000 })
+    .catch(async () => fail('aiSettings should be reported as "aiSettings (not available — <reason>)": ' + (await page.textContent('#status'))))
+  ok('aiSettings → honestly reported as "not available — <reason>" (ops::UNAVAILABLE)')
 
   // ── context predicate drives visibility live: leave edit mode → Insert/Draw/Chart tabs hide ──
   const count = () => page.locator('#ribbon-tabs .tab').count()
