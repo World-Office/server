@@ -9,7 +9,9 @@ function lum(rgbStr) {
   // Parse rgb(r, g, b) or rgba(r, g, b, a)
   const m = rgbStr.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*[\d.]+)?\)$/);
   if (!m) return NaN;
-  let [, r, g, b] = m.map(Number);
+  // sRGB channels are 0..255; the linearization below is defined on 0..1 (feeding it raw 0..255
+  // gave 2857 for rgb(29,29,29) — and 375000 for the office white, so the > 0.8 checks passed for nothing).
+  let [r, g, b] = m.slice(1).map((v) => Number(v) / 255);
   // Convert to sRGB linear
   r = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
   g = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
