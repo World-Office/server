@@ -1630,6 +1630,10 @@ fn hit_test_position(
         .get(page_index as usize)
         .ok_or_else(|| format!("Page index {} out of bounds", page_index))?;
 
+    // The caret sits BETWEEN glyphs, so the nearest glyph BOUNDARY wins: the left edge of every
+    // glyph plus the line's end (where typing leaves the caret). The boundaries are the layout's
+    // real advances, so clicking the caret's own x returns that same caret (idempotent). The
+    // former nearest-CENTRE rule assumed 8 px glyphs and drifted up to half a glyph per click.
     let mut best_para = 0usize;
     let mut best_line = 0usize;
     let mut best_char = 0usize;
@@ -1641,38 +1645,36 @@ fn hit_test_position(
     for (pi, para) in page.paragraphs.iter().enumerate() {
         for (li, line) in para.lines.iter().enumerate() {
             for (ci, ch) in line.chars.iter().enumerate() {
-                let cx = ch.x;
-                let cy = ch.y;
-                let ch_w = 8.0; // approximate char width
-                let ch_h = ch.font_size_pt * 1.2;
-                // Distance to character center
-                let dx = x - (cx + ch_w * 0.5);
-                let dy = y - (cy + ch_h * 0.5);
+                let dx = x - ch.x;
+                let dy = y - (ch.y + ch.font_size_pt * 0.6);
                 let dist = dx * dx + dy * dy;
                 if dist < best_dist {
                     best_dist = dist;
                     best_para = pi;
                     best_line = li;
                     best_char = ci;
-                    best_x = cx;
-                    best_y = cy;
+                    best_x = ch.x;
+                    best_y = ch.y;
                     found = true;
                 }
             }
-        }
-    }
-
-    // A click at or beyond the right edge of the line's last glyph puts the caret AFTER it.
-    // The nearest-centre rule above can only ever return a glyph's left edge, so the
-    // end-of-line position (where typing leaves the caret) would be unreachable by clicking —
-    // a "click the caret back" restore lands one glyph short.
-    if found {
-        let line = &page.paragraphs[best_para].lines[best_line];
-        if !line.chars.is_empty() {
-            let right = line.x + line.width; // the line's text extent = sum of the glyph advances
-            if best_char + 1 == line.chars.len() && x >= right - 0.5 {
-                best_char = line.chars.len();
-                best_x = right;
+            // The boundary AFTER the last glyph. A click at or beyond the line's right edge lands
+            // here, so the end-of-line position (where typing leaves the caret) is reachable by
+            // clicking the caret back — a "click the caret back" restore no longer lands short.
+            if let Some(last) = line.chars.last() {
+                let right = line.x + line.width; // the line's text extent = sum of the glyph advances
+                let dx = x - right;
+                let dy = y - (last.y + last.font_size_pt * 0.6);
+                let dist = dx * dx + dy * dy;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_para = pi;
+                    best_line = li;
+                    best_char = line.chars.len();
+                    best_x = right;
+                    best_y = last.y;
+                    found = true;
+                }
             }
         }
     }
@@ -5387,6 +5389,33 @@ mod tests {
             assert_eq!(pos.char_idx, 11, "x={x}");
             assert!((pos.x - end).abs() < 0.01, "x={x}: caret x {}", pos.x);
         }
+    }
+
+    /// The rule is idempotent on REAL geometry: clicking the x of any caret position returns that
+    /// position, whatever the glyph widths. The old nearest-centre rule assumed 8 px glyphs, so
+    /// on a 12 px glyph it answered "the previous glyph" when its own left edge was clicked.
+    #[test]
+    fn hit_test_clicking_a_caret_position_returns_that_caret() {
+        let mut pages = one_line_page("ab");
+        let line = &mut pages[0].paragraphs[0].lines[0];
+        line.chars[1].x = 108.0; // 'a' is 12 px wide, 'b' 3 px — as a real layout produces
+        line.width = 15.0;
+        let line_y = 96.0 + 12.0 * 1.2 * 0.5;
+
+        for (ci, x) in [(0, 96.0), (1, 108.0), (2, 111.0)] {
+            let (pos, found) = hit_test_position(&pages, 0, x, line_y).unwrap();
+            assert!(found);
+            assert_eq!(
+                (pos.char_idx, pos.x),
+                (ci, x),
+                "clicking the caret's own x={x}"
+            );
+        }
+        // The right half of a glyph puts the caret AFTER it (conventional), a tie goes left.
+        let (pos, _) = hit_test_position(&pages, 0, 104.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (1, 108.0));
+        let (pos, _) = hit_test_position(&pages, 0, 102.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (0, 96.0));
     }
 
     #[test]

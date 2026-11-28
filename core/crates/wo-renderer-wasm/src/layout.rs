@@ -404,11 +404,15 @@ impl LayoutEngine {
 
                     // Layout the paragraph
                     let max_row_w = pl.content_width - indent_left * PT_TO_PX;
+                    // Body text starts at the page's left margin (content_x) + the paragraph
+                    // indent — the same origin table cells get (`cell_x`). Without it every line
+                    // hugs the paper's left edge while the top margin is honoured.
+                    let text_x = pl.content_x + indent_left * PT_TO_PX;
                     let (laid_paras, para_h) = self.layout_paragraph(
                         para,
                         BlockPath::BodyBlock(bi),
                         cursor_y,
-                        indent_left * PT_TO_PX,
+                        text_x,
                         indent_first.unwrap_or(0.0) * PT_TO_PX,
                         max_row_w,
                         max_content_y,
@@ -428,7 +432,7 @@ impl LayoutEngine {
                             para,
                             BlockPath::BodyBlock(bi),
                             cursor_y,
-                            indent_left * PT_TO_PX,
+                            text_x,
                             indent_first.unwrap_or(0.0) * PT_TO_PX,
                             max_row_w,
                             max_content_y,
@@ -635,7 +639,7 @@ impl LayoutEngine {
         if chunks.is_empty() {
             let empty_line = LaidOutLine {
                 chars: vec![],
-                x: 0.0,
+                x: indent_px,
                 y: cursor_y + base_lh_px * 0.8,
                 width: 0.0,
                 height: base_lh_px,
@@ -1014,7 +1018,7 @@ mod tests {
         let c = highlight_color("yellow").unwrap();
         assert!((c.r - 1.0).abs() < 0.01 && (c.g - 1.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("darkGreen").unwrap();
-        assert!((c.r - 128.0 / 255.0).abs() < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01);
+        assert!(c.r < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("lightGray").unwrap();
         assert!((c.r - 192.0 / 255.0).abs() < 0.01 && (c.b - 192.0 / 255.0).abs() < 0.01);
         // Hex (with or without `#`, any case) passes through the same parser.

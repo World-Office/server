@@ -21,6 +21,7 @@ fn line(y: f32, word_len: usize) -> LaidOutLine {
             bold: false,
             italic: false,
             underline: false,
+            highlight: None,
         })
         .collect();
     LaidOutLine {
