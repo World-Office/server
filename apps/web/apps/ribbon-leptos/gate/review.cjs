@@ -36,6 +36,9 @@ const q = (s) => JSON.stringify(s);
   const restriction = () => page.evaluate(() => window.woReviewProbe());
   const selected = () => page.evaluate(() => window.woProbe('selected'));
   // Click a ribbon control, wait for the status line to move on from `prev` (a Leptos tick).
+// campaign 2a: the commands below are being wired task by task — accept the frozen honest Err OR the module's
+// honest ok until every task has landed; then tighten back to the exact ok text (follow-up test commit).
+const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+`).test(got);
   const clickStatus = async (sel) => {
     const prev = await status();
     await page.click(sel);
@@ -92,18 +95,21 @@ const q = (s) => JSON.stringify(s);
     ['#reject-all', 'rejectAllChanges failed — there are no tracked changes — the engine has no revision op'],
     ['#previous-change', 'previousChange failed — there are no tracked changes — the engine has no revision op'],
     ['#next-change', 'nextChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#display-mode', 'displayMode failed — display modes are not available yet'],
     ['#compare-documents', 'compareDocuments failed — document compare is not available in the editor'],
     ['#combine-documents', 'combineDocuments failed — document compare is not available in the editor'],
     ['#mail-merge', 'mailMerge failed — mail merge is not available in the editor'],
   ];
+  // #display-mode opens the display-mode choices once ops/review.rs owns it; the Err commands must add nothing to #ops-review.
+  const dm = await clickStatus('#display-mode');
+  check('Collaboration #display-mode → honest Err or the display-mode choices', either('displayMode', 'displayMode failed — display modes are not available yet', dm), q(dm));
+  const reviewEls = await page.locator('#ops-review *').count();
   for (const [sel, want] of expected) {
     const got = await clickStatus(sel);
     check(`Collaboration ${sel} → honest Err`, got === want, q(got));
   }
   const chat = await clickStatus('#chat-panel');
   check('Collaboration #chat-panel → honest Err', chat === 'chat failed — chat is not wired up yet', q(chat));
-  check('no comment/chat panel appeared', (await page.locator('#ops-review *').count()) === 0 && (await page.locator('.chat, .comments').count()) === 0);
+  check('no comment/chat panel appeared (Err commands add nothing to #ops-review)', (await page.locator('#ops-review *').count()) === reviewEls && (await page.locator('.chat, .comments').count()) === 0, `#ops-review children: ${reviewEls} → ${await page.locator('#ops-review *').count()}`);
   check("typing 'abc' is untouched by the Err commands", (await selected()) === '' && (await restriction()).includes('"none"'), await restriction());
 
   // ── 4. Protection: protect → engine says readOnly; status says what typing will do ──
