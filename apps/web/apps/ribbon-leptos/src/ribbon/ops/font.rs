@@ -92,7 +92,10 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             } else {
                 "highlight"
             });
-            Some(Ok("pick a color".into()))
+            // One text per picker. The dead-command sweep classifies a control by its status
+            // CHANGING: after text-color's "pick a color", the same text for highlight-color read
+            // as NO-DISPATCH although the panel opened (sweep 2026-11-28).
+            Some(Ok(picker_status(cmd.command).into()))
         }
         _ => Some(Err(format!(
             "internal: `{}` is owned but not dispatched",
@@ -104,6 +107,24 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
 fn owns(command: &str) -> bool {
     OWNED.contains(&command)
+}
+
+/// The `#status` text of a picker button click (the panel opens; the swatch applies).
+fn picker_status(command: &str) -> &'static str {
+    if command == "textColor" {
+        "pick a text color"
+    } else {
+        "pick a highlight color"
+    }
+}
+
+/// The panel's `data-color` mode: which of the two pickers opened it.
+fn panel_mode(command: &str) -> &'static str {
+    if command == "textColor" {
+        "text-color"
+    } else {
+        "highlight"
+    }
 }
 
 fn parse_pt(s: &str) -> Option<u32> {
@@ -181,11 +202,14 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     };
 
     let on_click_outside = move |e: Event| {
-        let target = e
+        // Not every click target is an HtmlElement (an SVG, the document) — ignore those rather
+        // than panic inside a window listener.
+        let Some(target) = e
             .target()
-            .unwrap()
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap();
+            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            return;
+        };
         if target.closest("#ops-font").is_err() {
             open.set(false);
         }
@@ -195,7 +219,9 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     let _ = window_event_listener("keydown", on_keydown);
 
     view! {
-        <div class="ops-panel" id="ops-font" class:open=move || open.get()>
+        <div class="ops-panel" id="ops-font" class:open=move || open.get()
+            data-color=move || panel_mode(active_color.get())>
+            <p class="color-title">{move || if active_color.get() == "textColor" { "Text color" } else { "Highlight color" }}</p>
             <div class="color-palette">
                 {colors.into_iter().map(|hex| {
                     let hex = hex.to_string();
@@ -272,5 +298,17 @@ mod tests {
         ];
         let count = count_color_pixels(&rgba, "#ff0000");
         assert!(count >= 1);
+    }
+
+    /// The two pickers must not share a status text (the sweep reads an unchanged status as
+    /// NO-DISPATCH) and the panel must say which of them opened it.
+    #[test]
+    fn test_picker_status_and_mode_are_distinct() {
+        assert_eq!(picker_status("textColor"), "pick a text color");
+        assert_eq!(picker_status("highlight"), "pick a highlight color");
+        assert_ne!(picker_status("textColor"), picker_status("highlight"));
+        assert_eq!(panel_mode("textColor"), "text-color");
+        assert_eq!(panel_mode("highlight"), "highlight");
+        assert_ne!(panel_mode("textColor"), panel_mode("highlight"));
     }
 }
