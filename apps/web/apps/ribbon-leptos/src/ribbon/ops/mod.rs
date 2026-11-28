@@ -15,10 +15,10 @@ pub mod clipboard;
 pub mod find_replace;
 // pub mod page_setup; (replace this line with `pub mod page_setup;`)
 pub mod font;
-pub mod paragraph;
-// pub mod structure; (replace this line with `pub mod structure;`)
 pub mod insert_text;
+pub mod paragraph;
 pub mod review;
+pub mod structure;
 pub mod tools;
 pub mod view;
 
@@ -61,7 +61,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         // page_setup: replace this line with `.or_else(|| page_setup::exec(cmd, ui))`
         .or_else(|| font::exec(cmd, ui))
         .or_else(|| paragraph::exec(cmd, ui))
-        // structure: replace this line with `.or_else(|| structure::exec(cmd, ui))`
+        .or_else(|| structure::exec(cmd, ui))
         .or_else(|| review::exec(cmd, ui))
         .or_else(|| insert_text::exec(cmd, ui))
         .or_else(|| tools::exec(cmd, ui))
@@ -75,8 +75,8 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <clipboard::Panel ui/>
         <find_replace::Panel ui/>
         <font::Panel ui/>
-        // structure::Panel (replace this line with `<structure::Panel ui/>`)
         <paragraph::Panel ui/>
+        <structure::Panel ui/>
         <review::Panel ui/>
         // page_setup::Panel (replace this line with `<page_setup::Panel ui/>`)
         <tools::Panel ui/>
@@ -156,6 +156,7 @@ mod tests {
             ("font", font::OWNED),
             ("insert_text", insert_text::OWNED),
             ("paragraph", paragraph::OWNED),
+            ("structure", structure::OWNED),
             ("review", review::OWNED),
             ("tools", tools::OWNED),
             ("view", view::OWNED),

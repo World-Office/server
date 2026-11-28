@@ -72,9 +72,15 @@ impl Doc {
             .and_then(|j| serde_json::from_str(&j).map_err(|e| e.to_string()))
     }
 
-    // structure: add `pub fn structure(&self, op: &str) -> Result<String, String>` here
-    // (apply_structure_op + the PAGE args, like `key` below). Keep it on its own lines: the
-    // page-setup task adds `set_page_setup` just above this comment — parallel work must merge.
+    /// A structure op by its ENGINE name (`apply_structure_op`): "bullet-list", "ordered-list",
+    /// "task-list", "insert-table", "page-break", "horizontal-rule", … (see the engine's op
+    /// list). Returns the new layout JSON like every mutating call. The engine-mapped ribbon
+    /// commands go through `exec`; this is the direct path for modules that own a command the
+    /// engine maps under a DIFFERENT name (`structure.rs` owns `insertTable` → "insert-table").
+    pub fn structure(&self, op: &str) -> Result<String, String> {
+        let (s, o, m) = PAGE;
+        wo_renderer_wasm::apply_structure_op(self.0, op, s, o, m)
+    }
 
     // ── Editing: the canvas host's input path (same flow as the React CanvasEditor) ────────
 
