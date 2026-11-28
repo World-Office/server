@@ -1321,6 +1321,19 @@ fn layout_engine_with_fonts() -> LayoutEngine {
     }
 }
 
+/// Re-lay-out the EDITED model (what every op returns) without touching it — for hosts that
+/// need the live layout JSON between ops (a ruler, a navigation pane). Unlike `layout_document`
+/// this reads the edited body, not the pristine bytes; the selection anchor is left alone.
+#[wasm_bindgen]
+pub fn relayout(
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
 #[wasm_bindgen]
 pub fn layout_document(
     doc_handle: u32,

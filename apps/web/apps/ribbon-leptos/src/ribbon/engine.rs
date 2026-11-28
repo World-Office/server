@@ -68,6 +68,15 @@ impl Doc {
         wo_renderer_wasm::layout_document(self.0, s, o, m)
     }
 
+    /// Live layout JSON of the EDITED model (what every op returns), without changing anything:
+    /// for modules that need the layout between ops (ruler markers, the navigation pane). The
+    /// selection is kept. Use this — never `layout()` — once the document has been edited.
+    #[allow(dead_code)] // called by the ruler / navigation / marks modules
+    pub fn relayout(&self) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::relayout(self.0, s, o, m)
+    }
+
     /// Execute a ribbon command against the document. Returns the new layout JSON on success.
     /// Commands the engine cannot execute (panels, store, UI) are `Ok(None)` — handled upstream.
     pub fn exec(&self, cmd: &Cmd, pressed: &Pressed) -> Result<Option<String>, String> {
