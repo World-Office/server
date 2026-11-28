@@ -1406,6 +1406,17 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
         vec![Vec::new(); pages.len()]
     };
 
+    // The model paragraph behind each laid-out one (via its `path`) carries what a navigation
+    // pane needs and the pure geometry does not: the heading level and the text. One clone of
+    // the edited body, lock released immediately (callers lock DOC_STORE, never DOC_MODEL).
+    let model_body: DocxBody = DOC_MODEL_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .and_then(|doc| doc.docx_body.as_ref().cloned())
+        .unwrap_or_default();
+
     let pages_json: Vec<serde_json::Value> = pages
         .iter()
         .enumerate()
@@ -1414,6 +1425,7 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                 page.paragraphs
                     .iter()
                     .map(|para| {
+                        let (outline_level, text) = paragraph_outline_and_text(&model_body, para);
                         let lines: Vec<serde_json::Value> =
                             para.lines
                                 .iter()
@@ -1440,6 +1452,8 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                             "lines": lines,
                             "y": (para.y * 100.0).round() / 100.0,
                             "height": (para.height * 100.0).round() / 100.0,
+                            "outlineLevel": outline_level,
+                            "text": text,
                         })
                     })
                     .collect();
@@ -1455,6 +1469,49 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
         .collect();
 
     serde_json::to_string(&pages_json).map_err(|e| format!("JSON serialization failed: {}", e))
+}
+
+/// `(outline level, first 80 characters)` of a laid-out paragraph — the navigation pane's
+/// entry, embedded in the layout JSON as `outlineLevel` / `text`. The MODEL paragraph behind
+/// the laid-out one ([`LaidOutParagraph::path`]) is the source of truth: its `outline_level`
+/// wins; when there is no model paragraph the level is derived from the laid-out `style_id`
+/// (`Heading<n>` / `heading <n>`), else `None` (JSON `null`).
+fn paragraph_outline_and_text(body: &DocxBody, para: &LaidOutParagraph) -> (Option<u32>, String) {
+    let (outline_level, text) = match paragraph_at(body, para.path) {
+        Some(model) => (
+            model.properties.outline_level,
+            model
+                .runs
+                .iter()
+                .flat_map(|r| r.text.chars())
+                .collect::<String>(),
+        ),
+        // No model paragraph at this path (a cell the layout laid out differently?): the
+        // laid-out glyphs are the text and the style decides the level.
+        None => (
+            None,
+            para.lines
+                .iter()
+                .flat_map(|l| l.chars.iter().map(|c| c.ch))
+                .collect::<String>(),
+        ),
+    };
+    let level = outline_level.or_else(|| heading_level_from_style(para.style_id.as_deref()));
+    (level, text.chars().take(80).collect())
+}
+
+/// Heading level parsed from a style id alone: `Heading1` … `Heading 3` (case-insensitive,
+/// spaces allowed), anything else `None`. Used only when the model paragraph is unreachable.
+fn heading_level_from_style(style_id: Option<&str>) -> Option<u32> {
+    let lowered = style_id?.trim().to_ascii_lowercase();
+    let rest = lowered.strip_prefix("heading")?.trim();
+    let n: u32 = rest
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    (1..=9).contains(&n).then_some(n)
 }
 
 /// Render a laid-out page to a canvas.
@@ -5294,6 +5351,7 @@ mod tests {
                             bold: false,
                             italic: false,
                             underline: false,
+                            highlight: None,
                         })
                         .collect(),
                     x: 96.0,
@@ -5329,6 +5387,64 @@ mod tests {
             assert_eq!(pos.char_idx, 11, "x={x}");
             assert!((pos.x - end).abs() < 0.01, "x={x}: caret x {}", pos.x);
         }
+    }
+
+    #[test]
+    fn navigation_outline_and_text_come_from_the_model_paragraph() {
+        // The model: a heading paragraph (outline_level, as the Heading buttons set it) and a
+        // plain one. The laid-out paragraphs point at them via their block paths.
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Top".into(),
+                ..Default::default()
+            }],
+            properties: DocxParagraphProperties {
+                outline_level: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "a".repeat(120),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let laid = |path: BlockPath, style_id: Option<&str>| LaidOutParagraph {
+            lines: Vec::new(),
+            y: 96.0,
+            height: 18.0,
+            style_id: style_id.map(str::to_string),
+            path,
+        };
+
+        // outline_level wins, text is the model run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(0), Some("Heading1")));
+        assert_eq!(level, Some(1));
+        assert_eq!(text, "Top");
+
+        // No outline_level → style fallback; the text is truncated at 80 characters.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Heading 2")));
+        assert_eq!(level, Some(2));
+        assert_eq!(text.chars().count(), 80);
+
+        // Neither → null level (the JSON gets `null`), text still the run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Normal")));
+        assert_eq!(level, None);
+        assert_eq!(text, "a".repeat(80));
+
+        // No model paragraph at the path at all: level from the laid-out style, glyphs as text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), Some("heading3")));
+        assert_eq!(level, Some(3));
+        assert_eq!(text, "");
+        let (level, _) = paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), None));
+        assert_eq!(level, None);
     }
 
     #[test]
