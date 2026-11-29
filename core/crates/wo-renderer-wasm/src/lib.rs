@@ -5400,6 +5400,9 @@ mod tests {
                 height: 18.0,
                 style_id: None,
                 path: BlockPath::default(),
+                list_marker: None,
+                marker_x: 0.0,
+                marker_font_size_pt: 0.0,
             }],
             images: Vec::new(),
         }]
@@ -5625,6 +5628,9 @@ mod tests {
             height: 18.0,
             style_id: style_id.map(str::to_string),
             path,
+            list_marker: None,
+            marker_x: 0.0,
+            marker_font_size_pt: 0.0,
         };
 
         // outline_level wins, text is the model run text.
