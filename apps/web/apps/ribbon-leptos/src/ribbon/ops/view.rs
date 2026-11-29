@@ -101,7 +101,7 @@ fn zoom_signal() -> Result<RwSignal<f64>, String> {
     zoom_signal_opt().ok_or_else(|| ERR_NO_PANEL.to_string())
 }
 
-fn zoom_signal_opt() -> Option<RwSignal<f64>> {
+pub(crate) fn zoom_signal_opt() -> Option<RwSignal<f64>> {
     ZOOM.with(Cell::get)
 }
 
@@ -126,7 +126,7 @@ fn fit(mode: Fit) -> Result<String, String> {
 
 /// Land a factor: the CSS property (the thing that scales the page), the signal (the readout),
 /// then the keyboard back in the editor — ribbon buttons steal focus on click.
-fn apply_zoom(next: f64, how: Option<&str>) -> Result<String, String> {
+pub(crate) fn apply_zoom(next: f64, how: Option<&str>) -> Result<String, String> {
     let s = zoom_signal()?;
     let z = clamp_zoom(next);
     write_dom_zoom(z)?;
