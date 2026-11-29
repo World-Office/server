@@ -121,6 +121,27 @@ pub struct LaidOutParagraph {
     pub style_id: Option<String>,
     /// Model location of this paragraph (body block or table cell).
     pub path: BlockPath,
+    /// List marker for this paragraph (bullet, decimal, task). None if not a list paragraph.
+    pub list_marker: Option<String>,
+    /// X position in pixels for the list marker.
+    pub marker_x: f32,
+    /// Font size in points for the list marker.
+    pub marker_font_size_pt: f32,
+}
+
+impl Default for LaidOutParagraph {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            y: 0.0,
+            height: 0.0,
+            style_id: None,
+            path: BlockPath::default(),
+            list_marker: None,
+            marker_x: 0.0,
+            marker_font_size_pt: 0.0,
+        }
+    }
 }
 
 /// Page layout information.
@@ -358,6 +379,11 @@ impl LayoutEngine {
         };
         let mut cursor_y = pl.content_y;
 
+        //list counter: reset when level or num_id changes
+        let mut prev_num_id: Option<u32> = None;
+        let mut prev_ilvl: Option<u8> = None;
+        let mut list_counters: [u32; 9] = [0; 9];
+
         for (bi, block) in body.blocks.iter().enumerate() {
             match block {
                 DocxBlock::Paragraph(para) => {
@@ -378,16 +404,6 @@ impl LayoutEngine {
                         .map(|v| v as f32 * PT_TO_PX / 20.0)
                         .unwrap_or(0.0);
 
-                    let indent_left = para
-                        .properties
-                        .indent_left
-                        .map(|v| v as f32 * PT_TO_PX / 20.0)
-                        .unwrap_or(0.0);
-                    let indent_first = para
-                        .properties
-                        .indent_first_line
-                        .map(|v| v as f32 * PT_TO_PX / 20.0);
-
                     let default_fs = para
                         .runs
                         .first()
@@ -402,19 +418,148 @@ impl LayoutEngine {
                         .unwrap_or(1.15);
                     let line_h_pt = default_fs * spacing_line_factor;
 
-                    // Layout the paragraph
-                    let max_row_w = pl.content_width - indent_left * PT_TO_PX;
-                    let (laid_paras, para_h) = self.layout_paragraph(
-                        para,
-                        BlockPath::BodyBlock(bi),
-                        cursor_y,
-                        indent_left * PT_TO_PX,
-                        indent_first.unwrap_or(0.0) * PT_TO_PX,
-                        max_row_w,
-                        max_content_y,
-                        default_fs,
-                        line_h_pt,
-                    );
+                    // Check if this is a list paragraph
+                    let is_list = para.properties.num_id.is_some();
+                    let num_id = para.properties.num_id;
+                    let ilvl = para.properties.ilvl.unwrap_or(0);
+
+                    let (laid_paras, para_h, indent_left_px, indent_first_px, max_row_w) =
+                        if is_list {
+                            // List paragraph: use special indent based on ilvl
+                            // text_left = 18 pt + 18 pt * ilvl (0.25" + 0.25" per level)
+                            let list_indent_pt = 18.0 + 18.0 * ilvl as f32;
+                            let list_indent_px = list_indent_pt * PT_TO_PX;
+
+                            // Generate list marker
+                            let marker: String = match num_id.unwrap_or(1) {
+                                1 => {
+                                    // bullet list
+                                    // bullets cycle through "•" "◦" "▪" by ilvl % 3
+                                    match ilvl % 3 {
+                                        0 => "•",
+                                        1 => "◦",
+                                        2 => "▪",
+                                        _ => "•",
+                                    }
+                                    .to_string()
+                                }
+                                2 => {
+                                    // ordered list (decimal)
+                                    // Running counter per (num_id, ilvl)
+                                    let level = ilvl as usize;
+                                    if level < list_counters.len() {
+                                        // Reset counters when changing list or moving to shallower level
+                                        if let (Some(prev_nid), Some(prev_lvl)) =
+                                            (prev_num_id, prev_ilvl)
+                                        {
+                                            if prev_nid != num_id.unwrap() {
+                                                // Different list - reset counters for this and higher levels
+                                                for item in list_counters.iter_mut().skip(level) {
+                                                    *item = 0;
+                                                }
+                                            } else if prev_lvl > ilvl {
+                                                // Moved to shallower level - reset counters for this and higher levels
+                                                for item in list_counters.iter_mut().skip(level) {
+                                                    *item = 0;
+                                                }
+                                            }
+                                            // If prev_lvl < ilvl: going deeper, no reset
+                                            // If prev_lvl == ilvl: continuing at same level, no reset
+                                        }
+                                        // Increment counter for this level
+                                        list_counters[level] += 1;
+                                        format!("{}.", list_counters[level])
+                                    } else {
+                                        "1.".to_string()
+                                    }
+                                }
+                                3 => {
+                                    // task list
+                                    // U+2610 BALLOT BOX
+                                    "☐".to_string()
+                                }
+                                _ => "•".to_string(),
+                            };
+
+                            // Update previous list state
+                            prev_num_id = num_id;
+                            prev_ilvl = Some(ilvl);
+
+                            // Layout with list indent
+                            // For list paragraphs, all lines start at list_indent_px from content_x
+                            // (no first-line indent), and the marker is drawn separately at content_x
+                            let max_row_w = pl.content_width - list_indent_px;
+                            let (mut laid_paras, para_h) = self.layout_paragraph(
+                                para,
+                                BlockPath::BodyBlock(bi),
+                                cursor_y,
+                                pl.content_x + list_indent_px,
+                                0.0, // no first-line indent for list paragraphs
+                                max_row_w,
+                                max_content_y,
+                                default_fs,
+                                line_h_pt,
+                            );
+
+                            // Add list marker info to the paragraph
+                            // Marker is drawn at content_x + 18pt * ilvl (moves with indent level)
+                            let marker_x = pl.content_x + (18.0 * ilvl as f32) * PT_TO_PX;
+                            for p in &mut laid_paras {
+                                p.list_marker = Some(marker.to_string());
+                                p.marker_x = marker_x;
+                                p.marker_font_size_pt = default_fs;
+                            }
+
+                            (
+                                laid_paras,
+                                para_h,
+                                list_indent_px,
+                                list_indent_px,
+                                max_row_w,
+                            )
+                        } else {
+                            // Non-list paragraph: reset counters when moving to non-list from list
+                            if prev_num_id.is_some() {
+                                prev_num_id = None;
+                                prev_ilvl = None;
+                                list_counters = [0; 9];
+                            }
+
+                            let indent_left = para
+                                .properties
+                                .indent_left
+                                .map(|v| v as f32 * PT_TO_PX / 20.0)
+                                .unwrap_or(0.0);
+                            let indent_first = para
+                                .properties
+                                .indent_first_line
+                                .map(|v| v as f32 * PT_TO_PX / 20.0);
+
+                            // already px (twips / 20 = pt, × PT_TO_PX) — never scale again
+                            let indent_left_px = indent_left;
+                            let indent_first_px = indent_first.unwrap_or(0.0);
+                            let max_row_w = pl.content_width - indent_left_px;
+
+                            let (laid_paras, para_h) = self.layout_paragraph(
+                                para,
+                                BlockPath::BodyBlock(bi),
+                                cursor_y,
+                                pl.content_x + indent_left_px,
+                                indent_first_px,
+                                max_row_w,
+                                max_content_y,
+                                default_fs,
+                                line_h_pt,
+                            );
+
+                            (
+                                laid_paras,
+                                para_h,
+                                indent_left_px,
+                                indent_first_px,
+                                max_row_w,
+                            )
+                        };
 
                     // Check if paragraph fits on current page
                     if cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0 {
@@ -424,17 +569,32 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         cursor_y = pl.content_y;
-                        let (relaid, _) = self.layout_paragraph(
+                        let (mut relaid, _) = self.layout_paragraph(
                             para,
                             BlockPath::BodyBlock(bi),
                             cursor_y,
-                            indent_left * PT_TO_PX,
-                            indent_first.unwrap_or(0.0) * PT_TO_PX,
+                            pl.content_x + indent_left_px,
+                            indent_first_px,
                             max_row_w,
                             max_content_y,
                             default_fs,
                             line_h_pt,
                         );
+                        // Add list marker info if this is a list paragraph
+                        if is_list {
+                            for p in &mut relaid {
+                                p.list_marker =
+                                    laid_paras.first().and_then(|lp| lp.list_marker.clone());
+                                p.marker_x = laid_paras
+                                    .first()
+                                    .map(|lp| lp.marker_x)
+                                    .unwrap_or(pl.content_x);
+                                p.marker_font_size_pt = laid_paras
+                                    .first()
+                                    .map(|lp| lp.marker_font_size_pt)
+                                    .unwrap_or(default_fs);
+                            }
+                        }
                         if let Some(p) = relaid.first() {
                             cursor_y = p.y + p.height;
                         }
@@ -635,7 +795,7 @@ impl LayoutEngine {
         if chunks.is_empty() {
             let empty_line = LaidOutLine {
                 chars: vec![],
-                x: 0.0,
+                x: indent_px,
                 y: cursor_y + base_lh_px * 0.8,
                 width: 0.0,
                 height: base_lh_px,
@@ -647,6 +807,9 @@ impl LayoutEngine {
                     height: base_lh_px,
                     style_id: para.style_id.clone(),
                     path,
+                    list_marker: None,
+                    marker_x: 0.0,
+                    marker_font_size_pt: 0.0,
                 }],
                 base_lh_px,
             );
@@ -839,6 +1002,9 @@ impl LayoutEngine {
                 height: para_h.max(base_lh_px),
                 style_id: para.style_id.clone(),
                 path,
+                list_marker: None,
+                marker_x: 0.0,
+                marker_font_size_pt: 0.0,
             }],
             para_h.max(base_lh_px),
         )
@@ -863,6 +1029,23 @@ impl LayoutEngine {
         }
 
         for para in &page.paragraphs {
+            // Draw list marker if present (before the paragraph's lines)
+            if let Some(ref marker) = para.list_marker {
+                let font_size_px = (para.marker_font_size_pt * PT_TO_PX) as f64;
+                let y_pos = (para.y + para.marker_font_size_pt * PT_TO_PX * 0.8) as f64;
+                let color = Color::BLACK;
+                canvas.set_fill(wo_renderer::color::Paint::Color(color));
+                canvas.draw_text_weighted(
+                    marker,
+                    para.marker_x as f64,
+                    y_pos,
+                    font_size_px,
+                    "sans-serif",
+                    color,
+                    false,
+                );
+            }
+
             for line in &para.lines {
                 // Draw each character
                 for lc in &line.chars {
@@ -1014,7 +1197,7 @@ mod tests {
         let c = highlight_color("yellow").unwrap();
         assert!((c.r - 1.0).abs() < 0.01 && (c.g - 1.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("darkGreen").unwrap();
-        assert!((c.r - 128.0 / 255.0).abs() < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01);
+        assert!(c.r < 0.01 && (c.g - 128.0 / 255.0).abs() < 0.01 && c.b < 0.01);
         let c = highlight_color("lightGray").unwrap();
         assert!((c.r - 192.0 / 255.0).abs() < 0.01 && (c.b - 192.0 / 255.0).abs() < 0.01);
         // Hex (with or without `#`, any case) passes through the same parser.
@@ -1076,6 +1259,48 @@ mod tests {
         assert!(
             r > 240 && g > 240 && b > 240,
             "unexpected fill: ({r},{g},{b})"
+        );
+    }
+
+    /// Body text starts at the page margin, and a paragraph's indent (twips) is scaled to px
+    /// ONCE: 720 twips left (0.5" = 48 px) + 240 twips first line (16 px) after the 96 px margin.
+    #[test]
+    fn test_body_text_starts_at_the_margin_with_a_single_indent_scale() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let para = |left: Option<i32>, first: Option<i32>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "indent me".into(),
+                ..Default::default()
+            });
+            p.properties.indent_left = left;
+            p.properties.indent_first_line = first;
+            p
+        };
+        let first_glyph_x = |body: &DocxBody| {
+            LayoutEngine::new().layout_document(body, "A4", "portrait", 72.0)[0].paragraphs[0].lines
+                [0]
+            .chars[0]
+                .x
+        };
+
+        let mut plain = DocxBody::default();
+        plain.blocks.push(DocxBlock::Paragraph(para(None, None)));
+        assert!(
+            (first_glyph_x(&plain) - 96.0).abs() < 0.01,
+            "the first glyph sits at the 1\" margin, not glued to the paper edge: x {}",
+            first_glyph_x(&plain)
+        );
+
+        let mut indented = DocxBody::default();
+        indented
+            .blocks
+            .push(DocxBlock::Paragraph(para(Some(720), Some(240))));
+        assert!(
+            (first_glyph_x(&indented) - (96.0 + 48.0 + 16.0)).abs() < 0.01,
+            "960 twips of indent = 64 px once, not 85 (scaled twice): x {}",
+            first_glyph_x(&indented)
         );
     }
 }
