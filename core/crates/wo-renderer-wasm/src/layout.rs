@@ -5,6 +5,7 @@
 //!
 //! This is the "C++ layout engine" equivalent in ONLYOFFICE's architecture.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph};
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -81,6 +82,13 @@ const PT_TO_PX: f32 = 96.0 / 72.0;
 const LINE_HEIGHT_FACTOR: f32 = 1.2;
 
 // ── Data structures ──────────────────────────────────────────────────
+
+/// Formatting marks on/off (Word's Show/Hide ¶) — a host flag read by the painter, so the
+/// model never changes and a re-render applies it. Off until `set_show_marks`.
+pub(crate) static SHOW_MARKS: AtomicBool = AtomicBool::new(false);
+
+/// Word's mark grey (`#9A9A9A`).
+const MARKS_GREY: Color = Color::new(0.604, 0.604, 0.604, 1.0);
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -842,7 +850,8 @@ impl LayoutEngine {
         let mut current_line_chars: Vec<LaidOutChar> = Vec::new();
         let mut cur_x = indent_px + if line_num == 0 { first_indent_px } else { 0.0 };
 
-        for chunk in &chunks {
+        for (chunk_i, chunk) in chunks.iter().enumerate() {
+            let last_chunk = chunk_i + 1 == chunks.len();
             let _line_h_chunk_px = chunk.font_size_pt * LINE_HEIGHT_FACTOR * PT_TO_PX;
             let _space_w = self.space_width_pt(chunk.font_size_pt) * PT_TO_PX;
             let chars: Vec<char> = chunk.text.chars().collect();
@@ -991,7 +1000,8 @@ impl LayoutEngine {
                     italic: chunk.italic,
                     underline: chunk.underline,
                     highlight: chunk.highlight,
-                    is_para_end: false,
+                    // The paragraph's last char (across runs) — the painter's "¶" anchor.
+                    is_para_end: last_chunk && ci + 1 == chars.len(),
                 });
                 cur_x += ch_w;
 
@@ -1109,6 +1119,62 @@ impl LayoutEngine {
                         color,
                         lc.bold,
                     );
+                }
+            }
+
+            // Formatting marks (Word's Show/Hide ¶, `set_show_marks`): grey overlays, never
+            // chars — a dot centred in every space (a square of ≈0.2 em, so no font decides
+            // whether it shows), a "→" in every tab (the layout keeps tab chars) and a "¶"
+            // after the paragraph's last char. Drawn over the ink, so nothing in the layout,
+            // the caret or the hit-test changes.
+            if SHOW_MARKS.load(Ordering::Relaxed) {
+                for line in &para.lines {
+                    for lc in &line.chars {
+                        let advance =
+                            self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
+                        let em = (lc.font_size_pt * PT_TO_PX) as f64;
+                        let baseline = (lc.y + lc.font_size_pt * PT_TO_PX * 0.8) as f64;
+                        match lc.ch {
+                            ' ' => {
+                                let side = (em * 0.2).max(2.0);
+                                let mid = (lc.x + advance / 2.0) as f64;
+                                canvas.set_fill(wo_renderer::color::Paint::Color(MARKS_GREY));
+                                canvas.fill_rect(
+                                    (mid - side / 2.0) as f32,
+                                    (baseline - em * 0.3 - side / 2.0) as f32,
+                                    side as f32,
+                                    side as f32,
+                                );
+                            }
+                            '\t' => {
+                                let text = "→".to_string();
+                                let own =
+                                    self.font_library.char_advance('→', lc.font_size_pt) * PT_TO_PX;
+                                canvas.draw_text_weighted(
+                                    &text,
+                                    (lc.x + (advance - own) / 2.0) as f64,
+                                    baseline,
+                                    em,
+                                    "sans-serif",
+                                    MARKS_GREY,
+                                    false,
+                                );
+                            }
+                            _ if lc.is_para_end => {
+                                let text = "¶".to_string();
+                                canvas.draw_text_weighted(
+                                    &text,
+                                    (lc.x + advance) as f64,
+                                    baseline,
+                                    em,
+                                    "sans-serif",
+                                    MARKS_GREY,
+                                    false,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
 
@@ -1418,6 +1484,85 @@ mod tests {
         assert!(
             r > 240 && g > 240 && b > 240,
             "unexpected fill: ({r},{g},{b})"
+        );
+    }
+
+    /// Formatting marks: `is_para_end` is set at layout time on each paragraph's last char —
+    /// across runs, and nowhere else — and the show flag is a plain off-by-default switch that
+    /// the painter survives with no fonts (host raster: no glyphs, no panic).
+    #[test]
+    fn test_para_end_flag_and_show_marks_switch() {
+        use wo_ooxml::model::DocxRun;
+        let para = |texts: &[&str]| {
+            let mut para = DocxParagraph::default();
+            for t in texts {
+                let mut run = DocxRun::default();
+                run.text = (*t).into();
+                para.runs.push(run);
+            }
+            DocxBlock::Paragraph(para)
+        };
+        let mut body = DocxBody::default();
+        body.blocks.push(para(&["ab cd"]));
+        body.blocks.push(para(&["e", "f"]));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let flags = |p: usize| {
+            pages[0].paragraphs[p]
+                .lines
+                .iter()
+                .flat_map(|l| l.chars.iter().map(|c| (c.ch, c.is_para_end)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flags(0),
+            vec![
+                ('a', false),
+                ('b', false),
+                (' ', false),
+                ('c', false),
+                ('d', true)
+            ]
+        );
+        assert_eq!(flags(1), vec![('e', false), ('f', true)]);
+
+        // The space's dot is a rasteriser rectangle (no font needed): the centre of the
+        // space turns mark grey when shown and is white again when hidden.
+        let space = &pages[0].paragraphs[0].lines[0].chars[2];
+        assert_eq!(space.ch, ' ');
+        let advance = engine.font_library.char_advance(' ', space.font_size_pt) * PT_TO_PX;
+        let em = space.font_size_pt * PT_TO_PX;
+        let px = (
+            (space.x + advance / 2.0) as u32,
+            (space.y + em * 0.8 - em * 0.3) as u32,
+        );
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        assert!(!SHOW_MARKS.load(Ordering::Relaxed));
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        assert_eq!(
+            canvas.get_pixel(px.0, px.1).2,
+            255,
+            "hidden: nothing painted"
+        );
+
+        crate::set_show_marks(true);
+        assert!(SHOW_MARKS.load(Ordering::Relaxed));
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
+        assert!(
+            (120..180).contains(&r)
+                && (r as i16 - g as i16).abs() <= 2
+                && (g as i16 - b as i16).abs() <= 2,
+            "shown: the dot is mark grey, got {r},{g},{b}"
+        );
+
+        crate::set_show_marks(false);
+        assert!(!SHOW_MARKS.load(Ordering::Relaxed));
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        assert_eq!(
+            canvas.get_pixel(px.0, px.1).2,
+            255,
+            "hidden again: nothing painted"
         );
     }
 
