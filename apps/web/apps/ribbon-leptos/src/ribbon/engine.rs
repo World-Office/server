@@ -83,6 +83,14 @@ impl Doc {
         let (s, o, m) = self.page();
         let h = self.0;
         let v = cmd.value.as_deref();
+        // Viewing mode (Review > Display Mode): the editing engine commands refuse before they
+        // touch the document; the status line composes "<command> failed — …".
+        let edits = command_to_format(cmd.command, v).is_some()
+            || structure_op_for_command(cmd.command).is_some()
+            || matches!(cmd.command, "undo" | "redo");
+        if edits && !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
         let layout = if let Some(fmt) = command_to_format(cmd.command, v) {
             // Toggle semantics: applying "bold" to an already-bold run must un-bold it.
             let fmt = toggle_off_if_pressed(cmd, fmt, pressed);

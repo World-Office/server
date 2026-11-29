@@ -67,7 +67,13 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
 
   // ── 0. the module's root: present, and no fake comment/chat/compare UI inside it ──
   check('#ops-review root exists', (await page.locator('#ops-review').count()) === 1);
-  check('#ops-review mounts no fake UI', (await page.locator('#ops-review *').count()) === 0);
+  // The display-mode panel (gate/display-mode.cjs) is the ONE piece of UI this module mounts:
+  // its `.rv-*` elements and their stylesheet — never a fake comment, chat or compare panel.
+  const fakeUi = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#ops-review *'))
+      .filter((el) => el.tagName !== 'STYLE' && !String(el.className).split(/\s+/).every((c) => c.startsWith('rv-')))
+      .map((el) => `${el.tagName}.${el.className}`).join(' '));
+  check('#ops-review mounts nothing but the display-mode panel', fakeUi === '', fakeUi);
   const r0 = JSON.parse(await restriction());
   check('engine: a fresh document is unrestricted', r0.mode === 'none', await restriction());
 
@@ -99,7 +105,7 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
     ['#combine-documents', 'combineDocuments failed — document compare is not available in the editor'],
     ['#mail-merge', 'mailMerge failed — mail merge is not available in the editor'],
   ];
-  // #display-mode opens the display-mode choices once ops/review.rs owns it; the Err commands must add nothing to #ops-review.
+  // #display-mode opens the display-mode choices (the panel stays open); the Err commands must add nothing to #ops-review.
   const dm = await clickStatus('#display-mode');
   check('Collaboration #display-mode → honest Err or the display-mode choices', either('displayMode', 'displayMode failed — display modes are not available yet', dm), q(dm));
   const reviewEls = await page.locator('#ops-review *').count();

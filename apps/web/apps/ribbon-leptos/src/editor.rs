@@ -96,6 +96,18 @@ const ENGINE_KEYS: [&str; 9] = [
 /// Ctrl+F, Ctrl+P… — stays with the browser rather than becoming an engine no-op.
 const ENGINE_CTRL: [&str; 6] = ["a", "z", "y", "b", "i", "u"];
 
+/// Whether a keydown edits the document — Viewing mode refuses exactly these. Navigation,
+/// selection (Ctrl+A) and bare modifiers only move or select.
+fn edits_document(key: &str, ctrl: bool) -> bool {
+    if ctrl {
+        return matches!(
+            key.to_ascii_lowercase().as_str(),
+            "b" | "i" | "u" | "z" | "y"
+        );
+    }
+    matches!(key, "Enter" | "Backspace" | "Delete" | "Tab")
+}
+
 fn input_el() -> Option<HtmlTextAreaElement> {
     window()
         .document()?
@@ -132,6 +144,18 @@ impl Host {
         }
     }
 
+    /// Viewing mode refuses what edits the document and keeps what only moves or selects —
+    /// Word's Viewing mode still scrolls and selects. Records the honest status and answers
+    /// `true` when refused.
+    fn refused(self, what: &str) -> bool {
+        if crate::is_edit_mode() {
+            return false;
+        }
+        self.status
+            .set(format!("{what} failed — the document is in Viewing mode"));
+        true
+    }
+
     /// Keydown: navigation/edit keys and engine Ctrl combos only. Printable characters are NOT
     /// handled here — the browser types them into the textarea and `input` delivers them, which
     /// is also the only signal mobile keyboards, dictation and emoji pickers send (no keydown).
@@ -141,6 +165,10 @@ impl Host {
         }
         let key = e.key();
         let ctrl = e.ctrl_key() || e.meta_key();
+        if edits_document(&key, ctrl) && self.refused(&format!("key {key}")) {
+            e.prevent_default();
+            return;
+        }
         // Clipboard keys stay native so the textarea fires copy/cut/paste — no permission prompt.
         if ctrl && matches!(key.as_str(), "c" | "C" | "x" | "X" | "v" | "V") {
             return;
@@ -173,18 +201,20 @@ impl Host {
 
     /// Soft keyboards delete via `beforeinput` (often without a keydown the engine could see).
     fn beforeinput(self, e: InputEvent) {
-        let d = Doc::from_handle(self.doc);
-        match e.input_type().as_str() {
-            "deleteContentBackward" | "deleteWordBackward" => {
-                e.prevent_default();
-                self.apply(d.key("Backspace", false, false), "key Backspace");
-            }
-            "deleteContentForward" | "deleteWordForward" => {
-                e.prevent_default();
-                self.apply(d.key("Delete", false, false), "key Delete");
-            }
-            _ => {}
+        let kind = e.input_type();
+        let key = match kind.as_str() {
+            "deleteContentBackward" | "deleteWordBackward" => "Backspace",
+            "deleteContentForward" | "deleteWordForward" => "Delete",
+            _ => return,
+        };
+        e.prevent_default();
+        if self.refused(&format!("key {key}")) {
+            return;
         }
+        self.apply(
+            Doc::from_handle(self.doc).key(key, false, false),
+            &format!("key {key}"),
+        );
     }
 
     /// Text from the input channel: drain the textarea (the document holds the text), record it
@@ -192,6 +222,9 @@ impl Host {
     fn insert(self, text: &str, what: &str) {
         if let Some(t) = input_el() {
             t.set_value("");
+        }
+        if self.refused(what) {
+            return;
         }
         self.committed.update(|c| c.push_str(text));
         self.apply(Doc::from_handle(self.doc).insert_text(text), what);
@@ -396,9 +429,16 @@ pub fn Editor(
                 on:copy=move |e: ClipboardEvent| host.copy(&e)
                 on:cut=move |e: ClipboardEvent| {
                     host.copy(&e);
+                    if host.refused("cut") {
+                        return;
+                    }
                     host.apply(Doc::from_handle(doc).delete_selection(), "cut");
                 }
                 on:paste=move |e: ClipboardEvent| {
+                    if host.refused("paste") {
+                        e.prevent_default(); // not into the textarea either: it would commit later
+                        return;
+                    }
                     let text = e.clipboard_data().and_then(|dt| dt.get_data("text/plain").ok())
                         .unwrap_or_default();
                     if !text.is_empty() {
@@ -415,5 +455,39 @@ pub fn Editor(
                 children=move |(i, (w, h))| view! { <PageCanvas page=i w h host/> }
             />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edits_document;
+
+    /// Viewing mode refuses the keys that edit and keeps the ones that only move or select.
+    #[test]
+    fn only_editing_keys_edit_the_document() {
+        for key in ["Enter", "Backspace", "Delete", "Tab"] {
+            assert!(edits_document(key, false), "{key} edits");
+        }
+        for key in [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+            "x",
+            " ",
+        ] {
+            assert!(!edits_document(key, false), "{key} only moves or types");
+        }
+        for key in ["b", "I", "u", "z", "y"] {
+            assert!(edits_document(key, true), "Ctrl+{key} edits");
+        }
+        for key in ["a", "c", "f", "Home"] {
+            assert!(
+                !edits_document(key, true),
+                "Ctrl+{key} only selects or views"
+            );
+        }
     }
 }

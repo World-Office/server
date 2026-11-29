@@ -218,15 +218,34 @@ thread_local! {
     static CTX: std::cell::RefCell<Option<RwSignal<RibbonContext>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Host hook: flip edit mode. Hides the Insert/Draw/Chart tabs (their `when: ctx.isEditMode`).
-#[allow(non_snake_case)]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub fn woSetEditMode(on: bool) {
+/// The live edit mode (`false` = Viewing). The editor's input paths (editor.rs) and the editing
+/// engine commands (engine.rs) ask this before they touch the document. No context yet (host
+/// tests, before mount) counts as editing.
+pub(crate) fn is_edit_mode() -> bool {
+    CTX.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|ctx| ctx.try_get())
+            .map(|c| c.is_edit_mode)
+            .unwrap_or(true)
+    })
+}
+
+/// Flip edit mode — from Rust (Review > Display Mode) and from the host hook alike.
+fn set_edit_mode(on: bool) {
     CTX.with(|c| {
         if let Some(ctx) = c.borrow().as_ref() {
             ctx.update(|c| c.is_edit_mode = on);
         }
     });
+}
+
+/// Host hook: flip edit mode. Hides the Insert/Draw/Layout tabs (their `when: ctx.isEditMode`);
+/// while off, typing, paste and the editing engine commands are refused.
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woSetEditMode(on: bool) {
+    set_edit_mode(on);
 }
 
 /// Lines in a layout JSON document ({pages:[{paragraphs:[{lines:[…]}]}]}) — `woProbe("lines")`.
