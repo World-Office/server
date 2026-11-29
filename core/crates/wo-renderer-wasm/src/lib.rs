@@ -2537,15 +2537,22 @@ fn insert_char_at_cursor(
 
 /// Start a new paragraph at the cursor (Enter key / newline in pasted text).
 /// Inside a table cell, the new paragraph is added inside that cell.
+/// The new paragraph takes the current one's style and properties, as in Word: Enter in a
+/// list item continues the list, an indented or aligned paragraph keeps its indent and
+/// alignment. (A blank default here ended the list at the first Enter.)
 fn insert_paragraph_break(
     body: &mut DocxBody,
     cursor: CursorPos,
     path: Option<BlockPath>,
 ) -> CursorPos {
+    let (style_id, properties) = path
+        .and_then(|p| paragraph_at_mut(body, p))
+        .map(|p| (p.style_id.clone(), p.properties.clone()))
+        .unwrap_or_default();
     let new_para = DocxParagraph {
         fields: Vec::new(),
-        style_id: None,
-        properties: DocxParagraphProperties::default(),
+        style_id,
+        properties,
         raw_flds: Vec::new(),
         runs: vec![DocxRun::default()],
         section_properties: None,
@@ -5416,6 +5423,58 @@ mod tests {
         assert_eq!((pos.char_idx, pos.x), (1, 108.0));
         let (pos, _) = hit_test_position(&pages, 0, 102.0, line_y).unwrap();
         assert_eq!((pos.char_idx, pos.x), (0, 96.0));
+    }
+
+    /// Enter keeps the paragraph's style and properties (Word semantics): a list item continues
+    /// the list instead of ending it at the first Enter.
+    #[test]
+    fn enter_in_a_list_item_continues_the_list() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let mut para = DocxParagraph::default();
+        para.style_id = Some("ListParagraph".into());
+        para.properties.num_id = Some(1);
+        para.properties.ilvl = Some(2);
+        para.runs.push(DocxRun {
+            text: "a".into(),
+            ..Default::default()
+        });
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+
+        let cursor = insert_paragraph_break(
+            &mut body,
+            CursorPos {
+                page: 0,
+                para: 0,
+                line: 0,
+                char_idx: 1,
+                x: 104.0,
+                y: 96.0,
+            },
+            Some(BlockPath::BodyBlock(0)),
+        );
+        assert_eq!((cursor.para, cursor.char_idx), (1, 0));
+        let DocxBlock::Paragraph(next) = &body.blocks[1] else {
+            panic!("Enter must insert a paragraph after the current one");
+        };
+        assert_eq!(
+            (
+                next.properties.num_id,
+                next.properties.ilvl,
+                next.style_id.as_deref()
+            ),
+            (Some(1), Some(2), Some("ListParagraph")),
+            "the new paragraph carries the list and the style"
+        );
+        assert!(
+            next.runs.len() == 1 && next.runs[0].text.is_empty(),
+            "and starts empty"
+        );
+        let DocxBlock::Paragraph(first) = &body.blocks[0] else {
+            panic!("untouched")
+        };
+        assert_eq!(first.runs[0].text, "a");
     }
 
     #[test]
