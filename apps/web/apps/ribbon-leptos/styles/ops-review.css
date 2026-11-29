@@ -1,7 +1,71 @@
 /* ribbon/ops module "review": its own stylesheet, so module tasks never share a file. */
-/* The module has no visible DOM yet (every command but protect-document answers an honest
-   Err, and the protect toggle changes engine state, not pixels): an empty root must never
-   push the editor down. */
-.ops-panel#ops-review:empty {
+/* Every command here but protect-document and display mode answers an honest Err, and the
+   protect toggle changes engine state, not pixels. The ONE visible piece is the Display Mode
+   panel the Collaboration tab's button opens: closed, it must never push the editor down. */
+.ops-panel#ops-review {
   display: none;
+  position: absolute;
+  /* Below the ribbon (toolbar ≈ 146 px tall), like the page-setup panel: it must not cover
+     the button that opens it — a click on that while the panel is open would only reach the
+     panel (z-index 100). */
+  top: 150px;
+  left: 0;
+  z-index: 100;
+  width: 220px;
+  box-sizing: border-box;
+  background: var(--wo-bg-panel, #f9f9f9);
+  border: 1px solid var(--wo-chrome-border, #ccc);
+  padding: 8px 10px;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+  border-radius: 4px;
+  font-family: sans-serif;
+  font-size: 12px;
+  color: var(--wo-chrome-fg, #222);
+  user-select: none;
+}
+.ops-panel#ops-review.open {
+  display: block;
+}
+.rv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.rv-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.rv-close {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  color: #555;
+  padding: 2px 4px;
+}
+.rv-close:hover {
+  color: #111;
+}
+.rv-mode {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  padding: 5px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.rv-mode:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+.rv-mode[aria-pressed="true"] {
+  background: var(--wo-chrome-accent, #2f6fed);
+  color: #fff;
 }

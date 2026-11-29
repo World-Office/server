@@ -3,9 +3,14 @@
 //! mail merge, chat, protect-document and encrypt.
 //!
 //! Honesty rule (see `ops::mod`): the engine has no revision, comment, compare or mail-merge
-//! op, no display modes, no chat and no encryption — each of those answers `Err`. The ONE engine
-//! op here is **protect-document**: `wo_renderer_wasm::set_document_restriction` /
+//! op and no chat or encryption — each of those answers `Err`. The ONE engine op here is
+//! **protect-document**: `wo_renderer_wasm::set_document_restriction` /
 //! `get_document_restriction` record the document's protection (`readOnly` ↔ `none`).
+//!
+//! The other live command is **displayMode** (Review > Display Mode): a HOST switch, not an
+//! engine op. Editing / Reviewing / Viewing write the same edit mode the host hook
+//! `woSetEditMode` writes; while Viewing, the editor's input paths and the editing engine
+//! commands refuse (editor.rs, engine.rs).
 //!
 //! The engine RECORDS a restriction but does not enforce it on the edit path (`insert_text` /
 //! `handle_key_event` never consult the restriction store — only form filling does). So the
@@ -58,7 +63,6 @@ fn unavailable(command: &str) -> Option<&'static str> {
         "addComment" | "deleteComment" | "resolveComment" | "toggleComment" => NO_COMMENTS,
         "acceptChange" | "rejectChange" | "acceptAllChanges" | "rejectAllChanges"
         | "previousChange" | "nextChange" => NO_TRACKED_CHANGES,
-        "displayMode" => "display modes are not available yet",
         "compareDocuments" | "combineDocuments" => {
             "document compare is not available in the editor"
         }
@@ -74,6 +78,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     }
     Some(match cmd.command {
         "protect-document" => toggle_restriction(ui.doc),
+        // The ribbon Button carries no value: open the choices. A valued dispatch (a choice,
+        // a host test) switches straight to that mode.
+        "displayMode" => match Mode::named(cmd.value.as_deref().unwrap_or("")) {
+            Some(mode) => Ok(apply_mode(mode)),
+            None => open_panel(),
+        },
         // `unavailable` covers every other owned command (kept in step by the unit tests);
         // a gap there hands the command on (`?` → None) rather than inventing a message.
         _ => Err(unavailable(cmd.command)?.to_string()),
@@ -148,14 +158,140 @@ fn toggle_restriction(doc: u32) -> Result<String, String> {
     Ok(status)
 }
 
+// ── display mode: Review > Display Mode ───────────────────────────────────────────────────
+
+/// Word's three display modes. `Reviewing` is editing with tracked changes — the engine has no
+/// revision op, so the status says so instead of pretending to track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Editing,
+    Reviewing,
+    Viewing,
+}
+
+impl Mode {
+    /// The choices, in menu order.
+    pub const ALL: [Mode; 3] = [Mode::Editing, Mode::Reviewing, Mode::Viewing];
+
+    /// The value spelling (`data-mode`, a valued `displayMode` dispatch); `None` for the rest.
+    pub fn named(name: &str) -> Option<Mode> {
+        Some(match name {
+            "editing" => Mode::Editing,
+            "reviewing" => Mode::Reviewing,
+            "viewing" => Mode::Viewing,
+            _ => return None,
+        })
+    }
+
+    /// The value spelling of this mode.
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Editing => "editing",
+            Mode::Reviewing => "reviewing",
+            Mode::Viewing => "viewing",
+        }
+    }
+
+    /// The menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Editing => "Editing",
+            Mode::Reviewing => "Reviewing",
+            Mode::Viewing => "Viewing",
+        }
+    }
+
+    /// Viewing turns editing off; the other two keep it on — the same switch as `woSetEditMode`.
+    pub fn edits(self) -> bool {
+        self != Mode::Viewing
+    }
+
+    /// The `#status` text after choosing the mode (ADR-F4: what really happens).
+    pub fn status(self) -> String {
+        match self {
+            Mode::Editing => "displayMode ok (editing)".to_string(),
+            Mode::Reviewing => {
+                "displayMode ok (reviewing — editing on; tracked changes are not in the engine)"
+            }
+            .to_string(),
+            Mode::Viewing => {
+                { "displayMode ok (viewing — typing, paste and formatting are disabled)" }
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// The status after the ribbon Button (no value) opened the choices.
+pub const CHOOSE_STATUS: &str = "displayMode ok (choose a mode)";
+
+thread_local! {
+    /// The chosen mode and the panel's open state, created by [`Panel`] at mount.
+    static STATE: std::cell::Cell<Option<(RwSignal<Mode>, RwSignal<bool>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Switch to `mode`: the SAME edit mode the host hook `woSetEditMode` writes, plus the pressed
+/// state; a choice closes the panel. Answers with the status.
+fn apply_mode(mode: Mode) -> String {
+    crate::set_edit_mode(mode.edits());
+    if let Some((current, open)) = STATE.with(std::cell::Cell::get) {
+        current.set(mode);
+        open.set(false);
+    }
+    mode.status()
+}
+
+/// Open the choices (the ribbon Button carries no value).
+fn open_panel() -> Result<String, String> {
+    match STATE.with(std::cell::Cell::get) {
+        Some((_, open)) => {
+            open.set(true);
+            Ok(CHOOSE_STATUS.to_string())
+        }
+        None => Err("the display-mode panel is not mounted".into()),
+    }
+}
+
 // ── DOM ──────────────────────────────────────────────────────────────────────────────────
 
+/// The panel the Display Mode button opens: three choices, the current one pressed.
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
     install_probe(ui);
-    // No visible DOM yet: nothing here has a bar or popup (every command but protect answers
-    // an honest Err). The root stays as the stable hook for gate/review.cjs.
-    view! { <div class="ops-panel" id="ops-review"></div> }
+    const CSS: &str = include_str!("../../../styles/ops-review.css");
+    let current = RwSignal::new(Mode::Editing);
+    let open = RwSignal::new(false);
+    STATE.with(|s| s.set(Some((current, open))));
+
+    let status = ui.status;
+    let choose = move |mode: Mode| status.set(apply_mode(mode));
+    let choices = Mode::ALL
+        .iter()
+        .map(|mode| {
+            let mode = *mode;
+            view! {
+                <button class="rv-mode" data-mode=mode.name()
+                    aria-pressed=move || (current.get() == mode).to_string()
+                    title=mode.label()
+                    on:click=move |_| choose(mode)
+                >
+                    {mode.label()}
+                </button>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <style>{CSS}</style>
+        <div class="ops-panel" id="ops-review" class:open=move || open.get()>
+            <div class="rv-head">
+                <span class="rv-title">"Display Mode"</span>
+                <button class="rv-close" title="Close" on:click=move |_| open.set(false)>"×"</button>
+            </div>
+            {choices}
+        </div>
+    }
 }
 
 /// Gate hook: `window.woReviewProbe()` → the engine's stored restriction for the APP's document,
@@ -280,7 +416,7 @@ mod tests {
     #[test]
     fn every_owned_command_answers_honestly() {
         for c in OWNED {
-            if *c != "protect-document" {
+            if !matches!(*c, "protect-document" | "displayMode") {
                 assert!(unavailable(c).is_some(), "{c} has no answer");
             }
         }
@@ -315,6 +451,52 @@ mod tests {
         let tc = exec(&cmd("toggleTrackChanges"), &ui).expect("owned");
         assert_eq!(tc, Err(NO_REVISIONS.to_string()));
         // The honest Errs never touch the status signal themselves (lib.rs writes it).
+        assert_eq!(ui.status.try_get().as_deref(), Some(""));
+    }
+
+    /// The display-mode statuses are the frozen contract (gate/display-mode.cjs checks them word
+    /// for word); Reviewing keeps editing on and says why it is not tracking.
+    #[test]
+    fn display_mode_names_and_statuses() {
+        assert_eq!(Mode::named("editing"), Some(Mode::Editing));
+        assert_eq!(Mode::named("reviewing"), Some(Mode::Reviewing));
+        assert_eq!(Mode::named("viewing"), Some(Mode::Viewing));
+        assert_eq!(Mode::named("Read-only"), None);
+        assert!(Mode::Editing.edits() && Mode::Reviewing.edits());
+        assert!(!Mode::Viewing.edits(), "viewing is the read-only mode");
+        assert_eq!(Mode::Editing.status(), "displayMode ok (editing)");
+        assert_eq!(
+            Mode::Reviewing.status(),
+            "displayMode ok (reviewing — editing on; tracked changes are not in the engine)"
+        );
+        assert_eq!(
+            Mode::Viewing.status(),
+            "displayMode ok (viewing — typing, paste and formatting are disabled)"
+        );
+    }
+
+    /// Without a mounted panel: a valued dispatch still switches, and the bare button has
+    /// nowhere to open the choices and says so instead of a fake ok.
+    #[test]
+    fn display_mode_dispatch_without_a_panel() {
+        let (_, ui) = ui();
+        assert_eq!(
+            unavailable("displayMode"),
+            None,
+            "display modes are live now"
+        );
+        let bare = exec(&cmd("displayMode"), &ui).expect("owned");
+        assert_eq!(
+            bare,
+            Err("the display-mode panel is not mounted".to_string())
+        );
+        let viewing = Cmd {
+            id: "x",
+            command: "displayMode",
+            value: Some("viewing".into()),
+        };
+        assert_eq!(exec(&viewing, &ui), Some(Ok(Mode::Viewing.status())));
+        // The status signal is lib.rs's to write (the dispatcher), not the module's.
         assert_eq!(ui.status.try_get().as_deref(), Some(""));
     }
 
