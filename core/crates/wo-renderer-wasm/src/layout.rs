@@ -800,6 +800,17 @@ impl LayoutEngine {
             })
             .collect();
 
+        // Paragraph decoration (`w:shd`, `w:pBdr`): read from the model once per layout.
+        let shading = para.properties.shading.as_deref().and_then(shading_color);
+        let borders = para.properties.borders.as_ref().map(|b| {
+            [
+                b.top.is_some(),
+                b.right.is_some(),
+                b.bottom.is_some(),
+                b.left.is_some(),
+            ]
+        });
+
         if chunks.is_empty() {
             let empty_line = LaidOutLine {
                 chars: vec![],
@@ -810,8 +821,8 @@ impl LayoutEngine {
             };
             return (
                 vec![LaidOutParagraph {
-                    shading: None,
-                    borders: None,
+                    shading,
+                    borders,
                     lines: vec![empty_line],
                     y: start_y,
                     height: base_lh_px,
@@ -1007,8 +1018,8 @@ impl LayoutEngine {
         let para_h = cursor_y - start_y;
         (
             vec![LaidOutParagraph {
-                shading: None,
-                borders: None,
+                shading,
+                borders,
                 lines,
                 y: start_y,
                 height: para_h.max(base_lh_px),
@@ -1041,6 +1052,18 @@ impl LayoutEngine {
         }
 
         for para in &page.paragraphs {
+            // Paragraph shading: the fill behind the paragraph's whole content box — before
+            // everything the paragraph contains.
+            if let Some(fill) = para.shading {
+                canvas.set_fill(wo_renderer::color::Paint::Color(fill));
+                canvas.fill_rect(
+                    page.layout.content_x,
+                    para.y,
+                    page.layout.content_width,
+                    para.height,
+                );
+            }
+
             // Draw list marker if present (before the paragraph's lines)
             if let Some(ref marker) = para.list_marker {
                 let font_size_px = (para.marker_font_size_pt * PT_TO_PX) as f64;
@@ -1084,6 +1107,30 @@ impl LayoutEngine {
                     );
                 }
             }
+
+            // Paragraph borders: 1-px black lines on the requested sides of the content box
+            // (`[top, right, bottom, left]`), over the paragraph's content. The coordinates are
+            // floored so every line is exactly one pixel row/column, never a straddled two.
+            if let Some(sides) = para.borders {
+                canvas.set_fill(wo_renderer::color::Paint::Color(Color::BLACK));
+                let x = page.layout.content_x.floor();
+                let right = (page.layout.content_x + page.layout.content_width).floor() - 1.0;
+                let top = para.y.floor();
+                let bottom = (para.y + para.height).floor() - 1.0;
+                let (w, h) = (right - x + 1.0, bottom - top + 1.0);
+                if sides[0] {
+                    canvas.fill_rect(x, top, w, 1.0);
+                }
+                if sides[2] {
+                    canvas.fill_rect(x, bottom, w, 1.0);
+                }
+                if sides[3] {
+                    canvas.fill_rect(x, top, 1.0, h);
+                }
+                if sides[1] {
+                    canvas.fill_rect(right, top, 1.0, h);
+                }
+            }
         }
     }
 
@@ -1104,6 +1151,15 @@ impl LayoutEngine {
 }
 
 // ── Color parsing ────────────────────────────────────────────────────
+
+/// Paragraph shading fill (`w:shd w:fill`: a hex colour without `#`). `none`, `auto` and
+/// anything unparsable paint nothing.
+fn shading_color(fill: &str) -> Option<Color> {
+    if fill.eq_ignore_ascii_case("none") || fill.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    parse_color_hex(fill)
+}
 
 /// Word "text highlight color" → the fill painted behind the glyph. The Word palette names
 /// map to their classic RGB values (`yellow`, `darkGreen`, …); a hex string (with or without
@@ -1268,6 +1324,93 @@ mod tests {
         engine.render_page_to_canvas(&pages[0], &mut canvas);
         let c0 = &line.chars[0];
         let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
+        assert!(
+            r > 240 && g > 240 && b > 240,
+            "unexpected fill: ({r},{g},{b})"
+        );
+    }
+
+    /// Paragraph shading fills the paragraph's whole content box behind its text, and borders
+    /// draw 1-px lines on exactly the requested sides — on the raster, not only in the model.
+    #[test]
+    fn test_paragraph_shading_and_borders_laid_out_and_painted() {
+        use wo_ooxml::model::{DocxBlock, DocxBorder, DocxParagraphBorders, DocxRun};
+
+        let para = |fill: Option<&str>, sides: Option<[bool; 4]>| {
+            let mut para = DocxParagraph::default();
+            let mut run = DocxRun::default();
+            run.text = "hello".into();
+            para.runs.push(run);
+            para.properties.shading = fill.map(|s| s.to_string());
+            let side = || DocxBorder {
+                style: "single".into(),
+                size: Some(8),
+                color: Some("000000".into()),
+                space: Some(1),
+            };
+            para.properties.borders = sides.map(|s| DocxParagraphBorders {
+                top: s[0].then(side),
+                right: s[1].then(side),
+                bottom: s[2].then(side),
+                left: s[3].then(side),
+            });
+            DocxBlock::Paragraph(para)
+        };
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(para(Some("FFFF00"), Some([true, false, true, false])));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let p0 = &pages[0].paragraphs[0];
+        assert!(p0.shading.is_some() && p0.borders == Some([true, false, true, false]));
+
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
+        let (y, h) = (p0.y, p0.height);
+        let px = |cx: f32, cy: f32| {
+            let (r, g, b, _) = canvas.get_pixel(cx as u32, cy as u32);
+            (r, g, b)
+        };
+        // Shading: right of the text, inside the box — yellow; above the box — white.
+        let (r, g, b) = px(x + w - 40.0, y + h / 2.0);
+        assert!(
+            r > 200 && g > 200 && b < 80,
+            "no shading fill: ({r},{g},{b})"
+        );
+        let (r, g, b) = px(x + w - 40.0, y - 2.0);
+        assert!(
+            r > 240 && g > 240 && b > 240,
+            "fill above the box: ({r},{g},{b})"
+        );
+        // Top and bottom lines: dark across the whole content width.
+        for cy in [y, y + h - 1.0] {
+            let (r, g, b) = px(x + w - 40.0, cy);
+            assert!(
+                r < 80 && g < 80 && b < 80,
+                "no border line at y={cy}: ({r},{g},{b})"
+            );
+        }
+        // No left/right sides: the content edge column stays yellow.
+        let (r, g, b) = px(x, y + h / 2.0);
+        assert!(r > 200 && g > 200, "unexpected left border: ({r},{g},{b})");
+
+        // `none` on both: the same spot stays white, no lines.
+        let mut body = DocxBody::default();
+        body.blocks.push(para(Some("none"), Some([false; 4])));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let p0 = &pages[0].paragraphs[0];
+        assert!(p0.shading.is_none() && p0.borders.is_some());
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        let (r, g, b) = {
+            let (r, g, b, _) = canvas.get_pixel(
+                (pages[0].layout.content_x + pages[0].layout.content_width - 40.0) as u32,
+                (p0.y + p0.height / 2.0) as u32,
+            );
+            (r, g, b)
+        };
         assert!(
             r > 240 && g > 240 && b > 240,
             "unexpected fill: ({r},{g},{b})"

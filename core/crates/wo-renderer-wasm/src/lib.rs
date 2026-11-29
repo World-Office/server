@@ -3370,12 +3370,14 @@ fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
 /// Apply paragraph-level formatting based on the format JSON.
 /// Returns true if paragraph-level formatting keys are present.
 fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
-    const PARA_FMT_KEYS: [&str; 5] = [
+    const PARA_FMT_KEYS: [&str; 7] = [
         "align",
         "heading",
         "lineSpacing",
         "spacingBefore",
         "spacingAfter",
+        "shading",
+        "borders",
     ];
 
     let has_para_fmt = PARA_FMT_KEYS.iter().any(|k| format.get(*k).is_some());
@@ -3405,6 +3407,36 @@ fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -
     }
     if let Some(spacing_after) = format.get("spacingAfter").and_then(|v| v.as_u64()) {
         para.properties.spacing_after = Some(spacing_after as i32);
+    }
+    // Paragraph shading: `w:shd w:fill`, a hex colour with or without `#`, stored uppercase
+    // without `#`; `none` removes it.
+    if let Some(fill) = format.get("shading").and_then(|v| v.as_str()) {
+        para.properties.shading = (fill != "none").then(|| {
+            fill.trim_start_matches('#')
+                .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                .to_ascii_uppercase()
+        });
+    }
+    // Paragraph borders: the presets box / all / grid all draw the four sides here — the model
+    // has no "between" bar (Word's All and Grid add one between paragraphs); `none` removes
+    // them. Word's `w:pBdr`: single, size 8 (= 1 pt), black, 1 pt of space.
+    if let Some(preset) = format.get("borders").and_then(|v| v.as_str()) {
+        para.properties.borders = if preset == "none" {
+            None
+        } else {
+            let side = || wo_ooxml::model::DocxBorder {
+                style: "single".into(),
+                size: Some(8),
+                color: Some("000000".into()),
+                space: Some(1),
+            };
+            Some(wo_ooxml::model::DocxParagraphBorders {
+                top: Some(side()),
+                right: Some(side()),
+                bottom: Some(side()),
+                left: Some(side()),
+            })
+        };
     }
 
     has_para_fmt
@@ -5511,6 +5543,103 @@ mod tests {
     }
 
     /// A selection spreads a list or indent command over every paragraph it touches (Word),
+    /// `shading` and `borders` are paragraph format keys: they land on the caret's paragraph
+    /// (`w:shd` hex, `w:pBdr` sides), `none` removes them, and the layout carries both.
+    #[test]
+    fn shading_and_borders_keys_reach_the_caret_paragraph_and_the_layout() {
+        use wo_ooxml::model::{DocxBlock, DocxRun, OoxmlDocument};
+
+        let doc_handle = 4343u32;
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            text: "abc def".into(),
+            ..Default::default()
+        });
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![DocxBlock::Paragraph(para)],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        set_cursor(
+            doc_handle,
+            CursorPos {
+                page: 0,
+                para: 0,
+                line: 0,
+                char_idx: 2,
+                x: 104.0,
+                y: 96.0,
+            },
+        );
+
+        apply_formatting(
+            doc_handle,
+            r##"{"shading":"#ffff00","borders":"box"}"##,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(p.properties.shading.as_deref(), Some("FFFF00"));
+        let sides = p.properties.borders.as_ref().expect("borders");
+        let top = sides.top.as_ref().expect("top");
+        assert_eq!(
+            (top.style.as_str(), top.size, top.color.as_deref()),
+            ("single", Some(8), Some("000000"))
+        );
+        assert!(sides.right.is_some() && sides.bottom.is_some() && sides.left.is_some());
+
+        // The layout carries both to the painter.
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(
+            pages[0].paragraphs[0].shading,
+            Some(wo_renderer::color::Color::new(1.0, 1.0, 0.0, 1.0))
+        );
+        assert_eq!(pages[0].paragraphs[0].borders, Some([true; 4]));
+
+        // `none` removes both.
+        apply_formatting(
+            doc_handle,
+            r##"{"shading":"none","borders":"none"}"##,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert!(p.properties.shading.is_none() && p.properties.borders.is_none());
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        assert!(laid.shading.is_none() && laid.borders.is_none());
+
+        release_document(doc_handle).ok();
+    }
+
     /// and the ranged apply consumes the selection like a ranged character format.
     #[test]
     fn list_command_on_a_selection_covers_every_selected_paragraph() {
