@@ -45,6 +45,8 @@ fn three_line_page() -> LaidOutPage {
         content_height: 856.0,
     };
     let para = LaidOutParagraph {
+        shading: None,
+        borders: None,
         lines: vec![line(72.0, 10), line(92.0, 10), line(112.0, 10)],
         y: 72.0,
         height: 60.0,
@@ -139,6 +141,8 @@ fn selection_outside_document_yields_no_rects() {
 fn selection_across_paragraphs_spans_both() {
     let mut page = three_line_page();
     page.paragraphs.push(LaidOutParagraph {
+        shading: None,
+        borders: None,
         // two 5-char lines at y 172, 192
         lines: vec![line(172.0, 5), line(192.0, 5)],
         y: 172.0,
@@ -160,6 +164,8 @@ fn selection_across_paragraphs_spans_both() {
 #[test]
 fn empty_paragraph_selection_yields_no_rects() {
     let empty_para = LaidOutParagraph {
+        shading: None,
+        borders: None,
         lines: vec![line(72.0, 0)],
         y: 72.0,
         height: 20.0,

@@ -127,6 +127,12 @@ pub struct LaidOutParagraph {
     pub marker_x: f32,
     /// Font size in points for the list marker.
     pub marker_font_size_pt: f32,
+    /// Paragraph shading (`w:shd` on `w:pPr`): the fill behind the paragraph's whole box.
+    /// Parsed once per paragraph at layout time — never per frame.
+    pub shading: Option<Color>,
+    /// Paragraph borders (`w:pBdr`): `[top, right, bottom, left]`, each drawn as a 1-px line on
+    /// that side of the paragraph's content box.
+    pub borders: Option<[bool; 4]>,
 }
 
 impl Default for LaidOutParagraph {
@@ -140,6 +146,8 @@ impl Default for LaidOutParagraph {
             list_marker: None,
             marker_x: 0.0,
             marker_font_size_pt: 0.0,
+            shading: None,
+            borders: None,
         }
     }
 }
@@ -802,6 +810,8 @@ impl LayoutEngine {
             };
             return (
                 vec![LaidOutParagraph {
+                    shading: None,
+                    borders: None,
                     lines: vec![empty_line],
                     y: start_y,
                     height: base_lh_px,
@@ -997,6 +1007,8 @@ impl LayoutEngine {
         let para_h = cursor_y - start_y;
         (
             vec![LaidOutParagraph {
+                shading: None,
+                borders: None,
                 lines,
                 y: start_y,
                 height: para_h.max(base_lh_px),

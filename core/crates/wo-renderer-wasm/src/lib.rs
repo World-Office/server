@@ -5375,6 +5375,8 @@ mod tests {
                 content_height: 931.0,
             },
             paragraphs: vec![LaidOutParagraph {
+                shading: None,
+                borders: None,
                 lines: vec![LaidOutLine {
                     chars: chars
                         .chars()
@@ -5623,6 +5625,8 @@ mod tests {
             ..Default::default()
         }));
         let laid = |path: BlockPath, style_id: Option<&str>| LaidOutParagraph {
+            shading: None,
+            borders: None,
             lines: Vec::new(),
             y: 96.0,
             height: 18.0,
