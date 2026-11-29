@@ -14,3 +14,11 @@
 .pages.multi .page {
   width: 100% !important;
 }
+
+/* .pages has children that are not pages — the IME bridge's <output> and, once shown, the
+   View > Ruler bar. In a grid each of them would take a page cell (the 0×0 output pushed page 1
+   into column 2 and page 2 onto the next row). They span the whole row instead; the pages fill
+   the cells after them. */
+.pages.multi > :not(.page) {
+  grid-column: 1 / -1;
+}

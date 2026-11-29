@@ -131,11 +131,29 @@ const url = process.argv[2];
     pagesMulti.length >= 2 && pagesMulti[1].right <= container.right + 1,
     `page2.right=${pagesMulti[1].right.toFixed(1)}, container.right=${container.right.toFixed(1)}`);
 
+  // ── 3b. With the View > Ruler bar shown (RULER moves #ops-ruler into .pages, above page 1):
+  // the bar spans the row, the two pages keep sharing the next one. It stays shown from here on,
+  // so the toggles below run with it present.
+  await page.click('[role=tab]#tab-view');
+  await page.waitForSelector('#ruler', { state: 'attached', timeout: 10000 });
+  await clickStatus('#ruler');
+  await page.waitForSelector('#ops-ruler.shown', { state: 'visible', timeout: 10000 });
+  await page.waitForTimeout(300);
+  const withRuler = await pagesInfo();
+  check('multi-page with the ruler shown: the pages still share a row',
+    withRuler.length === 2 && Math.abs(withRuler[0].top - withRuler[1].top) <= 1 && withRuler[0].left !== withRuler[1].left,
+    `tops: ${withRuler.map((p) => r1(p.top)).join(', ')} lefts: ${withRuler.map((p) => r1(p.left)).join(', ')}`);
+  const rulerAbovePages = await page.evaluate(() => {
+    const bar = document.querySelector('#ops-ruler').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.page')).every((p) => bar.bottom <= p.getBoundingClientRect().top + 1);
+  });
+  check('multi-page with the ruler shown: the bar sits above every page', rulerAbovePages);
+
   // ── 4. Draw tab → #draw-multiple-pages (should toggle to stacked)
   await page.click('[role=tab]#tab-draw');
   const toggleStatus1 = await clickStatus('#draw-multiple-pages');
   check('toggleMultiplePages first click status',
-    toggleStatus1 === 'multiplePages ok (1 column)',
+    toggleStatus1 === 'toggleMultiplePages ok (1 column)',
     toggleStatus1);
 
   // After toggle, pages should be stacked again
@@ -148,7 +166,7 @@ const url = process.argv[2];
   // ── 5. Click #draw-multiple-pages again (should go back to side-by-side)
   const toggleStatus2 = await clickStatus('#draw-multiple-pages');
   check('toggleMultiplePages second click status',
-    toggleStatus2 === 'multiplePages ok (2 columns)',
+    toggleStatus2 === 'toggleMultiplePages ok (2 columns)',
     toggleStatus2);
 
   // Verify side-by-side again
@@ -159,7 +177,8 @@ const url = process.argv[2];
     `tops: ${pagesMulti2.map(p => p.top.toFixed(1)).join(', ')}`);
 
   // ── 6. Click #fit-to-width afterwards (on View tab)
-  await page.click('[role=tab]#tab-view');
+  // fit-to-width and multiple-pages live on the HOME tab's view group, not the View tab (see gate/view.cjs)
+  await page.click('[role=tab]#tab-home');
   await page.waitForSelector('#fit-to-width', { state: 'attached', timeout: 10000 });
   await page.waitForTimeout(100);
   const fitStatus = await clickStatus('#fit-to-width');
@@ -180,18 +199,18 @@ const url = process.argv[2];
   }
 
   // ── 7. Test with single page document
-  await page.click('[role=tab]#tab-home');
-  await page.locator('.page').first().click();
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Delete');
-  await page.keyboard.type('single');
-  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'insert ok');
+  // Ctrl+A does not cross pages yet (an engine gap, XFAIL in gate/editor.cjs), so deleting the
+  // text leaves page 2: go back to the one-page blank instead.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready');
+  await page.evaluate(() => window.woSetEditMode(true));
+  await page.waitForTimeout(300);
   
   // Should now have only 1 page
   const pageCountSingle = await page.evaluate(() => document.querySelectorAll('.page').length);
   check('single page document', pageCountSingle === 1, `count = ${pageCountSingle}`);
   
-  await page.click('[role=tab]#tab-view');
+  await page.click('[role=tab]#tab-home');
   const mpStatusSingle = await clickStatus('#multiple-pages');
   check('multiplePages with single page document',
     mpStatusSingle === 'multiplePages ok (2 columns — the document has one page)',
@@ -206,7 +225,7 @@ const url = process.argv[2];
     });
     return hasError;
   });
-  check('no page errors (all pages have canvas)', !pageErrors, 'some pages missing canvas');
+  check('no page errors (all pages have canvas)', !pageErrors, pageErrors ? 'some pages missing canvas' : `${pageCountSingle} page(s), all with a canvas`);
 
   // -- Final summary
   if (errors.length > 0) {

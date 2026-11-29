@@ -69,15 +69,21 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     // Check the number of pages
     let page_count = ui.view.pages.get().len();
 
-    let status = if mode {
-        if page_count >= 2 {
-            "multiplePages ok (2 columns)".to_string()
+    // The status names the command that was dispatched (ADR-F4): the Draw tab's toggle answers
+    // as `toggleMultiplePages`, not as the Home tab's `multiplePages`.
+    let status = format!(
+        "{} ok ({})",
+        cmd.command,
+        if mode {
+            if page_count >= 2 {
+                "2 columns"
+            } else {
+                "2 columns — the document has one page"
+            }
         } else {
-            "multiplePages ok (2 columns — the document has one page)".to_string()
+            "1 column"
         }
-    } else {
-        "multiplePages ok (1 column)".to_string()
-    };
+    );
 
     crate::editor::focus_input();
     Some(Ok(status))
