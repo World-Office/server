@@ -81,17 +81,27 @@ const url = process.argv[2];
     r1.bands === 2 && r1.ticks >= 48 && r1.nums >= 5 && r1.marks === 2,
     `bands=${r1.bands} ticks=${r1.ticks} nums=${r1.nums} marks=${r1.marks}`);
 
-  // ── 2. markers follow the caret: type 'abc' → both at the content edge (0) ──
+  // ── 2. markers follow the caret: type 'abc' → both at the text edge, the page margin ──
+  // The ruler reports page pixels: body text starts at the margin (96 px on A4 with 1 in
+  // margins — the page-setup gate's number), not at 0. The caret is the witness: Home puts it
+  // on the first glyph, End back after the last.
   await page.locator('.page').first().click();
   await page.keyboard.type('abc');
   await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'insert ok');
   // the 150 ms poll re-reads the caret after the edit
   await page.waitForTimeout(400);
+  const pageLeft = (await page.locator('.page').first().boundingBox()).x;
+  const caretX = async () => (await page.evaluate(() => document.querySelector('.page .caret').getBoundingClientRect().x)) - pageLeft;
+  await page.keyboard.press('Home');
+  await page.waitForTimeout(250);
+  const textEdge = await caretX(); // the caret on the first glyph = the text edge, give or take the overlay's own width
+  await page.keyboard.press('End');
+  await page.waitForTimeout(250);
   const r2 = await ruler();
   const left = Number(r2.left);
   const first = Number(r2.first);
-  check('data-left-px within ±2 of 0 after typing abc', Math.abs(left) <= 2, `data-left-px=${r2.left}`);
-  check('data-first-px within ±2 of 0 after typing abc', Math.abs(first) <= 2, `data-first-px=${r2.first}`);
+  check('data-left-px sits at the text edge after typing abc (page margin, 96)', Math.abs(left - textEdge) <= 2 && Math.abs(left - 96) <= 2, `data-left-px=${r2.left} caret-on-first-glyph=${textEdge.toFixed(1)}`);
+  check('data-first-px sits at the text edge after typing abc', Math.abs(first - textEdge) <= 2 && Math.abs(first - 96) <= 2, `data-first-px=${r2.first}`);
 
   // ── 3. indent moves the left marker (the engine's list-level indent; LIST-RENDER renders it) ──
   const before = Number((await ruler()).left);
@@ -101,8 +111,8 @@ const url = process.argv[2];
   check('indent status', sInd === 'indent ok', sInd);
   await page.waitForTimeout(400); // the poll re-lays-out when the view rev bumps
   const after = Number((await ruler()).left);
-  xfail('indent grows data-left-px by > 10', after - before > 10,
-    `data-left-px ${before} → ${after} — the engine stores ilvl/numId but the layout gives them no indent yet (LIST-RENDER); the marker reads lines[].x, the text edge`);
+  check('indent moves data-left-px right by one level (96 → 144)', Math.abs(before - 96) <= 2 && Math.abs(after - 144) <= 2,
+    `data-left-px ${before} → ${after} — the marker reads lines[].x, the text edge`);
 
   // ── 4. the selection survives the poll's relayout ──
   // Back to the View tab? No — the drag is on the page; the tab does not matter. The caret sits
