@@ -5423,6 +5423,7 @@ mod tests {
                             italic: false,
                             underline: false,
                             highlight: None,
+                            is_para_end: false,
                         })
                         .collect(),
                     x: 96.0,

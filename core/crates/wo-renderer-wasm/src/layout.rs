@@ -100,6 +100,9 @@ pub struct LaidOutChar {
     /// `#[cfg(test)]` helpers (`lib.rs` `one_line_page`,
     /// `selection_rects_tests.rs` `line`) — they need `highlight: None`.
     pub highlight: Option<Color>,
+    /// The paragraph's last char (set at layout time): the painter puts Word's "¶"
+    /// formatting mark after it when marks are shown.
+    pub is_para_end: bool,
 }
 
 /// A laid-out line containing characters.
@@ -988,6 +991,7 @@ impl LayoutEngine {
                     italic: chunk.italic,
                     underline: chunk.underline,
                     highlight: chunk.highlight,
+                    is_para_end: false,
                 });
                 cur_x += ch_w;
 
