@@ -107,14 +107,17 @@ const check = (name, ok, detail = '') => {
     const inkBefore = await ink();
     await page.keyboard.press('Control+b');
     await waitExact('key b ok');
-    const fmtBold = await runfmt();
-    check('Ctrl+B bolded the caret run (engine)', fmtBold.bold === true, JSON.stringify(fmtBold));
     check('bold re-rasterized the page (ink grew)', (await ink()) > inkBefore,
       `dark ${inkBefore} → ${await ink()}`);
-
-    // ── 5. collapse the selection: click at the end of "def" (past the last char's ink). ──
-    await page.mouse.click(vx(geo.def.x1 + 2), vy(geo.y));
+    // The caret after Ctrl+B sits on the selection's END edge — in the non-bold ` def` run
+    // (runs split at the edges now, as in Word). The bold is read inside "abc".
+    await page.mouse.click(vx(Math.round((geo.abc.x0 + geo.abc.x1) / 2)), vy(geo.y));
     check('selection is gone after the click', (await selected()) === '', JSON.stringify(await selected()));
+    const fmtBold = await runfmt();
+    check('Ctrl+B bolded "abc" (engine runfmt inside "abc")', fmtBold.bold === true, JSON.stringify(fmtBold));
+
+    // ── 5. the caret inside the bold "abc": the painter copies the caret run's formatting. ──
+    //        (A caret at the end of "def" would copy NON-bold — Word's painter too.) ──
 
     // ── 6. #copy-style with NO selection: copy the caret run's formatting and ARM. ──
     await page.click('#copy-style');

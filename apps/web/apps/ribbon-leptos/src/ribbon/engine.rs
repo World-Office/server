@@ -168,6 +168,13 @@ impl Doc {
         wo_renderer_wasm::apply_structure_op(self.0, op, s, o, m)
     }
 
+    /// [`Self::structure`] for the ops that take a value — `insert-hyperlink`'s address,
+    /// `insert-bookmark`'s name.
+    pub fn structure_value(&self, op: &str, value: &str) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::apply_structure_op_with_value(self.0, op, value, s, o, m)
+    }
+
     // ── Editing: the canvas host's input path (same flow as the React CanvasEditor) ────────
 
     /// A navigation/edit key: arrows, Home/End, Enter, Backspace, Delete — and Ctrl+A/Z/Y/B/I/U,

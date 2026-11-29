@@ -51,7 +51,8 @@ thread_local! {
 }
 
 /// Gate hook: inspect the APP's document through the engine — `runfmt` (formatting at the caret,
-/// as the engine reports it), `selected` (selection text), `dark` (ink on page 0). What the
+/// as the engine reports it), `selected` (selection text), `dark` (ink on page 0), `bookmarks`
+/// (the engine's bookmark catalogue). What the
 /// pixels and the ribbon claim can then be checked against the engine's own state.
 /// camelCase on purpose: JS-facing name (gates call `window.woProbe`).
 #[allow(non_snake_case)]
@@ -64,6 +65,7 @@ pub fn woProbe(what: String) -> String {
             .map(|f| f.to_string())
             .unwrap_or_else(|e| e),
         "selected" => d.selected_text(),
+        "bookmarks" => wo_renderer_wasm::get_bookmarks(d.handle()).unwrap_or_else(|e| e),
         // Line count via a probe that does NOT disturb the layout: insert-nothing style would
         // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
         // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.

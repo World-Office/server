@@ -17,6 +17,7 @@ pub mod clipboard;
 pub mod find_replace;
 pub mod font;
 pub mod insert_text;
+pub mod links;
 pub mod marks;
 pub mod multipage;
 pub mod navigation;
@@ -70,6 +71,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         .or_else(|| page_setup::exec(cmd, ui))
         .or_else(|| para_deco::exec(cmd, ui))
         .or_else(|| para_text::exec(cmd, ui))
+        .or_else(|| links::exec(cmd, ui))
         .or_else(|| font::exec(cmd, ui))
         .or_else(|| marks::exec(cmd, ui))
         .or_else(|| multipage::exec(cmd, ui))
@@ -169,7 +171,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("highlightCode", "plugins are not available in the editor"),
     ("hyphenation", "the engine has no hyphenation"),
     ("image", "the engine has no image model"),
-    ("insertBookmark", "the engine has no bookmark model"),
     (
         "insertCaption",
         "captions need fields — not in the engine (a caption numbers through a SEQ field)",
@@ -204,7 +205,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "table of contents needs fields — not in the engine",
     ),
     ("lineNumbers", "the engine has no line numbering"),
-    ("link", "the engine has no hyperlink model"),
     ("mendeley", "plugins are not available in the editor"),
     ("mergeShapes", "the engine has no shape model to merge"),
     ("ocr", "plugins are not available in the editor"),
@@ -271,6 +271,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <page_setup::Panel ui/>
         <para_deco::Panel ui/>
         <para_text::Panel ui/>
+        <links::Panel ui/>
         <tools::Panel ui/>
         <insert_text::Panel ui/>
         <view::Panel ui/>
@@ -312,6 +313,7 @@ mod tests {
             ("page_setup", page_setup::OWNED),
             ("para_deco", para_deco::OWNED),
             ("para_text", para_text::OWNED),
+            ("links", links::OWNED),
             ("font", font::OWNED),
             ("marks", marks::OWNED),
             ("multipage", multipage::OWNED),

@@ -44,6 +44,7 @@ for g in port editor ime group tabbar measure; do bash gate/$g.sh; done   # buil
 | Paragraph shading and borders (`shading ok (#ffff00)`, `borders ok (box)`; deferred: bar/between presets draw the same four lines) | `gate/deco.cjs` |
 | Formatting marks ¶ · → painted as overlays (`toggleNonprinting ok (shown)` / `(hidden)`) | `gate/marks.cjs` |
 | Change case, list levels, text direction (`changeCase ok (UPPERCASE — 11 chars)` / `(… — word)`, `multilevelList ok (level 2)`, `setTextDirection ok (rtl — stored; text is still laid out left-to-right)` — bidi is deferred) | `gate/text-ops.cjs` |
+| Hyperlinks and bookmarks: the linked word drawn link blue + underlined, the rest black (`link ok (linked "def" → https://example.com)`), bookmarks in the engine's catalogue (`insertBookmark ok (bookmark "bm1")`); a bare caret, a blank address, a bad or duplicate name are refused and the panel stays open; Bookmark lives on the References tab | `gate/links.cjs` |
 | wasm/JS size budget | `gate/measure.sh` → `MEASUREMENTS.md` |
 
 ## Layout

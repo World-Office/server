@@ -788,6 +788,9 @@ impl LayoutEngine {
                     .map(|s| s as f32 / 2.0)
                     .unwrap_or(default_fs_pt)
                     .max(6.0);
+                // A link renders as a link — the Hyperlink style's blue and underline — unless
+                // the run carries its own color / underline.
+                let link = r.hyperlink_rid.is_some() || r.hyperlink_anchor.is_some();
                 let c = r
                     .color
                     .as_ref()
@@ -798,14 +801,20 @@ impl LayoutEngine {
                             format!("#{}", c)
                         }
                     })
-                    .unwrap_or_else(|| "#000000".into());
+                    .unwrap_or_else(|| {
+                        if link {
+                            "#0563C1".into()
+                        } else {
+                            "#000000".into()
+                        }
+                    });
                 FormattedChunk {
                     text: &r.text,
                     font_size_pt: fs,
                     color: c,
                     bold: r.bold,
                     italic: r.italic,
-                    underline: r.underline.is_some(),
+                    underline: r.underline.is_some() || link,
                     highlight: r.highlight.as_deref().and_then(highlight_color),
                 }
             })
@@ -1108,6 +1117,16 @@ impl LayoutEngine {
                             self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
                         canvas.set_fill(wo_renderer::color::Paint::Color(hc));
                         canvas.fill_rect(lc.x, lc.y, advance, line.height);
+                    }
+                    // Underline — the run's own or a link's: a rule just under the baseline,
+                    // spanning the glyph's advance (spaces included), under the ink.
+                    if lc.underline {
+                        let advance =
+                            self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
+                        let thickness = (lc.font_size_pt * PT_TO_PX * 0.08).max(1.0);
+                        let y = lc.y + lc.font_size_pt * PT_TO_PX * 0.8 + thickness;
+                        canvas.set_fill(wo_renderer::color::Paint::Color(color));
+                        canvas.fill_rect(lc.x, y, advance, thickness);
                     }
                     let y_pos = (lc.y + lc.font_size_pt * PT_TO_PX * 0.8) as f64;
                     canvas.draw_text_weighted(

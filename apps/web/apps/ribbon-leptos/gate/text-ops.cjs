@@ -95,6 +95,12 @@ const url = process.argv[2];
   const ink0 = await inkColumns();
   check('select all reads hello world', (await selectAll()) === 'hello world');
   check('case panel opens', (await clickStatus('#change-case')) === 'changeCase ok (pick a case)' && JSON.stringify(await panel()) === JSON.stringify(['block', 'case']), JSON.stringify(await panel()));
+  // `closest()` answers Ok(None) for "not inside" — the closer used to test `is_err()`.
+  await page.click('#status');
+  check('a click outside closes the panel', (await panel())[0] === 'none', JSON.stringify(await panel()));
+  // (A re-open repeats the status, so wait for the panel, not a status change.)
+  await page.click('#change-case');
+  await page.waitForSelector('#ops-para-text.open');
   const pick = (sel) => clickStatus(`#ops-para-text ${sel}`);
   check('UPPERCASE status', (await pick('[data-case="upper"]')) === 'changeCase ok (UPPERCASE — 11 chars)', await status());
   check('panel closes after a pick', (await panel())[0] === 'none', JSON.stringify(await panel()));

@@ -26,8 +26,8 @@ use wasm_bindgen::prelude::*;
 use wo_common::op::EditableModel;
 use wo_common::path::{Path, Range};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable, OoxmlDocument,
-    PptxPresentation, XlsxWorkbook,
+    BookmarkMarker, DocxBlock, DocxBody, DocxBookmark, DocxParagraph, DocxParagraphProperties,
+    DocxRun, DocxTable, OoxmlDocument, PptxPresentation, Relationship, XlsxWorkbook,
 };
 use wo_ooxml::parser::OoxmlParser;
 use wo_ooxml::serializer::OoxmlSerializer;
@@ -3232,6 +3232,13 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
         .map_err(|e| format!("edited document.xml: {e}"))?
         .read_to_end(&mut new_doc_xml)
         .map_err(|e| e.to_string())?;
+    // The edited package's relationships: the ones the edit added (a new hyperlink's) must
+    // reach the saved package, whose own rels part is kept.
+    let mut edited_rels = String::new();
+    if let Ok(mut rels) = edited_zip.by_name("word/_rels/document.xml.rels") {
+        rels.read_to_string(&mut edited_rels)
+            .map_err(|e| e.to_string())?;
+    }
 
     let mut original_zip = zip::ZipArchive::new(Cursor::new(original.to_vec()))
         .map_err(|e| format!("original zip: {e}"))?;
@@ -3239,20 +3246,72 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     let mut out = zip::ZipWriter::new(&mut buf);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
+    let mut original_has_rels = false;
 
     for i in 0..original_zip.len() {
-        let entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
+        let mut entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
         if name == "word/document.xml" {
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(&new_doc_xml).map_err(|e| e.to_string())?;
+        } else if name == "word/_rels/document.xml.rels" {
+            original_has_rels = true;
+            let mut original_rels = String::new();
+            entry
+                .read_to_string(&mut original_rels)
+                .map_err(|e| e.to_string())?;
+            drop(entry);
+            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip);
+            out.start_file(&name, opts).map_err(|e| e.to_string())?;
+            out.write_all(merged.as_bytes())
+                .map_err(|e| e.to_string())?;
         } else {
             // copy_entry preserves compression metadata per part
             out.raw_copy_file(entry).map_err(|e| e.to_string())?;
         }
     }
+    if !original_has_rels && !edited_rels.is_empty() {
+        out.start_file("word/_rels/document.xml.rels", opts)
+            .map_err(|e| e.to_string())?;
+        out.write_all(edited_rels.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
     out.finish().map_err(|e| e.to_string())?;
     Ok(buf.into_inner())
+}
+
+/// The original rels part plus every relationship the edit added (a new hyperlink's): the part
+/// is kept as written and gains what the edited `document.xml` refers to. An internal target
+/// must exist in the original package — a part only the minimal package carries (a comments.xml
+/// gained this session) stays unsaved, as before.
+fn attribute<'a>(element: &'a str, name: &str) -> &'a str {
+    element
+        .split(&format!("{name}=\""))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("")
+}
+
+fn merge_rels(
+    original: &str,
+    edited: &str,
+    package: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+) -> String {
+    let mut out = original.to_string();
+    for chunk in edited.split("<Relationship ").skip(1) {
+        let (element, _) = chunk.split_once("/>").unwrap_or((chunk, ""));
+        let id = attribute(element, "Id");
+        let external = element.contains("TargetMode=\"External\"");
+        let present = external
+            || package
+                .by_name(&format!("word/{}", attribute(element, "Target")))
+                .is_ok();
+        if !id.is_empty() && !original.contains(&format!("Id=\"{id}\"")) && present {
+            let at = out.rfind("</Relationships>").unwrap_or(out.len());
+            out.insert_str(at, &format!("<Relationship {element}/>"));
+        }
+    }
+    out
 }
 
 /// Get the current selection highlight rectangles as JSON.
@@ -3496,6 +3555,15 @@ fn format_runs_in_range(
                 let para_start_char = if pi == start_para { start_char } else { 0 };
                 let para_end_char = if pi == end_para { end_char } else { usize::MAX };
 
+                // Word formats exactly the selection: a run straddling an edge splits there
+                // first, so the property lands on the selected chars only.
+                if para_start_char > 0 {
+                    split_run_at(para, para_start_char, false);
+                }
+                if para_end_char < usize::MAX {
+                    split_run_at(para, para_end_char, false);
+                }
+
                 // Apply formatting to runs that intersect with [para_start_char, para_end_char)
                 let mut global_pos = 0usize;
                 for run in para.runs.iter_mut() {
@@ -3730,6 +3798,20 @@ pub fn apply_structure_op(
     orientation: &str,
     margin_pt: f32,
 ) -> Result<String, String> {
+    apply_structure_op_with_value(doc_handle, op, "", page_size, orientation, margin_pt)
+}
+
+/// [`apply_structure_op`] for the ops that take a value: `insert-hyperlink` (the address) and
+/// `insert-bookmark` (the name). Every other op ignores `value`.
+#[wasm_bindgen]
+pub fn apply_structure_op_with_value(
+    doc_handle: u32,
+    op: &str,
+    value: &str,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
     let mut body = extract_body(doc_handle)?;
     let cursor = get_cursor(doc_handle);
     let paras_len = body.paragraphs().len();
@@ -3935,6 +4017,8 @@ pub fn apply_structure_op(
                 para.properties.spacing_after = Some(80);
             }
         }
+        "insert-hyperlink" => insert_hyperlink(doc_handle, &mut body, ranged, cursor, value)?,
+        "insert-bookmark" => insert_bookmark(&mut body, ranged, cursor, value)?,
         "set-text-direction-ltr" => {
             if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
                 para.properties.bidi = false;
@@ -4004,6 +4088,239 @@ fn change_case(text: &str, kind: &str) -> String {
         }
     }
     out
+}
+
+/// Mark the selected chars as an external hyperlink to `value` — runs split at the selection
+/// edges, like run formatting — and keep the relationship in `body.hyperlink_rels` (one per
+/// target). The selection must be real: a bare caret has nothing to link.
+fn insert_hyperlink(
+    doc_handle: u32,
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+    value: &str,
+) -> Result<(), String> {
+    let url = value.trim();
+    let Some(anchor) = ranged else {
+        return Err("select the text to link first".to_string());
+    };
+    if url.is_empty() {
+        return Err("the link needs an address".to_string());
+    }
+    let rid = match body.hyperlink_rels.iter().find(|r| r.target == url) {
+        Some(rel) => rel.id.clone(),
+        None => {
+            let id = format!("rId{}", next_rel_id(doc_handle, body));
+            body.hyperlink_rels.push(Relationship {
+                id: id.clone(),
+                rel_type:
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                        .to_string(),
+                target: url.to_string(),
+                target_mode: Some("External".to_string()),
+            });
+            id
+        }
+    };
+    let (sp, sc, ep, ec) = selection_bounds(anchor, cursor);
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        if rs > 0 {
+            split_run_at(para, rs, false);
+        }
+        if re < usize::MAX {
+            split_run_at(para, re, false);
+        }
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                run.hyperlink_rid = Some(rid.clone());
+                run.hyperlink_anchor = None;
+            }
+            pos += len;
+        }
+    }
+    Ok(())
+}
+
+/// The next free `rIdN` for a new relationship: one past the highest number anywhere — the
+/// relationships the model keeps (links, images) and the original package's own rels part
+/// (styles, settings, …), which the model does not keep.
+fn next_rel_id(doc_handle: u32, body: &DocxBody) -> u32 {
+    let num = |id: &str| {
+        id.strip_prefix("rId")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let mut max = body
+        .hyperlink_rels
+        .iter()
+        .chain(&body.image_rels)
+        .map(|r| num(&r.id))
+        .max()
+        .unwrap_or(0);
+    let original = DOC_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .cloned();
+    if let Some(bytes) = original {
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+            if let Ok(mut rels) = archive.by_name("word/_rels/document.xml.rels") {
+                let mut xml = String::new();
+                if rels.read_to_string(&mut xml).is_ok() {
+                    for (i, _) in xml.match_indices("Id=\"rId") {
+                        let digits: String = xml[i + 7..]
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect();
+                        max = max.max(digits.parse().unwrap_or(0));
+                    }
+                }
+            }
+        }
+    }
+    max + 1
+}
+
+/// A bookmark named `value` spanning the selection (a point at a bare caret): marker runs at
+/// the range boundaries — a run splits where a boundary falls inside it — plus the catalogue
+/// entry. Word's name rules: a letter first, no spaces, at most 40 chars, unique per document.
+fn insert_bookmark(
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+    value: &str,
+) -> Result<(), String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("the bookmark needs a name".to_string());
+    }
+    if !name.chars().next().is_some_and(|c| c.is_alphabetic())
+        || name.chars().any(|c| c.is_whitespace())
+        || name.chars().count() > 40
+    {
+        return Err(
+            "a bookmark name starts with a letter, has no spaces and at most 40 chars".to_string(),
+        );
+    }
+    if body
+        .bookmarks
+        .iter()
+        .any(|b| b.name.as_deref() == Some(name))
+    {
+        return Err(format!("a bookmark named `{name}` already exists"));
+    }
+    let id = (body
+        .bookmarks
+        .iter()
+        .filter_map(|b| b.id.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1)
+    .to_string();
+    let (sp, sc, ep, ec) = ranged.map(|a| selection_bounds(a, cursor)).unwrap_or((
+        cursor.para,
+        cursor.char_idx,
+        cursor.para,
+        cursor.char_idx,
+    ));
+    let flat = flat_paragraphs(body);
+    // Start first: a point bookmark then reads start-before-end wherever the caret sits.
+    insert_marker(
+        body,
+        &flat,
+        sp,
+        sc,
+        BookmarkMarker::Start(DocxBookmark {
+            id: id.clone(),
+            name: Some(name.to_string()),
+        }),
+    );
+    insert_marker(body, &flat, ep, ec, BookmarkMarker::End(id.clone()));
+    body.bookmarks.push(DocxBookmark {
+        id,
+        name: Some(name.to_string()),
+    });
+    Ok(())
+}
+
+/// Put `marker` into flat paragraph `pi` at char offset `off`, splitting the run that holds
+/// the offset inside it (OOXML markers live between runs).
+fn insert_marker(
+    body: &mut DocxBody,
+    flat: &[BlockPath],
+    pi: usize,
+    off: usize,
+    marker: BookmarkMarker,
+) {
+    let Some(para) = flat.get(pi).and_then(|p| paragraph_at_mut(body, *p)) else {
+        return;
+    };
+    let i = split_run_at(para, off, matches!(marker, BookmarkMarker::End(_)));
+    para.runs.insert(
+        i,
+        DocxRun {
+            bookmark: Some(marker),
+            ..Default::default()
+        },
+    );
+}
+
+/// The run index where char offset `off` of the paragraph sits — splitting the run that holds
+/// it inside (a boundary mid-run needs two runs). Marker runs have no text, so an offset never
+/// falls inside one; a `past_markers` boundary (a bookmark's end) lands after the zero-width
+/// runs already at the offset, past the end the index is the run count.
+fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: bool) -> usize {
+    let mut pos = 0usize;
+    let mut split = None;
+    for (i, run) in para.runs.iter_mut().enumerate() {
+        let len = run.text.chars().count();
+        if off == pos && !(past_markers && len == 0) {
+            return i;
+        }
+        if off < pos + len {
+            let byte = run
+                .text
+                .char_indices()
+                .nth(off - pos)
+                .map_or(run.text.len(), |(b, _)| b);
+            let mut tail = run.clone();
+            tail.text = run.text.split_off(byte);
+            split = Some((i + 1, tail));
+            break;
+        }
+        pos += len;
+    }
+    match split {
+        Some((i, tail)) => {
+            para.runs.insert(i, tail);
+            i
+        }
+        None => para.runs.len(),
+    }
+}
+
+/// The document's bookmarks as JSON — `[{"id":"1","name":"bm1"}, …]` in document order.
+#[wasm_bindgen]
+pub fn get_bookmarks(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let list: Vec<serde_json::Value> = body
+        .bookmarks
+        .iter()
+        .map(|b| serde_json::json!({ "id": b.id, "name": b.name }))
+        .collect();
+    serde_json::to_string(&list).map_err(|e| e.to_string())
 }
 
 /// Change the case of chars `[start_char, end_char)` of paragraph `first` and up to the end
@@ -5522,6 +5839,8 @@ mod collab_tests;
 mod events_tests;
 #[cfg(test)]
 mod image_render_tests;
+#[cfg(test)]
+mod links_tests;
 #[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]

@@ -221,7 +221,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
         else {
             return;
         };
-        if target.closest("#ops-font").is_err() {
+        // Not inside: `closest` answers Ok(None) for that (only a JS error is Err). A ribbon
+        // button's own click dispatches synchronously and may OPEN this panel after the bubble
+        // reaches the window — a button (or tab) is never "outside".
+        if target
+            .closest("#ops-font, button, [role=tab]")
+            .ok()
+            .flatten()
+            .is_none()
+        {
             open.set(false);
         }
     };

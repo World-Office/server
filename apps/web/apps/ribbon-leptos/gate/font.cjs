@@ -78,6 +78,12 @@ async function run() {
     const darkBefore = await page.evaluate(() => Number(window.woProbe('dark')));
     await page.click('#text-color');
     await page.waitForSelector('#ops-font.open');
+    // `closest()` answers Ok(None) for "not inside" — the closer used to test `is_err()`.
+    await page.click('#status');
+    const outsideClosed = (await page.isVisible('#ops-font.open')) === false;
+    log(`${outsideClosed ? 'PASS' : 'FAIL'} click outside closes the panel`);
+    await page.click('#text-color');
+    await page.waitForSelector('#ops-font.open');
     await page.click('button[title="#ff0000"]');
     await page.waitForFunction(() => document.querySelector('#status').textContent === 'text-color ok (#ff0000)');
     const colorStatus = await page.textContent('#status');
