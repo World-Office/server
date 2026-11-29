@@ -1334,6 +1334,14 @@ pub fn relayout(
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
 }
 
+/// Formatting marks (Word's Show/Hide ¶): `true` paints a grey "·" in every space, a "→" in
+/// every tab and a "¶" after each paragraph — painter overlays the next render adds; the
+/// model and the layout never change.
+#[wasm_bindgen]
+pub fn set_show_marks(on: bool) {
+    layout::SHOW_MARKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[wasm_bindgen]
 pub fn layout_document(
     doc_handle: u32,
