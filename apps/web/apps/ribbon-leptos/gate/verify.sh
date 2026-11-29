@@ -5,7 +5,7 @@
 # gate is verified the moment it exists (CI does not enumerate gates either).
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ROOT="$(cd "$APP/../../.." && pwd)"
+ROOT="$(cd "$APP/../../../.." && pwd)"
 RIB="$APP"
 CORE="$ROOT/core"
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -32,10 +32,11 @@ run engine-clippy "$CORE" cargo clippy -p wo-renderer-wasm -p wo-ooxml --lib -- 
 run engine-tests "$CORE" cargo test -p wo-renderer-wasm -p wo-ooxml --lib
 for sh in "$APP"/gate/*.sh; do
   stem="$(basename "$sh" .sh)"
-  # gaps.sh is the af `goal.done` gate (exit 1 while measured gaps remain) — a campaign
-  # measure, not a build check; verify.sh itself is the runner.
+  # common.sh is a helper (needs the probe path as $1), gaps.sh is the af `goal.done` gate
+  # (exit 1 while measured gaps remain) — neither is a build check; verify.sh itself is the runner.
   [ "$stem" = verify ] && continue
   [ "$stem" = gaps ] && continue
+  [ "$stem" = common ] && continue
   run "gate-$stem" "$APP" bash "gate/$stem.sh"
 done
 echo "----"; echo "VERIFY: $passed passed, $failed failed"
