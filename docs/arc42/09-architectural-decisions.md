@@ -87,9 +87,12 @@
 
 ## ADR-F3 · Ops modules own commands BY NAME and answer BEFORE the engine
 
-- **Status:** ✅ decided 2026-11-28, implemented — all 7 modules expose
+- **Status:** ✅ decided 2026-11-28, implemented — all 17 modules expose
   `pub const OWNED`; `lib.rs` asks `ribbon::ops::exec` first, the engine is
   the fallback; `ops::tests::only_sanctioned_names_shadow_the_engine` holds.
+  Amended 2026-11-29 (campaign 2a): a module is one per INDEPENDENTLY
+  BUILDABLE feature — a ribbon area, or a slice of one (`para_deco`,
+  `para_text`, `marks` split Home > Paragraph) — not one per area.
 - **Context:** Dispatch was engine-first, so a module could never answer a
   name the engine also claims. The audit (2026-11-28) found the generator
   emitting control IDS instead of the `onChange` commands, which left the
@@ -102,8 +105,9 @@
   (3) A module may own a name the engine also applies ONLY if listed in
   `ops::tests::ENGINE_OVERLAP` with a reason (`font` ×4, `paragraph`
   `lineSpacing`); a test fails on any other shadowing and on stale entries.
-  (4) Panels call `ui.doc().exec` directly — the module→engine call, not
-  the bus — so the swatch keeps its own honest status (rendered vs stored).
+  (4) Panels call the engine directly (`ui.doc().exec`, `.structure`,
+  `.relayout`) — the module→engine call, not the bus — so the swatch keeps
+  its own honest status (rendered vs stored).
 - **Consequences:** FOR — ownership is data; the status names the command
   that ran (TS contract); one test pins the only sanctioned overlaps.
   AGAINST — `Ui.cmd` (the bus) was never read by any module and is gone;
