@@ -102,6 +102,20 @@ const url = process.argv[2];
   const first = Number(r2.first);
   check('data-left-px sits at the text edge after typing abc (page margin, 96)', Math.abs(left - textEdge) <= 2 && Math.abs(left - 96) <= 2, `data-left-px=${r2.left} caret-on-first-glyph=${textEdge.toFixed(1)}`);
   check('data-first-px sits at the text edge after typing abc', Math.abs(first - textEdge) <= 2 && Math.abs(first - 96) <= 2, `data-first-px=${r2.first}`);
+  // What is DRAWN must match what is reported: the marker x comes from the engine as page px
+  // already, so a ruler that adds the margin again paints it 96 px too far right (zero-width
+  // triangles with symmetric borders: the centre is the position). Measured from inside the
+  // ruler's own 1 px border — the page's border, which the margin is inside of too.
+  const drawn = (cls) => page.evaluate((c) => {
+    const r0 = document.querySelector('#ops-ruler');
+    const rl = r0.getBoundingClientRect().left + parseFloat(getComputedStyle(r0).borderLeftWidth);
+    return [...document.querySelectorAll(`#ops-ruler .${c}`)].map((m) => {
+      const r = m.getBoundingClientRect();
+      return Math.round((r.left + r.width / 2 - rl) * 10) / 10;
+    });
+  }, cls);
+  check('the drawn left-indent marker sits at data-left-px', (await drawn('rl-mark-left')).every((x) => Math.abs(x - left) <= 2), `drawn=${(await drawn('rl-mark-left')).join(',')} data=${left}`);
+  check('the drawn first-line marker sits at data-first-px', (await drawn('rl-mark-first')).every((x) => Math.abs(x - first) <= 2), `drawn=${(await drawn('rl-mark-first')).join(',')} data=${first}`);
 
   // ── 3. indent moves the left marker (the engine's list-level indent; LIST-RENDER renders it) ──
   const before = Number((await ruler()).left);
@@ -113,6 +127,7 @@ const url = process.argv[2];
   const after = Number((await ruler()).left);
   check('indent moves data-left-px right by one level (96 → 144)', Math.abs(before - 96) <= 2 && Math.abs(after - 144) <= 2,
     `data-left-px ${before} → ${after} — the marker reads lines[].x, the text edge`);
+  check('the drawn left-indent marker moved with it', (await drawn('rl-mark-left')).every((x) => Math.abs(x - after) <= 2), `drawn=${(await drawn('rl-mark-left')).join(',')} data=${after}`);
 
   // ── 4. the selection survives the poll's relayout ──
   // Back to the View tab? No — the drag is on the page; the tab does not matter. The caret sits

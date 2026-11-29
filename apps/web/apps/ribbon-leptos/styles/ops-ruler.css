@@ -66,6 +66,8 @@
   height: 0;
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
+  /* the box is its two borders: `left` is its left edge, so pull the tip onto the position */
+  margin-left: -4px;
 }
 .rl-mark-first {
   top: 0;

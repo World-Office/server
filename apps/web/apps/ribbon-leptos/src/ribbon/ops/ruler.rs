@@ -8,9 +8,9 @@
 //! 2. ticks every 1/8 in (12 px at 96 dpi), longer every 1/2 in, a number every inch,
 //! 3. the caret paragraph's indent markers: the left-indent marker at the text's left edge
 //!    (the 2nd and later lines' `x`) and the first-line marker at the FIRST line's `x`, both
-//!    exposed as `data-left-px` / `data-first-px` on `#ops-ruler` (page-relative px, content
-//!    edge = 0 — the engine's `lines[].x` is already content-relative: measured 0.0 for a
-//!    fresh document whose `marginPx` is 96, see `line_x_is_content_relative`).
+//!    exposed as `data-left-px` / `data-first-px` on `#ops-ruler` and drawn as-is: the
+//!    engine's `lines[].x` is page px (a fresh document's text sits on the margin, measured
+//!    96.0 for `marginPx` 96, see `line_x_is_page_relative`), so no margin is added.
 //!
 //! HOW the markers stay current: a 150 ms `set_interval` while shown (cleared on hide) that
 //! re-reads the caret (`wo_renderer_wasm::get_cursor_position`) and re-lays-out
@@ -307,7 +307,7 @@ pub fn geom_of(v: &serde_json::Value) -> Option<Geom> {
     })
 }
 
-/// The caret paragraph's `(left, first)` indent in content-relative px: `first` is the FIRST
+/// The caret paragraph's `(left, first)` indent in page px, as the engine reports them: `first` is the FIRST
 /// line's `x`, `left` the 2nd and later lines' `x` (a single-line paragraph has no later line —
 /// its text edge is the first line's). `para` is the engine's document-global paragraph index;
 /// the layout is flattened page by page in document order, which is the same sequence.
@@ -365,16 +365,13 @@ pub fn Panel(ui: Ui) -> impl IntoView {
             .map(|(x, n)| (g.margin_px + x, n))
             .collect::<Vec<_>>()
     });
-    // (left band, right band x) then the two markers, all absolute px
+    // (left band, right band x), absolute px
     let bands = Memo::new(move |_| {
         let g = geom.get();
         (g.margin_px, g.width_px - g.margin_px)
     });
-    let markers = Memo::new(move |_| {
-        let g = geom.get();
-        let m = marks.get();
-        (g.margin_px + m.0, g.margin_px + m.1)
-    });
+    // The markers are the one position that comes from the engine — already page px.
+    let markers = Memo::new(move |_| marks.get());
 
     view! {
         <style>{CSS}</style>
@@ -489,10 +486,10 @@ mod tests {
     }
 
     /// The margin decision, MEASURED on the real engine: a fresh document's first line has
-    /// `x == 0` while `marginPx == 96` — the layout's `lines[].x` is content-relative, so the
-    /// markers need NO margin subtraction (`data-left-px` is line x as-is).
+    /// `x == marginPx == 96` — the layout's `lines[].x` is page px, so the markers take it
+    /// as-is and must NOT add the margin again (that painted them 96 px too far right).
     #[test]
-    fn line_x_is_content_relative() {
+    fn line_x_is_page_relative() {
         let d = crate::ribbon::engine::Doc::open(crate::BLANK_DOCX).expect("open");
         let _ = d.layout().expect("layout");
         let _ = d.insert_text("hello").expect("insert");
@@ -506,7 +503,12 @@ mod tests {
             g.margin_px
         );
         let (left, first) = marks_of(&v, 0).expect("marks");
-        assert!(first.abs() < 0.01, "line x is content-relative: {}", first);
+        assert!(
+            (first - g.margin_px).abs() < 0.01,
+            "line x is page px, the text sits on the margin: {} vs margin {}",
+            first,
+            g.margin_px
+        );
         assert_eq!(left, first, "one line — both markers on the text edge");
     }
 
