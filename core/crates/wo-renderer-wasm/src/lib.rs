@@ -1342,6 +1342,26 @@ pub fn set_show_marks(on: bool) {
     layout::SHOW_MARKS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The caret paragraph's list level, 1-based like the ribbon's gallery (`ilvl` + 1) — for a
+/// status that names the level a Promote / Demote actually reached.
+#[wasm_bindgen]
+pub fn get_caret_list_level(doc_handle: u32) -> Result<u8, String> {
+    let mut body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let paras_len = body.paragraphs().len();
+    if paras_len == 0 {
+        return Err("Document body is empty".to_string());
+    }
+    let pidx = cursor.para.min(paras_len.saturating_sub(1));
+    let para = body_paragraphs_mut(&mut body, pidx, pidx)
+        .next()
+        .ok_or_else(|| "the paragraph is not a list".to_string())?;
+    if para.properties.num_id.is_none() {
+        return Err("the paragraph is not a list".to_string());
+    }
+    Ok(para.properties.ilvl.unwrap_or(0).saturating_add(1))
+}
+
 #[wasm_bindgen]
 pub fn layout_document(
     doc_handle: u32,
@@ -3752,6 +3772,54 @@ pub fn apply_structure_op(
                 para.properties.ilvl = Some(cur.saturating_sub(1));
             }
         }
+        "change-case-upper"
+        | "change-case-lower"
+        | "change-case-title"
+        | "change-case-sentence"
+        | "change-case-toggle" => {
+            // Char-precise inside the runs — case is text, not formatting, so no run is
+            // split. A selection transforms exactly its range; otherwise the caret's word
+            // (the run text around the caret, bounded by whitespace).
+            let kind = &op["change-case".len() + 1..];
+            if let Some(a) = ranged {
+                let (sp, sc, ep, ec) = selection_bounds(a, cursor);
+                change_case_range(&mut body, sp, ep, sc, ec, kind);
+            } else if let Some((ws, we)) = caret_word(&mut body, pidx, cursor.char_idx) {
+                change_case_range(&mut body, pidx, pidx, ws, we, kind);
+            } else {
+                return Err("there is no word at the caret".to_string());
+            }
+        }
+        "list-level-1" | "list-level-2" | "list-level-3" | "list-level-4" | "list-promote"
+        | "list-demote" => {
+            // The op signature carries only a name, so the level rides in it ("list-level-N",
+            // 1-based like Word's gallery; the model's `ilvl` is 0-based). Promote / demote
+            // step by one, saturating at 0..=8. Only list paragraphs move.
+            let level = match op {
+                "list-promote" | "list-demote" => None,
+                _ => Some(
+                    op["list-level-".len()..]
+                        .parse::<u8>()
+                        .map_err(|_| format!("Unknown structure op: {op}"))?
+                        .saturating_sub(1),
+                ),
+            };
+            let is_list = body_paragraphs_mut(&mut body, pidx, pidx)
+                .next()
+                .and_then(|p| p.properties.num_id)
+                .is_some();
+            if !is_list {
+                return Err("the paragraph is not a list".to_string());
+            }
+            for para in body_paragraphs_mut(&mut body, first, last) {
+                let cur = para.properties.ilvl.unwrap_or(0);
+                para.properties.ilvl = Some(match (op, level) {
+                    ("list-promote", _) => cur.saturating_sub(1),
+                    ("list-demote", _) => cur.saturating_add(1).min(8),
+                    (_, level) => level.unwrap_or(cur),
+                });
+            }
+        }
         "insert-table" => {
             // Insert a 2x2 table after the cursor paragraph
             use wo_ooxml::model::{DocxTable, DocxTableCell, DocxTableProperties, DocxTableRow};
@@ -3892,6 +3960,126 @@ pub fn apply_structure_op(
 
 /// Body paragraphs `first..=last`, by block index — the index `cursor.para` means while the
 /// document has no tables.
+/// `text` with its case changed — `kind` is one of the `change-case-*` suffixes. The first
+/// letter rule (title, sentence) applies at the START of `text`, so callers pass exactly the
+/// chars that should change.
+fn change_case(text: &str, kind: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at_word_start = true;
+    for ch in text.chars() {
+        match kind {
+            "upper" => out.extend(ch.to_uppercase()),
+            "lower" => out.extend(ch.to_lowercase()),
+            "toggle" => {
+                if ch.is_uppercase() {
+                    out.extend(ch.to_lowercase())
+                } else {
+                    out.extend(ch.to_uppercase())
+                }
+            }
+            "title" => {
+                if ch.is_whitespace() {
+                    out.push(ch);
+                    at_word_start = true;
+                } else if at_word_start {
+                    out.extend(ch.to_uppercase());
+                    at_word_start = false;
+                } else {
+                    out.extend(ch.to_lowercase());
+                    // Word's rule: a word also starts after a hyphen or any other symbol.
+                    at_word_start = !ch.is_alphanumeric();
+                }
+            }
+            "sentence" => {
+                if ch.is_whitespace() && out.is_empty() {
+                    out.push(ch);
+                } else if at_word_start {
+                    out.extend(ch.to_uppercase());
+                    at_word_start = false;
+                } else {
+                    out.extend(ch.to_lowercase());
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Change the case of chars `[start_char, end_char)` of paragraph `first` and up to the end
+/// of `last` (the same range convention as `format_runs_in_range`), run by run, splitting
+/// nothing: a run keeps its formatting, only its chars change case.
+fn change_case_range(
+    body: &mut DocxBody,
+    first: usize,
+    last: usize,
+    start_char: usize,
+    end_char: usize,
+    kind: &str,
+) {
+    for pi in first..=last {
+        let Some(para) = body_paragraphs_mut(body, pi, pi).next() else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == first { start_char } else { 0 },
+            if pi == last { end_char } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            let (s, e) = (rs.max(pos), re.min(pos + len));
+            if s < e {
+                let mut out = String::with_capacity(run.text.len());
+                let mut region = String::new();
+                let mut in_region = false;
+                for (i, ch) in run.text.chars().enumerate() {
+                    let within = i + pos >= s && i + pos < e;
+                    if within {
+                        region.push(ch);
+                    } else {
+                        if in_region {
+                            out.push_str(&change_case(&region, kind));
+                            region.clear();
+                        }
+                        out.push(ch);
+                    }
+                    in_region = within;
+                }
+                if in_region {
+                    out.push_str(&change_case(&region, kind));
+                }
+                run.text = out;
+            }
+            pos += len;
+        }
+    }
+}
+
+/// The word around the caret in flat paragraph `pidx`: `[start, end)` char bounds of the
+/// whitespace-bounded run of non-space chars that holds the caret — or the one just LEFT of
+/// the caret when it sits at a word end (end of text, or before a space). `None` when there is
+/// no such word.
+fn caret_word(body: &mut DocxBody, pidx: usize, char_idx: usize) -> Option<(usize, usize)> {
+    let para = body_paragraphs_mut(body, pidx, pidx).next()?;
+    let chars: Vec<char> = para.runs.iter().flat_map(|r| r.text.chars()).collect();
+    let mut s = char_idx.min(chars.len());
+    if s == chars.len() || chars[s].is_whitespace() {
+        s = s.saturating_sub(1);
+    }
+    if chars.is_empty() || chars[s].is_whitespace() {
+        return None;
+    }
+    while s > 0 && !chars[s - 1].is_whitespace() {
+        s -= 1;
+    }
+    let mut e = s;
+    while e < chars.len() && !chars[e].is_whitespace() {
+        e += 1;
+    }
+    Some((s, e))
+}
+
 fn body_paragraphs_mut(
     body: &mut DocxBody,
     first: usize,
@@ -5807,6 +5995,87 @@ mod tests {
         // Should not panic
         let result = release_document(99999);
         assert!(result.is_ok());
+    }
+
+    /// Change case: a selection transforms exactly its chars (a run keeps its formatting),
+    /// a bare caret takes its word — the one just left of an end-of-text caret — and every
+    /// kind has Word's meaning.
+    #[test]
+    fn change_case_follows_the_selection_or_the_caret_word() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "hello world", sz, or, m).unwrap();
+        let at = |char_idx: usize| CursorPos {
+            page: 0,
+            para: 0,
+            line: 0,
+            char_idx,
+            x: 104.0,
+            y: 96.0,
+        };
+        let text = || -> String {
+            let body = extract_body(h).expect("body");
+            body.blocks
+                .iter()
+                .flat_map(|b| match b {
+                    DocxBlock::Paragraph(p) => {
+                        p.runs.iter().map(|r| r.text.clone()).collect::<Vec<_>>()
+                    }
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        // Ranged: chars 0..5 of the one run, then the anchor clears like any ranged apply.
+        set_selection_anchor(h, 0, 0);
+        set_cursor(h, at(5));
+        apply_structure_op(h, "change-case-upper", sz, or, m).expect("layout json");
+        assert_eq!(text(), "HELLO world");
+        // A bare caret before the space takes the word to its LEFT.
+        apply_structure_op(h, "change-case-lower", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello world");
+        // A bare caret at the end of "hello world" → the word to the left.
+        set_cursor(h, at(11));
+        // Bare caret at the end of "hello world" → the word to the left.
+        apply_structure_op(h, "change-case-title", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello World");
+        apply_structure_op(h, "change-case-toggle", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello wORLD");
+        apply_structure_op(h, "change-case-sentence", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello World");
+        apply_structure_op(h, "change-case-lower", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello world");
+        assert_eq!(change_case("ab CD-ef gh", "title"), "Ab Cd-Ef Gh");
+        assert_eq!(change_case(" ab cd", "sentence"), " Ab cd");
+    }
+
+    /// List levels: the gallery sets 1..4 (the model's `ilvl` is 0-based), promote / demote
+    /// step and saturate, the level is readable for a status, and a plain paragraph refuses.
+    #[test]
+    fn list_levels_set_step_and_refuse_non_lists() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "item", sz, or, m).unwrap();
+        let refuses = |op: &str| {
+            let err = apply_structure_op(h, op, sz, or, m).expect_err("not a list");
+            assert!(err.contains("not a list"), "{err:?}");
+        };
+        refuses("list-demote");
+        assert!(get_caret_list_level(h).is_err());
+        apply_structure_op(h, "bullet-list", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1);
+        apply_structure_op(h, "list-demote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 2);
+        apply_structure_op(h, "list-level-4", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 4);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 3);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1, "saturates at level 1");
     }
 
     /// `get_run_formatting` at end-of-text: caret-only applies land on the run the caret is
