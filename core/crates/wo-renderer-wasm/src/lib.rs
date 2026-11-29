@@ -10,6 +10,7 @@
 pub mod canvas_bridge;
 pub mod events;
 pub mod layout;
+pub mod ops;
 pub mod props;
 pub mod session;
 pub mod stub_model;
@@ -97,7 +98,7 @@ static NEXT_DOC_HANDLE: AtomicU32 = AtomicU32::new(1000);
 
 /// Cursor position within a document.
 #[derive(Debug, Clone, Copy, Default)]
-struct CursorPos {
+pub struct CursorPos {
     pub page: u32,
     pub para: usize,
     pub line: usize,
@@ -1787,7 +1788,7 @@ pub fn handle_mouse_drag(
 }
 
 /// Helper: extract body from doc model (clone it out to avoid borrow conflicts).
-fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
+pub(crate) fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let model_store = model_store.lock().unwrap();
     let doc = model_store
@@ -1797,7 +1798,7 @@ fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
 }
 
 /// Helper: store modified body back into the doc model.
-fn store_body(doc_handle: u32, body: DocxBody) -> Result<(), String> {
+pub(crate) fn store_body(doc_handle: u32, body: DocxBody) -> Result<(), String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut model_store = model_store.lock().unwrap();
     let doc = model_store
@@ -1824,7 +1825,7 @@ fn table_at_mut(body: &mut DocxBody, i: usize) -> Option<&mut DocxTable> {
 }
 
 /// Read-only paragraph lookup by block path.
-fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
+pub(crate) fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
     match path {
         BlockPath::BodyBlock(b) => match body.blocks.get(b)? {
             DocxBlock::Paragraph(p) => Some(p),
@@ -1846,7 +1847,7 @@ fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
 }
 
 /// Mutable paragraph lookup by block path.
-fn paragraph_at_mut(body: &mut DocxBody, path: BlockPath) -> Option<&mut DocxParagraph> {
+pub(crate) fn paragraph_at_mut(body: &mut DocxBody, path: BlockPath) -> Option<&mut DocxParagraph> {
     match path {
         BlockPath::BodyBlock(b) => match body.blocks.get_mut(b)? {
             DocxBlock::Paragraph(p) => Some(p),
@@ -1949,7 +1950,7 @@ fn clear_goal_x(doc_handle: u32) {
 }
 
 /// Concatenated run text of the flat paragraph at `flat_idx`.
-fn para_text(body: &DocxBody, flat_idx: usize) -> String {
+pub(crate) fn para_text(body: &DocxBody, flat_idx: usize) -> String {
     flat_paragraphs(body)
         .get(flat_idx)
         .and_then(|&p| paragraph_at(body, p))
@@ -2477,7 +2478,7 @@ pub fn handle_key_event(
 }
 
 /// Insert a character into concatenated run text at `char_idx` (char index).
-fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
+pub(crate) fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
     // The run at an offset is THE run in `apply_formatting_at_cursor` / `get_run_formatting`:
     // the last run that starts at or before `char_idx` (zero-length runs before it do not own
     // the offset). Otherwise bold-then-type on a blank `["", ""]` bolds run 1 and types into 0.
@@ -2512,7 +2513,7 @@ fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
 
 /// Remove the character at `char_idx` (char index). False when no character
 /// lives at that index (at/after end of text).
-fn remove_char_at(runs: &mut [DocxRun], char_idx: usize) -> bool {
+pub(crate) fn remove_char_at(runs: &mut [DocxRun], char_idx: usize) -> bool {
     let mut global_c = 0usize;
     for run in runs.iter_mut() {
         let run_len = run.text.chars().count();
@@ -2785,7 +2786,10 @@ pub fn insert_text(
 
 // ── Selection & undo/redo ─────────────────────────────────────────
 
-fn selection_bounds(anchor: CursorPos, cursor: CursorPos) -> (usize, usize, usize, usize) {
+pub(crate) fn selection_bounds(
+    anchor: CursorPos,
+    cursor: CursorPos,
+) -> (usize, usize, usize, usize) {
     if (anchor.para, anchor.char_idx) <= (cursor.para, cursor.char_idx) {
         (anchor.para, anchor.char_idx, cursor.para, cursor.char_idx)
     } else {
@@ -2793,7 +2797,11 @@ fn selection_bounds(anchor: CursorPos, cursor: CursorPos) -> (usize, usize, usiz
     }
 }
 
-fn get_selected_text_in(body: &DocxBody, anchor: CursorPos, cursor: CursorPos) -> String {
+pub(crate) fn get_selected_text_in(
+    body: &DocxBody,
+    anchor: CursorPos,
+    cursor: CursorPos,
+) -> String {
     let (sp, sc, ep, ec) = selection_bounds(anchor, cursor);
     if (sp, sc) == (ep, ec) {
         return String::new();
@@ -2824,7 +2832,7 @@ fn get_selected_text_in(body: &DocxBody, anchor: CursorPos, cursor: CursorPos) -
 /// Remove `[start, end)` from a paragraph's concatenated run text, keeping
 /// run boundaries for surviving text. Empty runs are pruned; a fully-emptied
 /// paragraph keeps one default run.
-fn delete_range_in_para(para: &mut DocxParagraph, start: usize, end: usize) {
+pub(crate) fn delete_range_in_para(para: &mut DocxParagraph, start: usize, end: usize) {
     let mut pos = 0usize;
     let mut result: Vec<DocxRun> = Vec::new();
     for mut run in para.runs.drain(..) {
@@ -2918,13 +2926,13 @@ fn delete_selected(body: &mut DocxBody, anchor: CursorPos, cursor: CursorPos) ->
     }
 }
 
-fn get_anchor(doc_handle: u32) -> Option<CursorPos> {
+pub(crate) fn get_anchor(doc_handle: u32) -> Option<CursorPos> {
     let store = SELECTION_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let store = store.lock().unwrap();
     store.get(&doc_handle).copied()
 }
 
-fn set_anchor(doc_handle: u32, anchor: CursorPos) {
+pub(crate) fn set_anchor(doc_handle: u32, anchor: CursorPos) {
     SELECTION_STORE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -2932,7 +2940,7 @@ fn set_anchor(doc_handle: u32, anchor: CursorPos) {
         .insert(doc_handle, anchor);
 }
 
-fn clear_anchor(doc_handle: u32) {
+pub(crate) fn clear_anchor(doc_handle: u32) {
     SELECTION_STORE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -2941,7 +2949,7 @@ fn clear_anchor(doc_handle: u32) {
 }
 
 /// A selection is active while an anchor is stored and differs from the cursor.
-fn selection_active(doc_handle: u32) -> bool {
+pub(crate) fn selection_active(doc_handle: u32) -> bool {
     let cursor = get_cursor(doc_handle);
     match get_anchor(doc_handle) {
         Some(a) => (a.para, a.char_idx) != (cursor.para, cursor.char_idx),
@@ -2951,7 +2959,7 @@ fn selection_active(doc_handle: u32) -> bool {
 
 /// Delete the active selection from `body`, returning the collapsed cursor.
 /// Returns None when no selection is active.
-fn collapse_selection(doc_handle: u32, body: &mut DocxBody) -> Option<CursorPos> {
+pub(crate) fn collapse_selection(doc_handle: u32, body: &mut DocxBody) -> Option<CursorPos> {
     let cursor = get_cursor(doc_handle);
     let anchor = get_anchor(doc_handle)?;
     if (anchor.para, anchor.char_idx) == (cursor.para, cursor.char_idx) {
@@ -3014,7 +3022,7 @@ pub fn delete_selection(
 }
 
 /// Snapshot the current body+cursor onto the undo stack (call BEFORE a mutation).
-fn push_history(doc_handle: u32) {
+pub(crate) fn push_history(doc_handle: u32) {
     let body = extract_body(doc_handle).unwrap_or_default();
     let cursor = get_cursor(doc_handle);
     let store = HISTORY_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -3103,7 +3111,7 @@ pub fn redo(
 }
 
 /// Helper: layout document and return JSON (used by handle_key_event).
-fn layout_document_and_return_json(
+pub(crate) fn layout_document_and_return_json(
     doc_handle: u32,
     page_size: &str,
     orientation: &str,
@@ -3371,7 +3379,7 @@ pub fn get_cursor_position(doc_handle: u32) -> String {
 
 /// Apply formatting to a single run based on the format JSON.
 /// Returns true if run-level formatting keys are present.
-fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
+pub(crate) fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
     const RUN_FMT_KEYS: [&str; 10] = [
         "bold",
         "italic",
@@ -3456,7 +3464,7 @@ fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
 
 /// Apply paragraph-level formatting based on the format JSON.
 /// Returns true if paragraph-level formatting keys are present.
-fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
+pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
     const PARA_FMT_KEYS: [&str; 7] = [
         "align",
         "heading",
@@ -3531,7 +3539,7 @@ fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -
 
 /// Apply run formatting to all runs in body that intersect with the character range
 /// [start_para, start_char) to [end_para, end_char).
-fn format_runs_in_range(
+pub(crate) fn format_runs_in_range(
     body: &mut DocxBody,
     start_para: usize,
     start_char: usize,
@@ -3586,7 +3594,7 @@ fn format_runs_in_range(
 }
 
 /// Apply paragraph formatting to all paragraphs in the range.
-fn format_paragraphs_in_range(
+pub(crate) fn format_paragraphs_in_range(
     body: &mut DocxBody,
     start_para: usize,
     end_para: usize,
@@ -4029,6 +4037,16 @@ pub fn apply_structure_op_with_value(
                 para.properties.bidi = true;
             }
         }
+        _ if ops::handles(op) => ops::dispatch(
+            op,
+            value,
+            &mut ops::OpCtx {
+                doc_handle,
+                body: &mut body,
+                cursor,
+                ranged,
+            },
+        )?,
         _ => {
             return Err(format!("Unknown structure op: {}", op));
         }
@@ -4047,7 +4065,7 @@ pub fn apply_structure_op_with_value(
 /// `text` with its case changed — `kind` is one of the `change-case-*` suffixes. The first
 /// letter rule (title, sentence) applies at the START of `text`, so callers pass exactly the
 /// chars that should change.
-fn change_case(text: &str, kind: &str) -> String {
+pub(crate) fn change_case(text: &str, kind: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at_word_start = true;
     for ch in text.chars() {
@@ -4093,7 +4111,7 @@ fn change_case(text: &str, kind: &str) -> String {
 /// Mark the selected chars as an external hyperlink to `value` — runs split at the selection
 /// edges, like run formatting — and keep the relationship in `body.hyperlink_rels` (one per
 /// target). The selection must be real: a bare caret has nothing to link.
-fn insert_hyperlink(
+pub(crate) fn insert_hyperlink(
     doc_handle: u32,
     body: &mut DocxBody,
     ranged: Option<CursorPos>,
@@ -4155,7 +4173,7 @@ fn insert_hyperlink(
 /// The next free `rIdN` for a new relationship: one past the highest number anywhere — the
 /// relationships the model keeps (links, images) and the original package's own rels part
 /// (styles, settings, …), which the model does not keep.
-fn next_rel_id(doc_handle: u32, body: &DocxBody) -> u32 {
+pub(crate) fn next_rel_id(doc_handle: u32, body: &DocxBody) -> u32 {
     let num = |id: &str| {
         id.strip_prefix("rId")
             .and_then(|s| s.parse::<u32>().ok())
@@ -4196,7 +4214,7 @@ fn next_rel_id(doc_handle: u32, body: &DocxBody) -> u32 {
 /// A bookmark named `value` spanning the selection (a point at a bare caret): marker runs at
 /// the range boundaries — a run splits where a boundary falls inside it — plus the catalogue
 /// entry. Word's name rules: a letter first, no spaces, at most 40 chars, unique per document.
-fn insert_bookmark(
+pub(crate) fn insert_bookmark(
     body: &mut DocxBody,
     ranged: Option<CursorPos>,
     cursor: CursorPos,
@@ -4257,7 +4275,7 @@ fn insert_bookmark(
 
 /// Put `marker` into flat paragraph `pi` at char offset `off`, splitting the run that holds
 /// the offset inside it (OOXML markers live between runs).
-fn insert_marker(
+pub(crate) fn insert_marker(
     body: &mut DocxBody,
     flat: &[BlockPath],
     pi: usize,
@@ -4281,7 +4299,7 @@ fn insert_marker(
 /// it inside (a boundary mid-run needs two runs). Marker runs have no text, so an offset never
 /// falls inside one; a `past_markers` boundary (a bookmark's end) lands after the zero-width
 /// runs already at the offset, past the end the index is the run count.
-fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: bool) -> usize {
+pub(crate) fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: bool) -> usize {
     let mut pos = 0usize;
     let mut split = None;
     for (i, run) in para.runs.iter_mut().enumerate() {
@@ -4309,6 +4327,14 @@ fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: bool) -> usi
         }
         None => para.runs.len(),
     }
+}
+
+/// The document's model (`DocxBody`) as JSON — the gates' model truth for comments, revisions,
+/// fields, headers, footnotes … without one probe per feature (`window.woProbe("model")`).
+#[wasm_bindgen]
+pub fn dump_model(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    serde_json::to_string(&body).map_err(|e| e.to_string())
 }
 
 /// The document's bookmarks as JSON — `[{"id":"1","name":"bm1"}, …]` in document order.
@@ -4377,7 +4403,11 @@ fn change_case_range(
 /// whitespace-bounded run of non-space chars that holds the caret — or the one just LEFT of
 /// the caret when it sits at a word end (end of text, or before a space). `None` when there is
 /// no such word.
-fn caret_word(body: &mut DocxBody, pidx: usize, char_idx: usize) -> Option<(usize, usize)> {
+pub(crate) fn caret_word(
+    body: &mut DocxBody,
+    pidx: usize,
+    char_idx: usize,
+) -> Option<(usize, usize)> {
     let para = body_paragraphs_mut(body, pidx, pidx).next()?;
     let chars: Vec<char> = para.runs.iter().flat_map(|r| r.text.chars()).collect();
     let mut s = char_idx.min(chars.len());
@@ -4397,7 +4427,7 @@ fn caret_word(body: &mut DocxBody, pidx: usize, char_idx: usize) -> Option<(usiz
     Some((s, e))
 }
 
-fn body_paragraphs_mut(
+pub(crate) fn body_paragraphs_mut(
     body: &mut DocxBody,
     first: usize,
     last: usize,

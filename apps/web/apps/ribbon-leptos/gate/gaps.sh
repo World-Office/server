@@ -1,0 +1,60 @@
+#!/bin/bash
+# The campaign's done gate (af `goal.done`): the MEASURED gap count must be zero.
+#
+# A gap is a control whose sweep answer is an honest `(not available — <reason>)` or a real
+# `failed — <error>`. Everything else that is not `ok` is a sweep artifact (a pick-a prompt, a zoom
+# readout, the headless clipboard …) and not a gap — the catalogue rule
+# (docs/superpowers/plans/2026-11-29-leptos-port-gap-catalogue.md). Exit 0 iff gaps == 0; exit 2 when
+# the sweep produced no rows (a crash — never read that as "zero gaps"). Prints a compact summary
+# (the af director sees only the last 1500 chars) and writes the full report to /tmp/wo-gaps.md.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
+LOG="${WO_GAPS_LOG:-/tmp/wo-gaps-sweep.log}"
+export WO_E2E_NODE_MODULES="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
+bash apps/web/apps/ribbon-leptos/gate/common.sh apps/web/apps/ribbon-leptos/gate/sweep.cjs >"$LOG" 2>&1
+PYTHON="${PYTHON:-/usr/bin/python3}"
+command -v python3 >/dev/null 2>&1 && python3 -c 'import re' 2>/dev/null && PYTHON=python3
+exec "$PYTHON" - "$LOG" <<'EOF'
+import re, sys, collections
+rows = []
+for l in open(sys.argv[1], errors="replace"):
+    m = re.match(r"^PASS (.+?):(\S+) (ok|err|other) «(.*)» \((.*)\)$", l.rstrip("\n"))
+    if m:
+        rows.append(dict(tab=m[1], id=m[2], cls=m[3], st=m[4]))
+def reason(st):
+    m = re.search(r"not available — (.*)$", st) or re.search(r"failed — (.*)$", st)
+    return m.group(1) if m else None
+FAMILY = [  # (substring of the reason, family) — first match wins
+    ("comments op", "comments"), ("revision op", "revisions"), ("tracked changes", "revisions"),
+    ("needs fields", "toc"), ("has no fields", "fields"), ("footnote", "notes"), ("endnote", "notes"),
+    ("headers and footers", "headers"), ("watermark", "headers"),
+    ("language", "lang"), ("hyphenation", "lang"), ("line numbering", "lang"), ("columns", "lang"), ("drop-cap", "lang"),
+    ("theme", "page_decor"), ("page background", "page_decor"), ("content control", "page_decor"), ("breaks panel", "page_decor"),
+    ("shape", "shapes"), ("chart", "shapes"), ("image model", "shapes"), ("ink", "shapes"), ("floating", "shapes"),
+    ("equation", "shapes"), ("text-box", "shapes"), ("text-art", "shapes"), ("dictionaries", "spell"),
+    ("file picker", "file"), ("plugins", "plugins"), ("ai ", "ai"), ("not wired", "ai"),
+]
+def family(r):
+    why = reason(r["st"]) or ""
+    for key, fam in FAMILY:
+        if key in why:
+            return fam
+    return "editor"
+gaps = [r for r in rows if r["cls"] != "ok" and reason(r["st"])]
+if not rows:
+    print("GAPS ? — the sweep produced no rows (crash; see " + sys.argv[1] + ")"); sys.exit(2)
+by = collections.defaultdict(list)
+for r in gaps:
+    by[family(r)].append(r)
+full = ["# Measured gaps — %d of %d controls (ok %d)\n" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows))]
+for fam in sorted(by, key=lambda f: -len(by[f])):
+    full.append("\n## %s — %d\n" % (fam, len(by[fam])))
+    for r in by[fam]:
+        full.append("- `%s` (%s) · %s" % (r["id"], r["tab"], reason(r["st"])))
+open("/tmp/wo-gaps.md", "w").write("\n".join(full) + "\n")
+print("GAPS %d of %d controls (ok %d) — full report: /tmp/wo-gaps.md" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows)))
+for fam in sorted(by, key=lambda f: -len(by[f])):
+    ids = " ".join("`%s`" % r["id"] for r in by[fam][:6])
+    print("%s %d: %s%s" % (fam, len(by[fam]), ids, " …" if len(by[fam]) > 6 else ""))
+sys.exit(0 if not gaps else 1)
+EOF

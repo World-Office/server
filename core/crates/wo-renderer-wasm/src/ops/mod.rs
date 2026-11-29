@@ -1,0 +1,118 @@
+//! Engine ops of the layer-2b families — one file per family, pre-wired so that no family task
+//! edits `lib.rs`. [`lib.rs::apply_structure_op_with_value`] delegates every op a family registers
+//! in its `OPS` slice to [`dispatch`]; the family mutates the body through [`OpCtx`] and returns
+//! `Ok(())` or an honest `Err` (never the op name first — the host prefixes `"<command> failed — "`).
+//! `lib.rs` then stores the body, clears a consumed selection and re-lays out, as for its own arms.
+
+use crate::CursorPos;
+use wo_ooxml::model::DocxBody;
+
+pub mod comments;
+pub mod fields;
+pub mod footnotes;
+pub mod headers;
+pub mod lang;
+pub mod page_decor;
+pub mod revisions;
+pub mod shapes;
+pub mod toc;
+
+/// What a family op sees: the handle, the body being edited, the caret and the selection anchor
+/// (`None` = a bare caret). `cursor` is `Copy`; `body` is the ONLY mutable access.
+pub struct OpCtx<'a> {
+    pub doc_handle: u32,
+    pub body: &'a mut DocxBody,
+    pub cursor: CursorPos,
+    pub ranged: Option<CursorPos>,
+}
+
+/// (family, ops) — the static registry; `dispatch` routes by it.
+pub const FAMILIES: &[(&str, &[&str])] = &[
+    ("comments", comments::OPS),
+    ("revisions", revisions::OPS),
+    ("fields", fields::OPS),
+    ("toc", toc::OPS),
+    ("footnotes", footnotes::OPS),
+    ("headers", headers::OPS),
+    ("lang", lang::OPS),
+    ("page_decor", page_decor::OPS),
+    ("shapes", shapes::OPS),
+];
+
+/// Does any family answer `op`?
+pub fn handles(op: &str) -> bool {
+    FAMILIES.iter().any(|(_, ops)| ops.contains(&op))
+}
+
+/// Route `op` to its family.
+pub fn dispatch(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    match op {
+        op if comments::OPS.contains(&op) => comments::apply(op, value, ctx),
+        op if revisions::OPS.contains(&op) => revisions::apply(op, value, ctx),
+        op if fields::OPS.contains(&op) => fields::apply(op, value, ctx),
+        op if toc::OPS.contains(&op) => toc::apply(op, value, ctx),
+        op if footnotes::OPS.contains(&op) => footnotes::apply(op, value, ctx),
+        op if headers::OPS.contains(&op) => headers::apply(op, value, ctx),
+        op if lang::OPS.contains(&op) => lang::apply(op, value, ctx),
+        op if page_decor::OPS.contains(&op) => page_decor::apply(op, value, ctx),
+        op if shapes::OPS.contains(&op) => shapes::apply(op, value, ctx),
+
+        _ => Err(format!("Unknown structure op: {}", op)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> OpCtx<'static> {
+        OpCtx {
+            doc_handle: u32::MAX,
+            body: Box::leak(Box::new(DocxBody::default())),
+            cursor: CursorPos::default(),
+            ranged: None,
+        }
+    }
+
+    /// No family registers a name twice (the first route would silently win).
+    #[test]
+    fn op_names_are_unique_across_families() {
+        let mut all: Vec<&str> = FAMILIES
+            .iter()
+            .flat_map(|(_, ops)| ops.iter().copied())
+            .collect();
+        all.sort_unstable();
+        let n = all.len();
+        all.dedup();
+        assert_eq!(all.len(), n);
+    }
+
+    /// Every registered op is routed, and an unregistered one is refused.
+    #[test]
+    fn every_registered_op_is_routed() {
+        for (family, ops) in FAMILIES {
+            for op in *ops {
+                assert_eq!(route(op), Some(*family), "{op} routes to the wrong family");
+            }
+        }
+        assert_eq!(route("bullet-list"), None);
+    }
+
+    /// A stub answers `Err` naming the family — never a fake `Ok`.
+    #[test]
+    fn stubs_answer_honestly() {
+        for (_, ops) in FAMILIES {
+            for op in *ops {
+                let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
+                assert!(!err.starts_with(op), "{op}: {err}");
+            }
+        }
+    }
+
+    fn route(op: &str) -> Option<&'static str> {
+        FAMILIES
+            .iter()
+            .find(|(_, ops)| ops.contains(&op))
+            .map(|(f, _)| *f)
+    }
+}

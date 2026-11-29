@@ -18,14 +18,7 @@ use leptos::prelude::*;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
-pub const OWNED: &[&str] = &["wordCount", "setDocumentLanguage", "toggleSpellCheck"];
-
-/// The honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
-/// the command name themselves).
-const ERR_NO_LANGUAGE_OP: &str = "the engine has no language op";
-const ERR_DISPLAY_ONLY: &str =
-    "the document language is a display value only — the engine has no language op";
-const ERR_NO_SPELLING: &str = "no dictionaries are embedded — spelling is not checked";
+pub const OWNED: &[&str] = &["wordCount"];
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
@@ -33,15 +26,6 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     }
     match cmd.command {
         "wordCount" => word_count(ui),
-        // Both language selects dispatch `setDocumentLanguage` (word-ribbon.ts); the Draw one
-        // is a display value, so its honest reason differs. Ownership is by NAME; the id only
-        // picks the wording.
-        "setDocumentLanguage" => Some(Err(if cmd.id == "draw-language-select" {
-            ERR_DISPLAY_ONLY.into()
-        } else {
-            ERR_NO_LANGUAGE_OP.into()
-        })),
-        "toggleSpellCheck" => Some(Err(ERR_NO_SPELLING.into())),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Some(Err(format!(
@@ -176,12 +160,9 @@ mod tests {
 
     #[test]
     fn owned_commands_are_exactly_the_module_contract() {
-        for c in ["wordCount", "setDocumentLanguage", "toggleSpellCheck"] {
-            assert!(owns(c), "`{c}` must be owned by the tools module");
-        }
         assert!(
-            !owns("draw-language-select"),
-            "the Draw select dispatches `setDocumentLanguage` — ids are not owned"
+            owns("wordCount"),
+            "`wordCount` must be owned by the tools module"
         );
         // Engine ops and other modules' names are NOT ours (disjoint by contract).
         for c in [
@@ -189,34 +170,6 @@ mod tests {
         ] {
             assert!(!owns(c), "`{c}` must NOT be owned by the tools module");
         }
-    }
-
-    #[test]
-    fn honest_errs_do_not_start_with_their_command() {
-        // lib.rs renders "<command> failed — <e>"; an Err starting with the command name
-        // would read "wordCount failed — wordCount …".
-        for (command, msg) in [
-            ("setDocumentLanguage", ERR_NO_LANGUAGE_OP),
-            ("toggleSpellCheck", ERR_NO_SPELLING),
-        ] {
-            assert!(
-                !msg.starts_with(command),
-                "Err for {command} must not start with the command name: {msg:?}"
-            );
-            assert!(
-                !msg.contains(" ok "),
-                "Err for {command} must not claim success"
-            );
-        }
-        assert_eq!(ERR_NO_LANGUAGE_OP, "the engine has no language op");
-        assert_eq!(
-            ERR_DISPLAY_ONLY,
-            "the document language is a display value only — the engine has no language op"
-        );
-        assert_eq!(
-            ERR_NO_SPELLING,
-            "no dictionaries are embedded — spelling is not checked"
-        );
     }
 
     #[test]

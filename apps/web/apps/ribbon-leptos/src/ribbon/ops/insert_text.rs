@@ -16,50 +16,11 @@ use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None`. The generated spec dispatches `dropCap` for `#insert-drop-cap` (not `insertDropCap`).
-pub const OWNED: &[&str] = &[
-    "insertDateTime",
-    "symbol",
-    "dropCap",
-    "insertField",
-    "insertPageNumber",
-    "textFromFile",
-    "equation",
-    "textBox",
-    "textArt",
-];
+pub const OWNED: &[&str] = &["insertDateTime", "symbol"];
 
 /// (command, the gap). `lib.rs` renders `<command> failed — <gap>`, so the gap must NOT start
 /// with the command name (asserted in the tests).
-const HONEST_ERRS: &[(&str, &str)] = &[
-    (
-        "dropCap",
-        "the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)",
-    ),
-    (
-        "insertField",
-        "the engine has no fields (a field is a computed run; only plain text can be inserted)",
-    ),
-    (
-        "insertPageNumber",
-        "the engine has no fields and no headers (a page number is a PAGE field in a header)",
-    ),
-    (
-        "textFromFile",
-        "no file picker is wired yet (text from file needs the open dialog and a parser for the chosen format)",
-    ),
-    (
-        "equation",
-        "the engine has no equation op (OMML is stored, never laid out)",
-    ),
-    (
-        "textBox",
-        "the engine has no text-box op (a text box is a floating shape with text)",
-    ),
-    (
-        "textArt",
-        "the engine has no text-art op (WordArt is a styled floating shape)",
-    ),
-];
+const HONEST_ERRS: &[(&str, &str)] = &[];
 
 /// The status after a date format was inserted — fields are not supported, so it is text.
 pub const DATE_OK: &str = "insertDateTime ok (inserted as text — fields are not supported)";
@@ -408,7 +369,6 @@ mod tests {
             // every Err command is owned, and owns nothing else
             assert!(OWNED.contains(cmd), "`{cmd}` has an Err but is not owned");
         }
-        assert_eq!(honest_err("dropCap"), Some(HONEST_ERRS[0].1));
         assert_eq!(honest_err("symbol"), None);
         assert_eq!(honest_err("bold"), None);
     }

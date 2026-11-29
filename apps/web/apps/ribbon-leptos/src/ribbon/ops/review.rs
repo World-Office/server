@@ -23,18 +23,7 @@ use leptos::prelude::*;
 
 /// Every command this module owns — disjoint from the engine's ops and from the other modules.
 pub const OWNED: &[&str] = &[
-    "toggleTrackChanges",
     "chat",
-    "acceptChange",
-    "rejectChange",
-    "acceptAllChanges",
-    "rejectAllChanges",
-    "previousChange",
-    "nextChange",
-    "addComment",
-    "deleteComment",
-    "resolveComment",
-    "toggleComment",
     "displayMode",
     "compareDocuments",
     "combineDocuments",
@@ -42,10 +31,6 @@ pub const OWNED: &[&str] = &[
     "protect-document",
     "encrypt",
 ];
-
-const NO_REVISIONS: &str = "the engine has no revision op";
-const NO_TRACKED_CHANGES: &str = "there are no tracked changes — the engine has no revision op";
-const NO_COMMENTS: &str = "the engine has no comments op";
 
 /// Status after protecting: the restriction is stored, but the engine's edit path ignores it
 /// (module docs) — "read-only" alone would be a lie.
@@ -59,10 +44,6 @@ pub const UNPROTECTED_STATUS: &str = "protect-document ok (unprotected)";
 fn unavailable(command: &str) -> Option<&'static str> {
     Some(match command {
         "encrypt" => "document encryption is not available in the editor",
-        "toggleTrackChanges" => NO_REVISIONS,
-        "addComment" | "deleteComment" | "resolveComment" | "toggleComment" => NO_COMMENTS,
-        "acceptChange" | "rejectChange" | "acceptAllChanges" | "rejectAllChanges"
-        | "previousChange" | "nextChange" => NO_TRACKED_CHANGES,
         "compareDocuments" | "combineDocuments" => {
             "document compare is not available in the editor"
         }
@@ -395,7 +376,7 @@ mod tests {
 
     #[test]
     fn owned_commands_are_never_engine_ops_and_have_no_duplicates() {
-        assert_eq!(OWNED.len(), 18);
+        assert_eq!(OWNED.len(), 7);
         let mut sorted = OWNED.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -420,10 +401,7 @@ mod tests {
                 assert!(unavailable(c).is_some(), "{c} has no answer");
             }
         }
-        assert_eq!(unavailable("toggleTrackChanges"), Some(NO_REVISIONS));
         assert_eq!(unavailable("chat"), Some("chat is not wired up yet"));
-        assert_eq!(unavailable("addComment"), Some(NO_COMMENTS));
-        assert_eq!(unavailable("previousChange"), Some(NO_TRACKED_CHANGES));
         assert_eq!(
             unavailable("encrypt"),
             Some("document encryption is not available in the editor")
@@ -448,8 +426,6 @@ mod tests {
         let (_, ui) = ui();
         let chat = exec(&cmd("chat"), &ui).expect("owned");
         assert_eq!(chat, Err("chat is not wired up yet".to_string()));
-        let tc = exec(&cmd("toggleTrackChanges"), &ui).expect("owned");
-        assert_eq!(tc, Err(NO_REVISIONS.to_string()));
         // The honest Errs never touch the status signal themselves (lib.rs writes it).
         assert_eq!(ui.status.try_get().as_deref(), Some(""));
     }

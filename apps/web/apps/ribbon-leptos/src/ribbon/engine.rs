@@ -49,6 +49,17 @@ impl Doc {
         wo_renderer_wasm::create_document(bytes, "docx").map(|h| Self(h, true))
     }
 
+    /// The edited document as DOCX bytes (layer 3a save): the engine's `serialize_document`.
+    #[allow(dead_code)] // the File menu's Save (layer 3a) is the caller
+    pub fn to_docx(&self) -> Result<Vec<u8>, String> {
+        wo_renderer_wasm::serialize_document(self.handle())
+    }
+
+    /// The engine's model (`DocxBody`) as JSON — the gates' model truth via `woProbe("model")`.
+    pub fn model(&self) -> Result<String, String> {
+        wo_renderer_wasm::dump_model(self.handle())
+    }
+
     /// The engine's document handle.
     pub fn handle(&self) -> u32 {
         self.0

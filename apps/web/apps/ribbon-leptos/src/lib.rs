@@ -66,6 +66,9 @@ pub fn woProbe(what: String) -> String {
             .unwrap_or_else(|e| e),
         "selected" => d.selected_text(),
         "bookmarks" => wo_renderer_wasm::get_bookmarks(d.handle()).unwrap_or_else(|e| e),
+        // The whole model (`DocxBody`) as JSON: every family gate's model truth (comments,
+        // revisions, fields, headers, footnotes, …) — no probe mode per feature.
+        "model" => d.model().unwrap_or_else(|e| e),
         // Line count via a probe that does NOT disturb the layout: insert-nothing style would
         // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
         // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.
@@ -198,6 +201,7 @@ pub fn App() -> impl IntoView {
     view! {
         <div class="app">
         <div id="toolbar">
+            <ribbon::ops::file::Menu ui/>
             <TabBar tabs=visible_tabs active/>
             <section class="panel" role="tabpanel" data-tab=move || active.get()>
                 <For each=move || groups.get() key=|g| g.id.to_string() children=move |g| view! { <RibbonGroup group=g st/> } />

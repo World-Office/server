@@ -14,21 +14,32 @@
 //!
 //! Gates judge pixels and the engine (`window.woProbe`), not the status text.
 pub mod clipboard;
+pub mod comments;
+pub mod fields;
+pub mod file;
 pub mod find_replace;
 pub mod font;
+pub mod headers;
 pub mod insert_text;
+pub mod lang;
 pub mod links;
 pub mod marks;
 pub mod multipage;
 pub mod navigation;
+pub mod notes;
+pub mod page_decor;
 pub mod page_setup;
 pub mod para_deco;
 pub mod para_text;
 pub mod paragraph;
 pub mod review;
+pub mod revisions;
 pub mod ruler;
+pub mod shapes;
+pub mod spell;
 pub mod structure;
 pub mod theme;
+pub mod toc;
 pub mod tools;
 pub mod view;
 
@@ -84,6 +95,17 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         .or_else(|| insert_text::exec(cmd, ui))
         .or_else(|| tools::exec(cmd, ui))
         .or_else(|| view::exec(cmd, ui))
+        .or_else(|| comments::exec(cmd, ui))
+        .or_else(|| revisions::exec(cmd, ui))
+        .or_else(|| fields::exec(cmd, ui))
+        .or_else(|| toc::exec(cmd, ui))
+        .or_else(|| notes::exec(cmd, ui))
+        .or_else(|| headers::exec(cmd, ui))
+        .or_else(|| lang::exec(cmd, ui))
+        .or_else(|| page_decor::exec(cmd, ui))
+        .or_else(|| shapes::exec(cmd, ui))
+        .or_else(|| spell::exec(cmd, ui))
+        .or_else(|| file::exec(cmd, ui))
 }
 
 /// The register of ribbon commands nothing can answer yet — each with its honest reason.
@@ -244,8 +266,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("zotero", "plugins are not available in the editor"),
 ];
 
-/// Why a command cannot be answered, if it is on the [`UNAVAILABLE`] register. `lib.rs`'s
-/// dead-command arm renders `"<command> (not available — <reason>)"`.
 pub fn reason(command: &str) -> Option<&'static str> {
     UNAVAILABLE
         .binary_search_by_key(&command, |e| e.0)
@@ -275,6 +295,17 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <tools::Panel ui/>
         <insert_text::Panel ui/>
         <view::Panel ui/>
+        <comments::Panel ui/>
+        <revisions::Panel ui/>
+        <fields::Panel ui/>
+        <toc::Panel ui/>
+        <notes::Panel ui/>
+        <headers::Panel ui/>
+        <lang::Panel ui/>
+        <page_decor::Panel ui/>
+        <shapes::Panel ui/>
+        <spell::Panel ui/>
+        <file::Panel ui/>
     }
 }
 
@@ -326,6 +357,17 @@ mod tests {
             ("ruler", ruler::OWNED),
             ("tools", tools::OWNED),
             ("view", view::OWNED),
+            ("comments", comments::OWNED),
+            ("revisions", revisions::OWNED),
+            ("fields", fields::OWNED),
+            ("toc", toc::OWNED),
+            ("notes", notes::OWNED),
+            ("headers", headers::OWNED),
+            ("lang", lang::OWNED),
+            ("page_decor", page_decor::OWNED),
+            ("shapes", shapes::OWNED),
+            ("spell", spell::OWNED),
+            ("file", file::OWNED),
         ]
     }
 
