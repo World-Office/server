@@ -1630,6 +1630,10 @@ fn hit_test_position(
         .get(page_index as usize)
         .ok_or_else(|| format!("Page index {} out of bounds", page_index))?;
 
+    // The caret sits BETWEEN glyphs, so the nearest glyph BOUNDARY wins: the left edge of every
+    // glyph plus the line's end (where typing leaves the caret). The boundaries are the layout's
+    // real advances, so clicking the caret's own x returns that same caret (idempotent). The
+    // former nearest-CENTRE rule assumed 8 px glyphs and drifted up to half a glyph per click.
     let mut best_para = 0usize;
     let mut best_line = 0usize;
     let mut best_char = 0usize;
@@ -1641,38 +1645,36 @@ fn hit_test_position(
     for (pi, para) in page.paragraphs.iter().enumerate() {
         for (li, line) in para.lines.iter().enumerate() {
             for (ci, ch) in line.chars.iter().enumerate() {
-                let cx = ch.x;
-                let cy = ch.y;
-                let ch_w = 8.0; // approximate char width
-                let ch_h = ch.font_size_pt * 1.2;
-                // Distance to character center
-                let dx = x - (cx + ch_w * 0.5);
-                let dy = y - (cy + ch_h * 0.5);
+                let dx = x - ch.x;
+                let dy = y - (ch.y + ch.font_size_pt * 0.6);
                 let dist = dx * dx + dy * dy;
                 if dist < best_dist {
                     best_dist = dist;
                     best_para = pi;
                     best_line = li;
                     best_char = ci;
-                    best_x = cx;
-                    best_y = cy;
+                    best_x = ch.x;
+                    best_y = ch.y;
                     found = true;
                 }
             }
-        }
-    }
-
-    // A click at or beyond the right edge of the line's last glyph puts the caret AFTER it.
-    // The nearest-centre rule above can only ever return a glyph's left edge, so the
-    // end-of-line position (where typing leaves the caret) would be unreachable by clicking —
-    // a "click the caret back" restore lands one glyph short.
-    if found {
-        let line = &page.paragraphs[best_para].lines[best_line];
-        if !line.chars.is_empty() {
-            let right = line.x + line.width; // the line's text extent = sum of the glyph advances
-            if best_char + 1 == line.chars.len() && x >= right - 0.5 {
-                best_char = line.chars.len();
-                best_x = right;
+            // The boundary AFTER the last glyph. A click at or beyond the line's right edge lands
+            // here, so the end-of-line position (where typing leaves the caret) is reachable by
+            // clicking the caret back — a "click the caret back" restore no longer lands short.
+            if let Some(last) = line.chars.last() {
+                let right = line.x + line.width; // the line's text extent = sum of the glyph advances
+                let dx = x - right;
+                let dy = y - (last.y + last.font_size_pt * 0.6);
+                let dist = dx * dx + dy * dy;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_para = pi;
+                    best_line = li;
+                    best_char = line.chars.len();
+                    best_x = right;
+                    best_y = last.y;
+                    found = true;
+                }
             }
         }
     }
@@ -2535,15 +2537,22 @@ fn insert_char_at_cursor(
 
 /// Start a new paragraph at the cursor (Enter key / newline in pasted text).
 /// Inside a table cell, the new paragraph is added inside that cell.
+/// The new paragraph takes the current one's style and properties, as in Word: Enter in a
+/// list item continues the list, an indented or aligned paragraph keeps its indent and
+/// alignment. (A blank default here ended the list at the first Enter.)
 fn insert_paragraph_break(
     body: &mut DocxBody,
     cursor: CursorPos,
     path: Option<BlockPath>,
 ) -> CursorPos {
+    let (style_id, properties) = path
+        .and_then(|p| paragraph_at_mut(body, p))
+        .map(|p| (p.style_id.clone(), p.properties.clone()))
+        .unwrap_or_default();
     let new_para = DocxParagraph {
         fields: Vec::new(),
-        style_id: None,
-        properties: DocxParagraphProperties::default(),
+        style_id,
+        properties,
         raw_flds: Vec::new(),
         runs: vec![DocxRun::default()],
         section_properties: None,
@@ -3647,7 +3656,8 @@ pub fn get_run_formatting(doc_handle: u32) -> Result<String, String> {
 
 /// Create a model from bytes and return a handle.
 /// Apply a structure operation (list, table, section break, horizontal rule,
-/// page break, indent) at the current cursor paragraph.
+/// page break, indent) at the current cursor paragraph. A selection spreads the
+/// list and indent operations over every paragraph it touches, as in Word.
 ///
 /// op is one of: "bullet-list" | "ordered-list" | "task-list" | "indent" |
 /// "outdent" | "insert-table" | "insert-section-break" |
@@ -3667,6 +3677,12 @@ pub fn apply_structure_op(
         return Err("Document body is empty".to_string());
     }
     let pidx = cursor.para.min(paras_len.saturating_sub(1));
+    let ranged =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx));
+    let (first, last) = ranged
+        .map(|a| selection_bounds(a, cursor))
+        .map(|(sp, _, ep, _)| (sp.min(ep), sp.max(ep)))
+        .unwrap_or((pidx, pidx));
 
     match op {
         "bullet-list" | "ordered-list" | "task-list" => {
@@ -3676,13 +3692,13 @@ pub fn apply_structure_op(
                 "ordered-list" => (2u32, 0u8),
                 _ => (3u32, 0u8),
             };
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 para.properties.num_id = Some(num_id);
                 para.properties.ilvl = Some(level);
             }
         }
         "indent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_add(1));
                 if para.properties.num_id.is_none() {
@@ -3691,7 +3707,7 @@ pub fn apply_structure_op(
             }
         }
         "outdent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_sub(1));
             }
@@ -3827,7 +3843,28 @@ pub fn apply_structure_op(
     }
 
     store_body(doc_handle, body)?;
+    // A ranged apply consumed the selection, exactly like a ranged character format.
+    if ranged.is_some() {
+        clear_anchor(doc_handle);
+    }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// Body paragraphs `first..=last`, by block index — the index `cursor.para` means while the
+/// document has no tables.
+fn body_paragraphs_mut(
+    body: &mut DocxBody,
+    first: usize,
+    last: usize,
+) -> impl Iterator<Item = &mut DocxParagraph> + '_ {
+    body.blocks
+        .iter_mut()
+        .enumerate()
+        .filter(move |(i, _)| (first..=last).contains(i))
+        .filter_map(|(_, b)| match b {
+            DocxBlock::Paragraph(p) => Some(p),
+            _ => None,
+        })
 }
 
 ///
@@ -5363,6 +5400,9 @@ mod tests {
                 height: 18.0,
                 style_id: None,
                 path: BlockPath::default(),
+                list_marker: None,
+                marker_x: 0.0,
+                marker_font_size_pt: 0.0,
             }],
             images: Vec::new(),
         }]
@@ -5387,6 +5427,176 @@ mod tests {
             assert_eq!(pos.char_idx, 11, "x={x}");
             assert!((pos.x - end).abs() < 0.01, "x={x}: caret x {}", pos.x);
         }
+    }
+
+    /// The rule is idempotent on REAL geometry: clicking the x of any caret position returns that
+    /// position, whatever the glyph widths. The old nearest-centre rule assumed 8 px glyphs, so
+    /// on a 12 px glyph it answered "the previous glyph" when its own left edge was clicked.
+    #[test]
+    fn hit_test_clicking_a_caret_position_returns_that_caret() {
+        let mut pages = one_line_page("ab");
+        let line = &mut pages[0].paragraphs[0].lines[0];
+        line.chars[1].x = 108.0; // 'a' is 12 px wide, 'b' 3 px — as a real layout produces
+        line.width = 15.0;
+        let line_y = 96.0 + 12.0 * 1.2 * 0.5;
+
+        for (ci, x) in [(0, 96.0), (1, 108.0), (2, 111.0)] {
+            let (pos, found) = hit_test_position(&pages, 0, x, line_y).unwrap();
+            assert!(found);
+            assert_eq!(
+                (pos.char_idx, pos.x),
+                (ci, x),
+                "clicking the caret's own x={x}"
+            );
+        }
+        // The right half of a glyph puts the caret AFTER it (conventional), a tie goes left.
+        let (pos, _) = hit_test_position(&pages, 0, 104.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (1, 108.0));
+        let (pos, _) = hit_test_position(&pages, 0, 102.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (0, 96.0));
+    }
+
+    /// Enter keeps the paragraph's style and properties (Word semantics): a list item continues
+    /// the list instead of ending it at the first Enter.
+    #[test]
+    fn enter_in_a_list_item_continues_the_list() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let mut para = DocxParagraph::default();
+        para.style_id = Some("ListParagraph".into());
+        para.properties.num_id = Some(1);
+        para.properties.ilvl = Some(2);
+        para.runs.push(DocxRun {
+            text: "a".into(),
+            ..Default::default()
+        });
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+
+        let cursor = insert_paragraph_break(
+            &mut body,
+            CursorPos {
+                page: 0,
+                para: 0,
+                line: 0,
+                char_idx: 1,
+                x: 104.0,
+                y: 96.0,
+            },
+            Some(BlockPath::BodyBlock(0)),
+        );
+        assert_eq!((cursor.para, cursor.char_idx), (1, 0));
+        let DocxBlock::Paragraph(next) = &body.blocks[1] else {
+            panic!("Enter must insert a paragraph after the current one");
+        };
+        assert_eq!(
+            (
+                next.properties.num_id,
+                next.properties.ilvl,
+                next.style_id.as_deref()
+            ),
+            (Some(1), Some(2), Some("ListParagraph")),
+            "the new paragraph carries the list and the style"
+        );
+        assert!(
+            next.runs.len() == 1 && next.runs[0].text.is_empty(),
+            "and starts empty"
+        );
+        let DocxBlock::Paragraph(first) = &body.blocks[0] else {
+            panic!("untouched")
+        };
+        assert_eq!(first.runs[0].text, "a");
+    }
+
+    /// A selection spreads a list or indent command over every paragraph it touches (Word),
+    /// and the ranged apply consumes the selection like a ranged character format.
+    #[test]
+    fn list_command_on_a_selection_covers_every_selected_paragraph() {
+        use wo_ooxml::model::{DocxBlock, DocxRun, OoxmlDocument};
+
+        let doc_handle = 4242u32;
+        let text_para = |t: &str| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: t.into(),
+                ..Default::default()
+            });
+            DocxBlock::Paragraph(p)
+        };
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![
+                            text_para("a"),
+                            text_para("b"),
+                            text_para("c"),
+                            text_para("d"),
+                        ],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        let at = |para: usize| CursorPos {
+            page: 0,
+            para,
+            line: 0,
+            char_idx: 1,
+            x: 104.0,
+            y: 96.0,
+        };
+        set_cursor(doc_handle, at(2));
+        set_anchor(doc_handle, at(0));
+
+        apply_structure_op(doc_handle, "ordered-list", "A4", "portrait", 72.0)
+            .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let num_ids: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.num_id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            num_ids,
+            [Some(2), Some(2), Some(2), None],
+            "paragraphs 0..=2 become the ordered list; the fourth stays"
+        );
+        assert!(
+            get_anchor(doc_handle).is_none(),
+            "the ranged apply consumed the selection"
+        );
+
+        // Without a selection only the cursor's paragraph changes.
+        set_cursor(doc_handle, at(3));
+        apply_structure_op(doc_handle, "indent", "A4", "portrait", 72.0).expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let levels: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.ilvl,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(levels, [Some(0), Some(0), Some(0), Some(1)]);
+
+        release_document(doc_handle).ok();
     }
 
     #[test]
@@ -5418,6 +5628,9 @@ mod tests {
             height: 18.0,
             style_id: style_id.map(str::to_string),
             path,
+            list_marker: None,
+            marker_x: 0.0,
+            marker_font_size_pt: 0.0,
         };
 
         // outline_level wins, text is the model run text.

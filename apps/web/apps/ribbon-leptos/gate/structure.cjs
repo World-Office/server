@@ -1,8 +1,8 @@
 // Gate probe for the structure ops (src/ribbon/ops/structure.rs + the engine's
 // apply_structure_op through Doc::exec). One flow through one document:
 //   lists (Home tab): bullet-list / ordered-list / task-list — statuses must be the engine's
-//     own `<command> ok` (the module must NOT intercept them); the glyph gap (the engine's
-//     layout ignores numId/ilvl) is measured and XFAILed;
+//     own `<command> ok` (the module must NOT intercept them); the glyph is painted by
+//     layout.rs that reads numId/ilvl and draws •/1./☐ markers in the gutter;
 //   pages (Insert tab): page-break → 2 .page elements, blank-page → 3;
 //   rule (Insert tab): horizontal-rule → Ctrl+A and the ~80 box-drawing chars are in the
 //     document text the ENGINE reports (before any table exists — the selection text reader
@@ -93,7 +93,7 @@ const log = (m) => {
   if (glyphDelta > 0) {
     log(`PASS structure: the bullet glyph renders (page-0 ink grew by ${glyphDelta})`);
   } else {
-    log(`XFAIL structure: the bullet glyph is not rendered — the engine's layout ignores numId/ilvl (status says the op ran; page-0 ink delta=${glyphDelta})`);
+    log(`FAIL structure: the bullet glyph is not rendered — the engine's layout should draw markers (status says the op ran; page-0 ink delta=${glyphDelta})`);
   }
 
   await page.keyboard.press('ArrowDown'); // to "beta"

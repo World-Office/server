@@ -21,6 +21,7 @@ fn line(y: f32, word_len: usize) -> LaidOutLine {
             bold: false,
             italic: false,
             underline: false,
+            highlight: None,
         })
         .collect();
     LaidOutLine {
@@ -49,6 +50,9 @@ fn three_line_page() -> LaidOutPage {
         height: 60.0,
         style_id: None,
         path: BlockPath::BodyBlock(0),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     };
     LaidOutPage {
         layout,
@@ -141,6 +145,9 @@ fn selection_across_paragraphs_spans_both() {
         height: 40.0,
         style_id: None,
         path: BlockPath::BodyBlock(1),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     });
     // Para0 char 25 (line2 char 5) .. para1 char 5 (line0 char 5)
     let rects = compute_selection_rects(&[page], (0, 0, 25), (0, 1, 5));
@@ -158,6 +165,9 @@ fn empty_paragraph_selection_yields_no_rects() {
         height: 20.0,
         style_id: None,
         path: BlockPath::BodyBlock(0),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     };
     let page = LaidOutPage {
         layout: three_line_page().layout,
