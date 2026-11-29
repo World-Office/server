@@ -1,5 +1,6 @@
 //! Ribbon commands beyond the engine's formatting/structure ops (`engine::Doc::exec`). One module
-//! per ribbon area; each owns a DISJOINT set of command names and answers `None` for anything
+//! per independently buildable feature (a ribbon area or a slice of one); each owns a DISJOINT set
+//! of command names and answers `None` for anything
 //! else, so modules can be built in parallel without touching shared files. `lib.rs` asks here
 //! FIRST (ADR-F3): the engine answers only a name no module owns, and its `Ok(None)` falls
 //! through to lib.rs's final arm, which consults [`UNAVAILABLE`] for the honest reason.

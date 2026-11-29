@@ -33,6 +33,17 @@ for g in port editor ime group tabbar measure; do bash gate/$g.sh; done   # buil
 | Bold/italic RENDER with the real bold face under wasm (engine: edit-path layout, raster canvas and weight-aware face query) | `gate/editor.cjs` "bold face rendered", `wo-renderer fonts::tests` |
 | Two-row groups match the ONLYOffice golden (top row from `census-oo-deep.json`), uniform 24×24 buttons, native selects | `gate/group.cjs` |
 | 11 tabs in spec order, roving tabindex, arrow wrap, Home/End | `gate/tabbar.cjs` |
+| Highlight is painted on the raster (`highlight ok (#ffff00)` / `(none)`); a face without glyphs answers honestly `highlight ok (<hex> — stored, nothing painted)` | `gate/highlight.cjs` |
+| Bullet / ordered / task lists: the marker in the gutter, text 18 pt further in per level, found as ink (`bulletList ok`) | `gate/list-render.cjs` |
+| Ruler above page 1, markers follow the caret (`toggleRuler ok (shown — markers follow the caret; dragging is not implemented)` / `(hidden)`) | `gate/ruler.cjs` |
+| Multipage: pages side by side (`multiplePages ok (…)`) | `gate/multipage.cjs` |
+| Interface theme incl. the dark canvas (`interfaceTheme ok (…)`) | `gate/theme.cjs` |
+| Navigation pane lists headings (`toggleNavigation ok (shown — N headings)` / `(shown — no headings: apply a Heading style first)` / `(hidden)`) | `gate/navigation.cjs` |
+| Format painter (`copyStyle ok (armed: … — drag over text to paint)` / `(painted: …)`); a paint over no selection is refused | `gate/format-painter.cjs` |
+| Display mode gates typing, paste and formatting (`displayMode ok (editing)` / `(reviewing — editing on; tracked changes are not in the engine)` / `(viewing — typing, paste and formatting are disabled)` / `(choose a mode)`) | `gate/display-mode.cjs` |
+| Paragraph shading and borders (`shading ok (#ffff00)`, `borders ok (box)`; deferred: bar/between presets draw the same four lines) | `gate/deco.cjs` |
+| Formatting marks ¶ · → painted as overlays (`toggleNonprinting ok (shown)` / `(hidden)`) | `gate/marks.cjs` |
+| Change case, list levels, text direction (`changeCase ok (UPPERCASE — 11 chars)` / `(… — word)`, `multilevelList ok (level 2)`, `setTextDirection ok (rtl — stored; text is still laid out left-to-right)` — bidi is deferred) | `gate/text-ops.cjs` |
 | wasm/JS size budget | `gate/measure.sh` → `MEASUREMENTS.md` |
 
 ## Layout
@@ -58,8 +69,8 @@ time against the live `RibbonContext`. A predicate outside that shape fails gene
 
 ## Not yet (honest list)
 
-- **Icons are text** (`<span class="icon" data-icon="Bold">Bold</span>`): a real Lucide SVG renderer is the next slice; `data-icon` is the hydration hook.
-- **Layout JSON is discarded** after each command: the canvas page view (the editor itself) is the next slice.
+- **Icons** are vendored Lucide SVGs (`icons.rs`, generated — `gate/icons.cjs`); any icon still showing as text is a missing entry there.
+- **Layout JSON** drives the canvas page view (`editor.rs`) through `Doc::relayout()` after every command; what the layout cannot do yet (bidi, list marker dragging, tracked changes) is listed above per module.
 - **Store / panel / router commands** (cut, paste, dialogs, view toggles, plugins, ai) are reported as "not an engine op yet" — ~155 of 196 controls. `tools/ribbon-coverage.mjs` `WIRING.word` is the authoritative target map for wiring them.
 - Canvas selection → `pressed` is read from the engine only after a command, not on selection change.
 

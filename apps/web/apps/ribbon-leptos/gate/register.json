@@ -1,10 +1,10 @@
 {
- "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port, 2026-11-28, 194 controls). No control is DEAD any more: a command nothing answers reports `\"<command> (not available — <reason>)\"` from ribbon::ops::UNAVAILABLE (class other), so the honest gap lives in that table, with its reason, and is unit-tested against the spec. gate/sweep.cjs asserts this set both ways: a control answering `(not an engine op yet)` is a regression (a new control without a handler or a register entry — add one); a control registered here that answers is alive — remove it from the register.",
+ "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port, 2026-11-29 after campaign 2a, 194 controls; counts re-measured by `bash gate/sweep.sh`, never hand-edited). No control is DEAD any more: a command nothing answers reports `\"<command> (not available — <reason>)\"` from ribbon::ops::UNAVAILABLE (class other), so the honest gap lives in that table, with its reason, and is unit-tested against the spec. gate/sweep.cjs asserts this set both ways: a control answering `(not an engine op yet)` is a regression (a new control without a handler or a register entry — add one); a control registered here that answers is alive — remove it from the register.",
  "counts": {
   "controls": 194,
   "DEAD": 0,
-  "err": 58,
-  "ok": 37,
+  "err": 42,
+  "ok": 53,
   "other": 99,
   "NO-DISPATCH": 0
  },
