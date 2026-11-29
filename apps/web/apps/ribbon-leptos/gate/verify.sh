@@ -31,7 +31,11 @@ run engine-fmt "$CORE" cargo fmt -p wo-renderer-wasm -p wo-ooxml --check
 run engine-clippy "$CORE" cargo clippy -p wo-renderer-wasm -p wo-ooxml --lib -- -D warnings
 run engine-tests "$CORE" cargo test -p wo-renderer-wasm -p wo-ooxml --lib
 for sh in "$APP"/gate/*.sh; do
-  stem="$(basename "$sh" .sh)"; [ "$stem" = verify ] && continue
+  stem="$(basename "$sh" .sh)"
+  # gaps.sh is the af `goal.done` gate (exit 1 while measured gaps remain) — a campaign
+  # measure, not a build check; verify.sh itself is the runner.
+  [ "$stem" = verify ] && continue
+  [ "$stem" = gaps ] && continue
   run "gate-$stem" "$APP" bash "gate/$stem.sh"
 done
 echo "----"; echo "VERIFY: $passed passed, $failed failed"
