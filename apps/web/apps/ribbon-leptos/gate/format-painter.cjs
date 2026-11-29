@@ -88,8 +88,10 @@ const check = (name, ok, detail = '') => {
     // ── 3. drag-select "abc" (mousedown at 'a', mouseup just past 'c'). The engine lays the
     //        line out at the page's left edge (a base quirk: indent only, no content_x), so
     //        every x below is measured ink geometry — never an assumed margin. The engine's
-    //        click→char mapping was calibrated by probe: a mouseup at the gap before "def"
-    //        (def.x0 − 2 px) puts the cursor after 'c'. ──
+    //        click→char mapping snaps to the NEAREST char boundary, so the mouseup goes just
+    //        past 'c' (abc.x1 + 1): inside the LEFT half of the space. (Aim it at "def.x0 − 2"
+    //        and, since the margin fix put the line at content_x, that is past the space's
+    //        midpoint and the selection honestly reads "abc ".) ──
     const dragTo = async (x0, x1) => {
       const a = Math.max(x0, 1); // stay on the canvas: the line begins at x≈1
       await page.mouse.move(vx(a), vy(geo.y));
@@ -97,7 +99,7 @@ const check = (name, ok, detail = '') => {
       await page.mouse.move(vx((a + x1) / 2), vy(geo.y), { steps: 5 });
       await page.mouse.move(vx(x1), vy(geo.y), { steps: 5 });
     };
-    await dragTo(geo.abc.x0, geo.def.x0 - 2);
+    await dragTo(geo.abc.x0, geo.abc.x1 + 1);
     await page.mouse.up();
     check('drag-select "abc"', (await selected()) === 'abc', JSON.stringify(await selected()));
 
