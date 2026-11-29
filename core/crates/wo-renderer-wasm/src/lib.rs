@@ -3656,7 +3656,8 @@ pub fn get_run_formatting(doc_handle: u32) -> Result<String, String> {
 
 /// Create a model from bytes and return a handle.
 /// Apply a structure operation (list, table, section break, horizontal rule,
-/// page break, indent) at the current cursor paragraph.
+/// page break, indent) at the current cursor paragraph. A selection spreads the
+/// list and indent operations over every paragraph it touches, as in Word.
 ///
 /// op is one of: "bullet-list" | "ordered-list" | "task-list" | "indent" |
 /// "outdent" | "insert-table" | "insert-section-break" |
@@ -3676,6 +3677,12 @@ pub fn apply_structure_op(
         return Err("Document body is empty".to_string());
     }
     let pidx = cursor.para.min(paras_len.saturating_sub(1));
+    let ranged =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx));
+    let (first, last) = ranged
+        .map(|a| selection_bounds(a, cursor))
+        .map(|(sp, _, ep, _)| (sp.min(ep), sp.max(ep)))
+        .unwrap_or((pidx, pidx));
 
     match op {
         "bullet-list" | "ordered-list" | "task-list" => {
@@ -3685,13 +3692,13 @@ pub fn apply_structure_op(
                 "ordered-list" => (2u32, 0u8),
                 _ => (3u32, 0u8),
             };
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 para.properties.num_id = Some(num_id);
                 para.properties.ilvl = Some(level);
             }
         }
         "indent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_add(1));
                 if para.properties.num_id.is_none() {
@@ -3700,7 +3707,7 @@ pub fn apply_structure_op(
             }
         }
         "outdent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_sub(1));
             }
@@ -3836,7 +3843,28 @@ pub fn apply_structure_op(
     }
 
     store_body(doc_handle, body)?;
+    // A ranged apply consumed the selection, exactly like a ranged character format.
+    if ranged.is_some() {
+        clear_anchor(doc_handle);
+    }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// Body paragraphs `first..=last`, by block index — the index `cursor.para` means while the
+/// document has no tables.
+fn body_paragraphs_mut(
+    body: &mut DocxBody,
+    first: usize,
+    last: usize,
+) -> impl Iterator<Item = &mut DocxParagraph> + '_ {
+    body.blocks
+        .iter_mut()
+        .enumerate()
+        .filter(move |(i, _)| (first..=last).contains(i))
+        .filter_map(|(_, b)| match b {
+            DocxBlock::Paragraph(p) => Some(p),
+            _ => None,
+        })
 }
 
 ///
@@ -5475,6 +5503,97 @@ mod tests {
             panic!("untouched")
         };
         assert_eq!(first.runs[0].text, "a");
+    }
+
+    /// A selection spreads a list or indent command over every paragraph it touches (Word),
+    /// and the ranged apply consumes the selection like a ranged character format.
+    #[test]
+    fn list_command_on_a_selection_covers_every_selected_paragraph() {
+        use wo_ooxml::model::{DocxBlock, DocxRun, OoxmlDocument};
+
+        let doc_handle = 4242u32;
+        let text_para = |t: &str| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: t.into(),
+                ..Default::default()
+            });
+            DocxBlock::Paragraph(p)
+        };
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![
+                            text_para("a"),
+                            text_para("b"),
+                            text_para("c"),
+                            text_para("d"),
+                        ],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        let at = |para: usize| CursorPos {
+            page: 0,
+            para,
+            line: 0,
+            char_idx: 1,
+            x: 104.0,
+            y: 96.0,
+        };
+        set_cursor(doc_handle, at(2));
+        set_anchor(doc_handle, at(0));
+
+        apply_structure_op(doc_handle, "ordered-list", "A4", "portrait", 72.0)
+            .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let num_ids: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.num_id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            num_ids,
+            [Some(2), Some(2), Some(2), None],
+            "paragraphs 0..=2 become the ordered list; the fourth stays"
+        );
+        assert!(
+            get_anchor(doc_handle).is_none(),
+            "the ranged apply consumed the selection"
+        );
+
+        // Without a selection only the cursor's paragraph changes.
+        set_cursor(doc_handle, at(3));
+        apply_structure_op(doc_handle, "indent", "A4", "portrait", 72.0).expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let levels: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.ilvl,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(levels, [Some(0), Some(0), Some(0), Some(1)]);
+
+        release_document(doc_handle).ok();
     }
 
     #[test]
