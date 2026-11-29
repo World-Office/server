@@ -1,0 +1,16 @@
+/* ribbon/ops module "multipage": two-column page grid.
+   Loaded after the base styles; equal specificity wins.
+   When the `multi` class is on `.pages`, the pages are arranged in a two-column grid.
+*/
+
+.pages.multi {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  justify-content: safe center;
+  align-items: safe start;
+}
+
+.pages.multi .page {
+  width: 100% !important;
+}
