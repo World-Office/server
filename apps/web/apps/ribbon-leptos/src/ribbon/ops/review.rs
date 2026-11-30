@@ -2,14 +2,16 @@
 //! track changes, change accept/reject/navigate, comments, display mode, compare/combine,
 //! mail merge, chat, protect-document and encrypt.
 //!
-//! Honesty rule (see `ops::mod`): the engine has no revision, comment, compare or mail-merge
-//! op and no chat or encryption — each of those answers `Err`. The ONE engine op here is
-//! **protect-document**: `wo_renderer_wasm::set_document_restriction` /
-//! `get_document_restriction` record the document's protection (`readOnly` ↔ `none`).
+//! Honesty rule (see `ops::mod`): the engine has no compare or mail-merge op and no chat or
+//! encryption — each of those answers `Err`. Engine ops here are **protect-document**
+//! (`wo_renderer_wasm::set_document_restriction` / `get_document_restriction` record the
+//! document's protection, `readOnly` ↔ `none`) and the revisions module's track-changes
+//! toggle, which Reviewing (below) drives.
 //!
-//! The other live command is **displayMode** (Review > Display Mode): a HOST switch, not an
-//! engine op. Editing / Reviewing / Viewing write the same edit mode the host hook
-//! `woSetEditMode` writes; while Viewing, the editor's input paths and the editing engine
+//! The other live command is **displayMode** (Review > Display Mode): a HOST switch. Editing /
+//! Reviewing / Viewing write the same edit mode the host hook `woSetEditMode` writes, and
+//! Reviewing also turns the engine's change tracking on (the revisions module answers the
+//! Track Changes buttons); while Viewing, the editor's input paths and the editing engine
 //! commands refuse (editor.rs, engine.rs).
 //!
 //! The engine RECORDS a restriction but does not enforce it on the edit path (`insert_text` /
@@ -62,7 +64,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         // The ribbon Button carries no value: open the choices. A valued dispatch (a choice,
         // a host test) switches straight to that mode.
         "displayMode" => match Mode::named(cmd.value.as_deref().unwrap_or("")) {
-            Some(mode) => Ok(apply_mode(mode)),
+            Some(mode) => Ok(apply_mode(ui, mode)),
             None => open_panel(),
         },
         // `unavailable` covers every other owned command (kept in step by the unit tests);
@@ -141,8 +143,9 @@ fn toggle_restriction(doc: u32) -> Result<String, String> {
 
 // ── display mode: Review > Display Mode ───────────────────────────────────────────────────
 
-/// Word's three display modes. `Reviewing` is editing with tracked changes — the engine has no
-/// revision op, so the status says so instead of pretending to track.
+/// Word's three display modes. `Reviewing` is editing with tracked changes — entering it
+/// turns the engine's change tracking on (the revisions module answers the Track Changes
+/// buttons).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Editing,
@@ -192,9 +195,8 @@ impl Mode {
         match self {
             Mode::Editing => "displayMode ok (editing)".to_string(),
             Mode::Reviewing => {
-                "displayMode ok (reviewing — editing on; tracked changes are not in the engine)"
+                "displayMode ok (reviewing — editing on; change tracking is on)".to_string()
             }
-            .to_string(),
             Mode::Viewing => {
                 { "displayMode ok (viewing — typing, paste and formatting are disabled)" }
                     .to_string()
@@ -213,12 +215,24 @@ thread_local! {
 }
 
 /// Switch to `mode`: the SAME edit mode the host hook `woSetEditMode` writes, plus the pressed
-/// state; a choice closes the panel. Answers with the status.
-fn apply_mode(mode: Mode) -> String {
+/// state; a choice closes the panel. Reviewing is editing with change tracking: the engine's
+/// toggle really runs when it is off (no pixels move, but the model did). Answers with the
+/// status.
+fn apply_mode(ui: &Ui, mode: Mode) -> String {
     crate::set_edit_mode(mode.edits());
     if let Some((current, open)) = STATE.with(std::cell::Cell::get) {
         current.set(mode);
         open.set(false);
+    }
+    if mode == Mode::Reviewing {
+        let on = serde_json::from_str::<serde_json::Value>(&ui.doc().model().unwrap_or_default())
+            .map(|v| v["settings"]["track_changes"].as_bool().unwrap_or(false))
+            .unwrap_or(false);
+        if !on {
+            if let Ok(layout) = ui.doc().structure_value("toggle-track-changes", "") {
+                ui.refresh(&layout);
+            }
+        }
     }
     mode.status()
 }
@@ -246,7 +260,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     STATE.with(|s| s.set(Some((current, open))));
 
     let status = ui.status;
-    let choose = move |mode: Mode| status.set(apply_mode(mode));
+    let choose = move |mode: Mode| status.set(apply_mode(&ui, mode));
     let choices = Mode::ALL
         .iter()
         .map(|mode| {
@@ -431,7 +445,7 @@ mod tests {
     }
 
     /// The display-mode statuses are the frozen contract (gate/display-mode.cjs checks them word
-    /// for word); Reviewing keeps editing on and says why it is not tracking.
+    /// for word); Reviewing keeps editing on and turns change tracking on.
     #[test]
     fn display_mode_names_and_statuses() {
         assert_eq!(Mode::named("editing"), Some(Mode::Editing));
@@ -443,7 +457,7 @@ mod tests {
         assert_eq!(Mode::Editing.status(), "displayMode ok (editing)");
         assert_eq!(
             Mode::Reviewing.status(),
-            "displayMode ok (reviewing — editing on; tracked changes are not in the engine)"
+            "displayMode ok (reviewing — editing on; change tracking is on)"
         );
         assert_eq!(
             Mode::Viewing.status(),

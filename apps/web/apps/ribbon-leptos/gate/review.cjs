@@ -82,25 +82,29 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   await page.keyboard.type('abc');
   check("typing 'abc' lands (insert ok)", (await status()) === 'insert ok', await status());
 
-  // ── 2. Home: track changes — honest Err, no fake toggle ──
+  // ── 2. Home: track changes — the engine's real toggle (the revisions gate proves the loop) ──
   await tab('home');
   const tc = await clickStatus('#track-changes');
-  check('Home #track-changes → honest Err', tc === 'toggleTrackChanges failed — the engine has no revision op', q(tc));
+  check('Home #track-changes turns tracking on', tc === 'toggleTrackChanges ok (tracking on)', q(tc));
+  // The Home button is the base's plain button (not toggleable — only Draw's checkbox shows a
+  // pressed look); the MODEL is the truth, and the off toggle below flips it back.
+  const tc2 = await clickStatus('#track-changes');
+  check('Home #track-changes turns it back off', tc2 === 'toggleTrackChanges ok (tracking off)', q(tc2));
   check('#track-changes shows no pressed state', (await page.locator('#track-changes').getAttribute('aria-pressed')) !== 'true');
 
-  // ── 3. Collaboration: comments, changes, display, compare, mail merge, chat ──
+  // ── 3. Collaboration: the landed families answer ok; the engine-less ones stay honest ──
   await tab('collaboration');
   const expected = [
-    ['#add-comment', 'addComment failed — the engine has no comments op'],
-    ['#delete-comment', 'deleteComment failed — the engine has no comments op'],
-    ['#resolve-comment', 'resolveComment failed — the engine has no comments op'],
-    ['#comments-panel', 'toggleComment failed — the engine has no comments op'],
-    ['#accept-change', 'acceptChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#reject-change', 'rejectChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#accept-all', 'acceptAllChanges failed — there are no tracked changes — the engine has no revision op'],
-    ['#reject-all', 'rejectAllChanges failed — there are no tracked changes — the engine has no revision op'],
-    ['#previous-change', 'previousChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#next-change', 'nextChange failed — there are no tracked changes — the engine has no revision op'],
+    ['#add-comment', 'addComment ok (type the comment, then Enter)'],
+    ['#delete-comment', 'deleteComment failed — there is no comment at the caret'],
+    ['#resolve-comment', 'resolveComment failed — there is no comment at the caret'],
+    ['#comments-panel', 'toggleComment ok (comments panel closed)'],
+    ['#accept-change', 'acceptChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#reject-change', 'rejectChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#accept-all', 'acceptAllChanges ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#reject-all', 'rejectAllChanges ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#previous-change', 'previousChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#next-change', 'nextChange ok (there are no tracked changes — the review panel lists nothing)'],
     ['#compare-documents', 'compareDocuments failed — document compare is not available in the editor'],
     ['#combine-documents', 'combineDocuments failed — document compare is not available in the editor'],
     ['#mail-merge', 'mailMerge failed — mail merge is not available in the editor'],
@@ -111,7 +115,7 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   const reviewEls = await page.locator('#ops-review *').count();
   for (const [sel, want] of expected) {
     const got = await clickStatus(sel);
-    check(`Collaboration ${sel} → honest Err`, got === want, q(got));
+    check(`Collaboration ${sel} → exact answer`, got === want, q(got));
   }
   const chat = await clickStatus('#chat-panel');
   check('Collaboration #chat-panel → honest Err', chat === 'chat failed — chat is not wired up yet', q(chat));
@@ -166,15 +170,14 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   const enc = await clickStatus('#encrypt');
   check('#encrypt → honest Err', enc === 'encrypt failed — document encryption is not available in the editor', q(enc));
 
-  // ── 9. Draw tab (edit mode) checkbox: pressed look is the base's; the status stays honest ──
+  // ── 9. Draw tab (edit mode) checkbox: the base's pressed look; the status is the engine's ──
   await page.evaluate(() => window.woSetEditMode(true));
   await tab('draw');
   const dtc = await clickStatus('#draw-track-changes');
   check('#draw-track-changes aria-pressed === "true" after click', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'true');
-  check('#draw-track-changes status starts with "toggleTrackChanges failed"', dtc.startsWith('toggleTrackChanges failed'), q(dtc));
-  check('#draw-track-changes → the same honest Err', dtc === 'toggleTrackChanges failed — the engine has no revision op', q(dtc));
+  check('#draw-track-changes turns tracking on', dtc === 'toggleTrackChanges ok (tracking on)', q(dtc));
   const dtc2 = await clickStatus('#draw-track-changes');
-  check('#draw-track-changes toggles back (aria-pressed "false"), still honest', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'false' && dtc2 === 'toggleTrackChanges failed — the engine has no revision op', q(dtc2));
+  check('#draw-track-changes toggles back (aria-pressed "false")', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'false' && dtc2 === 'toggleTrackChanges ok (tracking off)', q(dtc2));
 
   // ── 10. page errors ──
   check('no page errors', errors.length === 0, errors.join(' | '));

@@ -5,7 +5,7 @@ const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
 const EDITING = 'displayMode ok (editing)';
-const REVIEWING = 'displayMode ok (reviewing — editing on; tracked changes are not in the engine)';
+const REVIEWING = 'displayMode ok (reviewing — editing on; change tracking is on)';
 const VIEWING = 'displayMode ok (viewing — typing, paste and formatting are disabled)';
 const REFUSED = 'the document is in Viewing mode';
 
@@ -149,7 +149,7 @@ const REFUSED = 'the document is in Viewing mode';
   const x = await selected();
   check('the typed character is in the document', x === 'x', JSON.stringify(x));
 
-  // ── 5. Reviewing: editing on, and the status says tracking is not in the engine
+  // ── 5. Reviewing: editing on, and change tracking is really on (the model shows the span)
   const r = await choose('reviewing');
   check('Reviewing status is exact', r.chosen === REVIEWING, r.chosen);
   check('Reviewing is pressed', (await pressed()).join(',') === 'reviewing', (await pressed()).join(','));
@@ -157,8 +157,8 @@ const REFUSED = 'the document is in Viewing mode';
   await page.locator('.page').first().click();
   const tracked = await typeStatus('y');
   check('typing works in Reviewing', tracked === 'insert ok', tracked);
-  await keyStatus('Control+a');
-  check('Reviewing did not track a change (nothing claims it did)', (await selected()) === 'xy', JSON.stringify(await selected()));
+  const marked = await page.evaluate(() => (window.woProbe('model') || '').includes('"revision":{"Start":{"kind":"Insertion"'));
+  check('Reviewing really tracked the typed character (an insertion span is in the model)', marked);
 
   // ── 6. No page errors
   check('no page errors', errors.length === 0, errors.join('; '));
