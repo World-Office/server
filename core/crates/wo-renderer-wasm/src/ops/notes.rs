@@ -58,7 +58,7 @@ fn insertion_point(ctx: &OpCtx) -> (usize, usize) {
     }
 }
 
-/// The body's paragraphs in layout order — `None` (an honest refusal) when the insertion
+/// The body's paragraphs in layout order — an honest `Err` when the insertion
 /// point's paragraph does not exist.
 fn paragraphs_at(body: &DocxBody, at: (usize, usize)) -> Result<Vec<BlockPath>, String> {
     let flat = flat_paragraphs(body);
@@ -140,11 +140,13 @@ fn place(
     run: DocxRun,
 ) -> (usize, usize) {
     let off = (at.1 as isize + shift).max(0) as usize;
+    // The run's own length: an endnote's "iii" moves the caret three on.
+    let len = run.text.chars().count();
     if let Some(para) = flat.get(at.0).and_then(|p| paragraph_at_mut(body, *p)) {
         let i = split_run_at(para, off, false);
         para.runs.insert(i, run);
     }
-    (at.0, off + 1)
+    (at.0, off + len)
 }
 
 // ── footnotes ───────────────────────────────────────────────────────────────────────────
@@ -692,6 +694,24 @@ mod notes_tests {
             "{doc}"
         );
         assert!(!doc.contains("endnoteReference"), "no endnote model: {doc}");
+    }
+
+    #[test]
+    fn the_caret_moves_past_a_multi_char_mark() {
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-endnote", "", &mut ctx).expect("insert");
+        ctx.cursor.char_idx = 4;
+        apply("insert-endnote", "", &mut ctx).expect("insert");
+        // (The caret is at 6: the second mark is two chars.)
+        ctx.cursor.char_idx = 6;
+        apply("insert-endnote", "", &mut ctx).expect("insert");
+        assert_eq!(runs(ctx.body)[3].0, "iii");
+        let caret = crate::get_cursor(ctx.doc_handle);
+        assert_eq!(
+            (caret.para, caret.char_idx),
+            (0, 9),
+            "past the three-char mark"
+        );
     }
 
     #[test]
