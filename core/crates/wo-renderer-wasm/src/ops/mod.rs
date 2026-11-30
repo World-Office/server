@@ -115,6 +115,11 @@ mod tests {
                 if notes::OPS.contains(&op) {
                     continue;
                 }
+                // The revisions family implements all its ops (its own tests hold the
+                // contract; the toggle succeeds on purpose — the state is the settings).
+                if revisions::OPS.contains(&op) {
+                    continue;
+                }
                 // The headers family implements all its ops (`close-header-footer` succeeds on
                 // purpose — the session it closes is the host's panel, not model state).
                 if headers::OPS.contains(&op) {

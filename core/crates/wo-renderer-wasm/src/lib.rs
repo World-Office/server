@@ -2343,7 +2343,10 @@ pub fn handle_key_event(
         "Enter" | "Return" => {
             push_history(doc_handle);
             let mut cursor = cursor;
-            if let Some(c) = collapse_selection(doc_handle, &mut body) {
+            if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+            {
+                cursor = c;
+            } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
                 cursor = c;
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
@@ -2357,8 +2360,12 @@ pub fn handle_key_event(
                 return Ok("{}".to_string());
             }
             push_history(doc_handle);
-            // A selection delete replaces the char-delete path entirely.
-            if let Some(new_cursor) = collapse_selection(doc_handle, &mut body) {
+            // A selection delete replaces the char-delete path entirely; with tracking on it
+            // is marked deleted instead of removed.
+            if let Some(new_cursor) =
+                crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+                    .or_else(|| collapse_selection(doc_handle, &mut body))
+            {
                 store_body(doc_handle, body)?;
                 set_cursor(doc_handle, new_cursor);
                 return layout_document_and_return_json(
@@ -2369,6 +2376,30 @@ pub fn handle_key_event(
                 );
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
+            // A tracked delete marks the char (or the previous paragraph's mark) instead of
+            // removing it; the caret stays put — or jumps over already-deleted text.
+            let tracked = if cursor.char_idx == 0 {
+                crate::ops::revisions::tracked_para_mark_delete(&mut body, path, true)
+                    .then_some(cursor)
+            } else {
+                crate::ops::revisions::tracked_char_delete(
+                    &mut body,
+                    path,
+                    (cursor.char_idx - 1, cursor.char_idx),
+                    cursor,
+                    false,
+                )
+            };
+            if let Some(new_cursor) = tracked {
+                store_body(doc_handle, body)?;
+                set_cursor(doc_handle, new_cursor);
+                return layout_document_and_return_json(
+                    doc_handle,
+                    page_size,
+                    orientation,
+                    margin_pt,
+                );
+            }
             let new_cursor = backspace_at_cursor(&mut body, cursor, path);
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
@@ -2379,7 +2410,12 @@ pub fn handle_key_event(
                 return Ok("{}".to_string());
             }
             push_history(doc_handle);
-            if let Some(new_cursor) = collapse_selection(doc_handle, &mut body) {
+            // A selection delete replaces the char-delete path entirely; with tracking on it
+            // is marked deleted instead of removed.
+            if let Some(new_cursor) =
+                crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+                    .or_else(|| collapse_selection(doc_handle, &mut body))
+            {
                 store_body(doc_handle, body)?;
                 set_cursor(doc_handle, new_cursor);
                 return layout_document_and_return_json(
@@ -2390,6 +2426,31 @@ pub fn handle_key_event(
                 );
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
+            // A tracked delete marks the char (or the paragraph's own end mark) instead of
+            // removing it; the caret stays put — or jumps over already-deleted text.
+            let at_end = para_text(&body, cursor.para).chars().count() == cursor.char_idx;
+            let tracked = if at_end {
+                crate::ops::revisions::tracked_para_mark_delete(&mut body, path, false)
+                    .then_some(cursor)
+            } else {
+                crate::ops::revisions::tracked_char_delete(
+                    &mut body,
+                    path,
+                    (cursor.char_idx, cursor.char_idx + 1),
+                    cursor,
+                    true,
+                )
+            };
+            if let Some(new_cursor) = tracked {
+                store_body(doc_handle, body)?;
+                set_cursor(doc_handle, new_cursor);
+                return layout_document_and_return_json(
+                    doc_handle,
+                    page_size,
+                    orientation,
+                    margin_pt,
+                );
+            }
             let new_cursor = delete_at_cursor(&mut body, cursor, path);
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
@@ -2482,11 +2543,19 @@ pub fn handle_key_event(
             let ch = key.chars().next().unwrap();
             push_history(doc_handle);
             let mut cursor = cursor;
-            if let Some(c) = collapse_selection(doc_handle, &mut body) {
+            if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+            {
+                cursor = c;
+            } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
                 cursor = c;
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
             let new_cursor = insert_char_at_cursor(&mut body, cursor, path, ch);
+            crate::ops::revisions::tracked_char_insert(
+                &mut body,
+                path,
+                (cursor.char_idx, new_cursor.char_idx),
+            );
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
             layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -2507,6 +2576,40 @@ pub(crate) fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch
             break;
         }
         global_c += run.text.chars().count();
+    }
+    // A zero-width MARKER run (bookmark / comment / revision boundary) must never own the
+    // offset — typing at it would put text inside the marker run and corrupt it. The char
+    // goes into the neighbouring text run instead (the previous one: typing at a span's end
+    // extends it, as in Word).
+    let is_marker = |r: &DocxRun| {
+        r.text.is_empty()
+            && (r.bookmark.is_some()
+                || r.comment_anchor.is_some()
+                || r.revision.is_some()
+                || r.field.is_some()
+                || r.sdt.is_some())
+    };
+    if is_marker(&runs[target]) {
+        let prev = runs[..target].iter().rposition(|r| !is_marker(r));
+        let next = runs[target + 1..]
+            .iter()
+            .position(|r| !is_marker(r))
+            .map(|i| i + target + 1);
+        if let Some(tr) = prev.or(next) {
+            // The previous run's end (typing at a span's end extends it, as in Word), or the
+            // next run's start when there is nothing before the marker.
+            let at_end = prev == Some(tr);
+            let mut chars: Vec<char> = runs[tr].text.chars().collect();
+            let insert_idx = if at_end { chars.len() } else { 0 };
+            chars.insert(insert_idx, ch);
+            runs[tr].text = chars.into_iter().collect();
+        } else {
+            runs.push(DocxRun {
+                text: ch.to_string(),
+                ..Default::default()
+            });
+        }
+        return;
     }
     let offset = global_c;
     if let Some(run) = runs.get_mut(target) {
@@ -2595,6 +2698,8 @@ fn insert_paragraph_break(
         .and_then(|p| paragraph_at_mut(body, p))
         .map(|p| (p.style_id.clone(), p.properties.clone()))
         .unwrap_or_default();
+    // While tracking, the new boundary (the first half's end mark) is an insertion.
+    crate::ops::revisions::tracked_paragraph_split(body, path);
     let new_para = DocxParagraph {
         fields: Vec::new(),
         style_id,
@@ -2781,8 +2886,12 @@ pub fn insert_text(
     push_history(doc_handle);
     let mut body = extract_body(doc_handle)?;
     let mut cursor = get_cursor(doc_handle);
-    // pasting over a selection replaces it (one history entry for the whole paste)
-    if let Some(c) = collapse_selection(doc_handle, &mut body) {
+    let start = cursor;
+    // pasting over a selection replaces it (one history entry for the whole paste); with
+    // tracking on, the selection is marked deleted instead of removed.
+    if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body) {
+        cursor = c;
+    } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
         cursor = c;
     }
     for ch in text.chars() {
@@ -2796,6 +2905,9 @@ pub fn insert_text(
             insert_char_at_cursor(&mut body, cursor, path, ch)
         };
     }
+    // While tracking, the inserted range is wrapped in insertion spans (per paragraph — an
+    // OOXML span never crosses a paragraph boundary).
+    crate::ops::revisions::tracked_text_inserted(&mut body, start, cursor);
     store_body(doc_handle, body)?;
     set_cursor(doc_handle, cursor);
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
