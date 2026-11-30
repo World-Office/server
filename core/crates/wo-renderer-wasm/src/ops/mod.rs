@@ -98,11 +98,16 @@ mod tests {
         assert_eq!(route("bullet-list"), None);
     }
 
-    /// A stub answers `Err` naming the family — never a fake `Ok`.
+    /// A stub answers `Err` naming the family — never a fake `Ok`. Ops a family implemented
+    /// (fields: everything but its `STUBS`) succeed instead — their contract is the family's
+    /// own tests, so they are exempt here.
     #[test]
     fn stubs_answer_honestly() {
         for (_, ops) in FAMILIES {
             for op in *ops {
+                if fields::OPS.contains(&op) && !fields::STUBS.contains(&op) {
+                    continue;
+                }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
                 assert!(!err.starts_with(op), "{op}: {err}");
             }
