@@ -158,19 +158,7 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "chartWrapping",
         "the engine has no chart model (nothing for the text to wrap)",
     ),
-    (
-        "closeHeaderFooter",
-        "headers and footers are not in the engine",
-    ),
     ("columns", "the engine has no column layout"),
-    (
-        "differentFirstPage",
-        "headers and footers are not in the engine",
-    ),
-    (
-        "differentOddEven",
-        "headers and footers are not in the engine",
-    ),
     (
         "documentColors",
         "the engine has no theme model (document colors come from the theme)",
@@ -183,8 +171,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "editChartData",
         "the engine has no chart model (no data to edit)",
     ),
-    ("editFooter", "headers and footers are not in the engine"),
-    ("editHeader", "headers and footers are not in the engine"),
     ("groupObjects", "the engine has no shape model to group"),
     ("highlightCode", "plugins are not available in the editor"),
     ("hyphenation", "the engine has no hyphenation"),
@@ -219,8 +205,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("pageColor", "the engine has no page background"),
     ("photoEditor", "plugins are not available in the editor"),
     ("pluginManager", "plugins are not available in the editor"),
-    ("removeFooter", "headers and footers are not in the engine"),
-    ("removeHeader", "headers and footers are not in the engine"),
     ("sendBackward", "the engine has no shape model to reorder"),
     ("speech", "plugins are not available in the editor"),
     ("speechInput", "plugins are not available in the editor"),
@@ -229,10 +213,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     (
         "updateChartData",
         "the engine has no chart model (no data to update)",
-    ),
-    (
-        "watermark",
-        "headers and footers are not in the engine (a watermark lives in the header)",
     ),
     (
         "wrapping",

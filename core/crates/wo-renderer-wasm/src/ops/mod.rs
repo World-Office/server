@@ -112,6 +112,11 @@ mod tests {
                 if notes::OPS.contains(&op) {
                     continue;
                 }
+                // The headers family implements all its ops (`close-header-footer` succeeds on
+                // purpose — the session it closes is the host's panel, not model state).
+                if headers::OPS.contains(&op) {
+                    continue;
+                }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
                 assert!(!err.starts_with(op), "{op}: {err}");
             }
