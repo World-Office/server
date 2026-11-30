@@ -1,12 +1,30 @@
-//! Toc — engine ops of the toc family (`crate::ops`). STUB: every op answers an honest `Err`.
+//! Toc — engine ops of the toc family (`crate::ops`).
 //!
-//! Scope: table of contents, index, table of figures, captions' numbering (TOC/XE/INDEX/SEQ fields).
-//! Fill [`apply`]; add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)`
-//! helpers (`paragraph_at_mut`, `insert_marker`, `split_run_at`, `format_runs_in_range`, …) through
-//! [`OpCtx`]. `lib.rs` stores the body, clears a consumed selection and re-lays out after you return.
-//! Contract: a bare caret / missing value is an `Err` whose text does NOT start with the op name;
-//! unit tests live in `toc_tests.rs` (`#[cfg(test)] mod toc_tests;` goes in THIS file).
+//! Scope: the reference fields, all as complex fields (begin / instruction / separate /
+//! cached result / end — the form wo-ooxml parses and serializes verbatim).
+//! ` TOC \o "1-3" \h ` is the table of contents, collected from the paragraphs' outline
+//! levels (exactly what the Heading buttons set), cached result one line per entry.
+//! ` TOC \c "Figure" \h ` is the table of figures, collected from the caption paragraphs
+//! (those carrying a ` SEQ ` field), which it also NUMBERS: every matching SEQ field's
+//! cached result becomes its 1-based caption number, so the caption line reads "Figure 1".
+//! ` XE "term" ` is an index entry mark at the caret (a "term:sub" term nests under the
+//! main entry); invisible, like Word's (no separate, no cached result, nothing renders).
+//! ` INDEX ` is the compiled index, terms grouped under their first letter, one line each,
+//! sub-entries indented under their term.
+//! The cached result between `separate` and `end` is what renders until a consumer
+//! recalculates; `update-toc` / `update-index` rewrite exactly that span from the document.
+//! Add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)` helpers
+//! (`paragraph_at_mut`, `split_run_at`, …) through [`OpCtx`]. `lib.rs` stores the body, clears
+//! a consumed selection and re-lays out after you return.
+//! Contract: a bare caret / missing value is an `Err` whose text does NOT start with the op
+//! name; unit tests live in [`toc_tests`] (inline — a separate `toc_tests.rs` would not be
+//! this family's file).
 use super::OpCtx;
+use crate::{flat_paragraphs, paragraph_at_mut, split_run_at};
+use std::collections::{BTreeMap, HashSet};
+use wo_ooxml::model::{
+    DocxBlock, DocxBody, DocxField, DocxParagraph, DocxRun, FieldKind, FieldMarker,
+};
 
 /// The op names this family answers through [`super::dispatch`].
 pub const OPS: &[&str] = &[
@@ -20,8 +38,993 @@ pub const OPS: &[&str] = &[
 ];
 
 /// Apply one op of the family. `value` is the host's string (trimmed by the host, never null).
-pub fn apply(op: &str, _value: &str, _ctx: &mut OpCtx) -> Result<(), String> {
-    Err(format!(
-        "not implemented yet: the toc family is stubbed (op `{op}`)"
-    ))
+pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    match op {
+        "insert-toc" => insert_toc(value, ctx),
+        "add-toc-text" => add_toc_text(value, ctx),
+        "update-toc" => update_toc(ctx),
+        "insert-index" => insert_index(ctx),
+        "insert-index-entry" => insert_index_entry(value, ctx),
+        "update-index" => update_index(ctx),
+        "insert-table-of-figures" => insert_table_of_figures(value, ctx),
+        _ => Err(format!("unknown op for the toc family: `{op}`")),
+    }
+}
+
+// ── the pieces ──────────────────────────────────────────────────────────────────────────
+
+/// The plain text of `para` (marker runs carry none, so a field's plumbing never shows).
+fn para_text(para: &DocxParagraph) -> String {
+    para.runs
+        .iter()
+        .flat_map(|r| r.text.chars())
+        .collect::<String>()
+}
+
+/// A complex field with the cached result `shown` (what renders until updated).
+fn make_field(instruction: &str, shown: &str) -> DocxField {
+    DocxField {
+        cached_result: Some(shown.to_string()),
+        complex: true,
+        ..DocxField::new(instruction)
+    }
+}
+
+/// The runs of a complex field: begin / instruction / separate / result / end — or, with
+/// `shown` `None` (an XE mark), just begin / instruction / end: invisible, like Word's.
+fn field_runs(instruction: &str, shown: Option<&str>) -> Vec<DocxRun> {
+    let mut runs = vec![
+        DocxRun {
+            field: Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            ..Default::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::Instruction(instruction.to_string())),
+            ..Default::default()
+        },
+    ];
+    if let Some(text) = shown {
+        runs.push(DocxRun {
+            field: Some(FieldMarker::Separate),
+            ..Default::default()
+        });
+        runs.push(DocxRun {
+            text: text.to_string(),
+            ..Default::default()
+        });
+    }
+    runs.push(DocxRun {
+        field: Some(FieldMarker::End),
+        ..Default::default()
+    });
+    runs
+}
+
+/// The complex field in `runs` whose instruction satisfies `is_it`:
+/// `(instruction run index, separate run index, end run index)` of the FIRST match
+/// (`separate` `None` when the field carries no result — an XE mark). `None` without an end
+/// marker (an unterminated instruction is nobody's field to rewrite).
+fn field_span(
+    runs: &[DocxRun],
+    is_it: impl Fn(&str) -> bool,
+) -> Option<(usize, Option<usize>, usize)> {
+    let instr = runs.iter().position(
+        |run| matches!(&run.field, Some(FieldMarker::Instruction(text)) if is_it(text)),
+    )?;
+    let mut separate = None;
+    for (j, run) in runs.iter().enumerate().skip(instr + 1) {
+        match &run.field {
+            Some(FieldMarker::Separate) => separate = Some(j),
+            Some(FieldMarker::End) => return Some((instr, separate, j)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Put the new cached result `text` into the field at `span`: the runs between `separate`
+/// and `end` become one result run (a field without a separate gains one before its end).
+fn rewrite_result(para: &mut DocxParagraph, span: (usize, Option<usize>, usize), text: &str) {
+    let (instr, separate, end) = span;
+    let result = DocxRun {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    match separate {
+        Some(sep) => {
+            para.runs.splice(sep + 1..end, [result]);
+        }
+        None => {
+            let separate = DocxRun {
+                field: Some(FieldMarker::Separate),
+                ..Default::default()
+            };
+            para.runs.splice(instr + 1..end, [separate, result]);
+        }
+    }
+}
+
+/// The quoted value of the `\sw "…"` switch in a field instruction (`\o "1-3"`, `\c "Figure"`).
+fn quoted_switch(instruction: &str, sw: char) -> Option<String> {
+    let mut rest = instruction;
+    while let Some(at) = rest.find('\\') {
+        let after = &rest[at + 1..];
+        if let Some(after) = after.strip_prefix(sw) {
+            let tail = after.trim_start().strip_prefix('"')?;
+            let end = tail.find('"')?;
+            return Some(tail[..end].to_string());
+        }
+        rest = after;
+    }
+    None
+}
+
+/// The heading range a TOC instruction collects (`\o "1-3"`; default and clamped 1..=3).
+fn toc_range(instruction: &str) -> (u32, u32) {
+    let (lo, hi) = match quoted_switch(instruction, 'o') {
+        Some(range) => range
+            .split_once('-')
+            .and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)))
+            .unwrap_or((1, 3)),
+        None => (1, 3),
+    };
+    if !(1..=9).contains(&lo) || lo > hi {
+        return (1, 3);
+    }
+    (lo, hi.min(9))
+}
+
+/// The document's headings in `lo..=hi`, in order: `(level, text)` of every paragraph whose
+/// outline level is in range (the Heading buttons set it) — skipping the paragraphs that
+/// carry a TOC themselves (an updated TOC must never collect its own lines as entries).
+fn collect_headings(body: &DocxBody, lo: u32, hi: u32) -> Vec<(u32, String)> {
+    body.paragraphs()
+        .into_iter()
+        .filter(|p| !p.fields.iter().any(|f| f.kind == FieldKind::Toc))
+        .filter_map(|p| {
+            let level = p.properties.outline_level?;
+            (lo <= level && level <= hi).then_some((level, para_text(p).trim().to_string()))
+        })
+        .collect()
+}
+
+/// The cached result for a TOC of `headings`: one line per entry, sub-levels indented two
+/// spaces per level below `lo`; Word's placeholder when there is nothing to collect.
+fn toc_result(headings: &[(u32, String)], lo: u32) -> String {
+    if headings.is_empty() {
+        return "No table of contents entries found.".into();
+    }
+    headings
+        .iter()
+        .map(|(level, text)| format!("{}{}", "  ".repeat(level.saturating_sub(lo) as usize), text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `(instruction, separate, end)` run spans of `para`'s TOC fields — one per catalogue
+/// Toc field, matched by its exact instruction.
+fn toc_spans(para: &DocxParagraph) -> Vec<(usize, Option<usize>, usize)> {
+    para.fields
+        .iter()
+        .filter(|f| f.kind == FieldKind::Toc)
+        .filter_map(|f| {
+            let instruction = f.instruction.clone();
+            field_span(&para.runs, |t| t == instruction.as_str())
+        })
+        .collect()
+}
+
+/// The block indexes of the paragraphs carrying a TOC field — update-toc and add-toc-text
+/// rebuild through them.
+fn toc_paras(body: &DocxBody) -> Vec<usize> {
+    body.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| match b {
+            DocxBlock::Paragraph(p) => p
+                .fields
+                .iter()
+                .any(|f| f.kind == FieldKind::Toc)
+                .then_some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Number the captions: every paragraph carrying a ` SEQ ` field that names `label`
+/// (case-insensitive, the way the field dialog writes it) gets its SEQ's cached result set
+/// to its 1-based number — the caption line then reads "Figure 1 …" — and is returned in
+/// order, the lines a table of figures lists.
+fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
+    let want = label.trim().to_ascii_uppercase();
+    let names_it = |f: &DocxField| {
+        f.kind == FieldKind::Seq && f.instruction.to_ascii_uppercase().contains(&want)
+    };
+    let mut captions = Vec::new();
+    for para in body.paragraphs_mut() {
+        if !para.fields.iter().any(names_it) {
+            continue;
+        }
+        let span = field_span(&para.runs.clone(), |t| {
+            t.trim_start().to_ascii_uppercase().starts_with("SEQ")
+        });
+        let Some((instr, separate, end)) = span else {
+            continue;
+        };
+        let number = (captions.len() + 1).to_string();
+        // The result run between separate and end becomes the number (a SEQ without one
+        // gains it before the end marker) — the number is what renders.
+        match separate {
+            Some(sep) if end > sep + 1 => para.runs[sep + 1].text = number.clone(),
+            Some(sep) => para.runs.insert(
+                sep + 1,
+                DocxRun {
+                    text: number.clone(),
+                    ..Default::default()
+                },
+            ),
+            None => rewrite_result(para, (instr, separate, end), &number),
+        }
+        if let Some(f) = para.fields.iter_mut().find(|f| names_it(f)) {
+            f.cached_result = Some(number);
+        }
+        captions.push(para_text(para).trim().to_string());
+    }
+    captions
+}
+
+/// The index entries of the document, from the catalogue's `XE` fields, in document order:
+/// `(term, sub-entry)` — `XE "Rust:borrow checker"` nests under "Rust".
+fn collect_xe_entries(body: &DocxBody) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for para in body.paragraphs() {
+        for f in &para.fields {
+            let instr = f.instruction.trim();
+            if !instr.to_ascii_uppercase().starts_with("XE") {
+                continue;
+            }
+            let Some(start) = instr.find('"') else {
+                continue;
+            };
+            let quoted = &instr[start + 1..];
+            let term = match quoted.find('"') {
+                Some(end) => &quoted[..end],
+                None => quoted,
+            };
+            let (term, sub) = match term.split_once(':') {
+                Some((t, s)) => (t.trim().to_string(), s.trim().to_string()),
+                None => (term.trim().to_string(), String::new()),
+            };
+            if !term.is_empty() {
+                entries.push((term, sub));
+            }
+        }
+    }
+    entries
+}
+
+/// The compiled index of `entries`: terms sorted under their first letter, one line each,
+/// sub-entries indented under their term; the placeholder when nothing is marked.
+fn index_result(entries: &[(String, String)]) -> String {
+    if entries.is_empty() {
+        return "No index entries found.".into();
+    }
+    // BTreeMap: the letters and the terms come out sorted; repeated marks collapse (Word
+    // lists a term once), the sub-entries sort too.
+    let mut groups: BTreeMap<char, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for (term, sub) in entries {
+        let letter = term
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('#');
+        if !seen.insert((term.clone(), sub.clone())) {
+            continue;
+        }
+        groups
+            .entry(letter)
+            .or_default()
+            .entry(term.clone())
+            .or_default()
+            .push(sub.clone());
+    }
+    let mut lines = Vec::new();
+    for (letter, terms) in groups {
+        lines.push(letter.to_string());
+        for (term, mut subs) in terms {
+            lines.push(term);
+            subs.sort();
+            subs.dedup();
+            for sub in subs.into_iter().filter(|s| !s.is_empty()) {
+                lines.push(format!("  {sub}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// A complex field for `field` at the caret. A TABLE field (a TOC, the figures table, the
+/// index) goes into a NEW empty paragraph inserted after the caret's block — Word inserts
+/// them as blocks, the caret paragraph (often the last heading itself) keeps its level, and
+/// the container never collects foreign text. An INLINE field (an XE mark) splices its runs
+/// in at the caret, after any zero-width marker runs already there (a second field lands
+/// AFTER the first one's end, never inside it). The typed catalogue gains the field either
+/// way; the block container is never a heading.
+fn insert_field_at_caret(
+    ctx: &mut OpCtx,
+    field: DocxField,
+    shown: Option<&str>,
+    block: bool,
+) -> Result<(), String> {
+    let missing = || "there is no paragraph at the caret".to_string();
+    let flat = flat_paragraphs(ctx.body);
+    let Some(path) = flat.get(ctx.cursor.para).copied() else {
+        return Err(missing());
+    };
+    let runs = field_runs(&field.instruction, shown);
+    if block {
+        if let crate::BlockPath::BodyBlock(b) = path {
+            let at = (b + 1).min(ctx.body.blocks.len());
+            let mut para = DocxParagraph {
+                runs,
+                fields: vec![field],
+                ..Default::default()
+            };
+            para.properties.outline_level = None;
+            ctx.body.blocks.insert(at, DocxBlock::Paragraph(para));
+            return Ok(());
+        }
+    }
+    let Some(para) = paragraph_at_mut(ctx.body, path) else {
+        return Err(missing());
+    };
+    let at = split_run_at(para, ctx.cursor.char_idx, true);
+    para.runs.splice(at..at, runs);
+    para.fields.push(field);
+    if block {
+        para.properties.outline_level = None;
+    }
+    Ok(())
+}
+
+// ── the ops ─────────────────────────────────────────────────────────────────────────────
+
+/// `insert-toc`: the table of contents at the caret. `value` carries the heading range as
+/// "1-3" (the panel's default; anything malformed is refused — the instruction must say what
+/// it collects). The cached result is the collected heading text, one line per entry.
+fn insert_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let (lo, hi) = match value.trim() {
+        "" => (1, 3),
+        range => {
+            let parsed = range.split_once('-').and_then(|(a, b)| {
+                Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
+            });
+            match parsed {
+                Some((lo, hi)) if (1..=9).contains(&lo) && lo <= hi && hi <= 9 => (lo, hi),
+                _ => {
+                    return Err(
+                        "the heading levels look like \"1-3\" (two numbers, low first)".into(),
+                    )
+                }
+            }
+        }
+    };
+    let headings = collect_headings(ctx.body, lo, hi);
+    let result = toc_result(&headings, lo);
+    let instruction = format!(r#" TOC \o "{lo}-{hi}" \h "#);
+    insert_field_at_caret(ctx, make_field(&instruction, &result), Some(&result), true)
+}
+
+/// `add-toc-text`: append one line to the table of contents' cached result — the text the
+/// user wants in it without making a heading of its paragraph. The TOC must exist.
+fn add_toc_text(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Err("type the text to add to the table of contents".into());
+    }
+    let without =
+        || "insert the table of contents first — there is nothing to add the text to".to_string();
+    let index = toc_paras(ctx.body).into_iter().next().ok_or_else(without)?;
+    let Some(DocxBlock::Paragraph(para)) = ctx.body.blocks.get_mut(index) else {
+        return Err(without());
+    };
+    let span = toc_spans(para).into_iter().next().ok_or_else(without)?;
+    let old = para
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::Toc)
+        .and_then(|f| f.cached_result.clone())
+        .unwrap_or_default();
+    let text = if old.is_empty() || old == "No table of contents entries found." {
+        text.to_string()
+    } else {
+        format!("{old}\n{text}")
+    };
+    rewrite_result(para, span, &text);
+    if let Some(f) = para.fields.iter_mut().find(|f| f.kind == FieldKind::Toc) {
+        f.cached_result = Some(text);
+    }
+    Ok(())
+}
+
+/// `update-toc`: rebuild every TOC's cached result from the document — a plain TOC
+/// re-collects the headings of its `\o` range, a `\c` table re-numbers the captions and
+/// re-collects their lines. Nothing to update is an honest `Err`.
+fn update_toc(ctx: &mut OpCtx) -> Result<(), String> {
+    let indexes = toc_paras(ctx.body);
+    if indexes.is_empty() {
+        return Err("there is no table of contents to update".into());
+    }
+    for index in indexes {
+        let instructions: Vec<String> = match ctx.body.blocks.get(index) {
+            Some(DocxBlock::Paragraph(p)) => p
+                .fields
+                .iter()
+                .filter(|f| f.kind == FieldKind::Toc)
+                .map(|f| f.instruction.clone())
+                .collect(),
+            _ => continue,
+        };
+        for instruction in instructions {
+            // A `\c` table re-numbers the captions first, so its lines list current numbers;
+            // a plain TOC re-collects the headings of its range.
+            let (result, cached) = match quoted_switch(&instruction, 'c') {
+                Some(label) => {
+                    let mut captions = number_captions(ctx.body, &label);
+                    if captions.is_empty() {
+                        captions.push("No table of figures entries found.".into());
+                    }
+                    let result = captions.join("\n");
+                    (result.clone(), result)
+                }
+                None => {
+                    let (lo, hi) = toc_range(&instruction);
+                    let result = toc_result(&collect_headings(ctx.body, lo, hi), lo);
+                    (result.clone(), result)
+                }
+            };
+            let Some(DocxBlock::Paragraph(para)) = ctx.body.blocks.get_mut(index) else {
+                continue;
+            };
+            if let Some(span) = field_span(&para.runs.clone(), |t| *t == instruction) {
+                rewrite_result(para, span, &result);
+            }
+            if let Some(f) = para
+                .fields
+                .iter_mut()
+                .find(|f| f.kind == FieldKind::Toc && f.instruction == instruction)
+            {
+                f.cached_result = Some(cached);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `insert-index`: the INDEX field at the caret, cached result the placeholder until
+/// `update-index` compiles the XE marks.
+fn insert_index(ctx: &mut OpCtx) -> Result<(), String> {
+    let result = "No index entries found.";
+    insert_field_at_caret(ctx, make_field(" INDEX ", result), Some(result), true)
+}
+
+/// `insert-index-entry`: an `XE "term"` mark at the caret (the panel's term; a "term:sub"
+/// term nests under its main entry). Invisible — no separate, no result, nothing renders.
+fn insert_index_entry(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let term = value.trim();
+    if term.is_empty() {
+        return Err("type a term to mark for the index (or select it first)".into());
+    }
+    let instruction = format!(" XE \"{}\" ", term.replace('"', "\"\""));
+    let field = DocxField {
+        complex: true,
+        ..DocxField::new(&instruction)
+    };
+    insert_field_at_caret(ctx, field, None, false)
+}
+
+/// `update-index`: recompile the first INDEX's cached result from the document's XE marks —
+/// terms under their first letter, sub-entries indented. Nothing to update is an honest `Err`.
+fn update_index(ctx: &mut OpCtx) -> Result<(), String> {
+    let is_index = |f: &DocxField| {
+        f.instruction
+            .trim()
+            .to_ascii_uppercase()
+            .starts_with("INDEX")
+    };
+    let result = index_result(&collect_xe_entries(ctx.body));
+    let Some(para) = ctx
+        .body
+        .paragraphs_mut()
+        .into_iter()
+        .find(|p| p.fields.iter().any(is_index))
+    else {
+        return Err("there is no index to update".into());
+    };
+    let Some(span) = field_span(&para.runs.clone(), |t| {
+        t.trim().to_ascii_uppercase().starts_with("INDEX")
+    }) else {
+        return Err("there is no index to update".into());
+    };
+    rewrite_result(para, span, &result);
+    if let Some(f) = para.fields.iter_mut().find(|f| is_index(f)) {
+        f.cached_result = Some(result);
+    }
+    Ok(())
+}
+
+/// `insert-table-of-figures`: the ` TOC \c "label" ` field at the caret over the captions
+/// (the ` SEQ <label> ` fields), which it numbers first — the captions' numbering. The
+/// cached result lists the numbered caption lines.
+fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let label = value.trim();
+    if label.is_empty() || label.contains('"') || label.contains('\\') {
+        return Err("type the caption label the table collects (Figure, Table …)".into());
+    }
+    let mut captions = number_captions(ctx.body, label);
+    if captions.is_empty() {
+        captions.push("No table of figures entries found.".into());
+    }
+    let result = captions.join("\n");
+    let instruction = format!(r#" TOC \c "{label}" \h "#);
+    insert_field_at_caret(ctx, make_field(&instruction, &result), Some(&result), true)
+}
+
+#[cfg(test)]
+mod toc_tests {
+    //! Unit tests of the toc family engine ops.
+
+    use super::*;
+    use crate::CursorPos;
+    use wo_ooxml::model::{DocxParagraphProperties, OoxmlDocument, OoxmlFormat};
+    use wo_ooxml::serializer::OoxmlSerializer;
+
+    /// A body of `(text, outline level)` paragraphs — level `None` is a plain one.
+    fn body_of(paras: &[(&str, Option<u32>)]) -> DocxBody {
+        DocxBody {
+            blocks: paras
+                .iter()
+                .map(|(text, level)| {
+                    DocxBlock::Paragraph(DocxParagraph {
+                        runs: vec![DocxRun {
+                            text: (*text).into(),
+                            ..Default::default()
+                        }],
+                        properties: DocxParagraphProperties {
+                            outline_level: *level,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The op context over `body`, the caret at `para` / `char_idx`.
+    fn ctx_at(body: &mut DocxBody, para: usize, char_idx: usize) -> OpCtx<'_> {
+        OpCtx {
+            doc_handle: u32::MAX,
+            body,
+            cursor: CursorPos {
+                para,
+                char_idx,
+                ..Default::default()
+            },
+            ranged: None,
+        }
+    }
+
+    /// Block `i` as a paragraph.
+    fn para(body: &DocxBody, i: usize) -> &DocxParagraph {
+        match &body.blocks[i] {
+            DocxBlock::Paragraph(p) => p,
+            _ => panic!("block {i} is a paragraph"),
+        }
+    }
+
+    /// The markers of the field `para` carries, in run order.
+    fn markers(para: &DocxParagraph) -> Vec<&'static str> {
+        para.runs
+            .iter()
+            .filter_map(|r| {
+                r.field.as_ref().map(|f| match f {
+                    FieldMarker::Begin { .. } => "Begin",
+                    FieldMarker::Separate => "Separate",
+                    FieldMarker::End => "End",
+                    FieldMarker::Instruction(_) => "Instruction",
+                })
+            })
+            .collect()
+    }
+
+    /// The cached-result run of a complete complex field (the run before the end marker).
+    fn result_of(para: &DocxParagraph) -> &str {
+        let end = para
+            .runs
+            .iter()
+            .position(|r| matches!(r.field, Some(FieldMarker::End)))
+            .unwrap_or(para.runs.len());
+        para.runs[end.saturating_sub(1)].text.as_str()
+    }
+
+    /// The docx bytes of `body`, unzipped: word/document.xml.
+    fn serialized(body: &DocxBody) -> String {
+        use std::io::Read;
+        let doc = OoxmlDocument {
+            format: OoxmlFormat::Docx,
+            version: "1.0".into(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(body.clone()),
+            xlsx_workbook: None,
+        };
+        let bytes = OoxmlSerializer::new().serialize(&doc).expect("serialize");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        let mut s = String::new();
+        zip.by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut s)
+            .expect("utf-8");
+        s
+    }
+
+    /// A "Figure " caption paragraph carrying a SEQ field with the cached (unnumbered) name.
+    fn caption_para(label_text: &str) -> DocxParagraph {
+        let seq = make_field(" SEQ FIGURE ", "SEQ FIGURE");
+        let mut runs = vec![DocxRun {
+            text: label_text.into(),
+            ..Default::default()
+        }];
+        runs.extend(field_runs(&seq.instruction, Some("SEQ FIGURE")));
+        DocxParagraph {
+            runs,
+            fields: vec![seq],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_toc_collects_the_headings() {
+        let mut body = body_of(&[
+            ("Alpha", Some(1)),
+            ("Mid", None),
+            ("Beta", Some(2)),
+            ("Gamma", Some(3)),
+            ("Deep", Some(4)),
+        ]);
+        let mut ctx = ctx_at(&mut body, 1, 2);
+        apply("insert-toc", "1-3", &mut ctx).expect("insert");
+        drop(ctx);
+        // The table is a BLOCK: a new paragraph after the caret's, the caret's text whole.
+        assert_eq!(para_text(para(&body, 1)), "Mid");
+        assert_eq!(body.blocks.len(), 6, "one paragraph added");
+        let p = para(&body, 2);
+        assert_eq!(
+            markers(p),
+            vec!["Begin", "Instruction", "Separate", "End"],
+            "{p:?}"
+        );
+        // The cached result: one line per heading, sub-levels indented; level 4 is out of
+        // the collected range.
+        assert_eq!(result_of(p), "Alpha\n  Beta\n    Gamma", "{p:?}");
+        // The catalogue knows the field, and the container is never a heading.
+        assert_eq!(p.fields.len(), 1);
+        assert_eq!(p.fields[0].kind, FieldKind::Toc);
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("Alpha\n  Beta\n    Gamma")
+        );
+        assert_eq!(p.fields[0].instruction, r#" TOC \o "1-3" \h "#);
+        assert_eq!(p.properties.outline_level, None);
+        // The caret paragraph keeps its level (nothing was cleared or split).
+        assert_eq!(para(&body, 1).properties.outline_level, None);
+    }
+
+    #[test]
+    fn an_update_refreshes_the_collected_text() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("Beta", Some(2))]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        drop(ctx);
+        // Beta becomes plain — the update must drop it from the cached result.
+        body.paragraphs_mut()[1].properties.outline_level = None;
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("update-toc", "", &mut ctx).expect("update");
+        drop(ctx);
+        let p = para(&body, 2);
+        assert_eq!(result_of(p), "Alpha");
+        assert_eq!(p.fields[0].cached_result.as_deref(), Some("Alpha"));
+    }
+
+    #[test]
+    fn the_toc_never_collects_itself() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("", None)]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        // The container's lines are heading-like, but it carries the TOC field — an update
+        // must answer the same entries, not fold the TOC into itself.
+        apply("update-toc", "", &mut ctx).expect("update");
+        let p = para(&body, 2);
+        assert_eq!(result_of(p), "Alpha");
+        assert_eq!(p.fields.len(), 1, "no second field");
+    }
+
+    #[test]
+    fn a_bad_range_is_refused() {
+        let mut body = body_of(&[("Alpha", Some(1))]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("insert-toc", "3-1", &mut ctx).expect_err("high first is refused");
+        assert!(e.contains("1-3"), "{e}");
+        assert!(!e.starts_with("insert-toc"), "{e}");
+        assert!(!e.contains(" ok "), "{e}");
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("insert-toc", "abc", &mut ctx).expect_err("letters are refused");
+        assert!(e.contains("1-3"), "{e}");
+        assert!(para(&body, 0).fields.is_empty(), "nothing landed");
+    }
+
+    #[test]
+    fn no_headings_makes_the_placeholder() {
+        let mut body = body_of(&[("plain", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 5);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        assert_eq!(
+            para(&body, 1).fields[0].cached_result.as_deref(),
+            Some("No table of contents entries found.")
+        );
+    }
+
+    #[test]
+    fn add_toc_text_appends_a_line() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("", None)]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        apply("add-toc-text", "Appendix", &mut ctx).expect("add");
+        let p = para(&body, 2);
+        assert_eq!(result_of(p), "Alpha\nAppendix");
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("Alpha\nAppendix")
+        );
+        // The placeholder is replaced, not appended to.
+        let mut body = body_of(&[("", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        apply("add-toc-text", "Only", &mut ctx).expect("add");
+        assert_eq!(result_of(para(&body, 1)), "Only");
+    }
+
+    #[test]
+    fn add_toc_text_without_a_toc_is_refused() {
+        let mut body = body_of(&[("Alpha", Some(1))]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("add-toc-text", "X", &mut ctx).expect_err("no TOC yet");
+        assert!(e.contains("insert the table of contents first"), "{e}");
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("add-toc-text", "   ", &mut ctx).expect_err("blank is refused");
+        assert!(e.contains("type the text"), "{e}");
+    }
+
+    #[test]
+    fn update_toc_without_a_toc_is_refused() {
+        let mut body = body_of(&[("Alpha", Some(1))]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("update-toc", "", &mut ctx).expect_err("no TOC yet");
+        assert!(e.contains("no table of contents"), "{e}");
+        assert!(!e.starts_with("update-toc"), "{e}");
+    }
+
+    #[test]
+    fn an_index_entry_marks_the_term_invisibly() {
+        let mut body = body_of(&[("Rust grows", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 4);
+        apply("insert-index-entry", "Rust:borrow checker", &mut ctx).expect("mark");
+        let p = para(&body, 0);
+        // INLINE: begin / instruction / end spliced at the caret — no separate, no result,
+        // nothing to render, one paragraph only.
+        assert_eq!(markers(p), vec!["Begin", "Instruction", "End"], "{p:?}");
+        assert_eq!(
+            p.runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["Rust", "", "", "", " grows"],
+            "the text is untouched"
+        );
+        assert_eq!(p.fields[0].cached_result, None);
+        assert_eq!(p.properties.outline_level, None, "the mark never un-heads");
+        // The instruction carries the quoted term, and the mark round-trips.
+        assert_eq!(p.fields[0].instruction, " XE \"Rust:borrow checker\" ");
+        let xml = serialized(&body);
+        assert!(
+            xml.contains(
+                r#"<w:instrText xml:space="preserve"> XE &quot;Rust:borrow checker&quot; </w:instrText>"#
+            ),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn a_blank_term_is_refused() {
+        let mut body = body_of(&[("Rust", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("insert-index-entry", "   ", &mut ctx).expect_err("blank is refused");
+        assert!(e.contains("term"), "{e}");
+        assert!(!e.starts_with("insert-index-entry"), "{e}");
+    }
+
+    #[test]
+    fn update_index_compiles_the_marks() {
+        let mut body = body_of(&[
+            ("Rust", Some(1)),
+            ("borrowing", None),
+            ("again", None),
+            ("", None),
+        ]);
+        let mut ctx = ctx_at(&mut body, 0, 4);
+        apply("insert-index-entry", "Rust", &mut ctx).expect("mark 1");
+        ctx.cursor = CursorPos {
+            para: 1,
+            char_idx: 9,
+            ..Default::default()
+        };
+        apply("insert-index-entry", "Rust:borrow checker", &mut ctx).expect("mark 2");
+        ctx.cursor = CursorPos {
+            para: 2,
+            char_idx: 5,
+            ..Default::default()
+        };
+        apply("insert-index-entry", "Rust", &mut ctx).expect("mark 3 (duplicate)");
+        ctx.cursor = CursorPos {
+            para: 3,
+            char_idx: 0,
+            ..Default::default()
+        };
+        apply("insert-index", "", &mut ctx).expect("index field");
+        drop(ctx);
+        // The INDEX is a block after the caret's (empty) paragraph — block 4.
+        assert_eq!(result_of(para(&body, 4)), "No index entries found.");
+        let mut ctx = ctx_at(&mut body, 3, 0);
+        apply("update-index", "", &mut ctx).expect("update");
+        drop(ctx);
+        // The compiled index: terms under their first letter, the sub-entry indented, the
+        // duplicate collapsed.
+        let p = para(&body, 4);
+        assert_eq!(result_of(p), "R\nRust\n  borrow checker", "{p:?}");
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("R\nRust\n  borrow checker")
+        );
+        // It serializes as a complex field with the result.
+        let xml = serialized(&body);
+        assert!(
+            xml.contains(r#"<w:instrText xml:space="preserve"> INDEX </w:instrText>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("borrow checker"), "{xml}");
+    }
+
+    #[test]
+    fn update_index_without_an_index_is_refused() {
+        let mut body = body_of(&[("Rust", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("update-index", "", &mut ctx).expect_err("no index yet");
+        assert!(e.contains("no index"), "{e}");
+        assert!(!e.starts_with("update-index"), "{e}");
+    }
+
+    #[test]
+    fn the_table_of_figures_numbers_the_captions() {
+        let mut body = body_of(&[
+            ("Alpha", Some(1)),
+            ("", None),
+            ("Figure ", None),
+            ("", None),
+        ]);
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[2] {
+            *p = caption_para("Figure ");
+        }
+        let mut ctx = ctx_at(&mut body, 3, 0);
+        apply("insert-table-of-figures", "Figure", &mut ctx).expect("figures");
+        // The caption's SEQ now carries its number — the line reads "Figure 1".
+        let caption = para(&body, 2);
+        assert_eq!(para_text(caption), "Figure 1", "{caption:?}");
+        assert_eq!(caption.fields[0].cached_result.as_deref(), Some("1"));
+        assert_eq!(caption.fields[0].kind, FieldKind::Seq);
+        // The table (block 4) lists the numbered caption line.
+        let p = para(&body, 4);
+        assert_eq!(result_of(p), "Figure 1", "{p:?}");
+        assert_eq!(p.fields[0].instruction, r#" TOC \c "Figure" \h "#);
+        // And it round-trips: the numbered result survives serialization.
+        let xml = serialized(&body);
+        assert!(
+            xml.contains(r#"<w:instrText xml:space="preserve"> SEQ FIGURE </w:instrText>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(">Figure 1<"), "{xml}");
+    }
+
+    #[test]
+    fn a_blank_caption_label_is_refused() {
+        let mut body = body_of(&[("", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("insert-table-of-figures", "  ", &mut ctx).expect_err("blank is refused");
+        assert!(e.contains("caption label"), "{e}");
+        assert!(!e.starts_with("insert-table-of-figures"), "{e}");
+        assert!(para(&body, 0).fields.is_empty(), "nothing landed");
+    }
+
+    #[test]
+    fn figures_without_captions_make_the_placeholder() {
+        let mut body = body_of(&[("", None)]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        apply("insert-table-of-figures", "Figure", &mut ctx).expect("figures");
+        assert_eq!(
+            para(&body, 1).fields[0].cached_result.as_deref(),
+            Some("No table of figures entries found.")
+        );
+    }
+
+    #[test]
+    fn update_toc_refreshes_a_table_of_figures_too() {
+        let mut body = body_of(&[("", None), ("Figure ", None), ("", None)]);
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[1] {
+            *p = caption_para("Figure ");
+        }
+        let mut ctx = ctx_at(&mut body, 2, 0);
+        apply("insert-table-of-figures", "Figure", &mut ctx).expect("figures");
+        drop(ctx);
+        // A second caption appears after the table — the update numbers it "2".
+        body.blocks
+            .push(DocxBlock::Paragraph(caption_para("Growth ")));
+        let mut ctx = ctx_at(&mut body, 2, 0);
+        apply("update-toc", "", &mut ctx).expect("update");
+        drop(ctx);
+        assert_eq!(result_of(para(&body, 3)), "Figure 1\nGrowth 2");
+        // The second caption's SEQ carries its number too.
+        assert_eq!(para(&body, 4).fields[0].cached_result.as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn every_op_needs_a_paragraph_at_the_caret() {
+        let mut body = DocxBody::default();
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        for op in OPS {
+            let e = apply(op, "1-3", &mut ctx).expect_err("an empty body has no caret");
+            assert!(!e.starts_with(op), "{op}: {e}");
+            assert!(!e.contains(" ok "), "{op}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_fields_serialize_as_complex_field_runs() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("", None)]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("insert-toc", "", &mut ctx).expect("insert");
+        let xml = serialized(&body);
+        assert!(
+            xml.contains(r#"<w:fldChar w:fldCharType="begin"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                r#"<w:instrText xml:space="preserve"> TOC \o &quot;1-3&quot; \h </w:instrText>"#
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<w:fldChar w:fldCharType="separate"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<w:fldChar w:fldCharType="end"/>"#), "{xml}");
+    }
 }
