@@ -12,6 +12,9 @@ pub mod fields;
 pub mod headers;
 pub mod lang;
 pub mod notes;
+// The family file is `page-decor.rs` (a module name cannot carry a hyphen — the `#[path]`
+// keeps the file name the family gate and the scope spell).
+#[path = "page-decor.rs"]
 pub mod page_decor;
 pub mod revisions;
 pub mod shapes;
@@ -115,6 +118,12 @@ mod tests {
                 // The headers family implements all its ops (`close-header-footer` succeeds on
                 // purpose — the session it closes is the host's panel, not model state).
                 if headers::OPS.contains(&op) {
+                    continue;
+                }
+                // The page_decor family implements `insert-content-control`; its remaining
+                // stubs (`STUBS`: page color / document colors) stay honest about what the
+                // model lacks — page background and theme are not modeled yet.
+                if page_decor::OPS.contains(&op) && !page_decor::STUBS.contains(&op) {
                     continue;
                 }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");

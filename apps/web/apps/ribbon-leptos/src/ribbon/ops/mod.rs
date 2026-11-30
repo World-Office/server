@@ -27,6 +27,9 @@ pub mod marks;
 pub mod multipage;
 pub mod navigation;
 pub mod notes;
+// The family file is `page-decor.rs` (a module name cannot carry a hyphen — the `#[path]`
+// keeps the file name the family gate and the scope spell).
+#[path = "page-decor.rs"]
 pub mod page_decor;
 pub mod page_setup;
 pub mod para_deco;
@@ -160,10 +163,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ),
     ("columns", "the engine has no column layout"),
     (
-        "documentColors",
-        "the engine has no theme model (document colors come from the theme)",
-    ),
-    (
         "drawEraser",
         "the engine has no ink or shape model to erase",
     ),
@@ -181,10 +180,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ),
     ("insertChart", "the engine has no chart model"),
     (
-        "insertContentControl",
-        "the engine has no content-control model",
-    ),
-    (
         "insertCrossReference",
         "cross-references need bookmarks and fields — not in the engine",
     ),
@@ -197,12 +192,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("mendeley", "plugins are not available in the editor"),
     ("mergeShapes", "the engine has no shape model to merge"),
     ("ocr", "plugins are not available in the editor"),
-    (
-        "openBreaksPanel",
-        "the engine has only the page and section break ops (no breaks panel)",
-    ),
-    ("openTheme", "the engine has no theme model"),
-    ("pageColor", "the engine has no page background"),
     ("photoEditor", "plugins are not available in the editor"),
     ("pluginManager", "plugins are not available in the editor"),
     ("sendBackward", "the engine has no shape model to reorder"),
