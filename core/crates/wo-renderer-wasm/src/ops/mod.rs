@@ -9,9 +9,9 @@ use wo_ooxml::model::DocxBody;
 
 pub mod comments;
 pub mod fields;
-pub mod footnotes;
 pub mod headers;
 pub mod lang;
+pub mod notes;
 pub mod page_decor;
 pub mod revisions;
 pub mod shapes;
@@ -32,7 +32,7 @@ pub const FAMILIES: &[(&str, &[&str])] = &[
     ("revisions", revisions::OPS),
     ("fields", fields::OPS),
     ("toc", toc::OPS),
-    ("footnotes", footnotes::OPS),
+    ("notes", notes::OPS),
     ("headers", headers::OPS),
     ("lang", lang::OPS),
     ("page_decor", page_decor::OPS),
@@ -51,7 +51,7 @@ pub fn dispatch(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         op if revisions::OPS.contains(&op) => revisions::apply(op, value, ctx),
         op if fields::OPS.contains(&op) => fields::apply(op, value, ctx),
         op if toc::OPS.contains(&op) => toc::apply(op, value, ctx),
-        op if footnotes::OPS.contains(&op) => footnotes::apply(op, value, ctx),
+        op if notes::OPS.contains(&op) => notes::apply(op, value, ctx),
         op if headers::OPS.contains(&op) => headers::apply(op, value, ctx),
         op if lang::OPS.contains(&op) => lang::apply(op, value, ctx),
         op if page_decor::OPS.contains(&op) => page_decor::apply(op, value, ctx),
@@ -106,6 +106,10 @@ mod tests {
         for (_, ops) in FAMILIES {
             for op in *ops {
                 if fields::OPS.contains(&op) && !fields::STUBS.contains(&op) {
+                    continue;
+                }
+                // The notes family implements both its ops (its own tests hold the contract).
+                if notes::OPS.contains(&op) {
                     continue;
                 }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");

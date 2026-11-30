@@ -1916,6 +1916,23 @@ fn set_cursor(doc_handle: u32, cursor: CursorPos) {
     cursor_store.insert(doc_handle, cursor);
 }
 
+/// The caret after a family op (`crate::ops`) put a run at the caret or at a selection's end:
+/// flat paragraph `para`, char `char_idx` — right past the run. The anchor goes with it (a
+/// collapsed one left behind would paint the new run as a selection; a ranged one was
+/// consumed by the op), and the layout snap that follows re-derives `x` / `y`.
+pub(crate) fn advance_cursor(doc_handle: u32, para: usize, char_idx: usize) {
+    let cursor = get_cursor(doc_handle);
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para,
+            char_idx,
+            ..cursor
+        },
+    );
+    clear_anchor(doc_handle);
+}
+
 // ── Navigation keys (INT-3) ──────────────────────────────────────────
 //
 // Vertical moves (ArrowUp/Down) work on the laid-out lines so wrapped
