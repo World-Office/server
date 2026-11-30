@@ -202,8 +202,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "insertCrossReference",
         "cross-references need bookmarks and fields — not in the engine",
     ),
-    ("insertEndnote", "the engine has no endnote model"),
-    ("insertFootnote", "the engine has no footnote model"),
     ("insertShape", "the engine has no shape model"),
     (
         "insertSmartArt",
