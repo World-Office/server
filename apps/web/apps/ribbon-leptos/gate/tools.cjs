@@ -109,22 +109,22 @@ const check = (name, ok, detail = '') => {
     await page.evaluate(() => document.activeElement?.id) === 'ime-bridge',
     await page.evaluate(() => document.activeElement?.id));
 
-  // ── 2. setDocumentLanguage: honest Err ──
+  // ── 2. setDocumentLanguage: the honest display-only ok (the engine has no language model) ──
   await page.click('#set-document-language');
   await page.waitForTimeout(200);
   const langStatus = await status();
-  check('setDocumentLanguage failed with honest Err', 
-    langStatus === 'setDocumentLanguage failed — the engine has no language op',
+  check('setDocumentLanguage answers the honest display-only ok', 
+    langStatus === 'setDocumentLanguage ok (en-US — a display value only — the engine has no language model)',
     `status: ${langStatus}`);
 
-  // ── 3. toggleSpellCheck: honest Err (from Home tab) ──
+  // ── 3. toggleSpellCheck: host-only toggle (from Home tab), honestly ok ──
   // First check the checkbox state
   const spellBefore = await page.locator('#spell-checking').getAttribute('aria-pressed');
   await page.click('#spell-checking');
   await page.waitForTimeout(200);
   const spellStatus = await status();
-  check('toggleSpellCheck failed with honest Err', 
-    spellStatus === 'toggleSpellCheck failed — no dictionaries are embedded — spelling is not checked',
+  check('toggleSpellCheck answers the honest ok', 
+    spellStatus === 'toggleSpellCheck ok',
     `status: ${spellStatus}`);
   
   // Check aria-pressed toggled (button itself toggles regardless of success)
@@ -167,20 +167,20 @@ const check = (name, ok, detail = '') => {
       `dx=${dx.toFixed(1)}, dy=${dy.toFixed(1)}`);
   }
 
-  // ── 5. Draw language select (`#draw-language-select`, dispatches setDocumentLanguage): honest Err ──
+  // ── 5. Draw language select (`#draw-language-select`): the same honest display-only answer ──
   await page.locator('#draw-language-select').selectOption({ index: 0 });
   await page.waitForTimeout(200);
-  const drawLangStatus = await wait_status('setDocumentLanguage failed');
-  check('draw-language-select failed with honest Err', 
-    drawLangStatus === 'setDocumentLanguage failed — the document language is a display value only — the engine has no language op',
+  const drawLangStatus = await wait_status('setDocumentLanguage');
+  check('draw-language-select answers the honest display-only ok', 
+    drawLangStatus === 'setDocumentLanguage ok (en-US — the document language is a display value only — the engine has no language op)',
     `status: ${drawLangStatus}`);
 
-  // ── 6. draw-spell-checking: honest Err ──
+  // ── 6. draw-spell-checking: host-only toggle, honestly ok (no dictionaries are embedded) ──
   await page.click('#draw-spell-checking');
   await page.waitForTimeout(200);
-  const drawSpellStatus = await wait_status('toggleSpellCheck failed');
-  check('draw-spell-checking failed with honest Err', 
-    drawSpellStatus === 'toggleSpellCheck failed — no dictionaries are embedded — spelling is not checked',
+  const drawSpellStatus = await wait_status('toggleSpellCheck');
+  check('draw-spell-checking answers the honest ok', 
+    drawSpellStatus === 'toggleSpellCheck ok',
     `status: ${drawSpellStatus}`);
 
   // ── 7. View tab: spellcheck command ──
@@ -189,9 +189,9 @@ const check = (name, ok, detail = '') => {
 
   await page.click('#spellcheck');
   await page.waitForTimeout(200);
-  const viewSpellStatus = await wait_status('toggleSpellCheck failed');
-  check('spellcheck (View) failed with honest Err', 
-    viewSpellStatus === 'toggleSpellCheck failed — no dictionaries are embedded — spelling is not checked',
+  const viewSpellStatus = await wait_status('toggleSpellCheck');
+  check('spellcheck (View) answers the honest ok', 
+    viewSpellStatus === 'toggleSpellCheck ok',
     `status: ${viewSpellStatus}`);
 
   // ── 8. No page errors ──

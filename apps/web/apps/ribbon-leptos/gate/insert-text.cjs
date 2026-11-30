@@ -136,10 +136,8 @@ async function run() {
     ['#tab-insert', '#insert-drop-cap', 'dropCap', 'the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)'],
     ['#tab-insert', '#insert-text-box', 'textBox', 'the engine has no text-box op (a text box is a floating shape with text)'],
     ['#tab-insert', '#insert-text-art', 'textArt', 'the engine has no text-art op (WordArt is a styled floating shape)'],
-    ['#tab-insert', '#text-from-file', 'textFromFile', 'no file picker is wired yet (text from file needs the open dialog and a parser for the chosen format)'],
+    ['#tab-insert', '#text-from-file', 'textFromFile', 'text from file needs a browser file picker'],
     ['#tab-insert', '#insert-equation', 'equation', 'the engine has no equation op (OMML is stored, never laid out)'],
-    ['#tab-layout', '#insert-field', 'insertField', 'the engine has no fields (a field is a computed run; only plain text can be inserted)'],
-    ['#tab-layout', '#insert-page-number', 'insertPageNumber', 'the engine has no fields and no headers (a page number is a PAGE field in a header)'],
   ];
   for (const [tab, id, cmd, gap] of errs) {
     await page.click(`[role=tab]${tab}`);
@@ -157,6 +155,19 @@ async function run() {
   sel = await selected();
   check('the Errs inserted nothing', sel === AFTER_ALL, JSON.stringify(sel));
   await page.keyboard.press('End');
+
+  // ── 4. The fields family answers ok (a field is a computed run): exact status, nothing raw ──
+  const ok = [
+    ['#tab-layout', '#insert-field', 'insertField', 'insertField ok (type the field name)'],
+    ['#tab-layout', '#insert-page-number', 'insertPageNumber', 'insertPageNumber ok (PAGE field in the header)'],
+  ];
+  for (const [tab, id, cmd, want] of ok) {
+    await page.click(`[role=tab]${tab}`);
+    let p2 = await status();
+    await page.click(id);
+    await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, p2);
+    check(`${id} ok`, (await status()) === want, await status());
+  }
 
   check('no page errors', errors.length === 0, errors.join(' | '));
   await browser.close();
