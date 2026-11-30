@@ -118,10 +118,6 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// dead set minus what PAGE-SETUP / STRUCTURE-OPS / INSERT-TEXT made alive — a command that
 /// comes alive must leave this table in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
-    (
-        "addTocText",
-        "table of contents needs fields — not in the engine",
-    ),
     ("ai-assistant", "ai features are not wired up yet"),
     ("aiChatbot", "ai features are not wired up yet"),
     ("aiGrammarSpelling", "ai features are not wired up yet"),
@@ -208,23 +204,10 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ),
     ("insertEndnote", "the engine has no endnote model"),
     ("insertFootnote", "the engine has no footnote model"),
-    ("insertIndex", "indexes need fields — not in the engine"),
-    (
-        "insertIndexEntry",
-        "indexes need fields — not in the engine",
-    ),
     ("insertShape", "the engine has no shape model"),
     (
         "insertSmartArt",
         "the engine has no shape model (SmartArt is a shape diagram)",
-    ),
-    (
-        "insertTableOfFigures",
-        "table of contents needs fields — not in the engine",
-    ),
-    (
-        "insertToc",
-        "table of contents needs fields — not in the engine",
     ),
     ("lineNumbers", "the engine has no line numbering"),
     ("mendeley", "plugins are not available in the editor"),
@@ -248,11 +231,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     (
         "updateChartData",
         "the engine has no chart model (no data to update)",
-    ),
-    ("updateIndex", "indexes need fields — not in the engine"),
-    (
-        "updateToc",
-        "table of contents needs fields — not in the engine",
     ),
     (
         "watermark",
