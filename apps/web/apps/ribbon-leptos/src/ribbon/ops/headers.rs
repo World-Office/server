@@ -10,6 +10,15 @@
 //! the header (a watermark IS header furniture), the toggles take the checkbox's `"true"` /
 //! `"false"` and live in the verbatim sectPr, and the removes clear the region. All eight run
 //! through `Doc::structure_value` → `apply_structure_op_with_value` and refresh the layout.
+//!
+//! RENDER CONTRACT: `ui.refresh(&layout)` re-lays the model out and the layout now lays the
+//! regions the section picked onto the page itself — the header band above the content box
+//! (top-anchored at Word's header distance), the footer band below it (bottom-anchored at
+//! Word's footer distance), the region a page's number and the flags pick (first / even /
+//! default; a differing page with no region of its own paints nothing, exactly Word). The
+//! bands are never body flow, so no body ink moves; the watermark's 72 pt silver paints in the
+//! header band behind the body. Nothing here is the host's business beyond the refresh every
+//! mutating call already does.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
