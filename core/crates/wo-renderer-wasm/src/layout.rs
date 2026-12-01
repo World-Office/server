@@ -6,7 +6,9 @@
 //! This is the "C++ layout engine" equivalent in ONLYOFFICE's architecture.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use wo_ooxml::model::{CommentAnchor, DocxBlock, DocxBody, DocxParagraph};
+use wo_ooxml::model::{
+    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, RevisionKind, RevisionMarker,
+};
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
 ///
@@ -93,6 +95,14 @@ const MARKS_GREY: Color = Color::new(0.604, 0.604, 0.604, 1.0);
 /// Word's comment orange (`#E36C09`) — the margin markers' ink. Distinct from the text's
 /// black and a link's blue, so the pixels a comment puts in the margin are its own.
 const COMMENT_INK: Color = Color::new(0.890, 0.424, 0.035, 1.0);
+
+/// Word's tracked-change markup inks: an insertion's underline (`#0070C0`, Word's markup blue)
+/// and a deletion's strikethrough (`#C00000`, Word's markup red). Word colours tracked changes
+/// by author; the port fixes one ink per kind (the convention `COMMENT_INK` set), so the rules
+/// the painter hangs under / through the text are their own pixels — never the glyph ink's,
+/// which never moves.
+const INSERTION_INK: Color = Color::new(0.0, 0.439, 0.753, 1.0);
+const DELETION_INK: Color = Color::new(0.753, 0.0, 0.0, 1.0);
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -214,6 +224,28 @@ pub struct CommentMark {
     pub height: f32,
     /// The line's font size in points (the paragraph's) — the painter aligns the margin
     /// glyphs with the line's baseline.
+    pub font_size_pt: f32,
+}
+
+/// One tracked-change segment a laid-out line carries: the model's revision spans
+/// (`w:ins` / `w:del` / `w:moveFrom` / `w:moveTo`, `run.revision`'s Start..End marker runs)
+/// mark the runs between their markers, and the painter draws that text from this box — an
+/// insertion underlined, a deletion struck through. One mark per contiguous segment per line,
+/// so a span that wraps yields one mark per line it crosses (exactly Word's markup view).
+#[derive(Debug, Clone)]
+pub struct RevisionMark {
+    /// Which tracked change this is: `Insertion`/`MoveTo` underline, `Deletion`/`MoveFrom`
+    /// strike through.
+    pub kind: RevisionKind,
+    /// Left edge of the segment's first glyph.
+    pub x: f32,
+    /// Top of the line box the segment sits on.
+    pub y: f32,
+    /// The segment's width: the first glyph's left edge to the last glyph's right edge.
+    pub width: f32,
+    /// Height of that line box.
+    pub height: f32,
+    /// The first glyph's font size in points — the rule's thickness and offset come from it.
     pub font_size_pt: f32,
 }
 
@@ -371,6 +403,108 @@ fn comment_marks_for(para: &DocxParagraph, laid: &[LaidOutParagraph]) -> Vec<Com
     marks
 }
 
+// ── Revision marks ───────────────────────────────────────────────────
+
+/// Per-char tracked-change state of a paragraph's laid-out text: the runs between a
+/// `run.revision` `Start` and its `End` marker (the model's zero-width marker runs, which the
+/// line loop skips — they have no text) carry that span's kind. Nested spans take the
+/// innermost; an unclosed `Start` runs to the paragraph's end (the same tolerance the
+/// revisions engine's walk has). `'\n'` is dropped because the line loop drops it too, so
+/// index `i` here is the `i`-th char the laid-out lines hold.
+fn revision_kinds(para: &DocxParagraph) -> Vec<Option<RevisionKind>> {
+    let mut out = Vec::new();
+    let mut open: Vec<RevisionKind> = Vec::new();
+    for run in &para.runs {
+        match &run.revision {
+            Some(RevisionMarker::Start(rev)) => open.push(rev.kind),
+            // Closes the innermost open span — a mismatched kind is malformed input, not a
+            // reason to lose the rest of the paragraph's state.
+            Some(RevisionMarker::End(_)) => {
+                let _ = open.pop();
+            }
+            _ => {}
+        }
+        if !run.text.is_empty() {
+            let kind = open.last().copied();
+            out.extend(run.text.chars().filter(|c| *c != '\n').map(|_| kind));
+        }
+    }
+    out
+}
+
+/// Map a paragraph's revision spans onto its laid-out lines: one [`RevisionMark`] per
+/// contiguous same-kind segment per line (the painter's underline / strikethrough boxes), in
+/// flow order. Mirrors [`comment_marks_for`] — same call sites, same flat paragraph order.
+fn revision_marks_for(
+    fonts: &FontLibrary,
+    para: &DocxParagraph,
+    laid: &[LaidOutParagraph],
+) -> Vec<RevisionMark> {
+    let kinds = revision_kinds(para);
+    if !kinds.iter().any(Option::is_some) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    for p in laid {
+        for line in &p.lines {
+            // `get` (not indexing): the line loop may drop trailing chars past the page bottom,
+            // so the laid-out count can only be shorter — never longer, but never a panic.
+            let kinds = kinds.get(seen..).unwrap_or(&[]);
+            out.extend(revision_marks_of_line(fonts, line, kinds));
+            seen += line.chars.len();
+        }
+    }
+    out
+}
+
+/// The segments of one line: contiguous chars whose kind matches, each from the segment's
+/// first glyph to its last (the advance the font library measures, spaces included).
+fn revision_marks_of_line(
+    fonts: &FontLibrary,
+    line: &LaidOutLine,
+    kinds: &[Option<RevisionKind>],
+) -> Vec<RevisionMark> {
+    let mut out = Vec::new();
+    let mut seg: Option<(usize, RevisionKind)> = None;
+    for i in 0..line.chars.len() {
+        let kind = kinds.get(i).copied().flatten();
+        if seg.is_some_and(|(_, k)| Some(k) == kind) {
+            continue;
+        }
+        if let Some((s, k)) = seg {
+            out.push(revision_mark(fonts, line, &line.chars[s..i], k));
+        }
+        seg = kind.map(|k| (i, k));
+    }
+    if let Some((s, k)) = seg {
+        out.push(revision_mark(fonts, line, &line.chars[s..], k));
+    }
+    out
+}
+
+/// One segment's box: the first char's left edge, the segment's total advance as its width,
+/// the line's box and the first char's font size (the rule's thickness and offset).
+fn revision_mark(
+    fonts: &FontLibrary,
+    line: &LaidOutLine,
+    chars: &[LaidOutChar],
+    kind: RevisionKind,
+) -> RevisionMark {
+    let width: f32 = chars
+        .iter()
+        .map(|c| fonts.char_advance(c.ch, c.font_size_pt) * PT_TO_PX)
+        .sum();
+    RevisionMark {
+        kind,
+        x: chars.first().map(|c| c.x).unwrap_or(line.x),
+        y: line.y,
+        width,
+        height: line.height,
+        font_size_pt: chars.first().map(|c| c.font_size_pt).unwrap_or_default(),
+    }
+}
+
 // ── Layout Engine ────────────────────────────────────────────────────
 
 /// Layout engine that produces precise page layouts from OOXML document bodies.
@@ -384,6 +518,10 @@ pub struct LayoutEngine {
     /// public struct the edit path clones freely — the marks ride with the engine that
     /// laid the page out, and `render_laid_out_page` fetches exactly that engine.
     comment_marks: Vec<Vec<CommentMark>>,
+    /// Per page, the tracked-change segments mapped to their lines (see [`RevisionMark`]) —
+    /// the same deal as [`Self::comment_marks`], for the revisions the painter underlines /
+    /// strikes through.
+    revision_marks: Vec<Vec<RevisionMark>>,
 }
 
 impl Default for LayoutEngine {
@@ -398,6 +536,7 @@ impl LayoutEngine {
             font_library: FontLibrary::new(),
             width_cache: std::collections::HashMap::new(),
             comment_marks: Vec::new(),
+            revision_marks: Vec::new(),
         }
     }
 
@@ -405,6 +544,15 @@ impl LayoutEngine {
     /// comment-free document).
     pub fn comment_marks(&self, page_index: usize) -> &[CommentMark] {
         self.comment_marks
+            .get(page_index)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The tracked-change segments of page `page_index` (empty for an out-of-range index or a
+    /// revision-free document).
+    pub fn revision_marks(&self, page_index: usize) -> &[RevisionMark] {
+        self.revision_marks
             .get(page_index)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
@@ -488,6 +636,9 @@ impl LayoutEngine {
         // parked on the engine at the end (`comment_marks`, one slice per page).
         let mut page_marks: Vec<CommentMark> = Vec::new();
         let mut pages_marks: Vec<Vec<CommentMark>> = Vec::new();
+        // The page's tracked-change segments, flushed exactly alongside `page_marks`.
+        let mut page_revs: Vec<RevisionMark> = Vec::new();
+        let mut pages_revs: Vec<Vec<RevisionMark>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -506,6 +657,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_revs.push(std::mem::take(&mut page_revs));
                         cursor_y = pl.content_y;
                     }
 
@@ -681,6 +833,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_revs.push(std::mem::take(&mut page_revs));
                         cursor_y = pl.content_y;
                         let (mut relaid, _) = self.layout_paragraph(
                             para,
@@ -712,6 +865,7 @@ impl LayoutEngine {
                             cursor_y = p.y + p.height;
                         }
                         page_marks.append(&mut comment_marks_for(para, &relaid));
+                        page_revs.extend(revision_marks_for(&self.font_library, para, &relaid));
                         page.paragraphs.extend(relaid);
                     } else {
                         if let Some(p) = laid_paras.first() {
@@ -720,6 +874,7 @@ impl LayoutEngine {
                             cursor_y += line_h_pt * PT_TO_PX;
                         }
                         page_marks.append(&mut comment_marks_for(para, &laid_paras));
+                        page_revs.extend(revision_marks_for(&self.font_library, para, &laid_paras));
                         page.paragraphs.extend(laid_paras);
                     }
 
@@ -738,6 +893,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_revs.push(std::mem::take(&mut page_revs));
                         cursor_y = pl.content_y;
                     }
 
@@ -771,6 +927,7 @@ impl LayoutEngine {
                                 images: std::mem::take(&mut page.images),
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_revs.push(std::mem::take(&mut page_revs));
                             cursor_y = pl.content_y;
                         }
 
@@ -801,6 +958,7 @@ impl LayoutEngine {
                                     cf * 1.15,
                                 );
                                 page_marks.append(&mut comment_marks_for(cp, &cl));
+                                page_revs.extend(revision_marks_for(&self.font_library, cp, &cl));
                                 page.paragraphs.extend(cl);
                             }
                         }
@@ -824,6 +982,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_revs.push(std::mem::take(&mut page_revs));
                         cursor_y = pl.content_y;
                     }
 
@@ -846,6 +1005,8 @@ impl LayoutEngine {
         }
         pages_marks.push(page_marks);
         self.comment_marks = pages_marks;
+        pages_revs.push(page_revs);
+        self.revision_marks = pages_revs;
         pages.push(page);
         pages
     }
@@ -1162,11 +1323,14 @@ impl LayoutEngine {
     ///
     /// `marks` is the page's comment anchors (see [`LayoutEngine::comment_marks`]) — the
     /// zero-width marker runs contribute no ink themselves, so the painter hangs them in the
-    /// left margin.
+    /// left margin. `revisions` is the page's tracked-change segments (see
+    /// [`LayoutEngine::revision_marks`]): an insertion's text is underlined, a deletion's
+    /// struck through, in the markup inks — the glyphs themselves never move.
     pub fn render_page_to_canvas(
         &self,
         page: &LaidOutPage,
         marks: &[CommentMark],
+        revisions: &[RevisionMark],
         canvas: &mut Canvas,
     ) {
         // White background
@@ -1331,6 +1495,28 @@ impl LayoutEngine {
                     canvas.fill_rect(right, top, 1.0, h);
                 }
             }
+        }
+
+        // Tracked changes (Word's All Markup view): every revision segment the model carries —
+        // an insertion underlined, a deletion struck through — drawn from its box in the markup
+        // inks. Drawn after the ink so a strike crosses the glyphs (Word draws it on top); an
+        // insertion's rule sits below the baseline like the run underline, so it never covers
+        // a glyph, and neither moves any ink of the text itself.
+        for r in revisions {
+            let fs_px = r.font_size_pt * PT_TO_PX;
+            let thickness = (fs_px * 0.08).max(1.0);
+            let (ink, y) = match r.kind {
+                RevisionKind::Insertion | RevisionKind::MoveTo => {
+                    (INSERTION_INK, r.y + fs_px * 0.8 + thickness)
+                }
+                // Word's strikethrough: a rule through the glyphs' middle (the baseline minus a
+                // quarter of the em).
+                RevisionKind::Deletion | RevisionKind::MoveFrom => {
+                    (DELETION_INK, r.y + fs_px * 0.8 - fs_px * 0.25)
+                }
+            };
+            canvas.set_fill(wo_renderer::color::Paint::Color(ink));
+            canvas.fill_rect(r.x, y, r.width, thickness);
         }
 
         // Comment markers/references: each Start / End / Reference hangs in the left margin
@@ -1549,7 +1735,12 @@ mod tests {
         );
 
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let c0 = &line.chars[0];
         let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
         assert!(
@@ -1565,7 +1756,12 @@ mod tests {
         let line = &pages[0].paragraphs[0].lines[0];
         assert!(line.chars.iter().all(|c| c.highlight.is_none()));
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let c0 = &line.chars[0];
         let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
         assert!(
@@ -1610,7 +1806,12 @@ mod tests {
         assert!(p0.shading.is_some() && p0.borders == Some([true, false, true, false]));
 
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
         let (y, h) = (p0.y, p0.height);
         let px = |cx: f32, cy: f32| {
@@ -1647,7 +1848,12 @@ mod tests {
         let p0 = &pages[0].paragraphs[0];
         assert!(p0.shading.is_none() && p0.borders.is_some());
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let (r, g, b) = {
             let (r, g, b, _) = canvas.get_pixel(
                 (pages[0].layout.content_x + pages[0].layout.content_width - 40.0) as u32,
@@ -1712,7 +1918,12 @@ mod tests {
         );
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
         assert!(!SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         assert_eq!(
             canvas.get_pixel(px.0, px.1).2,
             255,
@@ -1721,7 +1932,12 @@ mod tests {
 
         crate::set_show_marks(true);
         assert!(SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
         assert!(
             (120..180).contains(&r)
@@ -1732,7 +1948,12 @@ mod tests {
 
         crate::set_show_marks(false);
         assert!(!SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         assert_eq!(
             canvas.get_pixel(px.0, px.1).2,
             255,
@@ -1847,7 +2068,12 @@ mod tests {
         // The painter puts the marks in the left margin (x < content_x): ink appears in the
         // margin column and the text column's ink stays the text's own.
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let content_x = pages[0].layout.content_x;
         let non_white_in = |x0: u32, x1: u32| {
             let mut n = 0u32;
@@ -1902,7 +2128,12 @@ mod tests {
         assert!(engine.comment_marks(99).is_empty(), "out-of-range → empty");
 
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
         let line = &pages[0].paragraphs[0].lines[0];
         for x in 1..pages[0].layout.content_x as u32 {
             for y in (line.y as u32)..(line.y as u32 + 20) {
@@ -1913,5 +2144,193 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Tracked changes render from the model's revision spans: the runs between a
+    /// `run.revision` Start marker and its End carry the span's kind, so the layout maps each
+    /// contiguous segment to a box and the painter underlines an insertion (just under the
+    /// baseline, Word's markup blue) and strikes a deletion through the glyphs (markup red) —
+    /// while the glyphs' own ink never moves.
+    #[test]
+    fn test_revision_marks_laid_out_and_painted() {
+        use wo_ooxml::model::{DocxRevision, DocxRun, RevisionMarker};
+
+        // `before` + a `kind` span over `spanned` + `after`, as the revisions engine writes it
+        // (zero-width marker runs around the changed text).
+        let spanned = |before: &str, spanned: &str, after: &str, kind: RevisionKind| {
+            let mut para = DocxParagraph::default();
+            let text = |t: &str| DocxRun {
+                text: t.into(),
+                ..Default::default()
+            };
+            let marker = |m: RevisionMarker| DocxRun {
+                revision: Some(m),
+                ..Default::default()
+            };
+            para.runs.push(text(before));
+            para.runs.push(marker(RevisionMarker::Start(DocxRevision {
+                kind,
+                id: Some("1".into()),
+                author: Some("Current User".into()),
+                date: None,
+            })));
+            para.runs.push(text(spanned));
+            para.runs.push(marker(RevisionMarker::End(kind)));
+            para.runs.push(text(after));
+            para
+        };
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(spanned(
+            "ab",
+            "cd",
+            "ef",
+            RevisionKind::Insertion,
+        )));
+        body.blocks.push(DocxBlock::Paragraph(spanned(
+            "gh",
+            "ij",
+            "kl",
+            RevisionKind::Deletion,
+        )));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let marks = engine.revision_marks(0);
+        assert_eq!(
+            marks.iter().map(|m| m.kind).collect::<Vec<_>>(),
+            vec![RevisionKind::Insertion, RevisionKind::Deletion],
+            "one mark per span, in flow order"
+        );
+
+        // Geometry: the insertion's box is exactly the "cd" glyphs — the first char's left
+        // edge, the last char's right edge (chars[i].x + its advance = chars[i+1].x), the
+        // line's box and the first char's font size.
+        let ins = &marks[0];
+        let line = &pages[0].paragraphs[0].lines[0];
+        assert!((ins.x - line.chars[2].x).abs() < 0.01, "x = {}", ins.x);
+        assert!((ins.y - line.y).abs() < 0.01);
+        assert!((ins.height - line.height).abs() < 0.01);
+        assert!((ins.font_size_pt - line.chars[2].font_size_pt).abs() < 0.01);
+        assert!(
+            (ins.x + ins.width - line.chars[4].x).abs() < 0.01,
+            "the segment ends at 'e' left edge: {} vs {}",
+            ins.x + ins.width,
+            line.chars[4].x
+        );
+
+        // Paint: the underline sits under the baseline over "cd" only, the strike through the
+        // middle of "ij" — in the markup inks, never where the glyph ink is.
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
+        let fs_px = ins.font_size_pt * PT_TO_PX;
+        let underline_y = (ins.y + fs_px * 0.8 + (fs_px * 0.08).max(1.0)) as u32;
+        let strike_y = (marks[1].y + fs_px * 0.8 - fs_px * 0.25) as u32;
+        let is = |x: u32, y: u32, want: Color| {
+            let (r, g, b, _) = canvas.get_pixel(x, y);
+            let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+            (r - want.r).abs() < 0.05 && (g - want.g).abs() < 0.05 && (b - want.b).abs() < 0.05
+        };
+        assert!(
+            is(ins.x as u32 + 1, underline_y, INSERTION_INK),
+            "no insertion underline under 'c'"
+        );
+        assert!(
+            is(marks[1].x as u32 + 1, strike_y, DELETION_INK),
+            "no deletion strike through 'i'"
+        );
+        // Outside the spans the same rows stay clean: "ab" is not underlined, "gh" not struck.
+        assert!(
+            !is(line.chars[0].x as u32 + 1, underline_y, INSERTION_INK)
+                && !is(
+                    pages[0].paragraphs[1].lines[0].chars[0].x as u32 + 1,
+                    strike_y,
+                    DELETION_INK
+                ),
+            "the markup stops at the span boundaries"
+        );
+
+        // Nothing else in the line box is inked: the whole glyph row band of the first line
+        // outside the two rules stays white, so the markup added exactly its two rules.
+        for x in (line.chars[0].x as u32)..(line.chars[5].x as u32 + 2) {
+            for y in (line.y as u32 + 2)..underline_y {
+                let (r, g, b, _) = canvas.get_pixel(x, y);
+                assert!(
+                    r > 245 && g > 245 && b > 245,
+                    "unexpected markup at ({x},{y}): ({r},{g},{b})"
+                );
+            }
+        }
+    }
+
+    /// A span that wraps yields one mark per line it crosses, and a plain paragraph yields
+    /// none — the marks are the model's, never the layout's guess.
+    #[test]
+    fn test_revision_marks_wrap_and_plain() {
+        use wo_ooxml::model::{DocxRevision, DocxRun, RevisionMarker};
+
+        // One long word wrapped over several lines, with a deletion over the whole text.
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            revision: Some(RevisionMarker::Start(DocxRevision {
+                kind: RevisionKind::Deletion,
+                id: Some("1".into()),
+                author: None,
+                date: None,
+            })),
+            ..Default::default()
+        });
+        para.runs.push(DocxRun {
+            text: "w".repeat(300),
+            ..Default::default()
+        });
+        para.runs.push(DocxRun {
+            revision: Some(RevisionMarker::End(RevisionKind::Deletion)),
+            ..Default::default()
+        });
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let lines = &pages[0].paragraphs[0].lines;
+        assert!(lines.len() > 1, "the paragraph must wrap for this test");
+        let marks = engine.revision_marks(0);
+        assert_eq!(
+            marks.len(),
+            lines.len(),
+            "one segment per line the span crosses"
+        );
+        for (m, l) in marks.iter().zip(lines) {
+            assert_eq!(m.kind, RevisionKind::Deletion);
+            assert!((m.y - l.y).abs() < 0.01);
+            assert!((m.x - l.chars[0].x).abs() < 0.01);
+        }
+
+        // A plain paragraph (and an unclosed marker that closes nothing) yields no marks.
+        let mut body = DocxBody::default();
+        let mut plain = DocxParagraph::default();
+        plain.runs.push(DocxRun {
+            text: "plain".into(),
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Paragraph(plain));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert!(engine.revision_marks(0).is_empty());
+        assert!(
+            engine.revision_marks(99).is_empty(),
+            "out-of-range page → empty"
+        );
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            &mut canvas,
+        );
     }
 }

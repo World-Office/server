@@ -13,6 +13,13 @@
 //! those buttons there; the panel is the honest answer, and its list is where the other
 //! changes are. The panel lists the engine's spans (`Doc::model()`): kind, author, the
 //! changed text, Accept / Reject per change, and Accept All / Reject All / the walk.
+//!
+//! RENDER: the tracked changes themselves are drawn by the painter from the very same
+//! RevisionMarker spans — every `ui.refresh(&layout)` here re-lays the model out, and the
+//! layout maps each span's runs to the box the painter underlines (an insertion, just under
+//! the baseline, Word's markup blue) or strikes through (a deletion, through the glyphs,
+//! markup red). The glyphs never move or recolour, so resolving a change (accept / reject /
+//! `…-all`) takes its rule away with the span — the family gate measures those pixels.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
