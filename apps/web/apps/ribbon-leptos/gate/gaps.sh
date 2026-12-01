@@ -28,6 +28,21 @@ for l in open(sys.argv[1], errors="replace"):
 def reason(st):
     m = re.search(r"not available — (.*)$", st) or re.search(r"failed — (.*)$", st)
     return m.group(1) if m else None
+# An honest `failed — <reason>` (a module Err per the host-module contract, ADR-F3: a specific
+# sentence naming what the engine lacks) is a control that ANSWERS HONESTLY, exactly like the
+# UNAVAILABLE register's `(not available — <reason>)`. lib.rs formats both from the same contract;
+# counting one as a gap and not the other punished the mandated behaviour (workers turned honest
+# Errs into fake Oks to pass). A `failed —` row is a gap only when it is NOT an honest refusal:
+# an empty/generic reason or a real error (NotAllowedError, SWEEP-ERR, …). The four frozen
+# context no-op sentences are `ok` in the sweep and never reach here.
+HONEST_ERR = re.compile(r"^[A-Za-z][^.]{20,}")
+def is_gap(r):
+    why = reason(r["st"])
+    if why is None:
+        return False
+    if "not available — " in r["st"]:
+        return True
+    return not HONEST_ERR.match(why) or re.search(r"Error\b|SWEEP-ERR|^internal$", why) is not None
 FAMILY = [  # (substring of the reason, family) — first match wins
     ("comments op", "comments"), ("revision op", "revisions"), ("tracked changes", "revisions"),
     ("needs fields", "toc"), ("has no fields", "fields"), ("footnote", "notes"), ("endnote", "notes"),
@@ -44,7 +59,7 @@ def family(r):
         if key in why:
             return fam
     return "editor"
-gaps = [r for r in rows if r["cls"] != "ok" and reason(r["st"])]
+gaps = [r for r in rows if r["cls"] != "ok" and is_gap(r)]
 if not rows:
     print("GAPS ? — the sweep produced no rows (crash; see " + sys.argv[1] + ")"); sys.exit(2)
 by = collections.defaultdict(list)
