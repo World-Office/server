@@ -5,9 +5,11 @@
 //!
 //! This is the "C++ layout engine" equivalent in ONLYOFFICE's architecture.
 
+use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
     CommentAnchor, DocxBlock, DocxBody, DocxParagraph, FieldMarker, RevisionKind, RevisionMarker,
+    VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -110,6 +112,21 @@ const DELETION_INK: Color = Color::new(0.753, 0.0, 0.0, 1.0);
 /// result shows on the page as the field it is. Its own pixels, never the glyph ink's, which
 /// never moves.
 const FIELD_SHADE: Color = Color::new(0.851, 0.851, 0.851, 1.0);
+
+/// The notes area's font (Word's footnote text style: one size down from a 12 pt body).
+const NOTES_FONT_PT: f32 = 10.0;
+
+/// Word's default footnote separator: a two-inch rule above the notes.
+const NOTES_SEPARATOR_PT: f32 = 144.0;
+
+/// The gap between the separator rule and the first note line, px.
+const NOTES_RULE_GAP_PX: f32 = 6.0;
+
+/// Word's superscript (`w:vertAlign w:val="superscript"`): the run's glyphs draw at this
+/// fraction of their size, raised by this fraction of the paragraph's size — a footnote's
+/// reference mark and an endnote's display mark are exactly this, what Word renders there.
+const SUPERSCRIPT_SCALE: f32 = 0.65;
+const SUPERSCRIPT_RAISE: f32 = 0.25;
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -274,6 +291,40 @@ pub struct FieldResultMark {
     /// Height of that line box.
     pub height: f32,
     /// The first glyph's font size in points (the shade sits in this line's box).
+    pub font_size_pt: f32,
+}
+
+/// The notes area of one laid-out page (Word's footnote pane): the separator rule at the foot
+/// of the page's content box and, under it, one line per footnote the page's references
+/// carry — each note's number (what its reference shows) then the note's text from the
+/// verbatim part. Built at layout time; the painter draws it. An endnote is a display mark
+/// with no part, so endnotes lay no notes here — exactly Word, which puts endnotes at the
+/// document's end, not the page foot.
+#[derive(Debug, Clone)]
+pub struct NotesArea {
+    /// Left edge of the rule and of every note line (the content box's).
+    pub x: f32,
+    /// Top of the separator rule (one pixel tall).
+    pub separator_y: f32,
+    /// Width of the separator rule (Word's two-inch default).
+    pub separator_w: f32,
+    /// The notes, in reference order.
+    pub notes: Vec<NoteLine>,
+}
+
+/// One note line of a [`NotesArea`]: the note a page's reference points at.
+#[derive(Debug, Clone)]
+pub struct NoteLine {
+    /// The note's number as the reference in the text shows it.
+    pub number: String,
+    /// The note's text — the part's `<w:t>` runs, XML entities unescaped. Empty for Word's
+    /// fresh note (the mark and nothing after it).
+    pub text: String,
+    /// Top of the note's line box.
+    pub y: f32,
+    /// Height of the note's line box.
+    pub height: f32,
+    /// The notes font in points (smaller than the body's).
     pub font_size_pt: f32,
 }
 
@@ -642,6 +693,153 @@ fn field_mark(fonts: &FontLibrary, line: &LaidOutLine, chars: &[LaidOutChar]) ->
     }
 }
 
+// ── Notes areas ──────────────────────────────────────────────────────
+
+/// The notes area of a laid-out page: the notes of the footnote references the page carries
+/// (Word puts a footnote on the page its reference is on), one [`NoteLine`] per reference in
+/// flow order, laid out at the foot of the page's content box — the block of note lines sits
+/// on the content box's bottom edge, the separator rule a gap above it. The displayed number
+/// is the reference run's own text (what the reader sees at the mark; Word's parsed
+/// references carry none, so their id stands in), and the note text comes from the part by
+/// id. `None` when the page carries no reference. Endnote marks have no `footnote_rid` and
+/// no part — they lay no notes here, exactly Word (endnotes go at the document's end).
+fn notes_area_for(
+    body: &DocxBody,
+    notes: &[(i64, String)],
+    page: &LaidOutPage,
+) -> Option<NotesArea> {
+    let mut refs: Vec<(String, i64)> = Vec::new();
+    for para in &page.paragraphs {
+        let Some(model) = paragraph_at(body, para.path) else {
+            continue;
+        };
+        for run in &model.runs {
+            let Some(rid) = run
+                .footnote_rid
+                .as_deref()
+                .and_then(|s| s.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if refs.iter().any(|(_, id)| *id == rid) {
+                continue;
+            }
+            let number = if run.text.is_empty() {
+                rid.to_string()
+            } else {
+                run.text.clone()
+            };
+            refs.push((number, rid));
+        }
+    }
+    if refs.is_empty() {
+        return None;
+    }
+    let line_h = NOTES_FONT_PT * LINE_HEIGHT_FACTOR * PT_TO_PX;
+    let foot = page.layout.content_y + page.layout.content_height;
+    let top = foot - refs.len() as f32 * line_h;
+    Some(NotesArea {
+        x: page.layout.content_x,
+        separator_y: top - NOTES_RULE_GAP_PX,
+        separator_w: NOTES_SEPARATOR_PT * PT_TO_PX,
+        notes: refs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (number, rid))| NoteLine {
+                text: notes
+                    .iter()
+                    .find(|(id, _)| *id == rid)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or_default(),
+                number,
+                y: top + i as f32 * line_h,
+                height: line_h,
+                font_size_pt: NOTES_FONT_PT,
+            })
+            .collect(),
+    })
+}
+
+/// The notes of a verbatim `word/footnotes.xml` part: `(id, text)` per `<w:footnote>` that
+/// is neither `separator` nor `continuationSeparator` — the concatenated `<w:t>` contents of
+/// the note's paragraphs, XML entities unescaped. A part the parser refused to model (the
+/// engine keeps it verbatim) is read here, the same way the notes ops read it. Word's
+/// separators carry no text and no reference; a `<w:footnoteRef/>` is not a `<w:footnote>`
+/// element (the next character decides) and never matches.
+fn footnote_note_texts(raw: &str) -> Vec<(i64, String)> {
+    const TAG: &str = "<w:footnote";
+    let mut out: Vec<(i64, String)> = Vec::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find(TAG) {
+        let after = &rest[i + TAG.len()..];
+        rest = after;
+        match after.as_bytes().first() {
+            Some(b' ') | Some(b'>') | Some(b'\n') | Some(b'\r') | Some(b'\t') => {}
+            _ => continue,
+        }
+        let Some(tag_end) = after.find('>') else {
+            break;
+        };
+        let tag = &after[..tag_end];
+        let typed = tag.split("w:type=\"").nth(1);
+        if typed.is_some_and(|t| t.starts_with("separator") || t.starts_with("continuation")) {
+            continue;
+        }
+        let Some(id) = tag
+            .split("w:id=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .and_then(|s| s.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let inner = after.get(tag_end + 1..).unwrap_or("");
+        let inner = match inner.find("</w:footnote>") {
+            Some(e) => &inner[..e],
+            None => inner,
+        };
+        let text = w_t_texts(inner);
+        if let Some(slot) = out.iter_mut().find(|(i0, _)| *i0 == id) {
+            slot.1.push_str(&text);
+        } else {
+            out.push((id, text));
+        }
+    }
+    out
+}
+
+/// The concatenated `<w:t>` contents of an OOXML fragment, the five entities XML escapes
+/// unescaped back (`&amp;` last, so it is not read as another entity's tail).
+fn w_t_texts(fragment: &str) -> String {
+    let mut out = String::new();
+    let mut rest = fragment;
+    while let Some(i) = rest.find("<w:t") {
+        let after = &rest[i..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        // A self-closing `<w:t/>` holds nothing; anything but `<w:t` (`<w:tab`, …) is skipped
+        // by the closing-tag check below.
+        let body = &after[open_end + 1..];
+        let Some(close) = body.find("</w:t>") else {
+            rest = body;
+            continue;
+        };
+        out.push_str(&unescape_xml(&body[..close]));
+        rest = &body[close + "</w:t>".len()..];
+    }
+    out
+}
+
+/// The inverse of the notes ops' `escape_xml`.
+fn unescape_xml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 // ── Layout Engine ────────────────────────────────────────────────────
 
 /// Layout engine that produces precise page layouts from OOXML document bodies.
@@ -663,6 +861,9 @@ pub struct LayoutEngine {
     /// the same deal as [`Self::comment_marks`], for the field shading the painter puts
     /// behind a TOC / index / SEQ / PAGE result.
     field_marks: Vec<Vec<FieldResultMark>>,
+    /// Per page, the notes area laid out at the page foot (see [`NotesArea`]) — `None` when
+    /// the page carries no footnote reference (or the document has no part).
+    note_areas: Vec<Option<NotesArea>>,
 }
 
 impl Default for LayoutEngine {
@@ -679,6 +880,7 @@ impl LayoutEngine {
             comment_marks: Vec::new(),
             revision_marks: Vec::new(),
             field_marks: Vec::new(),
+            note_areas: Vec::new(),
         }
     }
 
@@ -707,6 +909,12 @@ impl LayoutEngine {
             .get(page_index)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// The notes area of page `page_index` (`None` for an out-of-range index or a page that
+    /// carries no footnote reference).
+    pub fn note_area(&self, page_index: usize) -> Option<&NotesArea> {
+        self.note_areas.get(page_index).and_then(|a| a.as_ref())
     }
 
     pub fn load_font(&mut self, font_data: &[u8]) {
@@ -793,6 +1001,10 @@ impl LayoutEngine {
         // The page's computed field results, flushed exactly alongside `page_marks`.
         let mut page_fields: Vec<FieldResultMark> = Vec::new();
         let mut pages_fields: Vec<Vec<FieldResultMark>> = Vec::new();
+        // The part's notes, parsed once per layout run (`id → note text`), and the pages'
+        // notes areas built from it at every flush below.
+        let note_texts = footnote_note_texts(body.footnotes_raw.as_deref().unwrap_or(""));
+        let mut pages_notes: Vec<Option<NotesArea>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -805,6 +1017,7 @@ impl LayoutEngine {
                 DocxBlock::Paragraph(para) => {
                     // Page break
                     if para.properties.page_break_before && cursor_y > pl.content_y + 5.0 {
+                        pages_notes.push(notes_area_for(body, &note_texts, &page));
                         pages.push(LaidOutPage {
                             layout: pl.clone(),
                             paragraphs: std::mem::take(&mut page.paragraphs),
@@ -982,6 +1195,7 @@ impl LayoutEngine {
 
                     // Check if paragraph fits on current page
                     if cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0 {
+                        pages_notes.push(notes_area_for(body, &note_texts, &page));
                         pages.push(LaidOutPage {
                             layout: pl.clone(),
                             paragraphs: std::mem::take(&mut page.paragraphs),
@@ -1045,6 +1259,7 @@ impl LayoutEngine {
                 }
                 DocxBlock::Table(table) => {
                     if cursor_y > max_content_y - 20.0 {
+                        pages_notes.push(notes_area_for(body, &note_texts, &page));
                         pages.push(LaidOutPage {
                             layout: pl.clone(),
                             paragraphs: std::mem::take(&mut page.paragraphs),
@@ -1080,6 +1295,7 @@ impl LayoutEngine {
                         let row_h_px = row_h_pt * PT_TO_PX;
 
                         if cursor_y + row_h_px > max_content_y {
+                            pages_notes.push(notes_area_for(body, &note_texts, &page));
                             pages.push(LaidOutPage {
                                 layout: pl.clone(),
                                 paragraphs: std::mem::take(&mut page.paragraphs),
@@ -1137,6 +1353,7 @@ impl LayoutEngine {
 
                     // Check if image fits on current page
                     if cursor_y + img_h_px > max_content_y && cursor_y > pl.content_y + 5.0 {
+                        pages_notes.push(notes_area_for(body, &note_texts, &page));
                         pages.push(LaidOutPage {
                             layout: pl.clone(),
                             paragraphs: std::mem::take(&mut page.paragraphs),
@@ -1171,6 +1388,8 @@ impl LayoutEngine {
         self.revision_marks = pages_revs;
         pages_fields.push(page_fields);
         self.field_marks = pages_fields;
+        pages_notes.push(notes_area_for(body, &note_texts, &page));
+        self.note_areas = pages_notes;
         pages.push(page);
         pages
     }
@@ -1203,6 +1422,9 @@ impl LayoutEngine {
             italic: bool,
             underline: bool,
             highlight: Option<Color>,
+            /// How far the chunk's glyphs raise above the line's box top, px — a superscript
+            /// run (`w:vertAlign`), a footnote's reference mark or an endnote's display mark.
+            raise_px: f32,
         }
 
         let chunks: Vec<FormattedChunk> = para
@@ -1235,14 +1457,26 @@ impl LayoutEngine {
                             "#000000".into()
                         }
                     });
+                // Superscript (Word's `w:vertAlign`): the glyphs draw at a fraction of their
+                // size, raised a fraction of the paragraph's size.
+                let superscript = r.vertical_alignment == Some(VerticalAlignment::Superscript);
                 FormattedChunk {
                     text: &r.text,
-                    font_size_pt: fs,
+                    font_size_pt: if superscript {
+                        fs * SUPERSCRIPT_SCALE
+                    } else {
+                        fs
+                    },
                     color: c,
                     bold: r.bold,
                     italic: r.italic,
                     underline: r.underline.is_some() || link,
                     highlight: r.highlight.as_deref().and_then(highlight_color),
+                    raise_px: if superscript {
+                        fs * PT_TO_PX * SUPERSCRIPT_RAISE
+                    } else {
+                        0.0
+                    },
                 }
             })
             .collect();
@@ -1429,7 +1663,7 @@ impl LayoutEngine {
                 current_line_chars.push(LaidOutChar {
                     ch,
                     x: cur_x,
-                    y: cursor_y,
+                    y: cursor_y - chunk.raise_px,
                     font_size_pt: chunk.font_size_pt,
                     color,
                     bold: chunk.bold,
@@ -1496,6 +1730,7 @@ impl LayoutEngine {
         marks: &[CommentMark],
         revisions: &[RevisionMark],
         fields: &[FieldResultMark],
+        notes: Option<&NotesArea>,
         canvas: &mut Canvas,
     ) {
         // White background
@@ -1740,6 +1975,47 @@ impl LayoutEngine {
                 }
             }
         }
+
+        // The notes area at the page foot (Word's footnote pane): the separator rule, then
+        // one line per note the page's references carry — the note's number superscripted
+        // (the mark its reference in the text shows, repeated where Word repeats it), then
+        // the note's text, in the smaller notes font. A page without references lays no area
+        // and paints nothing.
+        if let Some(area) = notes {
+            canvas.set_fill(wo_renderer::color::Paint::Color(Color::BLACK));
+            // Floored so the rule is exactly one pixel row, never a straddled two (the
+            // borders pass' rule).
+            canvas.fill_rect(area.x, area.separator_y.floor(), area.separator_w, 1.0);
+            for n in &area.notes {
+                let num_fs_pt = n.font_size_pt * SUPERSCRIPT_SCALE;
+                let num_w: f32 = n
+                    .number
+                    .chars()
+                    .map(|c| self.font_library.char_advance(c, num_fs_pt) * PT_TO_PX)
+                    .sum();
+                let num_baseline =
+                    n.y + (n.font_size_pt * PT_TO_PX * 0.8) - (n.font_size_pt * PT_TO_PX * 0.15);
+                canvas.draw_text_weighted(
+                    &n.number,
+                    area.x as f64,
+                    num_baseline as f64,
+                    (num_fs_pt * PT_TO_PX) as f64,
+                    "sans-serif",
+                    Color::BLACK,
+                    false,
+                );
+                let baseline = n.y + n.font_size_pt * PT_TO_PX * 0.8;
+                canvas.draw_text_weighted(
+                    &n.text,
+                    (area.x + num_w + 2.0) as f64,
+                    baseline as f64,
+                    (n.font_size_pt * PT_TO_PX) as f64,
+                    "sans-serif",
+                    Color::BLACK,
+                    false,
+                );
+            }
+        }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
@@ -1831,6 +2107,23 @@ fn parse_color_hex(hex: &str) -> Option<Color> {
 mod tests {
     use super::*;
 
+    /// An engine and a font library both carrying the app's embedded Liberation fonts —
+    /// the engine to lay out with real advances, the library for the test canvas, without
+    /// which a bare host `Canvas` draws no glyph ink at all.
+    fn test_fonts() -> (LayoutEngine, FontLibrary) {
+        const FONTS: &[&[u8]] = &[
+            include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Regular.ttf"),
+            include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Bold.ttf"),
+        ];
+        let mut engine = LayoutEngine::new();
+        let mut lib = FontLibrary::new();
+        for font in FONTS {
+            engine.load_font(font);
+            lib.load_font(font);
+        }
+        (engine, lib)
+    }
+
     #[test]
     fn test_page_dimensions() {
         let engine = LayoutEngine::new();
@@ -1918,6 +2211,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -1940,6 +2234,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -1991,6 +2286,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
@@ -2034,6 +2330,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let (r, g, b) = {
@@ -2105,6 +2402,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         assert_eq!(
@@ -2120,6 +2418,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
@@ -2137,6 +2436,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         assert_eq!(
@@ -2258,6 +2558,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let content_x = pages[0].layout.content_x;
@@ -2319,6 +2620,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let line = &pages[0].paragraphs[0].lines[0];
@@ -2413,6 +2715,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let fs_px = ins.font_size_pt * PT_TO_PX;
@@ -2519,6 +2822,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
     }
@@ -2602,6 +2906,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let is_shade = |x: u32, y: u32| {
@@ -2717,6 +3022,7 @@ mod tests {
             engine.comment_marks(0),
             engine.revision_marks(0),
             engine.field_marks(0),
+            engine.note_area(0),
             &mut canvas,
         );
         let line = &pages[0].paragraphs[0].lines[0];
@@ -2801,5 +3107,216 @@ mod tests {
             assert!((m.y - l.y).abs() < 0.01);
             assert!((m.x - l.chars[0].x).abs() < 0.01);
         }
+    }
+
+    // ── Notes: reference marks and the notes area at the page foot ──────
+
+    /// The verbatim part parses to `(id, note text)`: Word's separators yield nothing, a
+    /// note's `<w:t>` runs concatenate, entities come back unescaped, and a
+    /// `<w:footnoteRef/>` inside a note is not a `<w:footnote>` element.
+    #[test]
+    fn footnote_note_texts_read_the_verbatim_part() {
+        let raw = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+<w:footnotes>\
+<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
+<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>\
+<w:footnote w:id=\"1\"><w:p><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r>\
+<w:r><w:t xml:space=\"preserve\">See </w:t></w:r><w:r><w:t>Smith &amp; Co &lt;Ltd&gt;</w:t></w:r></w:p></w:footnote>\
+<w:footnote w:id=\"2\"><w:p><w:r><w:t>two</w:t></w:r></w:p></w:footnote>\
+</w:footnotes>";
+        let notes = footnote_note_texts(raw);
+        assert_eq!(
+            notes,
+            vec![
+                (1, "See Smith & Co <Ltd>".to_string()),
+                (2, "two".to_string())
+            ],
+            "the separators carry no note, the texts concatenate unescaped: {notes:?}"
+        );
+        // No part at all: no notes — the honest empty.
+        assert!(footnote_note_texts("").is_empty());
+    }
+
+    /// A superscript run (a footnote's reference mark, an endnote's display mark) lays its
+    /// glyphs raised above the line box and at Word's smaller size, the plain text around it
+    /// untouched — what the painter draws, so the pixels need no per-frame knowledge.
+    #[test]
+    fn a_superscript_run_raises_and_shrinks_its_glyphs() {
+        use wo_ooxml::model::DocxRun;
+
+        let (mut engine, lib) = test_fonts();
+        let mut para = DocxParagraph::default();
+        let mut plain = DocxRun::default();
+        plain.text = "abc".into();
+        para.runs.push(plain);
+        let mut mark = DocxRun::default();
+        mark.text = "1".into();
+        mark.vertical_alignment = Some(VerticalAlignment::Superscript);
+        para.runs.push(mark);
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+        let plain_c = &line.chars[0];
+        let mark_c = line.chars.last().expect("the mark is laid");
+        assert_eq!(mark_c.ch, '1');
+        assert!(
+            (mark_c.font_size_pt - plain_c.font_size_pt * SUPERSCRIPT_SCALE).abs() < 0.01,
+            "the mark draws smaller: {} vs {}",
+            mark_c.font_size_pt,
+            plain_c.font_size_pt
+        );
+        assert!(
+            (mark_c.y - (plain_c.y - plain_c.font_size_pt * PT_TO_PX * SUPERSCRIPT_RAISE)).abs()
+                < 0.01,
+            "the mark raises above the line box: {} vs {}",
+            mark_c.y,
+            plain_c.y
+        );
+
+        // And the pixels say so: the mark's ink starts above the plain glyphs' ink.
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        canvas.set_font_library(lib);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            &mut canvas,
+        );
+        let height = pages[0].layout.height_px as u32;
+        let top_ink = |x0: u32, x1: u32| -> u32 {
+            for y in 0..height {
+                for x in x0..x1 {
+                    let (r, g, _b, _) = canvas.get_pixel(x, y);
+                    if r < 128 && g < 128 {
+                        return y;
+                    }
+                }
+            }
+            height
+        };
+        let (mark_top, plain_top) = (
+            top_ink(mark_c.x as u32, (mark_c.x + 8.0) as u32),
+            top_ink(plain_c.x as u32, (plain_c.x + 8.0) as u32),
+        );
+        assert!(
+            mark_top < plain_top,
+            "the raised mark's ink starts higher: {mark_top} vs {plain_top}"
+        );
+    }
+
+    /// The notes area: a body with a footnote reference and the part lays it at the foot of
+    /// the page's content box — the rule first, then the note's line with the number the
+    /// reference shows and the note's text from the part; a page without references lays
+    /// none; and the painter really draws rule and text there (pixel check).
+    #[test]
+    fn the_notes_area_lays_at_the_page_foot_and_paints() {
+        use wo_ooxml::model::DocxRun;
+
+        let (mut engine, lib) = test_fonts();
+        let mut para = DocxParagraph::default();
+        let mut plain = DocxRun::default();
+        plain.text = "abc def".into();
+        para.runs.push(plain);
+        let mut mark = DocxRun::default();
+        mark.text = "1".into();
+        mark.footnote_rid = Some("1".into());
+        mark.vertical_alignment = Some(VerticalAlignment::Superscript);
+        para.runs.push(mark);
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        body.footnotes_raw = Some(
+            "<?xml version=\"1.0\"?><w:footnotes>\
+<w:footnote w:type=\"separator\" w:id=\"-1\"/><w:footnote w:id=\"1\"><w:p><w:r><w:footnoteRef/></w:r>\
+<w:r><w:t>See Smith</w:t></w:r></w:p></w:footnote></w:footnotes>"
+                .into(),
+        );
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let area = engine.note_area(0).expect("the page lays its notes area");
+        let pl = &pages[0].layout;
+        let foot = pl.content_y + pl.content_height;
+        let line_h = NOTES_FONT_PT * LINE_HEIGHT_FACTOR * PT_TO_PX;
+        assert_eq!(area.notes.len(), 1, "{area:?}");
+        assert_eq!(area.notes[0].number, "1", "the number the reference shows");
+        assert_eq!(area.notes[0].text, "See Smith", "the note's text");
+        assert!(
+            (area.notes[0].y + line_h - foot).abs() < 0.01,
+            "at the foot"
+        );
+        assert!(
+            (area.separator_y + NOTES_RULE_GAP_PX - area.notes[0].y).abs() < 0.01,
+            "the rule a gap above the notes"
+        );
+        assert!((area.x - pl.content_x).abs() < 0.01);
+        assert!((area.separator_w - NOTES_SEPARATOR_PT * PT_TO_PX).abs() < 0.01);
+        // A page without references lays none — even with the part present.
+        assert!(engine.note_area(99).is_none());
+
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        canvas.set_font_library(lib);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            &mut canvas,
+        );
+        let dark = |x: u32, y: u32| -> bool {
+            let (r, g, b, _) = canvas.get_pixel(x, y);
+            r < 128 && g < 128
+        };
+        // The separator rule: dark along its width, white just above and below it.
+        let sy = area.separator_y.floor() as u32;
+        assert!(
+            dark(area.x as u32 + 2, sy) && dark((area.x + 40.0) as u32, sy),
+            "no rule at the foot"
+        );
+        assert!(!dark(area.x as u32 + 2, sy - 2) && !dark(area.x as u32 + 2, sy + 2));
+        // The note's text: ink inside the note's line box, none above the rule.
+        let note_band_has_ink = (0..40u32).any(|dx| {
+            (0..line_h as u32).any(|dy| dark(area.x as u32 + dx, area.notes[0].y as u32 + dy))
+        });
+        assert!(note_band_has_ink, "the note's text never drew");
+        let above_rule_has_ink = (0..40u32).any(|dx| {
+            (0..(NOTES_RULE_GAP_PX - 2.0) as u32).any(|dy| dark(area.x as u32 + dx, sy - 2 - dy))
+        });
+        assert!(
+            !above_rule_has_ink,
+            "ink above the rule: nothing lays there"
+        );
+    }
+
+    /// Word's parsed references carry no number text: the notes area still shows a line per
+    /// reference, its id standing in as the number, with the note text from the part.
+    #[test]
+    fn a_parsed_reference_numbers_its_note_by_id() {
+        use wo_ooxml::model::DocxRun;
+
+        let mut engine = LayoutEngine::new();
+        let mut para = DocxParagraph::default();
+        let mut mark = DocxRun::default();
+        mark.footnote_rid = Some("3".into());
+        para.runs.push(mark);
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        body.footnotes_raw = Some(
+            "<w:footnotes><w:footnote w:id=\"3\"><w:p><w:r><w:t>parsed</w:t></w:r></w:p>\
+</w:footnote></w:footnotes>"
+                .into(),
+        );
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let area = engine.note_area(0).expect("lays");
+        assert_eq!(area.notes[0].number, "3", "{area:?}");
+        assert_eq!(area.notes[0].text, "parsed");
+        // At the foot of the page's content box, like every notes area.
+        let pl = &pages[0].layout;
+        let line_h = NOTES_FONT_PT * LINE_HEIGHT_FACTOR * PT_TO_PX;
+        assert!(
+            (area.notes[0].y + line_h - (pl.content_y + pl.content_height)).abs() < 0.01,
+            "{area:?}"
+        );
     }
 }
