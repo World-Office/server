@@ -6,6 +6,15 @@
 //! takes none. The bare Field button opens this panel; Enter (or Apply) runs the op and the
 //! panel closes. `insertCaption` / `insertCrossReference` are PENDING: they stay in
 //! `ops::mod::UNAVAILABLE` until the engine has a caption (SEQ) / cross-reference model.
+//!
+//! RENDER: a field's computed result is drawn by the painter from the very same runs —
+//! every `ui.refresh(&layout)` here re-lays the model out, and the layout maps the cached
+//! text between the field's `separate` and `end` markers (what the dialog inserts at the
+//! caret, a PAGE / NUMPAGES result, and — from the toc family — a TOC's entries, an index, a
+//! caption's SEQ number) to the box where the painter fills Word's field-shading grey behind
+//! the glyphs. The glyphs never move, the plumbing (begin / instruction / end) never shows,
+//! and a field without a computed result — like these pending commands — paints nothing:
+//! the honest path. The family gate measures those pixels.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
