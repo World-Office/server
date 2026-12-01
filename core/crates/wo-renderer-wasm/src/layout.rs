@@ -8,8 +8,8 @@
 use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
-    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, FieldMarker, RevisionKind, RevisionMarker,
-    VerticalAlignment,
+    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, FieldMarker, HeaderFooter, RevisionKind,
+    RevisionMarker, VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -115,6 +115,14 @@ const FIELD_SHADE: Color = Color::new(0.851, 0.851, 0.851, 1.0);
 
 /// The notes area's font (Word's footnote text style: one size down from a 12 pt body).
 const NOTES_FONT_PT: f32 = 10.0;
+
+/// Word's default header distance from the page top (`w:pgMar w:header`, 720 twips = 0.5"):
+/// the header band's first line starts here, growing down toward the content box.
+const HEADER_DIST_PX: f32 = 36.0 * PT_TO_PX;
+
+/// Word's default footer distance from the page bottom (`w:pgMar w:footer`, 720 twips = 0.5"):
+/// the footer band's last line ends here, the band growing up from it.
+const FOOTER_DIST_PX: f32 = 36.0 * PT_TO_PX;
 
 /// Word's default footnote separator: a two-inch rule above the notes.
 const NOTES_SEPARATOR_PT: f32 = 144.0;
@@ -335,6 +343,21 @@ pub struct LaidOutPage {
     pub paragraphs: Vec<LaidOutParagraph>,
     /// Images laid out on this page
     pub images: Vec<LaidOutImage>,
+}
+
+/// The furniture of one laid-out page: the header band above the content box and the footer
+/// band below it — the regions that page's number and the section's flags pick (first, even
+/// or the default, see [`region_for`]). The bands' paragraphs lay out exactly as the body's
+/// do (the same runs, the same font metrics, the content box's width), but they are never the
+/// body flow: the content box never moves, the edit path never sees them and the layout JSON
+/// never carries them — which is why they ride the engine ([`LayoutEngine::furniture`]), like
+/// the notes areas, not the page struct.
+#[derive(Debug, Clone, Default)]
+pub struct PageFurniture {
+    /// The header band's paragraphs, top-anchored at Word's header distance.
+    pub header: Vec<LaidOutParagraph>,
+    /// The footer band's, bottom-anchored at Word's footer distance.
+    pub footer: Vec<LaidOutParagraph>,
 }
 
 /// A rectangular highlight for one line of a text selection, in pixels.
@@ -840,6 +863,77 @@ fn unescape_xml(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+// ── Page furniture ───────────────────────────────────────────────────
+
+/// The section's first/even header and footer regions a paragraph-level `w:sectPr`
+/// (`SectionProperties`) carries, merged across the body in document order — the later
+/// section's set slot wins. The parser writes none of them (a first/even part arrives as a
+/// `w:headerReference` the model never resolves into a typed slot; the typed pair it does
+/// resolve is `body.header` / `body.footer`), so an honest document's slots are all empty and
+/// the sectPr flags decide alone.
+#[derive(Default)]
+struct SectionSlots {
+    header_first: Option<HeaderFooter>,
+    header_even: Option<HeaderFooter>,
+    footer_first: Option<HeaderFooter>,
+    footer_even: Option<HeaderFooter>,
+}
+
+/// A set slot overrides the one an earlier section left (unset slots never clear).
+fn merge<T: Clone>(slot: &mut Option<T>, value: &Option<T>) {
+    if let Some(v) = value {
+        *slot = Some(v.clone());
+    }
+}
+
+/// The section's first/even slots ([`SectionSlots`]) read off the body's blocks.
+fn section_slots(body: &DocxBody) -> SectionSlots {
+    let mut slots = SectionSlots::default();
+    for block in &body.blocks {
+        let DocxBlock::Paragraph(p) = block else {
+            continue;
+        };
+        let Some(sp) = &p.section_properties else {
+            continue;
+        };
+        merge(&mut slots.header_first, &sp.header_first);
+        merge(&mut slots.header_even, &sp.header_even);
+        merge(&mut slots.footer_first, &sp.footer_first);
+        merge(&mut slots.footer_even, &sp.footer_even);
+    }
+    slots
+}
+
+/// The section flag the verbatim sectPr carries — `<w:titlePg/>` (a different first page) or
+/// `<w:evenAndOddHeaders/>` (even pages differ from odd): exactly the two the headers ops
+/// toggle. Absent, or a body whose sectPr was never captured, reads false.
+fn sect_flag(body: &DocxBody, tag: &str) -> bool {
+    body.raw_sect_pr
+        .as_deref()
+        .is_some_and(|raw| raw.contains(tag))
+}
+
+/// The region a page uses, Word's section rules: the FIRST page takes the first-page region
+/// when the section says the first page differs, an EVEN page the even one when even and odd
+/// differ, every other page the default. A differing page with no region of its own paints
+/// nothing — Word does not fall back to the default there.
+fn region_for<'a>(
+    page_index: usize,
+    first_page_differs: bool,
+    even_odd_differ: bool,
+    first: Option<&'a HeaderFooter>,
+    even: Option<&'a HeaderFooter>,
+    default: Option<&'a HeaderFooter>,
+) -> Option<&'a HeaderFooter> {
+    if page_index == 0 && first_page_differs {
+        first
+    } else if page_index % 2 == 1 && even_odd_differ {
+        even
+    } else {
+        default
+    }
+}
+
 // ── Layout Engine ────────────────────────────────────────────────────
 
 /// Layout engine that produces precise page layouts from OOXML document bodies.
@@ -864,6 +958,9 @@ pub struct LayoutEngine {
     /// Per page, the notes area laid out at the page foot (see [`NotesArea`]) — `None` when
     /// the page carries no footnote reference (or the document has no part).
     note_areas: Vec<Option<NotesArea>>,
+    /// Per page, the header and footer bands (see [`PageFurniture`]) — empty bands for a
+    /// document with no header and no footer, or a page whose section slot is empty.
+    furniture: Vec<PageFurniture>,
 }
 
 impl Default for LayoutEngine {
@@ -881,6 +978,7 @@ impl LayoutEngine {
             revision_marks: Vec::new(),
             field_marks: Vec::new(),
             note_areas: Vec::new(),
+            furniture: Vec::new(),
         }
     }
 
@@ -915,6 +1013,12 @@ impl LayoutEngine {
     /// carries no footnote reference).
     pub fn note_area(&self, page_index: usize) -> Option<&NotesArea> {
         self.note_areas.get(page_index).and_then(|a| a.as_ref())
+    }
+
+    /// The furniture of page `page_index` (`None` for an out-of-range index): its header and
+    /// footer bands, empty when the page's section slot holds no region.
+    pub fn furniture(&self, page_index: usize) -> Option<&PageFurniture> {
+        self.furniture.get(page_index)
     }
 
     pub fn load_font(&mut self, font_data: &[u8]) {
@@ -1391,7 +1495,130 @@ impl LayoutEngine {
         pages_notes.push(notes_area_for(body, &note_texts, &page));
         self.note_areas = pages_notes;
         pages.push(page);
+        // The pages' furniture: the header band above and the footer band below the content
+        // box, the region each page's number and the section's flags pick (first / even / odd).
+        let slots = section_slots(body);
+        let first_page_differs = sect_flag(body, "<w:titlePg");
+        let even_odd_differ = sect_flag(body, "<w:evenAndOddHeaders");
+        let mut furniture = Vec::with_capacity(pages.len());
+        for (i, p) in pages.iter().enumerate() {
+            furniture.push(self.furniture_for(
+                body,
+                &slots,
+                first_page_differs,
+                even_odd_differ,
+                i,
+                &p.layout,
+            ));
+        }
+        self.furniture = furniture;
         pages
+    }
+
+    /// One page's furniture ([`PageFurniture`]): the header region the page's number and the
+    /// section's flags pick, laid out in the band above the content box, and the footer region
+    /// in the band below it. Both bands hold only what the model's region carries — a page
+    /// whose slot is empty paints nothing there, exactly Word (which does not fall back to the
+    /// default for a differing page).
+    fn furniture_for(
+        &mut self,
+        body: &DocxBody,
+        slots: &SectionSlots,
+        first_page_differs: bool,
+        even_odd_differ: bool,
+        page_index: usize,
+        pl: &PageLayout,
+    ) -> PageFurniture {
+        let header = region_for(
+            page_index,
+            first_page_differs,
+            even_odd_differ,
+            slots.header_first.as_ref(),
+            slots.header_even.as_ref(),
+            body.header.as_ref(),
+        )
+        .map(|region| self.layout_band(region, pl, true))
+        .unwrap_or_default();
+        let footer = region_for(
+            page_index,
+            first_page_differs,
+            even_odd_differ,
+            slots.footer_first.as_ref(),
+            slots.footer_even.as_ref(),
+            body.footer.as_ref(),
+        )
+        .map(|region| self.layout_band(region, pl, false))
+        .unwrap_or_default();
+        PageFurniture { header, footer }
+    }
+
+    /// Lay out one furniture region's paragraphs into a band: the header's from Word's header
+    /// distance down (stopping at the content box's top — Word grows the top margin there, the
+    /// renderer keeps the body where the layout put it), the footer's bottom-anchored at Word's
+    /// footer distance (laid out from 0, then shifted so its last line's box ends there). The
+    /// paragraphs lay out exactly as the body's do — the content box's width and x, the same
+    /// font metrics — but they carry no edit path: nothing in the band is body flow, so the
+    /// cursor, the hit-test and the selection never reach them.
+    fn layout_band(
+        &mut self,
+        region: &HeaderFooter,
+        pl: &PageLayout,
+        header: bool,
+    ) -> Vec<LaidOutParagraph> {
+        let mut out: Vec<LaidOutParagraph> = Vec::new();
+        let mut y = if header { HEADER_DIST_PX } else { 0.0 };
+        for block in &region.blocks {
+            let DocxBlock::Paragraph(para) = block else {
+                continue;
+            };
+            let default_fs = para
+                .runs
+                .first()
+                .and_then(|r| r.font_size)
+                .map(|s| s as f32 / 2.0)
+                .unwrap_or(12.0)
+                .max(6.0);
+            let line_h_pt = default_fs
+                * para
+                    .properties
+                    .spacing_line
+                    .map(|v| v as f32 / 240.0)
+                    .unwrap_or(1.15);
+            let (laid, h) = self.layout_paragraph(
+                para,
+                BlockPath::default(),
+                y,
+                pl.content_x,
+                0.0,
+                pl.content_width,
+                if header {
+                    pl.content_y
+                } else {
+                    pl.height_px as f32
+                },
+                default_fs,
+                line_h_pt,
+            );
+            y += h;
+            out.extend(laid);
+        }
+        if !header {
+            // Bottom-anchor the footer: its last line's box ends at the footer distance from
+            // the page's bottom edge.
+            let bottom = pl.height_px as f32 - FOOTER_DIST_PX;
+            let height = out.last().map_or(0.0, |p| p.y + p.height);
+            let shift = bottom - height;
+            for p in &mut out {
+                p.y += shift;
+                for line in &mut p.lines {
+                    line.y += shift;
+                    for c in &mut line.chars {
+                        c.y += shift;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Layout a single paragraph into lines with character-level positioning.
@@ -1723,7 +1950,11 @@ impl LayoutEngine {
     /// zero-width marker runs contribute no ink themselves, so the painter hangs them in the
     /// left margin. `revisions` is the page's tracked-change segments (see
     /// [`LayoutEngine::revision_marks`]): an insertion's text is underlined, a deletion's
-    /// struck through, in the markup inks — the glyphs themselves never move.
+    /// struck through, in the markup inks — the glyphs themselves never move. `notes` is the
+    /// page's notes area (see [`LayoutEngine::note_area`]), `furniture` its header and footer
+    /// bands (see [`LayoutEngine::furniture`]) — the regions the page's number and the
+    /// section's flags picked, painted outside the content box so no body ink moves.
+    #[allow(clippy::too_many_arguments)] // the painter's per-page passes, one parameter each
     pub fn render_page_to_canvas(
         &self,
         page: &LaidOutPage,
@@ -1731,6 +1962,7 @@ impl LayoutEngine {
         revisions: &[RevisionMark],
         fields: &[FieldResultMark],
         notes: Option<&NotesArea>,
+        furniture: Option<&PageFurniture>,
         canvas: &mut Canvas,
     ) {
         // White background
@@ -1744,7 +1976,19 @@ impl LayoutEngine {
             page.layout.height_px as f32,
         );
 
-        // Render images first (they go behind text)
+        // The page's furniture first (the header band above the content box, the footer band
+        // below it): everything the body paints stays on top of it — a watermark is a 72 pt
+        // grey paragraph in the header that spans the page behind the body, exactly where Word
+        // puts it — and nothing of it is body flow, so the body's ink never moves.
+        if let Some(f) = furniture {
+            for para in f.header.iter().chain(f.footer.iter()) {
+                for line in &para.lines {
+                    self.paint_line(canvas, line);
+                }
+            }
+        }
+
+        // Render images (they go behind text)
         for img in &page.images {
             let _ = canvas.draw_image(&img.bytes, img.x, img.y, img.width, img.height);
         }
@@ -2020,6 +2264,41 @@ impl LayoutEngine {
 
     // ── Helpers ──────────────────────────────────────────────────────
 
+    /// The glyphs of one laid-out line, the furniture's painter: the highlight band behind the
+    /// glyph, the underline rule under the baseline, then the ink — the body's own three
+    /// passes, on a line that is not body flow.
+    fn paint_line(&self, canvas: &mut Canvas, line: &LaidOutLine) {
+        for lc in &line.chars {
+            let color = parse_color_hex(&lc.color).unwrap_or(Color::BLACK);
+            let text = lc.ch.to_string();
+            let font_size_px = (lc.font_size_pt * PT_TO_PX) as f64;
+            // Text highlight: a filled band behind THIS glyph, painted before the ink.
+            if let Some(hc) = lc.highlight {
+                let advance = self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
+                canvas.set_fill(wo_renderer::color::Paint::Color(hc));
+                canvas.fill_rect(lc.x, lc.y, advance, line.height);
+            }
+            // Underline — the run's own: a rule just under the baseline, under the ink.
+            if lc.underline {
+                let advance = self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX;
+                let thickness = (lc.font_size_pt * PT_TO_PX * 0.08).max(1.0);
+                let y = lc.y + lc.font_size_pt * PT_TO_PX * 0.8 + thickness;
+                canvas.set_fill(wo_renderer::color::Paint::Color(color));
+                canvas.fill_rect(lc.x, y, advance, thickness);
+            }
+            let y_pos = (lc.y + lc.font_size_pt * PT_TO_PX * 0.8) as f64;
+            canvas.draw_text_weighted(
+                &text,
+                lc.x as f64,
+                y_pos,
+                font_size_px,
+                "sans-serif",
+                color,
+                lc.bold,
+            );
+        }
+    }
+
     fn page_dimensions_pt(&self, page_size: &str, orientation: &str) -> (f32, f32) {
         let (w, h) = PAGE_SIZES_PT
             .iter()
@@ -2212,6 +2491,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -2235,6 +2515,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -2287,6 +2568,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
@@ -2331,6 +2613,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let (r, g, b) = {
@@ -2403,6 +2686,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         assert_eq!(
@@ -2419,6 +2703,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
@@ -2437,6 +2722,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         assert_eq!(
@@ -2559,6 +2845,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let content_x = pages[0].layout.content_x;
@@ -2621,6 +2908,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let line = &pages[0].paragraphs[0].lines[0];
@@ -2716,6 +3004,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let fs_px = ins.font_size_pt * PT_TO_PX;
@@ -2823,6 +3112,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
     }
@@ -2907,6 +3197,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let is_shade = |x: u32, y: u32| {
@@ -3023,6 +3314,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let line = &pages[0].paragraphs[0].lines[0];
@@ -3183,6 +3475,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let height = pages[0].layout.height_px as u32;
@@ -3262,6 +3555,7 @@ mod tests {
             engine.revision_marks(0),
             engine.field_marks(0),
             engine.note_area(0),
+            engine.furniture(0),
             &mut canvas,
         );
         let dark = |x: u32, y: u32| -> bool {
@@ -3317,6 +3611,288 @@ mod tests {
         assert!(
             (area.notes[0].y + line_h - (pl.content_y + pl.content_height)).abs() < 0.01,
             "{area:?}"
+        );
+    }
+
+    // ── Page furniture: the header and footer bands ────────────────────
+
+    /// A furniture region holding one paragraph of `text`.
+    fn region(text: &str) -> HeaderFooter {
+        HeaderFooter {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: text.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+            style_id: None,
+        }
+    }
+
+    /// The band's laid-out text (its paragraphs' chars, in flow order).
+    fn band_text(band: &[LaidOutParagraph]) -> String {
+        band.iter()
+            .flat_map(|p| p.lines.iter())
+            .flat_map(|l| l.chars.iter())
+            .map(|c| c.ch)
+            .collect()
+    }
+
+    /// Dark-ink pixel count of a canvas rect.
+    fn ink_count(canvas: &Canvas, x0: u32, x1: u32, y0: u32, y1: u32) -> u32 {
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (r, g, _b, _) = canvas.get_pixel(x, y);
+                if r < 128 && g < 128 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// The topmost dark-ink row of a canvas column strip, from `y0` down (`height` when it is
+    /// blank) — the caller scopes the band it cares about.
+    fn top_ink_row(canvas: &Canvas, y0: u32, height: u32, x0: u32, x1: u32) -> u32 {
+        for y in y0..height {
+            for x in x0..x1 {
+                let (r, g, _b, _) = canvas.get_pixel(x, y);
+                if r < 128 && g < 128 {
+                    return y;
+                }
+            }
+        }
+        height
+    }
+
+    /// The furniture: the default header and footer paint on EVERY page — the header band
+    /// above the content box, top-anchored at Word's header distance, the footer band below
+    /// it, bottom-anchored at Word's footer distance — and the body never moves. The section
+    /// then picks a page's region: a different first page leaves the FIRST page's bands empty
+    /// (there is no first-page region in the model — Word does not fall back to the default
+    /// there), even-and-odd leaves the EVEN page's empty, and a `SectionProperties` slot that
+    /// IS set paints on its page.
+    #[test]
+    fn the_furniture_lays_both_bands_and_the_section_picks_the_page_s_region() {
+        let para = |text: &str, break_before: bool| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: text.into(),
+                ..Default::default()
+            });
+            p.properties.page_break_before = break_before;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para("one", false)));
+        body.blocks.push(DocxBlock::Paragraph(para("two", true)));
+        body.header = Some(region("every page"));
+        body.footer = Some(region("the foot"));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(pages.len(), 2, "two pages");
+        for (i, page) in pages.iter().enumerate() {
+            let f = engine.furniture(i).expect("every page has furniture");
+            assert_eq!(band_text(&f.header), "every page", "page {}", i + 1);
+            assert_eq!(band_text(&f.footer), "the foot", "page {}", i + 1);
+            let h = &f.header[0];
+            assert!(
+                (h.lines[0].chars[0].x - page.layout.content_x).abs() < 0.01,
+                "the band starts at the content box's left edge"
+            );
+            assert!(
+                (h.y - HEADER_DIST_PX).abs() < 0.01,
+                "the header band's top is Word's header distance"
+            );
+            let ft = &f.footer[0];
+            assert!(
+                (ft.y + ft.height - (page.layout.height_px as f32 - FOOTER_DIST_PX)).abs() < 0.01,
+                "the footer band's last line ends at Word's footer distance"
+            );
+            // The furniture is not body flow: the body's first line is still at the content
+            // box's top, exactly where it laid out with no header and no footer.
+            assert!((page.paragraphs[0].y - page.layout.content_y).abs() < 0.01);
+        }
+        assert!(
+            engine.furniture(99).is_none(),
+            "an out-of-range page has no furniture"
+        );
+
+        // A different first page: the first page has no first-page region, so its bands paint
+        // nothing; the second page keeps the default pair.
+        body.raw_sect_pr = Some("<w:sectPr><w:titlePg/></w:sectPr>".into());
+        engine.layout_document(&body, "A4", "portrait", 72.0);
+        let first = engine.furniture(0).expect("page 1");
+        assert!(
+            first.header.is_empty() && first.footer.is_empty(),
+            "{first:?}"
+        );
+        let second = engine.furniture(1).expect("page 2");
+        assert_eq!(band_text(&second.header), "every page");
+        assert_eq!(band_text(&second.footer), "the foot");
+
+        // Even and odd: the even page has no even region, so its bands paint nothing; the odd
+        // (first) page keeps the default pair.
+        body.raw_sect_pr = Some("<w:sectPr><w:evenAndOddHeaders/></w:sectPr>".into());
+        engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(
+            band_text(&engine.furniture(0).unwrap().header),
+            "every page"
+        );
+        let second = engine.furniture(1).expect("page 2");
+        assert!(
+            second.header.is_empty() && second.footer.is_empty(),
+            "{second:?}"
+        );
+
+        // A `SectionProperties` slot that IS set paints on its page: the first page's header,
+        // the even page's footer.
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[0] {
+            p.section_properties = Some(wo_ooxml::model::SectionProperties {
+                header_first: Some(region("first page")),
+                footer_even: Some(region("even foot")),
+                ..Default::default()
+            });
+        }
+        body.raw_sect_pr = Some("<w:sectPr><w:titlePg/><w:evenAndOddHeaders/></w:sectPr>".into());
+        engine.layout_document(&body, "A4", "portrait", 72.0);
+        let first = engine.furniture(0).expect("page 1");
+        assert_eq!(band_text(&first.header), "first page");
+        assert!(first.footer.is_empty(), "no footer_first: {first:?}");
+        let second = engine.furniture(1).expect("page 2");
+        assert!(second.header.is_empty(), "no header_even: {second:?}");
+        assert_eq!(band_text(&second.footer), "even foot");
+    }
+
+    /// The painter really draws the furniture, and only there: the bands above and below the
+    /// content box are blank while the document has no header and no footer, gain ink when it
+    /// has them, and the body's own ink never moves (pixel check, host rasterizer).
+    #[test]
+    fn the_painter_draws_the_bands_and_never_moves_the_body() {
+        let (mut engine, lib) = test_fonts();
+        let mut body = DocxBody::default();
+        let mut p = DocxParagraph::default();
+        p.runs.push(DocxRun {
+            text: "body text".into(),
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Paragraph(p));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let pl = pages[0].layout.clone();
+        let mut canvas = Canvas::new(pl.width_px, pl.height_px);
+        canvas.set_font_library(lib);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            engine.furniture(0),
+            &mut canvas,
+        );
+        let strip = (pl.content_x as u32, (pl.content_x + 300.0) as u32);
+        let foot = (pl.content_y + pl.content_height) as u32;
+        let body_top = top_ink_row(&canvas, pl.content_y as u32, pl.height_px, strip.0, strip.1);
+        assert!(
+            body_top >= pl.content_y as u32,
+            "the body's ink starts inside the content box: {body_top}"
+        );
+        assert_eq!(
+            ink_count(&canvas, strip.0, strip.1, 0, pl.content_y as u32),
+            0,
+            "no header band without a header"
+        );
+        assert_eq!(
+            ink_count(&canvas, strip.0, strip.1, foot, pl.height_px),
+            0,
+            "no footer band without a footer"
+        );
+
+        // The regions land: ink appears in both bands, and the body's ink stays where it was.
+        body.header = Some(region("hdr"));
+        body.footer = Some(region("ftr"));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            engine.furniture(0),
+            &mut canvas,
+        );
+        assert!(
+            ink_count(&canvas, strip.0, strip.1, 0, pl.content_y as u32) > 0,
+            "the header band drew nothing"
+        );
+        assert!(
+            ink_count(&canvas, strip.0, strip.1, foot, pl.height_px) > 0,
+            "the footer band drew nothing"
+        );
+        assert_eq!(
+            top_ink_row(&canvas, pl.content_y as u32, pl.height_px, strip.0, strip.1),
+            body_top,
+            "the body's ink never moves"
+        );
+
+        // The watermark's grey is furniture ink too: the header's second paragraph, large and
+        // silver, drawn behind the body (never over its glyphs).
+        body.header = Some(HeaderFooter {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "hdr".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "DRAFT".into(),
+                        color: Some("C0C0C0".into()),
+                        font_size: Some(144),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            style_id: None,
+        });
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            engine.furniture(0),
+            &mut canvas,
+        );
+        let grey = |x0: u32, x1: u32, y0: u32, y1: u32| -> u32 {
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (r, g, b, _) = canvas.get_pixel(x, y);
+                    if (150..215).contains(&r)
+                        && (r as i16 - g as i16).abs() <= 6
+                        && (g as i16 - b as i16).abs() <= 6
+                    {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            grey(0, pl.width_px, 0, pl.content_y as u32) > 100,
+            "the watermark's silver drew in the header band"
+        );
+        assert_eq!(
+            top_ink_row(&canvas, pl.content_y as u32, pl.height_px, strip.0, strip.1),
+            body_top,
+            "the watermark never moves the body's ink"
         );
     }
 }
