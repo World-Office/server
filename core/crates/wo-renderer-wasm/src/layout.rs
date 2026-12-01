@@ -6,7 +6,7 @@
 //! This is the "C++ layout engine" equivalent in ONLYOFFICE's architecture.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph};
+use wo_ooxml::model::{CommentAnchor, DocxBlock, DocxBody, DocxParagraph};
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
 ///
@@ -89,6 +89,10 @@ pub(crate) static SHOW_MARKS: AtomicBool = AtomicBool::new(false);
 
 /// Word's mark grey (`#9A9A9A`).
 const MARKS_GREY: Color = Color::new(0.604, 0.604, 0.604, 1.0);
+
+/// Word's comment orange (`#E36C09`) — the margin markers' ink. Distinct from the text's
+/// black and a link's blue, so the pixels a comment puts in the margin are its own.
+const COMMENT_INK: Color = Color::new(0.890, 0.424, 0.035, 1.0);
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -192,6 +196,25 @@ pub struct LaidOutImage {
     pub width_emu: u32,
     /// Original height in EMUs
     pub height_emu: u32,
+}
+
+/// A comment anchor of a laid-out page, mapped to the line its marker run lands on. The
+/// zero-width Start / End / Reference marker runs never add ink to the flow, so the painter
+/// hangs each of them in the left margin at this line's box instead.
+#[derive(Debug, Clone)]
+pub struct CommentMark {
+    /// The marker run's anchor — `Start` / `End` / `Reference`, carrying the comment's id.
+    pub anchor: CommentAnchor,
+    /// X of the flow position the marker sits at (the boundary char's x, line end for one
+    /// past the last char).
+    pub x: f32,
+    /// Top of the line box the marker lands on.
+    pub y: f32,
+    /// Height of that line box.
+    pub height: f32,
+    /// The line's font size in points (the paragraph's) — the painter aligns the margin
+    /// glyphs with the line's baseline.
+    pub font_size_pt: f32,
 }
 
 /// A fully laid-out page.
@@ -299,6 +322,55 @@ pub fn compute_selection_rects(
     out
 }
 
+// ── Comment anchors ──────────────────────────────────────────────────
+
+/// Map a paragraph's comment anchor marker runs onto its laid-out lines. The marker runs are
+/// zero-width (empty text — the serializer hoists them to `commentRangeStart` / `End` /
+/// `commentReference`), so the flow never shows them; their positions here let the painter
+/// hang the markers in the left margin at the line each lands on. A marker sits at the char
+/// offset of every run before it; the line owning that offset carries the mark, with the
+/// mark's x at the boundary char (the line's end for one past the last char).
+fn comment_marks_for(para: &DocxParagraph, laid: &[LaidOutParagraph]) -> Vec<CommentMark> {
+    // The anchors in run order, with their char offset in the paragraph's text.
+    let mut anchored: Vec<(&CommentAnchor, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for run in &para.runs {
+        if let Some(anchor) = &run.comment_anchor {
+            anchored.push((anchor, offset));
+        }
+        offset += run.text.chars().count();
+    }
+    if anchored.is_empty() {
+        return Vec::new();
+    }
+
+    // Walk the laid-out lines accumulating the same count; a mark lands on the line whose
+    // char range covers its offset (the last line for an offset at the very end).
+    let mut marks = Vec::new();
+    let mut seen = 0usize;
+    let mut lines = laid.iter().flat_map(|p| p.lines.iter());
+    let mut line = lines.next();
+    for (anchor, at) in anchored {
+        while let Some(l) = line {
+            let n = l.chars.len();
+            if seen + n > at || lines.next().is_none() {
+                let x = l.chars.get(at - seen).map(|c| c.x).unwrap_or(l.x + l.width);
+                marks.push(CommentMark {
+                    anchor: anchor.clone(),
+                    x,
+                    y: l.y,
+                    height: l.height,
+                    font_size_pt: l.chars.first().map(|c| c.font_size_pt).unwrap_or_default(),
+                });
+                break;
+            }
+            seen += n;
+            line = lines.next();
+        }
+    }
+    marks
+}
+
 // ── Layout Engine ────────────────────────────────────────────────────
 
 /// Layout engine that produces precise page layouts from OOXML document bodies.
@@ -306,6 +378,12 @@ pub struct LayoutEngine {
     font_library: FontLibrary,
     // Cache: (text, font_size_pt*100, bold, italic) → width in pt
     width_cache: std::collections::HashMap<(String, u32, bool, bool), f32>,
+    /// Per page, the comment anchors mapped to their lines (see [`CommentMark`]). Filled by
+    /// every `layout_document` run; the painter reads the page's slice through
+    /// [`LayoutEngine::comment_marks`]. Lives on the engine because `LaidOutPage` is a
+    /// public struct the edit path clones freely — the marks ride with the engine that
+    /// laid the page out, and `render_laid_out_page` fetches exactly that engine.
+    comment_marks: Vec<Vec<CommentMark>>,
 }
 
 impl Default for LayoutEngine {
@@ -319,7 +397,17 @@ impl LayoutEngine {
         Self {
             font_library: FontLibrary::new(),
             width_cache: std::collections::HashMap::new(),
+            comment_marks: Vec::new(),
         }
+    }
+
+    /// The comment anchors of page `page_index` (empty for an out-of-range index or a
+    /// comment-free document).
+    pub fn comment_marks(&self, page_index: usize) -> &[CommentMark] {
+        self.comment_marks
+            .get(page_index)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn load_font(&mut self, font_data: &[u8]) {
@@ -396,6 +484,10 @@ impl LayoutEngine {
             paragraphs: Vec::new(),
             images: Vec::new(),
         };
+        // The page's comment anchors, flushed alongside `page` at every page break below and
+        // parked on the engine at the end (`comment_marks`, one slice per page).
+        let mut page_marks: Vec<CommentMark> = Vec::new();
+        let mut pages_marks: Vec<Vec<CommentMark>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -413,6 +505,7 @@ impl LayoutEngine {
                             paragraphs: std::mem::take(&mut page.paragraphs),
                             images: std::mem::take(&mut page.images),
                         });
+                        pages_marks.push(std::mem::take(&mut page_marks));
                         cursor_y = pl.content_y;
                     }
 
@@ -587,6 +680,7 @@ impl LayoutEngine {
                             paragraphs: std::mem::take(&mut page.paragraphs),
                             images: std::mem::take(&mut page.images),
                         });
+                        pages_marks.push(std::mem::take(&mut page_marks));
                         cursor_y = pl.content_y;
                         let (mut relaid, _) = self.layout_paragraph(
                             para,
@@ -617,6 +711,7 @@ impl LayoutEngine {
                         if let Some(p) = relaid.first() {
                             cursor_y = p.y + p.height;
                         }
+                        page_marks.append(&mut comment_marks_for(para, &relaid));
                         page.paragraphs.extend(relaid);
                     } else {
                         if let Some(p) = laid_paras.first() {
@@ -624,6 +719,7 @@ impl LayoutEngine {
                         } else {
                             cursor_y += line_h_pt * PT_TO_PX;
                         }
+                        page_marks.append(&mut comment_marks_for(para, &laid_paras));
                         page.paragraphs.extend(laid_paras);
                     }
 
@@ -641,6 +737,7 @@ impl LayoutEngine {
                             paragraphs: std::mem::take(&mut page.paragraphs),
                             images: std::mem::take(&mut page.images),
                         });
+                        pages_marks.push(std::mem::take(&mut page_marks));
                         cursor_y = pl.content_y;
                     }
 
@@ -673,6 +770,7 @@ impl LayoutEngine {
                                 paragraphs: std::mem::take(&mut page.paragraphs),
                                 images: std::mem::take(&mut page.images),
                             });
+                            pages_marks.push(std::mem::take(&mut page_marks));
                             cursor_y = pl.content_y;
                         }
 
@@ -702,6 +800,7 @@ impl LayoutEngine {
                                     cf,
                                     cf * 1.15,
                                 );
+                                page_marks.append(&mut comment_marks_for(cp, &cl));
                                 page.paragraphs.extend(cl);
                             }
                         }
@@ -724,6 +823,7 @@ impl LayoutEngine {
                             paragraphs: std::mem::take(&mut page.paragraphs),
                             images: std::mem::take(&mut page.images),
                         });
+                        pages_marks.push(std::mem::take(&mut page_marks));
                         cursor_y = pl.content_y;
                     }
 
@@ -744,6 +844,8 @@ impl LayoutEngine {
                 }
             }
         }
+        pages_marks.push(page_marks);
+        self.comment_marks = pages_marks;
         pages.push(page);
         pages
     }
@@ -1057,7 +1159,16 @@ impl LayoutEngine {
     }
 
     /// Render a laid-out page onto a `wo_renderer::Canvas`.
-    pub fn render_page_to_canvas(&self, page: &LaidOutPage, canvas: &mut Canvas) {
+    ///
+    /// `marks` is the page's comment anchors (see [`LayoutEngine::comment_marks`]) — the
+    /// zero-width marker runs contribute no ink themselves, so the painter hangs them in the
+    /// left margin.
+    pub fn render_page_to_canvas(
+        &self,
+        page: &LaidOutPage,
+        marks: &[CommentMark],
+        canvas: &mut Canvas,
+    ) {
         // White background
         canvas.set_fill(wo_renderer::color::Paint::Color(Color::new(
             1.0, 1.0, 1.0, 1.0,
@@ -1218,6 +1329,50 @@ impl LayoutEngine {
                 }
                 if sides[1] {
                     canvas.fill_rect(right, top, 1.0, h);
+                }
+            }
+        }
+
+        // Comment markers/references: each Start / End / Reference hangs in the left margin
+        // at the line its marker run lands on — a dot for the range's Start, a square for its
+        // End and the comment's number for its Reference (Word's margin comment marks). The
+        // glyphs never enter the text column, so the laid-out ink does not move.
+        for m in marks {
+            let fs_pt = if m.font_size_pt > 0.0 {
+                m.font_size_pt
+            } else {
+                11.0
+            };
+            let baseline = m.y + fs_pt * PT_TO_PX * 0.8;
+            let mid_y = m.y + m.height * 0.5;
+            match &m.anchor {
+                CommentAnchor::Start(_) => {
+                    canvas.circle(page.layout.content_x - 14.0, mid_y, 3.0);
+                    canvas.set_fill(wo_renderer::color::Paint::Color(COMMENT_INK));
+                    canvas.fill();
+                }
+                CommentAnchor::End(_) => {
+                    canvas.set_fill(wo_renderer::color::Paint::Color(COMMENT_INK));
+                    canvas.fill_rect(page.layout.content_x - 26.0, mid_y - 3.0, 6.0, 6.0);
+                }
+                CommentAnchor::Reference(id) => {
+                    let label: String = id.chars().filter(|c| c.is_ascii_digit()).collect();
+                    if label.is_empty() {
+                        continue;
+                    }
+                    let w: f32 = label
+                        .chars()
+                        .map(|c| self.font_library.char_advance(c, fs_pt) * PT_TO_PX)
+                        .sum();
+                    canvas.draw_text_weighted(
+                        &label,
+                        (page.layout.content_x - 6.0 - w) as f64,
+                        baseline as f64,
+                        (fs_pt * PT_TO_PX * 0.75) as f64,
+                        "sans-serif",
+                        COMMENT_INK,
+                        false,
+                    );
                 }
             }
         }
@@ -1394,7 +1549,7 @@ mod tests {
         );
 
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         let c0 = &line.chars[0];
         let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
         assert!(
@@ -1410,7 +1565,7 @@ mod tests {
         let line = &pages[0].paragraphs[0].lines[0];
         assert!(line.chars.iter().all(|c| c.highlight.is_none()));
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         let c0 = &line.chars[0];
         let (r, g, b, _) = canvas.get_pixel(c0.x as u32 + 1, line.y as u32 + 2);
         assert!(
@@ -1455,7 +1610,7 @@ mod tests {
         assert!(p0.shading.is_some() && p0.borders == Some([true, false, true, false]));
 
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
         let (y, h) = (p0.y, p0.height);
         let px = |cx: f32, cy: f32| {
@@ -1492,7 +1647,7 @@ mod tests {
         let p0 = &pages[0].paragraphs[0];
         assert!(p0.shading.is_none() && p0.borders.is_some());
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         let (r, g, b) = {
             let (r, g, b, _) = canvas.get_pixel(
                 (pages[0].layout.content_x + pages[0].layout.content_width - 40.0) as u32,
@@ -1557,7 +1712,7 @@ mod tests {
         );
         let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
         assert!(!SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         assert_eq!(
             canvas.get_pixel(px.0, px.1).2,
             255,
@@ -1566,7 +1721,7 @@ mod tests {
 
         crate::set_show_marks(true);
         assert!(SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
         assert!(
             (120..180).contains(&r)
@@ -1577,7 +1732,7 @@ mod tests {
 
         crate::set_show_marks(false);
         assert!(!SHOW_MARKS.load(Ordering::Relaxed));
-        engine.render_page_to_canvas(&pages[0], &mut canvas);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
         assert_eq!(
             canvas.get_pixel(px.0, px.1).2,
             255,
@@ -1625,5 +1780,138 @@ mod tests {
             "960 twips of indent = 64 px once, not 85 (scaled twice): x {}",
             first_glyph_x(&indented)
         );
+    }
+
+    /// A comment-anchored paragraph lays out with one mark per marker run, each on the line
+    /// its boundary char occupies, and the marks ride the engine (per page) — not the page
+    /// struct the edit path clones. The painter really paints them in the left margin, never
+    /// inside the text column (pixel check, host rasterizer).
+    #[test]
+    fn test_comment_marks_laid_out_and_painted_in_the_margin() {
+        use wo_ooxml::model::{CommentAnchor, DocxBlock, DocxRun};
+
+        let mut para = DocxParagraph::default();
+        let mut run = DocxRun::default();
+        run.text = "abc ".into();
+        para.runs.push(run);
+        let mut run = DocxRun::default();
+        run.text = "def".into();
+        para.runs.push(run);
+        let mut run = DocxRun::default();
+        run.comment_anchor = Some(CommentAnchor::Start("7".into()));
+        para.runs.push(run);
+        let mut run = DocxRun::default();
+        run.comment_anchor = Some(CommentAnchor::End("7".into()));
+        para.runs.push(run);
+        let mut run = DocxRun::default();
+        run.comment_anchor = Some(CommentAnchor::Reference("7".into()));
+        para.runs.push(run);
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+
+        // One mark per marker run — Start, End, Reference — all on the line carrying "def":
+        // the marker runs follow it (offset 7 = the text's length), so each mark sits one
+        // past the last laid-out char, at the line's end.
+        let marks = engine.comment_marks(0);
+        assert_eq!(marks.len(), 3, "one mark per marker run: {marks:?}");
+        let line = &pages[0].paragraphs[0].lines[0];
+        let kinds: Vec<String> = marks
+            .iter()
+            .map(|m| match &m.anchor {
+                CommentAnchor::Start(_) => "start".into(),
+                CommentAnchor::End(_) => "end".into(),
+                CommentAnchor::Reference(_) => "reference".into(),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["start", "end", "reference"]);
+        assert!(
+            marks.iter().all(|m| (m.y - line.y).abs() < 0.01),
+            "every mark sits on the line its boundary char occupies: {marks:?}"
+        );
+        assert!(
+            marks
+                .iter()
+                .all(|m| (m.x - (line.x + line.width)).abs() < 0.01),
+            "every mark sits at its boundary char (the line's end here): {marks:?}"
+        );
+
+        // The anchor runs are zero-width: the paragraph's laid-out chars are exactly "abc def".
+        assert_eq!(
+            line.chars.iter().map(|c| c.ch).collect::<String>(),
+            "abc def"
+        );
+
+        // The painter puts the marks in the left margin (x < content_x): ink appears in the
+        // margin column and the text column's ink stays the text's own.
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        let content_x = pages[0].layout.content_x;
+        let non_white_in = |x0: u32, x1: u32| {
+            let mut n = 0u32;
+            for x in x0..x1 {
+                for y in (line.y as u32)..(line.y as u32 + 20).min(pages[0].layout.height_px) {
+                    let (r, g, b, _) = canvas.get_pixel(x, y);
+                    if r < 245 || g < 245 || b < 245 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let margin = non_white_in(1, content_x as u32);
+        assert!(
+            margin > 0,
+            "the margin holds the comment's marks ({margin} px)"
+        );
+        // And the mark ink is the comment's orange, not the text's black: the margin's
+        // darkest pixel has a red channel well above its blue one.
+        let mut orange = 0u32;
+        for x in 1..content_x as u32 {
+            for y in (line.y as u32)..(line.y as u32 + 20) {
+                let (r, g, b, _) = canvas.get_pixel(x, y);
+                if r > 150 && b < 120 && g < 180 {
+                    orange += 1;
+                }
+            }
+        }
+        assert!(
+            orange > 0,
+            "the marks paint in the comment's orange ({orange} px)"
+        );
+    }
+
+    /// A comment-free document lays out with no marks, and the painter with an empty mark
+    /// slice leaves the margin blank — the margin ink really comes from the anchors.
+    #[test]
+    fn test_no_comment_no_margin_mark() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            text: "plain".into(),
+            ..Default::default()
+        });
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert!(engine.comment_marks(0).is_empty());
+        assert!(engine.comment_marks(99).is_empty(), "out-of-range → empty");
+
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(&pages[0], engine.comment_marks(0), &mut canvas);
+        let line = &pages[0].paragraphs[0].lines[0];
+        for x in 1..pages[0].layout.content_x as u32 {
+            for y in (line.y as u32)..(line.y as u32 + 20) {
+                let (r, g, b, _) = canvas.get_pixel(x, y);
+                assert!(
+                    r > 245 && g > 245 && b > 245,
+                    "unexpected ink in the margin at ({x},{y}): ({r},{g},{b})"
+                );
+            }
+        }
     }
 }
