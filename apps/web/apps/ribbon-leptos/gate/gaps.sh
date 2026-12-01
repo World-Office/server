@@ -12,8 +12,12 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 LOG="${WO_GAPS_LOG:-/tmp/wo-gaps-sweep.log}"
 export WO_E2E_NODE_MODULES="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 bash apps/web/apps/ribbon-leptos/gate/common.sh apps/web/apps/ribbon-leptos/gate/sweep.cjs >"$LOG" 2>&1
+# ponytail: prefer /usr/bin/python3; a PATH `python3` is used only if it is a REAL interpreter (a venv shim whose
+# target is gone prints an error yet exits 0 — `python3 -c 'import re'` alone would pick the dead shim and the
+# sweep would read as "no rows"). A real interpreter answers the probe with `1`.
 PYTHON="${PYTHON:-/usr/bin/python3}"
-command -v python3 >/dev/null 2>&1 && python3 -c 'import re' 2>/dev/null && PYTHON=python3
+if [ "$(python3 -c 'import re; print(1)' 2>/dev/null)" = "1" ]; then PYTHON=python3; fi
+[ -x "$PYTHON" ] || PYTHON=/usr/bin/python3
 exec "$PYTHON" - "$LOG" <<'EOF'
 import re, sys, collections
 rows = []
