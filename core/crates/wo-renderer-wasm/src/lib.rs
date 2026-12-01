@@ -1580,12 +1580,13 @@ pub fn render_laid_out_page(
         .ok_or_else(|| format!("Canvas handle {} not found", canvas_handle))?;
 
     // Render (the engine laid these pages out — its per-page comment marks, tracked-change
-    // segments, field results and notes area ride along)
+    // segments, field results, notes area and header/footer bands ride along)
     let marks = engine.comment_marks(page_index as usize);
     let revisions = engine.revision_marks(page_index as usize);
     let fields = engine.field_marks(page_index as usize);
     let notes = engine.note_area(page_index as usize);
-    engine.render_page_to_canvas(page, marks, revisions, fields, notes, canvas);
+    let furniture = engine.furniture(page_index as usize);
+    engine.render_page_to_canvas(page, marks, revisions, fields, notes, furniture, canvas);
 
     Ok(())
 }
