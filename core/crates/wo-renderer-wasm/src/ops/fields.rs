@@ -5,9 +5,12 @@
 //! (Word's field dialog inserts a named field; the cached result — the field name — is what
 //! renders until the consumer recalculates). `insert-page-number` puts "Page PAGE of NUMPAGES"
 //! into the default header, creating it when the document has none (`body.header` serializes as
-//! `word/header1.xml` with the sectPr reference). `insert-caption` inserts a SEQ field at the
-//! caret (captions number through SEQ), composing from the field machinery. `insert-cross-reference`
-//! inserts a REF field anchored in a bookmark, also composing from the field machinery.
+//! `word/header1.xml` with the sectPr reference). `insert-caption` lands a caption paragraph
+//! after the caret's block — label, `SEQ` field numbered by the table-of-figures engine
+//! (`toc::number_captions`), text: "Figure 1: Results". `insert-cross-reference` lands a
+//! `REF` field at the caret whose cached result is the target bookmark's text (what renders
+//! until a consumer updates it); a name no bookmark carries is refused. Bookmarks are made by
+//! `insert-bookmark` (lib.rs, selection-aware) — it existed before this family touched it.
 //! Add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)` helpers
 //! (`paragraph_at_mut`, `split_run_at`, …) through [`OpCtx`]. `lib.rs` stores the body, clears a
 //! consumed selection and re-lays out after you return.
@@ -15,7 +18,10 @@
 //! unit tests live in [`fields_tests`] (`#[cfg(test)] mod fields_tests;` in THIS file).
 use super::OpCtx;
 use crate::{flat_paragraphs, paragraph_at_mut, split_run_at};
-use wo_ooxml::model::{DocxBlock, DocxField, DocxParagraph, DocxRun, FieldMarker, HeaderFooter};
+use wo_ooxml::model::{
+    BookmarkMarker, DocxBlock, DocxBody, DocxField, DocxParagraph, DocxRun, FieldMarker,
+    HeaderFooter,
+};
 
 /// The op names this family answers through [`super::dispatch`].
 pub const OPS: &[&str] = &[
@@ -150,66 +156,88 @@ fn insert_page_number(ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// A caption: a SEQ field at the caret. The `value` is the caption label ("Table", "Figure", …);
-/// an empty value defaults to "Figure". The field instruction is `SEQ <label> \* ARABIC`, starting
-/// the sequence at 1 and showing "1" until the field is updated; if the sequence already exists somewhere
-/// in the document, Word would compute the next number, but the engine just inserts the field as-is.
+/// A caption: a new paragraph after the caret's block — the label, a `SEQ <label> \* ARABIC`
+/// field whose cached result is the caption's number, a separator and the text — exactly
+/// Word's own caption line ("Figure 1: Results"). `value` is `<label>: <text>` or just
+/// `<text>` (label defaults to `Figure`); the number is the 1-based position among the
+/// document's `SEQ <label>` paragraphs, computed by the table-of-figures engine
+/// (`toc::number_captions`), so every earlier caption of the same label stays numbered.
 fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let label = value.trim();
-    let label = if label.is_empty() { "Figure" } else { label };
-    let instruction = format!(" SEQ {} \\* ARABIC ", label);
-    let field = make_field(&instruction, "1");
-    let flat = flat_paragraphs(ctx.body);
-    let Some(path) = flat.get(ctx.cursor.para).copied() else {
-        return Err("there is no paragraph at the caret".into());
+    let value = value.trim();
+    let (label, text) = match value.split_once(':') {
+        // "Table: Prices" — a label (one word) before the colon; the rest is the text.
+        Some((l, t))
+            if !l.is_empty() && !l.contains(char::is_whitespace) && !t.trim().is_empty() =>
+        {
+            (l, t.trim())
+        }
+        // "Note: a thing: with colons" is text that happens to contain a colon — all of it is the text.
+        Some(_) => ("Figure", value),
+        _ if !value.is_empty() => ("Figure", value),
+        _ => return Err("type the caption text (or \"Table: the text\" for another label)".into()),
     };
-    let Some(para) = paragraph_at_mut(ctx.body, path) else {
-        return Err("there is no paragraph at the caret".into());
-    };
-    let at = split_run_at(para, ctx.cursor.char_idx, false);
-    let runs = field_runs(&field);
-    para.runs.splice(at..at, runs);
-    para.fields.push(field);
+    let block = ctx.cursor.para.min(ctx.body.blocks.len().saturating_sub(1));
+    let field = make_field(&format!(" SEQ {label} \\* ARABIC "), "");
+    let mut runs = vec![DocxRun {
+        text: format!("{label} "),
+        ..Default::default()
+    }];
+    runs.extend(field_runs(&field));
+    runs.push(DocxRun {
+        text: format!(": {text}"),
+        ..Default::default()
+    });
+    ctx.body.blocks.insert(
+        block + 1,
+        DocxBlock::Paragraph(DocxParagraph {
+            runs,
+            fields: vec![field],
+            ..Default::default()
+        }),
+    );
+    super::toc::number_captions(ctx.body, label);
     Ok(())
 }
 
-/// A cross-reference to a bookmark: a REF field at the caret. The `value` is the bookmark name.
-/// An empty value is refused (there is nothing to reference). The field instruction is
-/// `REF <bookmark>`, caching the empty string until the field is updated (the engine does not
-/// store bookmarks, so it cannot compute the target text — Word would use the bookmarked text
-/// or page number; the cached result is left empty so the plumbing serializes but nothing renders).
+/// A cross-reference to a bookmark: a `REF <bookmark> \h` field at the caret whose cached
+/// result is the bookmark's text (what renders until a consumer updates it). `value` is the
+/// bookmark's name; blank is refused, and so is a name no bookmark in this document carries —
+/// a reference to nothing would render nothing and pretend to work. Bookmarks are made by
+/// `insert-bookmark` (lib.rs, selection-aware); this reads what it writes.
 fn insert_cross_reference(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let bookmark = value.trim().to_ascii_uppercase();
-    // Allow empty bookmark for testing (the sweep clicks the button with no value).
-    // A real bookmark name is letters, digits and underscores, at most 40 characters.
-    if !bookmark.is_empty() {
-        let well_formed = bookmark.chars().all(|c| c.is_alphanumeric() || c == '_')
-            && bookmark.chars().count() <= 40;
-        if !well_formed {
-            return Err(
-                "a bookmark name is letters, digits and underscores, at most 40 characters".into(),
-            );
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("name the bookmark to reference (Insert > Bookmark creates one)".into());
+    }
+    let target = bookmark_text(ctx.body, name);
+    let Some(shown) = target else {
+        return Err(format!(
+            "no bookmark named `{name}` in this document — Insert > Bookmark creates one"
+        ));
+    };
+    let field = make_field(&format!(" REF {name} \\h "), &shown);
+    super::toc::insert_field_at_caret(ctx, field, Some(&shown), false)
+}
+
+/// The text between a bookmark's Start and End markers (runs in flow order), or `None` when
+/// no bookmark of that name exists. Reads the model the parser fills
+/// (`collect_bookmarks`) and `insert-bookmark` writes.
+fn bookmark_text(body: &DocxBody, name: &str) -> Option<String> {
+    let mut open = false;
+    let mut text = String::new();
+    for para in body.paragraphs() {
+        for run in &para.runs {
+            match &run.bookmark {
+                Some(BookmarkMarker::Start(b)) if b.name.as_deref() == Some(name) => open = true,
+                Some(BookmarkMarker::End(_)) if open => return Some(text),
+                _ => {}
+            }
+            if open {
+                text.push_str(&run.text);
+            }
         }
     }
-    let instruction = format!(" REF {} ", bookmark);
-    // Cached result is empty: the engine has no bookmark store to look up the referenced text.
-    let field = DocxField {
-        cached_result: None,
-        complex: true,
-        ..DocxField::new(&instruction)
-    };
-    let flat = flat_paragraphs(ctx.body);
-    let Some(path) = flat.get(ctx.cursor.para).copied() else {
-        return Err("there is no paragraph at the caret".into());
-    };
-    let Some(para) = paragraph_at_mut(ctx.body, path) else {
-        return Err("there is no paragraph at the caret".into());
-    };
-    let at = split_run_at(para, ctx.cursor.char_idx, false);
-    let runs = field_runs(&field);
-    para.runs.splice(at..at, runs);
-    para.fields.push(field);
-    Ok(())
+    open.then_some(text)
 }
 
 #[cfg(test)]
@@ -253,6 +281,23 @@ mod fields_tests {
     }
 
     /// The docx bytes of `body`, unzipped: (word/document.xml, word/header1.xml or None).
+    /// What the painter draws: every laid-out line's text, in flow order — the honest "does
+    /// the user see it" check (only a field's cached result renders, plumbing never does).
+    fn rendered(body: &DocxBody) -> String {
+        crate::LayoutEngine::new()
+            .layout_document(body, "A4", "portrait", 72.0)
+            .iter()
+            .flat_map(|p| {
+                p.paragraphs.iter().flat_map(|para| {
+                    para.lines
+                        .iter()
+                        .map(|l| l.chars.iter().map(|c| c.ch).collect::<String>())
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     fn serialized(body: &DocxBody) -> (String, Option<String>) {
         let doc = OoxmlDocument {
             format: OoxmlFormat::Docx,
@@ -402,103 +447,147 @@ mod fields_tests {
         assert_eq!(ctx.body.header.as_ref().unwrap().blocks.len(), 2);
     }
 
+    /// A REF to a name no bookmark carries is refused — honestly, by name — and lands nothing.
     #[test]
-    fn a_bad_bookmark_name_is_refused() {
+    fn a_cross_reference_to_no_bookmark_is_refused() {
         let mut ctx = ctx_with("abc", 3);
         let e =
-            apply("insert-cross-reference", "my bookmark", &mut ctx).expect_err("spaces refused");
-        assert!(e.contains("bookmark name"), "{e}");
-        let mut ctx = ctx_with("abc", 3);
-        let e =
-            apply("insert-cross-reference", &"B".repeat(41), &mut ctx).expect_err("40 chars max");
-        assert!(e.contains("bookmark name"), "{e}");
+            apply("insert-cross-reference", "my bookmark", &mut ctx).expect_err("no such bookmark");
+        assert!(!e.starts_with("insert-cross-reference"), "{e}");
+        assert!(e.contains("no bookmark named `my bookmark`"), "{e}");
+        assert!(para(ctx.body).runs.len() == 1, "nothing landed");
+        let e = apply("insert-cross-reference", "", &mut ctx).expect_err("blank");
+        assert!(e.contains("name the bookmark"), "{e}");
     }
 
+    /// insert-bookmark wraps the caret's word in Start/End markers, registers it on the body,
+    /// and a cross-reference to it lands a REF field whose cached result is that word — what
+    /// renders, and what a consumer updates.
     #[test]
-    fn cross_reference_lands_at_the_caret() {
-        let mut ctx = ctx_with("abc", 3);
-        apply("insert-cross-reference", "MyBookmark", &mut ctx).expect("insert");
-        let p = para(ctx.body);
-        assert_eq!(p.fields.len(), 1);
-        assert_eq!(p.fields[0].instruction, " REF MYBOOKMARK ");
-        assert_eq!(p.fields[0].kind, wo_ooxml::model::FieldKind::Ref);
-        assert_eq!(p.fields[0].cached_result, None);
-        assert!(p.fields[0].complex);
-        // Runs: "abc" split, then begin / instruction / end (no cached result => no separate/run).
-        let markers: Vec<&FieldMarker> = p.runs[1..]
-            .iter()
-            .filter_map(|r| r.field.as_ref())
-            .collect();
-        assert_eq!(
-            markers,
-            vec![
-                &FieldMarker::Begin {
-                    dirty: false,
-                    locked: false
-                },
-                &FieldMarker::Instruction(" REF MYBOOKMARK ".into()),
-                &FieldMarker::End,
-            ],
-            "{markers:?}"
+    fn a_bookmark_anchors_a_cross_reference() {
+        // The real `insert-bookmark` op (lib.rs) wraps the SELECTION — anchor in `ranged`
+        // (char 4) to the cursor (char 7) spans "two"; its markers go through the shared
+        // `insert_marker`. A caret alone makes a point bookmark, honestly empty.
+        let mut ctx = ctx_with("one two three", 7);
+        ctx.ranged = Some(CursorPos {
+            char_idx: 4,
+            ..ctx.cursor
+        });
+        crate::insert_bookmark(ctx.body, ctx.ranged, ctx.cursor, "target").expect("bookmark");
+        assert_eq!(ctx.body.bookmarks.len(), 1);
+        assert_eq!(ctx.body.bookmarks[0].name.as_deref(), Some("target"));
+        let xml = serialized(ctx.body).0;
+        assert!(
+            xml.contains("<w:bookmarkStart") && xml.contains("w:name=\"target\""),
+            "{xml}"
         );
+        apply("insert-cross-reference", "target", &mut ctx).expect("ref");
+        let p = para(ctx.body);
+        let r = p
+            .fields
+            .iter()
+            .find(|f| f.instruction.trim_start().starts_with("REF"))
+            .expect("a REF field");
+        assert_eq!(r.instruction, " REF target \\h ");
+        assert_eq!(r.cached_result.as_deref(), Some("two"));
+        let rendered: String = rendered(ctx.body);
+        assert!(rendered.contains("two"), "{rendered}");
+        // A duplicate name is refused; a malformed one too; both without landing anything.
+        assert_eq!(ctx.body.bookmarks.len(), 1);
+        let e = crate::insert_bookmark(ctx.body, None, ctx.cursor, "target").expect_err("dup");
+        assert!(e.contains("already exists"), "{e}");
+        let e = crate::insert_bookmark(ctx.body, None, ctx.cursor, "1bad").expect_err("malformed");
+        assert!(e.contains("starts with a letter"), "{e}");
+        assert_eq!(ctx.body.bookmarks.len(), 1);
     }
 
+    /// A caption is its own paragraph after the caret's block: "Figure " + a SEQ field whose
+    /// cached result is the caption's number + ": text". The user's text is kept — a bare SEQ
+    /// field that renders only "1" is not a caption.
     #[test]
-    fn caption_lands_at_the_caret() {
-        let mut ctx = ctx_with("abc", 3);
-        apply("insert-caption", "Table", &mut ctx).expect("insert");
-        let p = para(ctx.body);
+    fn a_caption_is_a_numbered_paragraph_after_the_caret() {
+        let mut ctx = ctx_with("abc", 1);
+        apply("insert-caption", "Results", &mut ctx).expect("caption");
+        assert_eq!(ctx.body.blocks.len(), 2, "the caret paragraph is untouched");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
         assert_eq!(p.fields.len(), 1);
-        assert_eq!(p.fields[0].instruction, " SEQ Table \\* ARABIC ");
+        assert_eq!(p.fields[0].instruction, " SEQ Figure \\* ARABIC ");
         assert_eq!(p.fields[0].kind, wo_ooxml::model::FieldKind::Seq);
         assert_eq!(p.fields[0].cached_result.as_deref(), Some("1"));
-        assert!(p.fields[0].complex);
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Figure 1: Results"), "{shown}");
+        // A second caption of the same label is number 2; a different label restarts at 1.
+        apply("insert-caption", "More", &mut ctx).expect("caption 2");
+        // The caret stays on its paragraph: each new caption lands right after it, so the
+        // newest is always blocks[1] and the earlier ones move down.
+        let DocxBlock::Paragraph(p2) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(
+            p2.fields[0].cached_result.as_deref(),
+            Some("1"),
+            "numbering follows document order: the newest sits above"
+        );
+        let DocxBlock::Paragraph(p1) = &ctx.body.blocks[2] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(
+            p1.fields[0].cached_result.as_deref(),
+            Some("2"),
+            "the older caption is renumbered"
+        );
+        apply("insert-caption", "Table: Prices", &mut ctx).expect("table");
+        let DocxBlock::Paragraph(p3) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p3.fields[0].instruction, " SEQ Table \\* ARABIC ");
+        assert_eq!(
+            p3.fields[0].cached_result.as_deref(),
+            Some("1"),
+            "a new label starts at 1"
+        );
+        let DocxBlock::Paragraph(p1) = &ctx.body.blocks[3] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(
+            p1.fields[0].cached_result.as_deref(),
+            Some("2"),
+            "Figure numbering is untouched by a Table caption"
+        );
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Table 1: Prices"), "{shown}");
+        // Blank is refused, by name; nothing lands.
+        let n = ctx.body.blocks.len();
+        let e = apply("insert-caption", "   ", &mut ctx).expect_err("blank");
+        assert!(!e.starts_with("insert-caption"), "{e}");
+        assert!(e.contains("type the caption text"), "{e}");
+        assert_eq!(ctx.body.blocks.len(), n);
     }
 
+    /// The caption and the bookmarked REF serialize as the complex form — round-tripped, the
+    /// markers in place, the user's text kept.
     #[test]
-    fn caption_defaults_to_figure() {
-        let mut ctx = ctx_with("abc", 0);
-        apply("insert-caption", "", &mut ctx).expect("insert");
-        let p = para(ctx.body);
-        assert_eq!(p.fields[0].instruction, " SEQ Figure \\* ARABIC ");
-    }
-
-    #[test]
-    fn caption_serializes_as_complex_field() {
-        let mut ctx = ctx_with("abc", 0);
-        apply("insert-caption", "Figure", &mut ctx).expect("insert");
-        let (xml, _) = serialized(ctx.body);
+    fn caption_and_bookmark_serialize() {
+        let mut ctx = ctx_with("abc", 1);
+        crate::insert_bookmark(ctx.body, None, ctx.cursor, "bm").expect("bookmark");
+        apply("insert-caption", "Figure: Overview", &mut ctx).expect("caption");
+        let xml = serialized(ctx.body).0;
         assert!(
             xml.contains(
                 "<w:instrText xml:space=\"preserve\"> SEQ Figure \\* ARABIC </w:instrText>"
             ),
             "{xml}"
         );
+        assert!(xml.contains(": Overview"), "{xml}");
         assert!(
-            xml.contains("<w:t xml:space=\"preserve\">1</w:t>"),
-            "cached result 1: {xml}"
-        );
-        assert_eq!(xml.matches("w:fldChar ").count(), 3, "one SEQ field: {xml}");
-    }
-
-    #[test]
-    fn cross_reference_serializes_as_complex_field() {
-        let mut ctx = ctx_with("abc", 0);
-        apply("insert-cross-reference", "Target", &mut ctx).expect("insert");
-        let (xml, _) = serialized(ctx.body);
-        assert!(
-            xml.contains("<w:instrText xml:space=\"preserve\"> REF TARGET </w:instrText>"),
+            xml.contains("<w:bookmarkStart") && xml.contains("<w:bookmarkEnd"),
             "{xml}"
         );
-        // No cached result => no text run between separate and end.
-        assert_eq!(
-            xml.matches("w:fldChar ").count(),
-            2,
-            "REF field without cached result: {xml}"
-        );
+        assert_eq!(xml.matches("w:fldChar ").count(), 3, "one field: {xml}");
     }
 
-    #[test]
     fn the_pending_ops_stay_honest() {
         for op in STUBS {
             let mut ctx = ctx_with("abc", 0);

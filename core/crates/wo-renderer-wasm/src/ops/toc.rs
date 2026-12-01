@@ -238,7 +238,7 @@ fn toc_paras(body: &DocxBody) -> Vec<usize> {
 /// (case-insensitive, the way the field dialog writes it) gets its SEQ's cached result set
 /// to its 1-based number — the caption line then reads "Figure 1 …" — and is returned in
 /// order, the lines a table of figures lists.
-fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
+pub(super) fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
     let want = label.trim().to_ascii_uppercase();
     let names_it = |f: &DocxField| {
         f.kind == FieldKind::Seq && f.instruction.to_ascii_uppercase().contains(&want)
@@ -354,7 +354,7 @@ fn index_result(entries: &[(String, String)]) -> String {
 /// in at the caret, after any zero-width marker runs already there (a second field lands
 /// AFTER the first one's end, never inside it). The typed catalogue gains the field either
 /// way; the block container is never a heading.
-fn insert_field_at_caret(
+pub(super) fn insert_field_at_caret(
     ctx: &mut OpCtx,
     field: DocxField,
     shown: Option<&str>,

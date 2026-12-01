@@ -1,13 +1,15 @@
 //! Fields (`ribbon::ops`): `insertField` (Insert > Field — the field dialog),
 //! `insertPageNumber` (Insert > Page Number — `Page PAGE of NUMPAGES` in the header),
-//! `insertCaption` (Insert > Caption — a SEQ field at the caret) and
-//! `insertCrossReference` (Insert > Cross-reference — a REF field at the caret).
+//! `insertCaption` (References > Insert Caption — a caption paragraph "Figure 1: text" after
+//! the caret's block, numbered by the engine) and `insertCrossReference` (References >
+//! Cross-reference — a REF field at the caret resolving a bookmark's text).
 //!
 //! All four are engine structure ops through `Doc::structure_value`:
 //! * `insert-field` carries the field name ("PAGE", "NUMPAGES", "DATE" — upper-cased by the engine)
 //! * `insert-page-number` takes none
-//! * `insert-caption` carries the label ("Table", "Figure" …; defaults to "Figure" if empty)
-//! * `insert-cross-reference` carries the bookmark name to reference
+//! * `insert-caption` carries the caption text (or "Table: text" for another label); blank is refused
+//! * `insert-cross-reference` carries the bookmark name (Insert > Bookmark makes one); an
+//!   unknown name is refused
 //!
 //! The bare Field button opens this panel; Enter (or Apply) runs the op and the panel closes.
 //!
@@ -16,8 +18,7 @@
 //! text between the field's `separate` and `end` markers (what the dialog inserts at the
 //! caret: a PAGE / NUMPAGES result, a SEQ caption number, the REF target) to the box where
 //! the painter fills Word's field-shading grey behind the glyphs. The glyphs never move, the
-//! plumbing (begin / instruction / end) never shows; a REF field without a computed result
-//! (bookmark lookup the engine cannot do) renders nothing until the consumer recalculates.
+//! plumbing (begin / instruction / end) never shows.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
@@ -32,10 +33,10 @@ pub const OWNED: &[&str] = &[
     "insertCrossReference",
 ];
 
-type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<String>)>>;
+type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<String>, RwSignal<&'static str>)>>;
 
 thread_local! {
-    /// `(open, value)` of the one field dialog.
+    /// `(open, value, mode)` of the one fields dialog; `mode` is the command Apply runs.
     static STATE: PanelState = const { RefCell::new(None) };
 }
 
@@ -55,23 +56,19 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
             Ok("insertPageNumber ok (PAGE field in the header)".into())
         }
         "insertCaption" => {
-            let label = value.trim();
-            let label = if label.is_empty() { "Figure" } else { label };
-            let layout = ui.doc().structure_value("insert-caption", value)?;
-            ui.refresh(&layout);
-            Ok(format!("insertCaption ok (SEQ {label} field at the caret)"))
-        }
-        "insertCrossReference" => {
-            let bookmark = value.trim();
-            let label = if bookmark.is_empty() {
-                "unnamed"
-            } else {
-                bookmark
-            };
-            let layout = ui.doc().structure_value("insert-cross-reference", value)?;
+            let text = value.trim();
+            let layout = ui.doc().structure_value("insert-caption", text)?;
             ui.refresh(&layout);
             Ok(format!(
-                "insertCrossReference ok (REF {label} field at the caret)"
+                "insertCaption ok (inserted \"{text}\" as a numbered caption after the caret)"
+            ))
+        }
+        "insertCrossReference" => {
+            let name = value.trim();
+            let layout = ui.doc().structure_value("insert-cross-reference", name)?;
+            ui.refresh(&layout);
+            Ok(format!(
+                "insertCrossReference ok (inserted a reference to bookmark \"{name}\" at the caret)"
             ))
         }
         // A name in OWNED without an arm above would silently fall through — never let that
@@ -85,8 +82,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         return None;
     }
     Some(match (cmd.command, cmd.value.as_deref()) {
-        // The bare ribbon button opens the field dialog.
-        ("insertField", None) => open_panel("insertField ok (type the field name)"),
+        // The bare ribbon buttons open the dialog in their own mode — Apply runs that command.
+        ("insertField", None) => open_panel("insertField", "insertField ok (type the field name)"),
+        ("insertCaption", None) => {
+            open_panel("insertCaption", "insertCaption ok (type the caption)")
+        }
+        ("insertCrossReference", None) => open_panel(
+            "insertCrossReference",
+            "insertCrossReference ok (name the bookmark)",
+        ),
         // insertPageNumber (and a valued insertField) run the op at once.
         (command, value) => {
             let out = apply(ui, command, value.unwrap_or(""));
@@ -99,10 +103,37 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     })
 }
 
-/// Show the field dialog; `text` is the status to show when that worked.
-fn open_panel(text: &'static str) -> Result<String, String> {
+/// The dialog's copy follows its mode — a caption is not a field name.
+fn title_of(mode: &'static str) -> &'static str {
+    match mode {
+        "insertCaption" => "Insert caption",
+        "insertCrossReference" => "Insert cross-reference",
+        _ => "Insert field",
+    }
+}
+fn placeholder_of(mode: &'static str) -> &'static str {
+    match mode {
+        "insertCaption" => "Caption text (or \"Table: the text\")",
+        "insertCrossReference" => "Bookmark name (Insert > Bookmark creates one)",
+        _ => "Field name (PAGE, NUMPAGES, DATE …)",
+    }
+}
+fn note_of(mode: &'static str) -> &'static str {
+    match mode {
+        "insertCaption" => "Lands a numbered caption paragraph after the caret's block.",
+        "insertCrossReference" => {
+            "Inserts a reference to the bookmark at the caret; it shows the bookmark's text."
+        }
+        _ => "Inserts the field at the caret; the name shows until the field is updated.",
+    }
+}
+
+/// Show the dialog in `mode`; `text` is the status to show when that worked.
+fn open_panel(mode: &'static str, text: &'static str) -> Result<String, String> {
     let shown = STATE.with(|s| {
-        if let Some((open, _)) = *s.borrow() {
+        if let Some((open, value, m)) = *s.borrow() {
+            m.set(mode);
+            value.set(String::new());
             open.set(true);
             true
         } else {
@@ -118,7 +149,7 @@ fn open_panel(text: &'static str) -> Result<String, String> {
 
 fn close_panel() {
     STATE.with(|s| {
-        if let Some((open, _)) = *s.borrow() {
+        if let Some((open, _, _)) = *s.borrow() {
             open.set(false);
         }
     });
@@ -144,23 +175,24 @@ color:inherit;background:#fff;border:1px solid #ccc;border-radius:3px;cursor:poi
 {background:#eef3fb}.fld-note{margin:8px 0 0;color:#666}";
     let open = RwSignal::new(false);
     let value = RwSignal::new(String::new());
-    STATE.with(|s| *s.borrow_mut() = Some((open, value)));
+    let mode = RwSignal::new("insertField");
+    STATE.with(|s| *s.borrow_mut() = Some((open, value, mode)));
 
     let status = ui.status;
     let submit = move || {
-        const COMMAND: &str = "insertField";
+        let command = mode.get();
         status.set(
             match exec(
                 &Cmd {
                     id: "",
-                    command: COMMAND,
+                    command,
                     value: Some(value.get()),
                 },
                 &ui,
             ) {
                 Some(Ok(text)) => text,
-                Some(Err(e)) => format!("{COMMAND} failed — {e}"),
-                None => format!("{COMMAND} (not available — internal)"),
+                Some(Err(e)) => format!("{command} failed — {e}"),
+                None => format!("{command} (not available — internal)"),
             },
         );
     };
@@ -220,15 +252,15 @@ color:inherit;background:#fff;border:1px solid #ccc;border-radius:3px;cursor:poi
     view! {
         <style>{CSS}</style>
         <div class="ops-panel" id="ops-fields" class:open=move || open.get()>
-            <p class="fld-title">"Insert field"</p>
+            <p class="fld-title">{move || title_of(mode.get())}</p>
             <div class="fld-row">
                 <input id="field-value" class="fld-input"
-                    placeholder="Field name (PAGE, NUMPAGES, DATE …)"
+                    placeholder=move || placeholder_of(mode.get())
                     prop:value=move || value.get()
                     on:input=on_input on:keydown=on_keydown/>
                 <button class="fld-btn" id="field-apply" on:click=move |_| submit()>"Apply"</button>
             </div>
-            <p class="fld-note">"Inserts the field at the caret; the name shows until the field is updated."</p>
+            <p class="fld-note">{move || note_of(mode.get())}</p>
         </div>
     }
 }
@@ -286,13 +318,27 @@ mod tests {
         ui.doc()
             .structure_value("insert-field", "numpages")
             .expect("field");
-        // insertCaption defaults to Figure; insertCrossReference accepts empty.
+        // A caption is a numbered paragraph; a cross-reference needs a real bookmark and
+        // blank values are honest errs (the panel's own empty-submit path, not a fake ok).
         ui.doc()
-            .structure_value("insert-caption", "")
+            .structure_value("insert-bookmark", "fig1")
+            .expect("bookmark");
+        ui.doc()
+            .structure_value("insert-caption", "Overview")
             .expect("caption");
         ui.doc()
-            .structure_value("insert-cross-reference", "")
+            .structure_value("insert-cross-reference", "fig1")
             .expect("cross-reference");
+        assert!(
+            ui.doc().structure_value("insert-caption", "").is_err(),
+            "a blank caption is refused"
+        );
+        assert!(
+            ui.doc()
+                .structure_value("insert-cross-reference", "no-such-bookmark")
+                .is_err(),
+            "an unknown bookmark is refused"
+        );
         let model = ui.doc().model().expect("model");
         assert!(
             model.contains("\"header\":{\"blocks\""),
