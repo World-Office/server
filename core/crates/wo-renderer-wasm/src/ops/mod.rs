@@ -131,6 +131,12 @@ mod tests {
                 if page_decor::OPS.contains(&op) && !page_decor::STUBS.contains(&op) {
                     continue;
                 }
+                // The shapes family implements `insert-image` and `insert-equation`; its
+                // remaining stubs (`STUBS`: shape / text box / WordArt) stay honest about what
+                // the renderer lays out — no floating drawing.
+                if shapes::OPS.contains(&op) && !shapes::STUBS.contains(&op) {
+                    continue;
+                }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
                 assert!(!err.starts_with(op), "{op}: {err}");
             }
