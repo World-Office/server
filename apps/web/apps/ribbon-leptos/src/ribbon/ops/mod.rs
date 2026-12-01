@@ -13,7 +13,6 @@
 //! * `#[component] pub fn Panel(ui: Ui) -> impl IntoView` — the module's DOM (may be empty).
 //!
 //! Gates judge pixels and the engine (`window.woProbe`), not the status text.
-pub mod ai;
 pub mod clipboard;
 pub mod comments;
 pub mod fields;
@@ -81,8 +80,7 @@ impl Ui {
 /// (`lineSpacing`, `fontSize`) when it has more to say than the engine's generic `ok` — the
 /// sanctioned overlaps are exactly [`ENGINE_OVERLAP`], nothing else may shadow the engine.
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
-    ai::exec(cmd, ui)
-        .or_else(|| clipboard::exec(cmd, ui))
+    clipboard::exec(cmd, ui)
         .or_else(|| find_replace::exec(cmd, ui))
         .or_else(|| page_setup::exec(cmd, ui))
         .or_else(|| para_deco::exec(cmd, ui))
@@ -123,6 +121,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// dead set minus what PAGE-SETUP / STRUCTURE-OPS / INSERT-TEXT made alive — a command that
 /// comes alive must leave this table in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
+    ("ai-assistant", "ai features are not wired up yet"),
+    ("aiChatbot", "ai features are not wired up yet"),
+    ("aiGrammarSpelling", "ai features are not wired up yet"),
+    ("aiSettings", "ai features are not wired up yet"),
+    ("aiSummarization", "ai features are not wired up yet"),
+    ("aiTranslation", "ai features are not wired up yet"),
     ("alignObjects", "the engine has no shape model to align"),
     (
         "backgroundPlugins",
@@ -213,7 +217,6 @@ pub fn reason(command: &str) -> Option<&'static str> {
 #[component]
 pub fn Panels(ui: Ui) -> impl IntoView {
     view! {
-        <ai::Panel ui/>
         <clipboard::Panel ui/>
         <find_replace::Panel ui/>
         <font::Panel ui/>
@@ -276,7 +279,6 @@ mod tests {
 
     fn module_sets() -> Vec<(&'static str, &'static [&'static str])> {
         vec![
-            ("ai", ai::OWNED),
             ("clipboard", clipboard::OWNED),
             ("find_replace", find_replace::OWNED),
             ("page_setup", page_setup::OWNED),

@@ -1,8 +1,8 @@
 //! Review / Collaboration / Protection commands — owned by COMMAND NAME (never control id):
 //! track changes, change accept/reject/navigate, comments, display mode, compare/combine,
-//! mail merge, protect-document and encrypt.
+//! mail merge, chat, protect-document and encrypt.
 //!
-//! Honesty rule (see `ops::mod`): the engine has no compare or mail-merge op and no
+//! Honesty rule (see `ops::mod`): the engine has no compare or mail-merge op and no chat or
 //! encryption — each of those answers `Err`. Engine ops here are **protect-document**
 //! (`wo_renderer_wasm::set_document_restriction` / `get_document_restriction` record the
 //! document's protection, `readOnly` ↔ `none`) and the revisions module's track-changes
@@ -25,6 +25,7 @@ use leptos::prelude::*;
 
 /// Every command this module owns — disjoint from the engine's ops and from the other modules.
 pub const OWNED: &[&str] = &[
+    "chat",
     "displayMode",
     "compareDocuments",
     "combineDocuments",
@@ -49,6 +50,7 @@ fn unavailable(command: &str) -> Option<&'static str> {
             "document compare is not available in the editor"
         }
         "mailMerge" => "mail merge is not available in the editor",
+        "chat" => "chat is not wired up yet",
         _ => return None,
     })
 }
@@ -388,7 +390,7 @@ mod tests {
 
     #[test]
     fn owned_commands_are_never_engine_ops_and_have_no_duplicates() {
-        assert_eq!(OWNED.len(), 6);
+        assert_eq!(OWNED.len(), 7);
         let mut sorted = OWNED.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -413,15 +415,16 @@ mod tests {
                 assert!(unavailable(c).is_some(), "{c} has no answer");
             }
         }
+        assert_eq!(unavailable("chat"), Some("chat is not wired up yet"));
         assert_eq!(
             unavailable("encrypt"),
             Some("document encryption is not available in the editor")
         );
         // Nothing else starts with its own command name — the status line already prefixes
-        // "<command> failed — ".
+        // "<command> failed — " ("chat is not wired up yet" is the spec's wording).
         for c in OWNED {
             if let Some(m) = unavailable(c) {
-                assert!(!m.starts_with(c), "{c}: {m}");
+                assert_eq!(m.starts_with(c), *c == "chat", "{c}: {m}");
             }
         }
         // Not ours → None, so another module (or "not an engine op yet") answers.
@@ -435,6 +438,8 @@ mod tests {
     #[test]
     fn exec_answers_the_owned_commands_without_a_ui() {
         let (_, ui) = ui();
+        let chat = exec(&cmd("chat"), &ui).expect("owned");
+        assert_eq!(chat, Err("chat is not wired up yet".to_string()));
         // The honest Errs never touch the status signal themselves (lib.rs writes it).
         assert_eq!(ui.status.try_get().as_deref(), Some(""));
     }
