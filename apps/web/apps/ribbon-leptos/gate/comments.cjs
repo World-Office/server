@@ -3,7 +3,10 @@
 // The MODEL decides: a comment lands as a catalogue entry plus Start/End marker runs around the
 // selected text (zero-width — the page's ink does not move), Resolve flips the thread's flag,
 // Delete removes it with its anchors; the panel lists what the engine holds. Statuses are
-// exact; an honest refusal is checked where Word would refuse.
+// exact; an honest refusal is checked where Word would refuse. The RENDER proves the markers:
+// the painter hangs the anchors in the left margin (Start dot / End square / the comment's
+// number, in the comment's orange), so the margin gains ink on add and loses it on delete —
+// measured with getImageData — while the text column's ink never moves.
 // Exit code is the gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
@@ -108,12 +111,32 @@ const url = process.argv[2];
       for (let i = 0; i < d.length; i += 4) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) n++;
       return n;
     });
+  // The LEFT MARGIN of the first line (columns 40–95, the comment marks' column — the text
+  // column starts at 96): non-white pixel count and the orange subset (the marks' colour,
+  // r high / b low — the text's black and a link's blue both fail it).
+  const margin = () =>
+    page.evaluate(() => {
+      const c = document.querySelector('.page canvas');
+      const d = c.getContext('2d').getImageData(40, 70, 55, 80).data;
+      let any = 0;
+      let orange = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const [r, g, b] = [d[i], d[i + 1], d[i + 2]];
+        if (r < 245 || g < 245 || b < 245) {
+          any++;
+          if (r > 150 && b < 120 && g < 180) orange++;
+        }
+      }
+      return { any, orange };
+    });
 
   // ── 1. The document
   await page.locator('.page').first().click();
   await page.keyboard.type('abc def');
   check('typing works', (await status()) === 'insert ok', await status());
   const before = await ink();
+  const marginBefore = await margin();
+  check('the margin is blank before any comment', marginBefore.any === 0, JSON.stringify(marginBefore));
 
   // ── 2. The Comments button toggles the panel
   let s = await ribbonClick('#comments-panel');
@@ -158,6 +181,13 @@ const url = process.argv[2];
   check('the text is unchanged', t.text === 'abc def', t.text);
   check('the selection is consumed', (await probe('selected')) === '', await probe('selected'));
   check('the page ink did not move', (await ink()) === before, `${before} → ${await ink()}`);
+  // The margin proves the markers: Start dot + End square + the reference number, in orange.
+  const afterAdd = await margin();
+  check(
+    'the anchors paint in the margin',
+    afterAdd.any > 0 && afterAdd.orange > 0,
+    JSON.stringify(afterAdd),
+  );
 
   // ── 5. The ribbon Resolve acts on the comment at the caret (it sits at the range's end)
   s = await ribbonClick('#resolve-comment');
@@ -171,6 +201,13 @@ const url = process.argv[2];
   check('the panel re-opens the thread', s === 'resolveComment ok (re-opened comment 1)', s);
   check('the model says open again', (await truth()).comments[0][2] === false);
   check('the panel lists it as open', (await ids()).join() === 'comment-1:false' && (await title()) === 'Comments (1)', await title());
+  // Resolve only flips the flag — the anchors (and their margin marks) stay, like Word's.
+  const afterResolve = await margin();
+  check(
+    'the resolved thread keeps its margin marks',
+    afterResolve.any > 0 && afterResolve.orange > 0,
+    JSON.stringify(afterResolve),
+  );
 
   // ── 6. The panel's Delete removes the thread and its anchors
   s = await clickStatus('#comment-delete-1');
@@ -179,14 +216,19 @@ const url = process.argv[2];
   check('the model has no comment and no anchors left', t.comments.length === 0 && t.anchors.length === 0 && t.text === 'abc def', JSON.stringify(t));
   check('the panel says there are no comments', (await title()) === 'Comments' && (await page.textContent('#comment-list')).includes('No comments yet'), await page.textContent('#comment-list'));
   check('the ink still did not move', (await ink()) === before, `${before} → ${await ink()}`);
+  // The anchors went with the thread: the margin is blank again.
+  const afterDelete = await margin();
+  check('deleting the thread wipes its margin marks', afterDelete.any === 0, JSON.stringify(afterDelete));
 
   // ── 7. The ribbon Delete acts at the caret; a second comment gets the next id
   await selectDef();
   await openButton('#add-comment', 'addComment ok (type the comment, then Enter)');
   s = await submit('second');
   check('a second comment lands as id 1 again', s === 'addComment ok (comment "second" on "def")', s);
+  check('the fresh thread paints its margin marks again', (await margin()).orange > 0, JSON.stringify(await margin()));
   s = await ribbonClick('#delete-comment');
   check('the Delete button deletes the thread at the caret', s === 'deleteComment ok (deleted comment 1)', s);
+  check('the margin is blank again after the ribbon delete', (await margin()).any === 0, JSON.stringify(await margin()));
   t = await truth();
   check('the model is clean again', t.comments.length === 0 && t.anchors.length === 0, JSON.stringify(t));
   // With nothing at the caret the ribbon buttons refuse and open the list
