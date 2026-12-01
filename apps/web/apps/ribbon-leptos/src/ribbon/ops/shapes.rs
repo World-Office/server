@@ -83,12 +83,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
     }
+    // The floating objects need no panel, valued or not: the engine's refusal is the whole
+    // answer.
+    if let Some(gap) = honest_err(cmd.command) {
+        return Some(Err(gap.to_string()));
+    }
     Some(match (cmd.command, cmd.value.as_deref()) {
-        // The floating objects need no panel, valued or not: the engine's refusal is the
-        // whole answer.
-        (command, _) if honest_err(command).is_some() => {
-            Err(honest_err(command).unwrap().to_string())
-        }
         // The bare ribbon buttons open the panel in their mode; a valued dispatch runs the op.
         ("image", None) => open_panel(
             "image",
