@@ -2,6 +2,11 @@
 //! `equation` (Insert > Equation), and the floating objects the engine refuses honestly:
 //! `insertShape` (Insert > Shape), `textBox` (Insert > Text Box), `textArt` (Insert > Text Art).
 //!
+//! `textBox` (Insert > Text Box) and `textArt` (Insert > Text Art) are engine structure ops too:
+//! `insert-text-box` lands the text as a bordered paragraph (the model's own `w:pBdr`, drawn as a
+//! box), `insert-text-art` lands it as 36-pt bold coloured type — both after the caret paragraph,
+//! visible, editable, round-tripped. The engine's layout now also draws a run's inline picture.
+//!
 //! `image` and `equation` are engine structure ops that take a value (`Doc::structure_value`):
 //! `insert-image` takes the picture's bytes (a `data:` URL or base64 PNG / JPEG / GIF / BMP),
 //! reads the native size and lands a `DocxImage` block after the caret paragraph — the layout
@@ -11,10 +16,8 @@
 //! buttons open this panel (mode `image` / `equation`); Enter (or Apply) runs the op and the
 //! panel closes — like [`super::links::Panel`].
 //!
-//! The React reference opens a shape / text-art / plugins panel for the other three; here they
-//! answer the engine's honest refusal (no panel): a shape, a text box and WordArt are floating
-//! drawings the model keeps only as raw `<w:drawing>` XML on a run, and the renderer lays out
-//! none of it — a panel could insert nothing the user would ever see.
+//! `insertShape` answers the engine's honest refusal (no panel): a shape is a floating drawing
+//! the model keeps only as raw `<w:drawing>` XML on a run and has no primitive to build one.
 //!
 //! PENDING (take over when the engine can): `insertChart`, `insertSmartArt`, `alignObjects`,
 //! `bringForward`, `sendBackward`, `groupObjects`, `mergeShapes`, `wrapping`, `drawEraser` and
@@ -34,14 +37,6 @@ const HONEST_ERRS: &[(&str, &str)] = &[
     (
         "insertShape",
         "the renderer lays out no shapes — a shape is a floating drawing the model keeps as raw XML and never draws",
-    ),
-    (
-        "textBox",
-        "the renderer lays out no text boxes — a text box is a floating drawing the model keeps as raw XML and never draws",
-    ),
-    (
-        "textArt",
-        "the renderer lays out no WordArt — WordArt is a styled floating drawing the model keeps as raw XML and never draws",
     ),
 ];
 
@@ -73,6 +68,22 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
                 value.trim()
             ))
         }
+        "textBox" => {
+            let layout = ui.doc().structure_value("insert-text-box", value)?;
+            ui.refresh(&layout);
+            Ok(format!(
+                "textBox ok (inserted \"{}\" as a framed paragraph after the caret)",
+                value.trim()
+            ))
+        }
+        "textArt" => {
+            let layout = ui.doc().structure_value("insert-text-art", value)?;
+            ui.refresh(&layout);
+            Ok(format!(
+                "textArt ok (inserted \"{}\" as 36-pt bold type after the caret)",
+                value.trim()
+            ))
+        }
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         other => Err(format!("internal: `{other}` is owned but not dispatched")),
@@ -83,8 +94,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
     }
-    // The floating objects need no panel, valued or not: the engine's refusal is the whole
-    // answer.
+    // A shape needs no panel, valued or not: the engine's refusal is the whole answer.
     if let Some(gap) = honest_err(cmd.command) {
         return Some(Err(gap.to_string()));
     }
@@ -98,6 +108,8 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             "equation",
             "equation ok (type the equation in its linear form, e.g. E=mc^2)",
         ),
+        ("textBox", None) => open_panel("textBox", "textBox ok (type the text box's text)"),
+        ("textArt", None) => open_panel("textArt", "textArt ok (type the WordArt text)"),
         (command, Some(value)) => {
             let out = apply(ui, command, value);
             if out.is_ok() {
@@ -111,6 +123,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             cmd.command
         )),
     })
+}
+
+/// The engine command a panel mode dispatches. Leptos signals hand out `&'static str` borrowed
+/// from the `open_panel` literal, so the match is total over the four modes.
+fn command_of(mode: &'static str) -> &'static str {
+    match mode {
+        "equation" | "textBox" | "textArt" => mode,
+        _ => "image",
+    }
 }
 
 /// The gap for `command`, if it is a floating object the engine cannot lay out.
@@ -193,11 +214,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
 
     let status = ui.status;
     let submit = move || {
-        let command: &'static str = if mode.get() == "equation" {
-            "equation"
-        } else {
-            "image"
-        };
+        let command: &'static str = command_of(mode.get());
         status.set(
             match exec(
                 &Cmd {
@@ -272,12 +289,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
             data-mode=move || mode.get()>
             <p class="sh-title">{move || match mode.get() {
                 "equation" => "Insert equation",
+                "textBox" => "Insert text box",
+                "textArt" => "Insert WordArt",
                 _ => "Insert picture",
             }}</p>
             <div class="sh-row">
                 <input id="shapes-value" class="sh-input"
                     placeholder=move || match mode.get() {
                         "equation" => "E=mc^2".to_string(),
+                        "textBox" | "textArt" => "Type the text".to_string(),
                         _ => "data:image/png;base64,… (or base64)".to_string(),
                     }
                     prop:value=move || value.get()
@@ -286,6 +306,8 @@ pub fn Panel(ui: Ui) -> impl IntoView {
             </div>
             <p class="sh-note">{move || match mode.get() {
                 "equation" => "Lands after the caret paragraph as OMML; drawn in its linear form.".to_string(),
+                "textBox" => "Lands after the caret paragraph as a framed paragraph.".to_string(),
+                "textArt" => "Lands after the caret paragraph as 36-pt bold coloured type.".to_string(),
                 _ => "Lands after the caret paragraph at its native size (PNG, JPEG, GIF, BMP).".to_string(),
             }}</p>
         </div>
@@ -325,8 +347,8 @@ mod tests {
         }
     }
 
-    /// The bare picture / equation buttons open the panel (or say it is not mounted), the
-    /// floating objects answer the engine's refusal without one, a bad value is refused and
+    /// The bare picture / equation / text-box / WordArt buttons open the panel (or say it is
+    /// not mounted), a shape answers the engine's refusal without one, a bad value is refused and
     /// passed through as the honest reason, and nothing else is our business.
     #[test]
     fn dispatch_without_a_panel() {
@@ -344,6 +366,15 @@ mod tests {
             exec(&cmd("equation", None), &ui()),
             Some(Err("the shapes panel is not mounted".into()))
         );
+        // The text box and WordArt buttons open the panel too (real engine ops since the
+        // engine learned to lay them out).
+        for command in ["textBox", "textArt"] {
+            assert_eq!(
+                exec(&cmd(command, None), &ui()),
+                Some(Err("the shapes panel is not mounted".into())),
+                "{command}"
+            );
+        }
         for (command, gap) in HONEST_ERRS.iter().copied() {
             assert_eq!(
                 exec(&cmd(command, None), &ui()),
