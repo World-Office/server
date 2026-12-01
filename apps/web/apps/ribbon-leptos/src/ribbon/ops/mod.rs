@@ -161,7 +161,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "chartWrapping",
         "the engine has no chart model (nothing for the text to wrap)",
     ),
-    ("columns", "the engine has no column layout"),
     (
         "drawEraser",
         "the engine has no ink or shape model to erase",
@@ -172,7 +171,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ),
     ("groupObjects", "the engine has no shape model to group"),
     ("highlightCode", "plugins are not available in the editor"),
-    ("hyphenation", "the engine has no hyphenation"),
     (
         "insertCaption",
         "captions need fields — not in the engine (a caption numbers through a SEQ field)",
@@ -186,7 +184,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "insertSmartArt",
         "the engine has no shape model (SmartArt is a shape diagram)",
     ),
-    ("lineNumbers", "the engine has no line numbering"),
     ("mendeley", "plugins are not available in the editor"),
     ("mergeShapes", "the engine has no shape model to merge"),
     ("ocr", "plugins are not available in the editor"),
