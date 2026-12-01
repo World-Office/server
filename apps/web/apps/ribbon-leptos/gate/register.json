@@ -1,11 +1,11 @@
 {
- "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port, 2026-11-30 after the revisions family (track changes, accept/reject, the walk) landed with its review panel, 216 controls; counts re-measured by `bash gate/sweep.sh`, never hand-edited). No control is DEAD any more: a command nothing answers reports `<command> (not available — <reason>)` from ribbon::ops::UNAVAILABLE (class other), so the honest gap lives in that table, with its reason, and is unit-tested against the spec. gate/sweep.cjs asserts this set both ways: a control answering `(not an engine op yet` or leaving the status untouched must be registered here in the same commit, and a registered one that comes alive must be removed from the register in the same commit.",
+ "note": "dead-command register: the exact DEAD and NO-DISPATCH controls of the base under gate (leptos-port, 2026-11-30 after the SHAPES family + render chain (header/footer bands) landed via af wo-leptos-100: 216 controls, ok 121 / err 22 / other 73; counts re-measured by `bash gate/sweep.sh`, never hand-edited). No control is DEAD any more: a command nothing answers reports `<command> (not available — <reason>)` from ribbon::ops::UNAVAILABLE (class other), so the honest gap lives in that table, with its reason, and is unit-tested against the spec. gate/sweep.cjs asserts this set both ways: a control answering `(not an engine op yet` or leaving the status untouched must be registered here in the same commit, and a registered one that comes alive must be removed from the register in the same commit.",
  "counts": {
   "controls": 216,
   "DEAD": 0,
   "err": 22,
-  "ok": 119,
-  "other": 75,
+  "ok": 121,
+  "other": 73,
   "NO-DISPATCH": 0
  },
  "DEAD": {},
