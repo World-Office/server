@@ -27,7 +27,8 @@ for l in open(sys.argv[1], errors="replace"):
         rows.append(dict(tab=m[1], id=m[2], cls=m[3], st=m[4]))
 def reason(st):
     m = re.search(r"not available — (.*)$", st) or re.search(r"failed — (.*)$", st)
-    return m.group(1) if m else None
+    # The status is "<command> (not available — <reason>)": drop the wrapper's closing paren.
+    return m.group(1).rstrip(")") if m else None
 # An honest `failed — <reason>` (a module Err per the host-module contract, ADR-F3: a specific
 # sentence naming what the engine lacks) is a control that ANSWERS HONESTLY, exactly like the
 # UNAVAILABLE register's `(not available — <reason>)`. lib.rs formats both from the same contract;
@@ -71,9 +72,20 @@ for fam in sorted(by, key=lambda f: -len(by[f])):
     for r in by[fam]:
         full.append("- `%s` (%s) · %s" % (r["id"], r["tab"], reason(r["st"])))
 open("/tmp/wo-gaps.md", "w").write("\n".join(full) + "\n")
+# WHY each family is stuck, before the counts: a director planning the next rung needs
+# "the engine has no floating objects", not a sample of ids. One line per DISTINCT reason
+# with the ids it covers (nine chart controls share one reason), oldest family first; the
+# `GAPS` summary is LAST so it survives the 1500-char tail a director actually sees.
+# "the engine has no chart model (no 3-D view of it)" and "(nothing to size)" are ONE
+# blocker for a planner: key on the reason's leading clause.
+seen = {}
+for r in gaps:
+    head = re.split(r"\s*[(\u2014]", reason(r["st"]), maxsplit=1)[0].strip()
+    seen.setdefault((family(r), head), []).append(r["id"])
+for (fam, why), ids in sorted(seen.items(), key=lambda kv: (len(kv[1]), kv[0])):
+    print("why %s — %d gap(s) %s: %s" % (fam, len(ids), " ".join("`%s`" % i for i in ids[:5]) + (" …" if len(ids) > 5 else ""), why))
 print("GAPS %d of %d controls (ok %d) — full report: /tmp/wo-gaps.md" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows)))
 for fam in sorted(by, key=lambda f: -len(by[f])):
-    ids = " ".join("`%s`" % r["id"] for r in by[fam][:6])
-    print("%s %d: %s%s" % (fam, len(by[fam]), ids, " …" if len(by[fam]) > 6 else ""))
+    print("%s %d" % (fam, len(by[fam])))
 sys.exit(0 if not gaps else 1)
 EOF
