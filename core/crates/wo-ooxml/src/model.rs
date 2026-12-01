@@ -1933,6 +1933,36 @@ pub struct DocxImage {
     pub width_emu: u32,
     pub height_emu: u32,
     pub wrap_mode: String,
+    /// Float positioning: when present, the image floats at a page margin
+    /// with text wrapping around it. `None` = inline (no float, normal flow).
+    #[serde(default)]
+    pub float: Option<DocxImageFloat>,
+}
+
+impl Default for DocxImage {
+    fn default() -> Self {
+        Self {
+            bytes: vec![],
+            width_emu: 0,
+            height_emu: 0,
+            wrap_mode: "inline".to_string(),
+            float: None,
+        }
+    }
+}
+
+/// Float positioning for a floating image (wp:anchor).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxImageFloat {
+    /// Horizontal alignment: "left" or "right" margin.
+    #[serde(default)]
+    pub align: String,
+    /// Horizontal offset from the anchor margin, in EMUs.
+    #[serde(default)]
+    pub offset_x: u32,
+    /// Vertical offset from the top of the page (or current position), in EMUs.
+    #[serde(default)]
+    pub offset_y: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
