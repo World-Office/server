@@ -1983,7 +1983,9 @@ impl LayoutEngine {
         // and paints nothing.
         if let Some(area) = notes {
             canvas.set_fill(wo_renderer::color::Paint::Color(Color::BLACK));
-            canvas.fill_rect(area.x, area.separator_y, area.separator_w, 1.0);
+            // Floored so the rule is exactly one pixel row, never a straddled two (the
+            // borders pass' rule).
+            canvas.fill_rect(area.x, area.separator_y.floor(), area.separator_w, 1.0);
             for n in &area.notes {
                 let num_fs_pt = n.font_size_pt * SUPERSCRIPT_SCALE;
                 let num_w: f32 = n
@@ -3267,7 +3269,7 @@ mod tests {
             r < 128 && g < 128
         };
         // The separator rule: dark along its width, white just above and below it.
-        let sy = area.separator_y as u32;
+        let sy = area.separator_y.floor() as u32;
         assert!(
             dark(area.x as u32 + 2, sy) && dark((area.x + 40.0) as u32, sy),
             "no rule at the foot"
