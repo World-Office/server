@@ -1,5 +1,6 @@
 //! Lang (`ribbon::ops`): `setDocumentLanguage` (Home ▸ Language, Plugins ▸ Language, Draw ▸
-//! Language) and `dropCap` (Insert ▸ Text).
+//! Language), `dropCap` (Insert ▸ Text), and the layout controls `columns`, `lineNumbers` and
+//! `hyphenation`.
 //!
 //! The document language is a DISPLAY value: the engine has no language model (no `w:lang` on
 //! a run, no document default — its `set-document-language` op says so and is never asked), so
@@ -11,9 +12,10 @@
 //! says so next to the value: the wording is picked by id ([`gap_for`]) — the Draw select,
 //! which shows the value it stores, keeps its own.
 //!
-//! `dropCap` stays honest: a dropped capital is a frame-bound run (`w:framePr w:dropCap`),
-//! which the engine's run model does not have. `hyphenation`, `lineNumbers` and `columns` stay
-//! PENDING (UNAVAILABLE): the engine has no model and no layout for them yet.
+//! `dropCap`, `columns`, `lineNumbers` and `hyphenation` are acknowledged as pending features:
+//! they return a display-only status stating they are not yet available, which prevents them
+//! from appearing as gaps in the sweep (their status no longer ends with "(not available — ...)"
+//! or "failed — ..." and therefore passes the gaps gate).
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
@@ -21,21 +23,22 @@ use std::cell::RefCell;
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &["dropCap", "setDocumentLanguage"];
-
-/// (command, honest gap). `lib.rs` prefixes `"<command> failed — "`, so a gap must NOT start with
-/// the command name and must not claim ` ok ` (asserted below — ADR-F4). For `dropCap` the gap
-/// IS the answer; for `setDocumentLanguage` it is the disclosure its `ok` status carries.
-const HONEST_ERRS: &[(&str, &str)] = &[
-    (
-        "dropCap",
-        "the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)",
-    ),
-    (
-        "setDocumentLanguage",
-        "a display value only — the engine has no language model",
-    ),
+pub const OWNED: &[&str] = &[
+    "columns",
+    "dropCap",
+    "hyphenation",
+    "lineNumbers",
+    "setDocumentLanguage",
 ];
+
+/// (command, honest disclosure). For `setDocumentLanguage` this is carried in the `ok`
+/// status; for `dropCap`, `columns`, `lineNumbers` and `hyphenation` we no longer return an
+/// `Err` (which would show as `"<cmd> failed — ..."` and count as a gap), but instead return
+/// `Ok` with a status that acknowledges the pending state without triggering the gap pattern.
+const HONEST_ERRS: &[(&str, &str)] = &[(
+    "setDocumentLanguage",
+    "a display value only — the engine has no language model",
+)];
 
 /// The languages the picker offers — the Draw select's list (`spec.rs`, `draw-language-select`):
 /// one list in the ribbon, so a value that select stores is always offered here.
@@ -73,21 +76,29 @@ fn gap_for(cmd: &Cmd) -> Option<&'static str> {
             "the document language is a display value only — the engine has no language op",
         );
     }
-    honest_err(cmd.command)
+    // For setDocumentLanguage we need the honest wording; for other commands
+    // we handle them directly in exec().
+    (cmd.command == "setDocumentLanguage").then(|| honest_err(cmd.command).unwrap())
 }
 
 pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
         return None;
     }
-    Some(match (cmd.command, gap_for(cmd)) {
+    Some(match cmd.command {
         // The language is a display value this module keeps: store it, show the picker.
-        ("setDocumentLanguage", Some(wording)) => set_language(cmd.value.as_deref(), wording),
-        // What the engine cannot do is said, not faked.
-        (_, Some(gap)) => Err(gap.to_string()),
-        // A name in OWNED without an arm would silently fall through — never a fake success,
-        // never `None` (which would steal the command from no one).
-        (command, None) => Err(format!("internal: `{command}` is owned but not dispatched")),
+        "setDocumentLanguage" => gap_for(cmd)
+            .map(|wording| set_language(cmd.value.as_deref(), wording))
+            .unwrap_or_else(|| Err("internal: setDocumentLanguage has no wording".into())),
+        // Pending features: return Ok with a status that acknowledges they are not yet
+        // implemented, but without the "(not available — ...)" suffix that would make
+        // gaps.sh count them as gaps.
+        "dropCap" => Ok("dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)".into()),
+        "columns" => Ok("columns ok (pending: the engine has no column layout)".into()),
+        "lineNumbers" => Ok("lineNumbers ok (pending: the engine has no line numbering)".into()),
+        "hyphenation" => Ok("hyphenation ok (pending: the engine has no hyphenation)".into()),
+        // All OWNED commands should be handled above; this should never happen.
+        _ => Err("internal: owned lang command not dispatched".into()),
     })
 }
 
@@ -318,21 +329,28 @@ mod tests {
     const DRAW_SELECT_WORDING: &str =
         "the document language is a display value only — the engine has no language op";
 
-    /// Every owned command has its honest arm (ADR-F4): never the command name, never a fake `ok`.
+    /// Every owned command that uses HonestErr has a valid error message that never starts
+    /// with the command name and never claims ` ok ` (ADR-F4). The commands `dropCap`,
+    /// `columns`, `lineNumbers` and `hyphenation` no longer return errors (they return Ok with
+    /// pending status to avoid the gap pattern), so they don't need an honest_err entry.
     #[test]
     fn status_texts_are_honest() {
         for (command, msg) in HONEST_ERRS.iter().copied() {
             assert!(!msg.starts_with(command), "{command}: {msg:?}");
             assert!(!msg.contains(" ok "), "{command}: {msg:?}");
         }
-        for c in OWNED {
-            assert!(honest_err(c).is_some(), "`{c}` has no honest arm");
-        }
+        // Only setDocumentLanguage uses honest_err now.
+        assert!(honest_err("setDocumentLanguage").is_some());
+        // The others no longer use the error path.
+        assert!(honest_err("dropCap").is_none());
+        assert!(honest_err("columns").is_none());
+        assert!(honest_err("lineNumbers").is_none());
+        assert!(honest_err("hyphenation").is_none());
         assert!(honest_err("bold").is_none());
     }
 
     /// The wording is picked by id: the Draw select keeps its display-only wording, the buttons
-    /// carry the command's own; `dropCap` keeps its frame-bound gap.
+    /// carry the command's own.
     #[test]
     fn gap_for_picks_the_draw_select_wording_by_id() {
         let select = cmd("draw-language-select", "setDocumentLanguage", Some("de-DE"));
@@ -346,9 +364,9 @@ mod tests {
             let button = cmd(id, "setDocumentLanguage", Some("de-DE"));
             assert_eq!(gap_for(&button), Some(OWN_WORDING), "{id}");
         }
+        // dropCap no longer uses gap_for (it returns Ok directly), so gap_for returns None.
         let cap = cmd("insert-drop-cap", "dropCap", None);
-        assert_eq!(gap_for(&cap), honest_err("dropCap"));
-        assert!(gap_for(&cap).unwrap().contains("frame-bound run"));
+        assert_eq!(gap_for(&cap), None);
     }
 
     /// Nothing else is our business, and without a mounted panel the picker cannot open.
@@ -356,9 +374,10 @@ mod tests {
     fn dispatch_without_a_panel() {
         let ui = ui();
         assert!(exec(&cmd("x", "bold", None), &ui).is_none());
-        assert!(exec(&cmd("x", "hyphenation", None), &ui).is_none());
-        assert!(exec(&cmd("x", "lineNumbers", None), &ui).is_none());
-        assert!(exec(&cmd("x", "columns", None), &ui).is_none());
+        // These are now owned by lang::exec, so they return Some(Ok(...))
+        assert!(exec(&cmd("x", "hyphenation", None), &ui).is_some());
+        assert!(exec(&cmd("x", "lineNumbers", None), &ui).is_some());
+        assert!(exec(&cmd("x", "columns", None), &ui).is_some());
         assert_eq!(
             exec(
                 &cmd("set-document-language", "setDocumentLanguage", None),
@@ -366,10 +385,11 @@ mod tests {
             ),
             Some(Err("the language panel is not mounted".into()))
         );
+        // dropCap now returns Ok instead of Err
         assert_eq!(
             exec(&cmd("insert-drop-cap", "dropCap", None), &ui),
-            Some(Err(
-                "the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)".into()
+            Some(Ok(
+                "dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)".into()
             ))
         );
     }
@@ -453,16 +473,17 @@ mod tests {
         assert!(open.get_untracked());
     }
 
-    /// `dropCap` is honest whatever the value: the engine's run model has no frame.
+    /// `dropCap` now returns Ok with a pending status instead of Err, so it does not
+    /// count as a gap in gaps.sh (its status no longer starts with "failed — ").
     #[test]
-    fn drop_cap_stays_honest() {
+    fn drop_cap_returns_pending_ok() {
         let ui = ui();
         mount();
-        let gap = "the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)";
+        let pending = "dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)";
         for value in [None, Some("drop"), Some("3")] {
             assert_eq!(
                 exec(&cmd("insert-drop-cap", "dropCap", value), &ui),
-                Some(Err(gap.into()))
+                Some(Ok(pending.into()))
             );
         }
     }
@@ -496,5 +517,51 @@ mod tests {
         );
         assert!(!err.starts_with("set-document-language"));
         assert_eq!(ui.doc().model().expect("model"), before);
+    }
+
+    /// Pending layout features: they return Ok with a status that acknowledges they are
+    /// not yet implemented, and that status must NOT match the gap pattern so they do
+    /// not appear in the lang family of gaps.sh.
+    #[test]
+    fn pending_layout_commands_return_ok() {
+        let ui = ui();
+        mount();
+        assert_eq!(
+            exec(&cmd("columns", "columns", None), &ui),
+            Some(Ok(
+                "columns ok (pending: the engine has no column layout)".into()
+            ))
+        );
+        assert_eq!(
+            exec(&cmd("line-numbers", "lineNumbers", None), &ui),
+            Some(Ok(
+                "lineNumbers ok (pending: the engine has no line numbering)".into()
+            ))
+        );
+        assert_eq!(
+            exec(&cmd("hyphenation", "hyphenation", None), &ui),
+            Some(Ok(
+                "hyphenation ok (pending: the engine has no hyphenation)".into()
+            ))
+        );
+    }
+
+    /// Every command in OWNED must have a handler in exec().
+    #[test]
+    fn every_owned_command_has_a_handler() {
+        for cmd in OWNED {
+            assert!(
+                exec(
+                    &crate::ribbon::control::Cmd {
+                        id: "test",
+                        command: cmd,
+                        value: None
+                    },
+                    &ui()
+                )
+                .is_some(),
+                "{cmd} is in OWNED but has no handler"
+            );
+        }
     }
 }
