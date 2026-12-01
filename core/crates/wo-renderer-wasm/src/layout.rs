@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
-    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, RevisionKind, RevisionMarker,
+    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, FieldMarker, RevisionKind, RevisionMarker,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -103,6 +103,13 @@ const COMMENT_INK: Color = Color::new(0.890, 0.424, 0.035, 1.0);
 /// which never moves.
 const INSERTION_INK: Color = Color::new(0.0, 0.439, 0.753, 1.0);
 const DELETION_INK: Color = Color::new(0.753, 0.0, 0.0, 1.0);
+
+/// Word's field shading (`#D9D9D9`, the light grey Word puts behind a complex field's
+/// computed result with field shading on): the painter fills exactly the result text's box —
+/// never the begin/instruction plumbing, never plain text — so a TOC / index / SEQ / PAGE
+/// result shows on the page as the field it is. Its own pixels, never the glyph ink's, which
+/// never moves.
+const FIELD_SHADE: Color = Color::new(0.851, 0.851, 0.851, 1.0);
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -246,6 +253,27 @@ pub struct RevisionMark {
     /// Height of that line box.
     pub height: f32,
     /// The first glyph's font size in points — the rule's thickness and offset come from it.
+    pub font_size_pt: f32,
+}
+
+/// One field-result segment a laid-out line carries: the computed cached result of a complex
+/// field (the runs between its `separate` and `end` markers — exactly what the fields and toc
+/// engines write, a TOC's entries, an index, a caption's SEQ number, a page number), and the
+/// painter shows it as the field it is: Word's field-shading grey behind exactly that text.
+/// One mark per contiguous segment per line, so a result that wraps yields one mark per line.
+/// A field without a computed result (an XE mark: begin / instruction / end, no separate)
+/// yields none — the honest path paints nothing.
+#[derive(Debug, Clone)]
+pub struct FieldResultMark {
+    /// Left edge of the segment's first glyph.
+    pub x: f32,
+    /// Top of the line box the segment sits on.
+    pub y: f32,
+    /// The segment's width: the first glyph's left edge to the last glyph's right edge.
+    pub width: f32,
+    /// Height of that line box.
+    pub height: f32,
+    /// The first glyph's font size in points (the shade sits in this line's box).
     pub font_size_pt: f32,
 }
 
@@ -505,6 +533,115 @@ fn revision_mark(
     }
 }
 
+// ── Field results ────────────────────────────────────────────────────
+
+/// Per-char field-result state of a paragraph's laid-out text: a char shows as a computed
+/// field result when it sits between a complex field's `separate` and its `end` marker —
+/// exactly the cached text the fields and toc engines write (a dialog field's name, a TOC's
+/// entries, an index, a caption's SEQ number, a page number). The begin/instruction plumbing
+/// and the runs outside any field never show. A field without a `separate` (an XE mark)
+/// computes nothing, so nothing in it is a result — the honest path. Nested fields take the
+/// parent's result side too (a nested field sits inside its parent's result). `'\n'` is
+/// dropped because the line loop drops it too, so index `i` here is the `i`-th char the
+/// laid-out lines hold.
+fn field_result_chars(para: &DocxParagraph) -> Vec<bool> {
+    let mut out = Vec::new();
+    // One frame per open field: `true` once its `separate` has passed (the result's side).
+    let mut open: Vec<bool> = Vec::new();
+    for run in &para.runs {
+        match &run.field {
+            Some(FieldMarker::Begin { .. }) => open.push(false),
+            // A mismatched `separate` is malformed input, not a reason to lose the state.
+            Some(FieldMarker::Separate) => {
+                if let Some(frame) = open.last_mut() {
+                    *frame = true;
+                }
+            }
+            Some(FieldMarker::End) => {
+                open.pop();
+            }
+            _ => {}
+        }
+        if !run.text.is_empty() {
+            let shown = open.iter().any(|frame| *frame);
+            out.extend(run.text.chars().filter(|c| *c != '\n').map(|_| shown));
+        }
+    }
+    out
+}
+
+/// Map a paragraph's computed field results onto its laid-out lines: one
+/// [`FieldResultMark`] per contiguous shown segment per line (the painter's field-shading
+/// boxes), in flow order. Mirrors [`revision_marks_for`] — same call sites, same flat
+/// paragraph order.
+fn field_marks_for(
+    fonts: &FontLibrary,
+    para: &DocxParagraph,
+    laid: &[LaidOutParagraph],
+) -> Vec<FieldResultMark> {
+    let shown = field_result_chars(para);
+    if !shown.iter().any(|s| *s) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    for p in laid {
+        for line in &p.lines {
+            // `get` (not indexing): the line loop may drop trailing chars past the page
+            // bottom, so the laid-out count can only be shorter — never longer, never a panic.
+            let shown = shown.get(seen..).unwrap_or(&[]);
+            out.extend(field_marks_of_line(fonts, line, shown));
+            seen += line.chars.len();
+        }
+    }
+    out
+}
+
+/// The segments of one line: contiguous chars whose shown flag matches, each from the
+/// segment's first glyph to its last (the advance the font library measures, spaces
+/// included).
+fn field_marks_of_line(
+    fonts: &FontLibrary,
+    line: &LaidOutLine,
+    shown: &[bool],
+) -> Vec<FieldResultMark> {
+    let mut out = Vec::new();
+    let mut seg: Option<usize> = None;
+    for i in 0..line.chars.len() {
+        let is_shown = shown.get(i).copied().unwrap_or(false);
+        if seg.is_some() == is_shown {
+            continue;
+        }
+        if let Some(s) = seg {
+            out.push(field_mark(fonts, line, &line.chars[s..i]));
+            seg = None;
+        }
+        if is_shown {
+            seg = Some(i);
+        }
+    }
+    if let Some(s) = seg {
+        out.push(field_mark(fonts, line, &line.chars[s..]));
+    }
+    out
+}
+
+/// One segment's box: the first char's left edge, the segment's total advance as its width,
+/// the line's box and the first char's font size.
+fn field_mark(fonts: &FontLibrary, line: &LaidOutLine, chars: &[LaidOutChar]) -> FieldResultMark {
+    let width: f32 = chars
+        .iter()
+        .map(|c| fonts.char_advance(c.ch, c.font_size_pt) * PT_TO_PX)
+        .sum();
+    FieldResultMark {
+        x: chars.first().map(|c| c.x).unwrap_or(line.x),
+        y: line.y,
+        width,
+        height: line.height,
+        font_size_pt: chars.first().map(|c| c.font_size_pt).unwrap_or_default(),
+    }
+}
+
 // ── Layout Engine ────────────────────────────────────────────────────
 
 /// Layout engine that produces precise page layouts from OOXML document bodies.
@@ -522,6 +659,10 @@ pub struct LayoutEngine {
     /// the same deal as [`Self::comment_marks`], for the revisions the painter underlines /
     /// strikes through.
     revision_marks: Vec<Vec<RevisionMark>>,
+    /// Per page, the computed field results mapped to their lines (see [`FieldResultMark`]) —
+    /// the same deal as [`Self::comment_marks`], for the field shading the painter puts
+    /// behind a TOC / index / SEQ / PAGE result.
+    field_marks: Vec<Vec<FieldResultMark>>,
 }
 
 impl Default for LayoutEngine {
@@ -537,6 +678,7 @@ impl LayoutEngine {
             width_cache: std::collections::HashMap::new(),
             comment_marks: Vec::new(),
             revision_marks: Vec::new(),
+            field_marks: Vec::new(),
         }
     }
 
@@ -553,6 +695,15 @@ impl LayoutEngine {
     /// revision-free document).
     pub fn revision_marks(&self, page_index: usize) -> &[RevisionMark] {
         self.revision_marks
+            .get(page_index)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The computed field results of page `page_index` (empty for an out-of-range index or a
+    /// field-free document).
+    pub fn field_marks(&self, page_index: usize) -> &[FieldResultMark] {
+        self.field_marks
             .get(page_index)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
@@ -639,6 +790,9 @@ impl LayoutEngine {
         // The page's tracked-change segments, flushed exactly alongside `page_marks`.
         let mut page_revs: Vec<RevisionMark> = Vec::new();
         let mut pages_revs: Vec<Vec<RevisionMark>> = Vec::new();
+        // The page's computed field results, flushed exactly alongside `page_marks`.
+        let mut page_fields: Vec<FieldResultMark> = Vec::new();
+        let mut pages_fields: Vec<Vec<FieldResultMark>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -658,6 +812,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_revs.push(std::mem::take(&mut page_revs));
+                        pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
                     }
 
@@ -834,6 +989,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_revs.push(std::mem::take(&mut page_revs));
+                        pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
                         let (mut relaid, _) = self.layout_paragraph(
                             para,
@@ -866,6 +1022,7 @@ impl LayoutEngine {
                         }
                         page_marks.append(&mut comment_marks_for(para, &relaid));
                         page_revs.extend(revision_marks_for(&self.font_library, para, &relaid));
+                        page_fields.extend(field_marks_for(&self.font_library, para, &relaid));
                         page.paragraphs.extend(relaid);
                     } else {
                         if let Some(p) = laid_paras.first() {
@@ -875,6 +1032,7 @@ impl LayoutEngine {
                         }
                         page_marks.append(&mut comment_marks_for(para, &laid_paras));
                         page_revs.extend(revision_marks_for(&self.font_library, para, &laid_paras));
+                        page_fields.extend(field_marks_for(&self.font_library, para, &laid_paras));
                         page.paragraphs.extend(laid_paras);
                     }
 
@@ -894,6 +1052,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_revs.push(std::mem::take(&mut page_revs));
+                        pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
                     }
 
@@ -928,6 +1087,7 @@ impl LayoutEngine {
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
                             pages_revs.push(std::mem::take(&mut page_revs));
+                            pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
                         }
 
@@ -959,6 +1119,7 @@ impl LayoutEngine {
                                 );
                                 page_marks.append(&mut comment_marks_for(cp, &cl));
                                 page_revs.extend(revision_marks_for(&self.font_library, cp, &cl));
+                                page_fields.extend(field_marks_for(&self.font_library, cp, &cl));
                                 page.paragraphs.extend(cl);
                             }
                         }
@@ -983,6 +1144,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_revs.push(std::mem::take(&mut page_revs));
+                        pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
                     }
 
@@ -1007,6 +1169,8 @@ impl LayoutEngine {
         self.comment_marks = pages_marks;
         pages_revs.push(page_revs);
         self.revision_marks = pages_revs;
+        pages_fields.push(page_fields);
+        self.field_marks = pages_fields;
         pages.push(page);
         pages
     }
@@ -1331,6 +1495,7 @@ impl LayoutEngine {
         page: &LaidOutPage,
         marks: &[CommentMark],
         revisions: &[RevisionMark],
+        fields: &[FieldResultMark],
         canvas: &mut Canvas,
     ) {
         // White background
@@ -1360,6 +1525,19 @@ impl LayoutEngine {
                     page.layout.content_width,
                     para.height,
                 );
+            }
+
+            // Field shading (Word's field shading): a complex field's computed result — the
+            // cached text between its `separate` and `end` markers (a TOC's entries, an index,
+            // a caption's SEQ number, a page number) — shows as the field it is: the light
+            // grey behind exactly that text, over the paragraph shading and behind the ink so
+            // the glyphs stay readable and never move. Fields without a computed result (an
+            // XE mark) fill nothing — the honest path.
+            for f in fields {
+                if f.y < para.y + para.height && para.y < f.y + f.height {
+                    canvas.set_fill(wo_renderer::color::Paint::Color(FIELD_SHADE));
+                    canvas.fill_rect(f.x, f.y, f.width, f.height);
+                }
             }
 
             // Draw list marker if present (before the paragraph's lines)
@@ -1739,6 +1917,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -1760,6 +1939,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let c0 = &line.chars[0];
@@ -1810,6 +1990,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let (x, w) = (pages[0].layout.content_x, pages[0].layout.content_width);
@@ -1852,6 +2033,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let (r, g, b) = {
@@ -1922,6 +2104,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         assert_eq!(
@@ -1936,6 +2119,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let (r, g, b, _) = canvas.get_pixel(px.0, px.1);
@@ -1952,6 +2136,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         assert_eq!(
@@ -2072,6 +2257,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let content_x = pages[0].layout.content_x;
@@ -2132,6 +2318,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let line = &pages[0].paragraphs[0].lines[0];
@@ -2225,6 +2412,7 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
         let fs_px = ins.font_size_pt * PT_TO_PX;
@@ -2330,7 +2518,288 @@ mod tests {
             &pages[0],
             engine.comment_marks(0),
             engine.revision_marks(0),
+            engine.field_marks(0),
             &mut canvas,
         );
+    }
+
+    // ── Field results ────────────────────────────────────────────────
+
+    use wo_ooxml::model::DocxRun;
+
+    /// A run of a complex field, exactly the shape the fields and toc engines write:
+    /// `marker` run with `text` (or None).
+    fn field_run(field: Option<FieldMarker>, text: &str) -> DocxRun {
+        DocxRun {
+            field,
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    /// A computed field result shows as the field it is: its chars map as result chars, they
+    /// become one [`FieldResultMark`] on the engine, and the painter fills Word's field
+    /// shading behind exactly that text — never behind the plain runs around it (pixel
+    /// check, host rasterizer).
+    #[test]
+    fn test_field_result_laid_out_and_shaded() {
+        use wo_ooxml::model::{DocxBlock, FieldMarker};
+
+        let begin = FieldMarker::Begin {
+            dirty: false,
+            locked: false,
+        };
+        let mut para = DocxParagraph::default();
+        para.runs.push(field_run(None, "abc "));
+        para.runs.push(field_run(Some(begin.clone()), ""));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" NUMPAGES ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+        para.runs.push(field_run(None, "NUMPAGES"));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+        para.runs.push(field_run(None, " tail"));
+
+        // The per-char state of the MODEL paragraph: the plumbing carries nothing, exactly
+        // the cached text shows.
+        let shown = field_result_chars(&para);
+        assert_eq!(shown.len(), 4 + 8 + 5, "every glyph laid out");
+        assert!(
+            !shown[..4].iter().any(|s| *s)
+                && shown[4..12].iter().all(|s| *s)
+                && !shown[12..].iter().any(|s| *s),
+            "exactly the result chars show: {shown:?}"
+        );
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+
+        // One mark, exactly the result's box: the first result glyph's left edge to its last
+        // right edge, the line's box and font size.
+        let marks = engine.field_marks(0);
+        assert_eq!(marks.len(), 1, "one segment: {marks:?}");
+        let m = &marks[0];
+        assert!((m.x - line.chars[4].x).abs() < 0.01, "x = {}", m.x);
+        assert!(
+            (m.x + m.width - line.chars[12].x).abs() < 0.01,
+            "the shade ends where ' tail' starts: {} vs {}",
+            m.x + m.width,
+            line.chars[12].x
+        );
+        assert!((m.y - line.y).abs() < 0.01);
+        assert!((m.height - line.height).abs() < 0.01);
+        assert!((m.font_size_pt - line.chars[4].font_size_pt).abs() < 0.01);
+
+        // Paint: the shade sits behind the result glyphs (its own grey), the plain runs
+        // around it stay unshaded, and the glyphs keep their ink on top.
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            &mut canvas,
+        );
+        let is_shade = |x: u32, y: u32| {
+            let (r, g, b, _) = canvas.get_pixel(x, y);
+            (r as f32 / 255.0 - FIELD_SHADE.r).abs() < 0.05
+                && (g as f32 / 255.0 - FIELD_SHADE.g).abs() < 0.05
+                && (b as f32 / 255.0 - FIELD_SHADE.b).abs() < 0.05
+        };
+        assert!(
+            is_shade(m.x as u32 + 1, line.y as u32 + 2),
+            "no field shading behind the result"
+        );
+        let is_white = |x: u32, y: u32| {
+            let (r, g, b, _) = canvas.get_pixel(x, y);
+            r > 245 && g > 245 && b > 245
+        };
+        assert!(
+            is_white(line.chars[0].x as u32 + 1, line.y as u32 + 2),
+            "plain text must not shade"
+        );
+        assert!(
+            is_white(line.chars[13].x as u32 + 1, line.y as u32 + 2),
+            "the run after the field must not shade"
+        );
+        assert!(
+            is_shade((m.x + m.width - 1.0) as u32, line.y as u32 + 2),
+            "the shade reaches the result's last glyph"
+        );
+    }
+
+    /// The header's shape — "Page 1 of 1" as plain runs around TWO fields — shades the two
+    /// results and nothing else: one mark per computed result, never the words between them.
+    #[test]
+    fn test_two_results_two_marks_and_the_words_between_unshaded() {
+        use wo_ooxml::model::{DocxBlock, FieldMarker};
+
+        let begin = FieldMarker::Begin {
+            dirty: false,
+            locked: false,
+        };
+        let mut para = DocxParagraph::default();
+        para.runs.push(field_run(None, "Page "));
+        para.runs.push(field_run(Some(begin.clone()), ""));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" PAGE ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+        para.runs.push(field_run(None, "1"));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+        para.runs.push(field_run(None, " of "));
+        para.runs.push(field_run(Some(begin), ""));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" NUMPAGES ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+        para.runs.push(field_run(None, "1"));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let marks = engine.field_marks(0);
+        assert_eq!(marks.len(), 2, "one mark per result: {marks:?}");
+        let line = &pages[0].paragraphs[0].lines[0];
+        // "Page " is 5 chars (indexes 0-4), the first "1" at 5, " of " at 6..10, the second
+        // "1" at index 10.
+        assert!((marks[0].x - line.chars[5].x).abs() < 0.01);
+        assert!((marks[1].x - line.chars[10].x).abs() < 0.01);
+        assert!(
+            marks[0].x + marks[0].width <= line.chars[6].x + 0.01,
+            "the first shade stops before ' of '"
+        );
+    }
+
+    /// A field WITHOUT a computed result (an XE mark: begin / instruction / end — no
+    /// separate) paints nothing: the honest path shades nothing, wraps nothing, moves
+    /// nothing.
+    #[test]
+    fn test_a_field_without_a_result_shades_nothing() {
+        use wo_ooxml::model::{DocxBlock, FieldMarker};
+
+        let mut para = DocxParagraph::default();
+        para.runs.push(field_run(None, "abc "));
+        para.runs.push(field_run(
+            Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            "",
+        ));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" XE \"Rust\" ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+        para.runs.push(field_run(None, "def"));
+
+        assert!(field_result_chars(&para).iter().all(|s| !s));
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert!(engine.field_marks(0).is_empty());
+        assert!(engine.field_marks(99).is_empty(), "out-of-range → empty");
+
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            &mut canvas,
+        );
+        let line = &pages[0].paragraphs[0].lines[0];
+        let (r, g, b, _) = canvas.get_pixel(line.chars[0].x as u32 + 1, line.y as u32 + 2);
+        assert!(
+            r > 245 && g > 245 && b > 245,
+            "unexpected shading: ({r},{g},{b})"
+        );
+    }
+
+    /// A result that wraps yields one mark per line it crosses (the shade follows the text),
+    /// and a multi-line cached result (a TOC's entries) shades every entry line.
+    #[test]
+    fn test_field_marks_wrap_and_multi_line_results() {
+        use wo_ooxml::model::{DocxBlock, FieldMarker};
+
+        // One long cached result wrapped over several lines.
+        let mut para = DocxParagraph::default();
+        para.runs.push(field_run(
+            Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            "",
+        ));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" TOC \\o \"1-3\" \\h ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+        para.runs.push(field_run(None, "w".repeat(300).as_str()));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        let marks = engine.field_marks(0);
+        assert!(
+            laid.lines.len() > 1,
+            "the fixture must wrap: {} lines",
+            laid.lines.len()
+        );
+        assert_eq!(
+            marks.len(),
+            laid.lines.len(),
+            "one mark per line the result crosses: {marks:?}"
+        );
+        for (m, l) in marks.iter().zip(&laid.lines) {
+            assert!((m.y - l.y).abs() < 0.01);
+            assert!((m.x - l.chars[0].x).abs() < 0.01, "each line shades from 0");
+        }
+
+        // A TOC's cached result is one text with '\n' between the entries — the line loop
+        // drops the '\n', so the entries shade line by line.
+        let mut para = DocxParagraph::default();
+        para.runs.push(field_run(
+            Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            "",
+        ));
+        para.runs.push(field_run(
+            Some(FieldMarker::Instruction(" TOC \\o \"1-3\" \\h ".into())),
+            "",
+        ));
+        para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+        para.runs.push(field_run(None, "One\nTwo\nThree"));
+        para.runs.push(field_run(Some(FieldMarker::End), ""));
+
+        let mut body = DocxBody::default();
+        body.blocks.clear();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        assert_eq!(laid.lines.len(), 3, "one line per entry");
+        let marks = engine.field_marks(0);
+        assert_eq!(marks.len(), 3, "one shade per entry line: {marks:?}");
+        for (m, l) in marks.iter().zip(&laid.lines) {
+            assert!((m.y - l.y).abs() < 0.01);
+            assert!((m.x - l.chars[0].x).abs() < 0.01);
+        }
     }
 }

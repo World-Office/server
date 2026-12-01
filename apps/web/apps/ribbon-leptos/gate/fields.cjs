@@ -65,6 +65,37 @@ const url = process.argv[2];
       for (let i = 0; i < d.length; i += 4) if (d[i] < 128 && d[i + 1] < 128) n++;
       return n;
     });
+  // Per-row dark-ink and field-shade counts on page 0. The shade (Word's field-shading grey,
+  // the render chain's field-result pixels) is counted only in the ink-free strips just above
+  // the glyphs' ink top — inside the shade's line box, clear of the glyphs' own antialiasing,
+  // which is neutral grey too. Plain rows hold a few noise pixels; a shaded result adds its
+  // whole width, twice.
+  const canvasScan = () =>
+    page.evaluate(() => {
+      const c = document.querySelector('.page canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      const rows = [];
+      for (let y = 0; y < c.height; y++) {
+        let dark = 0;
+        let shade = 0;
+        for (let x = 0; x < c.width; x++) {
+          const i = (y * c.width + x) * 4;
+          const r = d[i];
+          const g = d[i + 1];
+          const b = d[i + 2];
+          if (r < 128 && g < 128) dark++;
+          else if (r >= 200 && r <= 235 && Math.abs(r - g) <= 3 && Math.abs(g - b) <= 3) shade++;
+        }
+        rows.push([dark, shade]);
+      }
+      return rows;
+    });
+  const shadeAboveInk = (rows) => {
+    const top = rows.findIndex(([dark]) => dark >= 3);
+    let n = 0;
+    for (let y = Math.max(0, top - 2); y < top; y++) n += rows[y][1];
+    return n;
+  };
   // The runs of the first body paragraph, as {text, field} pairs.
   const runs = async () =>
     (await model()).blocks[0].runs.map((r) => ({ text: r.text, field: r.field }));
@@ -76,6 +107,13 @@ const url = process.argv[2];
   await page.keyboard.type('abc def');
   check('typing works', (await status()) === 'insert ok', await status());
   const inkBefore = await ink();
+  // Plain text computes no field: no field shading anywhere (the honest path paints nothing).
+  const plainShade = shadeAboveInk(await canvasScan());
+  check(
+    'plain text paints no field shading',
+    plainShade <= 40,
+    `${plainShade} shade px above the ink`,
+  );
 
   // ── 2. insertPageNumber: Page PAGE of NUMPAGES lands in the (created) header
   await page.click('[role=tab]#tab-layout');
@@ -113,6 +151,14 @@ const url = process.argv[2];
     'the body is untouched by the header op',
     (await runs()).every((r) => !markerName(r.field)),
     JSON.stringify(await runs()),
+  );
+  // The header's PAGE / NUMPAGES results are computed — but the header is not body layout,
+  // so nothing paints on the page for them (the honest render, model truth decides above).
+  const hdrShade = shadeAboveInk(await canvasScan());
+  check(
+    "the header's fields paint nothing on the body page",
+    Math.abs(hdrShade - plainShade) <= 25,
+    `plain ${plainShade}, after the header op ${hdrShade}`,
   );
   // A repeat click appends honestly (no fake success, no crash).
   await page.click('#insert-page-number');
@@ -153,6 +199,13 @@ const url = process.argv[2];
     'a punctuated name is refused',
     s === 'insertField failed — a field name is letters and digits, with switches after a backslash (PAGE, NUMPAGES, DATE …)',
     s,
+  );
+  // Refused ops compute nothing, paint nothing.
+  const refusedShade = shadeAboveInk(await canvasScan());
+  check(
+    'the refusals paint nothing',
+    Math.abs(refusedShade - plainShade) <= 25,
+    `plain ${plainShade}, after the refusals ${refusedShade}`,
   );
 
   // ── 5. The dialog inserts the named field at the caret
@@ -199,6 +252,34 @@ const url = process.argv[2];
     'the field name draws on the page (ink grew)',
     inkAfter > inkBefore + 20,
     `before ${inkBefore}, after ${inkAfter}`,
+  );
+  // …and it draws AS a field: Word's field-shading grey behind exactly the computed result's
+  // text, never behind the plain runs around it (measured above the glyph ink).
+  const fieldShade = shadeAboveInk(await canvasScan());
+  check(
+    "the computed result shows as a field (field shading behind it)",
+    fieldShade >= 100,
+    `plain ${plainShade}, field ${fieldShade}`,
+  );
+
+  // ── 5b. A TOC named through the dialog: the honest placeholder — the cached text the
+  // engine wrote ("TOC") is the computed result, and it renders as the field it is too.
+  await focusEditor();
+  await page.keyboard.press('End');
+  await openButton('#insert-field', 'layout');
+  s = await submit('toc');
+  check('the TOC field lands with an exact status', s === 'insertField ok (field "TOC")', s);
+  const typedToc = (await runs()).map((r) => r.text).join('');
+  check(
+    'the TOC result text renders at the caret',
+    typedToc === 'abc defNUMPAGESTOC',
+    typedToc,
+  );
+  const tocShade = shadeAboveInk(await canvasScan());
+  check(
+    'the TOC result text shows as a field too',
+    tocShade > fieldShade + 30,
+    `field ${fieldShade}, + TOC ${tocShade}`,
   );
 
   // ── 6. References: caption and cross-reference stay honestly unavailable

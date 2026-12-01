@@ -1579,11 +1579,12 @@ pub fn render_laid_out_page(
         .get_mut(&canvas_handle)
         .ok_or_else(|| format!("Canvas handle {} not found", canvas_handle))?;
 
-    // Render (the engine laid these pages out — its per-page comment marks and tracked-change
-    // segments ride along)
+    // Render (the engine laid these pages out — its per-page comment marks, tracked-change
+    // segments and field results ride along)
     let marks = engine.comment_marks(page_index as usize);
     let revisions = engine.revision_marks(page_index as usize);
-    engine.render_page_to_canvas(page, marks, revisions, canvas);
+    let fields = engine.field_marks(page_index as usize);
+    engine.render_page_to_canvas(page, marks, revisions, fields, canvas);
 
     Ok(())
 }
