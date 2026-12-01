@@ -151,6 +151,74 @@ fn test_emu_to_px_conversion() {
 
 // -- LayoutEngine image layout tests --
 
+/// An inline picture on a RUN (`DocxRun.image_rid` + extents, captured at parse time) is laid
+/// out after its paragraph's text — the layout used to ignore it, so a loaded inline picture was
+/// invisible. The rid resolves through `image_rels` (target relative to `word/`) + `media` (zip
+/// path); a picture with no stored extent is skipped rather than drawn at a lie.
+#[test]
+fn test_layout_inline_run_image_after_its_paragraph() {
+    use wo_ooxml::model::{DocxRun, MediaPart, Relationship};
+    let mut engine = LayoutEngine::new();
+    let para = |rid: Option<&str>, w: Option<u32>, h: Option<u32>| {
+        DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![
+                DocxRun {
+                    text: "caption".into(),
+                    ..Default::default()
+                },
+                DocxRun {
+                    text: String::new(),
+                    image_rid: rid.map(str::to_string),
+                    image_width_emu: w,
+                    image_height_emu: h,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+    };
+    let body = DocxBody {
+        blocks: vec![
+            para(Some("rId5"), Some(12700), Some(25400)), // 4/3 x 8/3 px
+            para(Some("rId9"), None, None),               // no extent: skipped
+            para(Some("rIdMissing"), Some(12700), Some(12700)), // dangling rid: skipped
+        ],
+        image_rels: vec![
+            Relationship {
+                id: "rId5".into(),
+                rel_type: "image".into(),
+                target: "media/pic.png".into(),
+                target_mode: None,
+            },
+            Relationship {
+                id: "rId9".into(),
+                rel_type: "image".into(),
+                target: "media/q.png".into(),
+                target_mode: None,
+            },
+        ],
+        media: vec![
+            MediaPart {
+                name: "word/media/pic.png".into(),
+                bytes: create_test_image_10x10_green(),
+            },
+            MediaPart {
+                name: "word/media/q.png".into(),
+                bytes: create_test_image_10x10_green(),
+            },
+        ],
+        ..Default::default()
+    };
+    let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+    let imgs: Vec<_> = pages.iter().flat_map(|p| p.images.iter()).collect();
+    assert_eq!(imgs.len(), 1, "only the resolvable, sized picture is drawn");
+    assert!((imgs[0].width - 4.0 / 3.0).abs() < 0.01);
+    assert!((imgs[0].height - 8.0 / 3.0).abs() < 0.01);
+    // Placed after the first paragraph's text, not at the page top.
+    let first_line_y = pages[0].paragraphs[0].y;
+    assert!(imgs[0].y >= first_line_y, "{} >= {first_line_y}", imgs[0].y);
+}
+
 #[test]
 fn test_layout_image_basic() {
     let mut engine = LayoutEngine::new();

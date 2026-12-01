@@ -1360,6 +1360,15 @@ impl LayoutEngine {
                         .map(|v| v as f32 * PT_TO_PX / 20.0)
                         .unwrap_or(0.0);
                     cursor_y += default_fs * PT_TO_PX * 0.3;
+                    // Inline pictures of this paragraph (image-bearing runs), after its text.
+                    self.place_inline_images(
+                        para,
+                        body,
+                        &pl,
+                        &mut page,
+                        &mut cursor_y,
+                        max_content_y,
+                    );
                 }
                 DocxBlock::Table(table) => {
                     if cursor_y > max_content_y - 20.0 {
@@ -1623,6 +1632,68 @@ impl LayoutEngine {
 
     /// Layout a single paragraph into lines with character-level positioning.
     #[allow(clippy::too_many_arguments)]
+    /// Place the inline pictures of a paragraph (`DocxRun.image_rid` + `image_width_emu` /
+    /// `image_height_emu`, captured at parse time) after the paragraph's text, each on its own
+    /// baseline below it, advancing `cursor_y` by its height. The model has always kept these
+    /// runs; the layout ignored them, so a loaded inline picture was invisible and the shapes
+    /// family refused every insertion as unrenderable (see `ops/shapes.rs`). This is the
+    /// smallest honest step: the picture is drawn at its stored extent, in flow, after its
+    /// paragraph — not wrapped by text (`wrapping` stays an honest refusal until the line
+    /// breaker knows floating objects). Returns the height consumed.
+    ///
+    /// `ponytail:` in-flow placement, not text wrap; upgrade path is a float box in
+    /// `layout_paragraph`'s line breaker when a loaded document actually needs it.
+    fn place_inline_images(
+        &self,
+        para: &DocxParagraph,
+        body: &DocxBody,
+        pl: &PageLayout,
+        page: &mut LaidOutPage,
+        cursor_y: &mut f32,
+        max_content_y: f32,
+    ) -> f32 {
+        let emu_to_px = PT_TO_PX / 12700.0;
+        let mut consumed = 0.0;
+        for run in para.runs.iter().filter(|r| r.image_rid.is_some()) {
+            let Some(rid) = run.image_rid.as_deref() else {
+                continue;
+            };
+            let Some(part) = body
+                .image_rels
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|rel| body.media.iter().find(|m| m.name.ends_with(&rel.target)))
+            else {
+                continue;
+            };
+            // No stored extent (a malformed `wp:extent`): a 1-px picture is invisible, so skip
+            // rather than draw a lie.
+            let (Some(w_emu), Some(h_emu)) = (run.image_width_emu, run.image_height_emu) else {
+                continue;
+            };
+            let (w_px, h_px) = (w_emu as f32 * emu_to_px, h_emu as f32 * emu_to_px);
+            if w_px <= 0.0 || h_px <= 0.0 {
+                continue;
+            }
+            // Same page-fit rule as the body-level `DocxBlock::Image` arm.
+            if *cursor_y + h_px > max_content_y && *cursor_y > pl.content_y + 5.0 {
+                continue; // ponytail: a picture that does not fit is dropped from this page, not pushed to the next (the paragraph arm owns the page break)
+            }
+            page.images.push(LaidOutImage {
+                bytes: part.bytes.clone(),
+                x: pl.content_x,
+                y: *cursor_y,
+                width: w_px,
+                height: h_px,
+                width_emu: w_emu,
+                height_emu: h_emu,
+            });
+            *cursor_y += h_px;
+            consumed += h_px;
+        }
+        consumed
+    }
+
     fn layout_paragraph(
         &mut self,
         para: &DocxParagraph,

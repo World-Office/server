@@ -14,17 +14,25 @@
 //!   the caret paragraph, as the model's math marker run (`DocxRun.math`: the verbatim subtree
 //!   plus the linear `m:t` text — the serializer re-emits the subtree bare, the renderer draws
 //!   the linear text; the model has no 2-D math layout). `value` is the equation in linear form.
-//! * `insert-shape` / `insert-text-box` / `insert-text-art` — honest `Err`s ([`STUBS`]): a
-//!   shape, a text box and WordArt are floating `wps` drawings; the model keeps a `<w:drawing>`
-//!   only as verbatim XML on a run (`DocxRun.drawing`) and the renderer lays out none of it, so
-//!   an insertion would be invisible — refused, not faked.
+//! * `insert-text-box` — the text as a bordered paragraph after the caret paragraph (the
+//!   model's `w:pBdr`, drawn as a box on all four sides): visible, editable, round-tripped.
+//! * `insert-text-art` — the text as 36-pt bold coloured type after the caret paragraph.
+//! * `insert-shape` — an honest `Err` ([`STUBS`]): a shape is a floating `wps` drawing; the
+//!   model keeps a `<w:drawing>` only as verbatim XML on a run and has no shape primitive to
+//!   build one, so an insertion would be invisible — refused, not faked.
+//!
+//! The layout now draws a run's inline picture (`DocxRun.image_rid`, see
+//! `layout::place_inline_images`), so a LOADED inline picture is no longer invisible.
 //!
 //! Add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)` helpers
 //! through [`OpCtx`]. `lib.rs` stores the body, clears a consumed selection and re-lays out
 //! after you return. Contract: a missing / malformed value is an `Err` whose text does NOT start
 //! with the op name; unit tests live in [`shapes_tests`] (inline — this family's file).
 use super::OpCtx;
-use wo_ooxml::model::{DocxBlock, DocxImage, DocxMath, DocxParagraph, DocxRun};
+use wo_ooxml::model::{
+    DocxBlock, DocxBorder, DocxImage, DocxMath, DocxParagraph, DocxParagraphBorders,
+    DocxParagraphProperties, DocxRun,
+};
 
 /// The op names this family answers through [`super::dispatch`].
 pub const OPS: &[&str] = &[
@@ -37,7 +45,7 @@ pub const OPS: &[&str] = &[
 
 /// The ops that answer an honest `Err` (the renderer lays out no floating drawing) — `ops::mod`'s
 /// `stubs_answer_honestly` test covers exactly these; the family's own tests cover the rest.
-pub const STUBS: &[&str] = &["insert-shape", "insert-text-box", "insert-text-art"];
+pub const STUBS: &[&str] = &["insert-shape"];
 
 /// EMU per CSS pixel at 96 dpi (914 400 EMU per inch ÷ 96) — the layout engine's scale for a
 /// `DocxImage` extent (`layout.rs`: EMU ÷ 12700 × 4/3).
@@ -52,14 +60,8 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             "the renderer lays out no shapes — a shape is a floating drawing the model keeps as raw XML and never draws"
                 .into(),
         ),
-        "insert-text-box" => Err(
-            "the renderer lays out no text boxes — a text box is a floating drawing the model keeps as raw XML and never draws"
-                .into(),
-        ),
-        "insert-text-art" => Err(
-            "the renderer lays out no WordArt — WordArt is a styled floating drawing the model keeps as raw XML and never draws"
-                .into(),
-        ),
+        "insert-text-box" => insert_text_box(value.trim(), ctx),
+        "insert-text-art" => insert_text_art(value.trim(), ctx),
         _ => Err(format!("unknown op for the shapes family: `{op}`")),
     }
 }
@@ -119,6 +121,69 @@ fn insert_equation(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
             ..Default::default()
         }),
     );
+    Ok(())
+}
+
+/// `insert-text-box`: the text as a bordered paragraph after the caret paragraph — the
+/// model's own paragraph border (`w:pBdr`), which the renderer draws as a 1-px box on all four
+/// sides. A text box IS text in a frame; as a paragraph it is visible, editable, selectable and
+/// round-tripped. It does not float: `wrapping` around it stays an honest refusal.
+fn insert_text_box(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("type the text box's text".into());
+    }
+    let side = |sz: u32| {
+        Some(DocxBorder {
+            style: "single".into(),
+            size: Some(sz),
+            color: Some("000000".into()),
+            space: Some(4),
+        })
+    };
+    let para = DocxParagraph {
+        runs: vec![DocxRun {
+            text: text.to_string(),
+            ..Default::default()
+        }],
+        properties: DocxParagraphProperties {
+            borders: Some(DocxParagraphBorders {
+                top: side(6),
+                right: side(6),
+                bottom: side(6),
+                left: side(6),
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let after = caret_block(ctx);
+    ctx.body
+        .blocks
+        .insert(after + 1, DocxBlock::Paragraph(para));
+    Ok(())
+}
+
+/// `insert-text-art`: the text as a 36-pt bold coloured paragraph after the caret paragraph.
+/// WordArt IS display lettering; the model has no text effects (outline, fill, warp), so this
+/// is plain large type — real, editable, round-tripped — not a pretend effect.
+fn insert_text_art(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("type the WordArt text".into());
+    }
+    let para = DocxParagraph {
+        runs: vec![DocxRun {
+            text: text.to_string(),
+            bold: true,
+            font_size: Some(72), // half-points → 36 pt
+            color: Some("C00000".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let after = caret_block(ctx);
+    ctx.body
+        .blocks
+        .insert(after + 1, DocxBlock::Paragraph(para));
     Ok(())
 }
 
@@ -547,24 +612,56 @@ mod shapes_tests {
         );
     }
 
-    /// The floating objects answer their honest refusals: never the op name first, never a
-    /// change to the body.
+    /// A shape is still refused honestly (the model has no shape primitive): never the op
+    /// name first, never a change to the body.
     #[test]
-    fn the_floating_objects_are_refused_honestly() {
+    fn a_shape_is_refused_honestly() {
         let mut c = ctx();
-        for (op, word) in [
-            ("insert-shape", "shapes"),
-            ("insert-text-box", "text boxes"),
-            ("insert-text-art", "WordArt"),
-        ] {
-            let e = apply(op, "rectangle", &mut c).expect_err("refused");
-            assert!(!e.starts_with(op), "{op}: {e}");
-            assert!(e.starts_with("the renderer lays out no "), "{op}: {e}");
-            assert!(e.contains(word), "{op}: {e}");
-            assert!(e.contains("raw XML"), "{op}: {e}");
-        }
+        let e = apply("insert-shape", "rectangle", &mut c).expect_err("refused");
+        assert!(!e.starts_with("insert-shape"), "{e}");
+        assert!(e.starts_with("the renderer lays out no shapes"), "{e}");
+        assert!(e.contains("raw XML"), "{e}");
         assert_eq!(c.body.blocks.len(), 2);
         let e = apply("insert-unknown", "", &mut c).expect_err("refused");
         assert_eq!(e, "unknown op for the shapes family: `insert-unknown`");
+    }
+
+    /// A text box is a bordered paragraph after the caret: the model's own `w:pBdr` on all four
+    /// sides, the text as its run, the caret paragraph untouched.
+    #[test]
+    fn a_text_box_lands_as_a_bordered_paragraph() {
+        let mut c = ctx();
+        apply("insert-text-box", "  Note: read this  ", &mut c).expect("insert");
+        let DocxBlock::Paragraph(para) = &c.body.blocks[1] else {
+            panic!("the text box is its own paragraph after the caret paragraph");
+        };
+        assert_eq!(para.runs[0].text, "Note: read this");
+        let b = para.properties.borders.as_ref().expect("a frame");
+        for side in [&b.top, &b.right, &b.bottom, &b.left] {
+            let s = side.as_ref().expect("all four sides");
+            assert_eq!(s.style, "single");
+            assert!(s.size.unwrap_or(0) > 0);
+        }
+        let DocxBlock::Paragraph(first) = &c.body.blocks[0] else {
+            panic!("paragraph")
+        };
+        assert_eq!(first.runs[0].text, "first");
+        let e = apply("insert-text-box", "   ", &mut c).expect_err("blank refused");
+        assert!(!e.starts_with("insert-text-box"), "{e}");
+    }
+
+    /// WordArt is 36-pt bold coloured type (half-points: 72) — real, editable text.
+    #[test]
+    fn text_art_lands_as_large_bold_coloured_type() {
+        let mut c = ctx();
+        apply("insert-text-art", "SALE", &mut c).expect("insert");
+        let DocxBlock::Paragraph(para) = &c.body.blocks[1] else {
+            panic!("paragraph")
+        };
+        let r = &para.runs[0];
+        assert_eq!(r.text, "SALE");
+        assert!(r.bold);
+        assert_eq!(r.font_size, Some(72));
+        assert!(r.color.as_deref().is_some_and(|c| c.len() == 6));
     }
 }
