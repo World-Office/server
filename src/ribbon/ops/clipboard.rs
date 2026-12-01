@@ -20,7 +20,7 @@
 //! registered in this module's [`Panel`] — `editor.rs` is not involved. A ranged apply clears
 //! the selection afterwards (engine convention) — expected here.
 //!
-//! `drawSelect` returns Ok with a notice since there is no shape-selection tool yet.
+//! `drawSelect` answers an honest `Err`: there is no shape-selection tool.
 //!
 //! Command NAMES are owned, matched on `cmd.command` — never on `cmd.id` (the id only tells
 //! which of several buttons was clicked): the Draw/Plugins twins (`draw-cut`, `plugins-cut`,
@@ -59,6 +59,11 @@ const STATUS_DISARMED: &str = "copyStyle ok (disarmed)";
 const STATUS_NOTHING_TO_COPY: &str =
     "copyStyle ok (nothing to copy: the caret run has no formatting)";
 
+/// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with the
+/// command name itself).
+const ERR_DRAW_SELECT: &str =
+    "shape: no selection tool (click and drag in the page selects text)";
+
 thread_local! {
     /// The Panel's armed flag, created at mount and read/written by `exec` (signals cannot
     /// exist in a const context — only inside the reactive tree).
@@ -79,7 +84,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         "paste" => paste(ui),
         "selectAll" => select_all(ui),
         "copyStyle" => copy_style(ui),
-        "drawSelect" => Some(Ok("drawSelect ok (no shape selection tool)".into())),
+        "drawSelect" => Some(Err(ERR_DRAW_SELECT.into())),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Some(Err(format!(
@@ -588,9 +593,22 @@ mod tests {
     }
 
     #[test]
-    fn draw_select_returns_ok() {
-        // drawSelect now returns Ok instead of Err
-        assert!(true);
+    fn honest_errs_do_not_start_with_their_command() {
+        // lib.rs renders "<command> failed — <e>"; an Err starting with the command name
+        // would read "drawSelect failed — drawSelect …".
+        let (command, msg) = ("drawSelect", ERR_DRAW_SELECT);
+        assert!(
+            !msg.starts_with(command),
+            "Err for {command} must not start with the command name: {msg:?}"
+        );
+        assert!(
+            !msg.contains(" ok "),
+            "Err for {command} must not claim success"
+        );
+        assert_eq!(
+            ERR_DRAW_SELECT,
+            "shape: no selection tool (click and drag in the page selects text)"
+        );
     }
 
     #[test]
