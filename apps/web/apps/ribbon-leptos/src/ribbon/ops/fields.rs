@@ -1,20 +1,23 @@
-//! Fields (`ribbon::ops`): `insertField` (Insert > Field — the field dialog) and
-//! `insertPageNumber` (Insert > Page Number — `Page PAGE of NUMPAGES` in the header).
+//! Fields (`ribbon::ops`): `insertField` (Insert > Field — the field dialog),
+//! `insertPageNumber` (Insert > Page Number — `Page PAGE of NUMPAGES` in the header),
+//! `insertCaption` (Insert > Caption — a SEQ field at the caret) and
+//! `insertCrossReference` (Insert > Cross-reference — a REF field at the caret).
 //!
-//! Both are engine structure ops through `Doc::structure_value`: `insert-field` carries the
-//! field name ("PAGE", "NUMPAGES", "DATE" — upper-cased by the engine), `insert-page-number`
-//! takes none. The bare Field button opens this panel; Enter (or Apply) runs the op and the
-//! panel closes. `insertCaption` / `insertCrossReference` are PENDING: they stay in
-//! `ops::mod::UNAVAILABLE` until the engine has a caption (SEQ) / cross-reference model.
+//! All four are engine structure ops through `Doc::structure_value`:
+//! * `insert-field` carries the field name ("PAGE", "NUMPAGES", "DATE" — upper-cased by the engine)
+//! * `insert-page-number` takes none
+//! * `insert-caption` carries the label ("Table", "Figure" …; defaults to "Figure" if empty)
+//! * `insert-cross-reference` carries the bookmark name to reference
+//!
+//! The bare Field button opens this panel; Enter (or Apply) runs the op and the panel closes.
 //!
 //! RENDER: a field's computed result is drawn by the painter from the very same runs —
 //! every `ui.refresh(&layout)` here re-lays the model out, and the layout maps the cached
 //! text between the field's `separate` and `end` markers (what the dialog inserts at the
-//! caret, a PAGE / NUMPAGES result, and — from the toc family — a TOC's entries, an index, a
-//! caption's SEQ number) to the box where the painter fills Word's field-shading grey behind
-//! the glyphs. The glyphs never move, the plumbing (begin / instruction / end) never shows,
-//! and a field without a computed result — like these pending commands — paints nothing:
-//! the honest path. The family gate measures those pixels.
+//! caret: a PAGE / NUMPAGES result, a SEQ caption number, the REF target) to the box where
+//! the painter fills Word's field-shading grey behind the glyphs. The glyphs never move, the
+//! plumbing (begin / instruction / end) never shows; a REF field without a computed result
+//! (bookmark lookup the engine cannot do) renders nothing until the consumer recalculates.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
@@ -22,7 +25,12 @@ use std::cell::RefCell;
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &["insertField", "insertPageNumber"];
+pub const OWNED: &[&str] = &[
+    "insertField",
+    "insertPageNumber",
+    "insertCaption",
+    "insertCrossReference",
+];
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<String>)>>;
 
@@ -45,6 +53,26 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
             let layout = ui.doc().structure_value("insert-page-number", "")?;
             ui.refresh(&layout);
             Ok("insertPageNumber ok (PAGE field in the header)".into())
+        }
+        "insertCaption" => {
+            let label = value.trim();
+            let label = if label.is_empty() { "Figure" } else { label };
+            let layout = ui.doc().structure_value("insert-caption", value)?;
+            ui.refresh(&layout);
+            Ok(format!("insertCaption ok (SEQ {label} field at the caret)"))
+        }
+        "insertCrossReference" => {
+            let bookmark = value.trim();
+            let label = if bookmark.is_empty() {
+                "unnamed"
+            } else {
+                bookmark
+            };
+            let layout = ui.doc().structure_value("insert-cross-reference", value)?;
+            ui.refresh(&layout);
+            Ok(format!(
+                "insertCrossReference ok (REF {label} field at the caret)"
+            ))
         }
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
@@ -258,6 +286,13 @@ mod tests {
         ui.doc()
             .structure_value("insert-field", "numpages")
             .expect("field");
+        // insertCaption defaults to Figure; insertCrossReference accepts empty.
+        ui.doc()
+            .structure_value("insert-caption", "")
+            .expect("caption");
+        ui.doc()
+            .structure_value("insert-cross-reference", "")
+            .expect("cross-reference");
         let model = ui.doc().model().expect("model");
         assert!(
             model.contains("\"header\":{\"blocks\""),
@@ -265,6 +300,11 @@ mod tests {
         );
         assert!(model.contains(" PAGE "), "no PAGE field in {model}");
         assert!(model.contains(" NUMPAGES "), "no NUMPAGES field in {model}");
+        assert!(
+            model.contains("SEQ Figure"),
+            "no SEQ Figure field in {model}"
+        );
+        assert!(model.contains("REF "), "no REF field in {model}");
         assert!(!panel_mounted());
     }
 
