@@ -173,7 +173,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("groupObjects", "the engine has no shape model to group"),
     ("highlightCode", "plugins are not available in the editor"),
     ("hyphenation", "the engine has no hyphenation"),
-    ("image", "the engine has no image model"),
     (
         "insertCaption",
         "captions need fields — not in the engine (a caption numbers through a SEQ field)",
@@ -183,7 +182,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "insertCrossReference",
         "cross-references need bookmarks and fields — not in the engine",
     ),
-    ("insertShape", "the engine has no shape model"),
     (
         "insertSmartArt",
         "the engine has no shape model (SmartArt is a shape diagram)",
