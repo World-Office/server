@@ -16,8 +16,14 @@ pub mod notes;
 // keeps the file name the family gate and the scope spell).
 #[path = "page-decor.rs"]
 pub mod page_decor;
+pub mod plugins;
 pub mod revisions;
 pub mod shapes;
+// The plugin registry + lifecycle lives OUTSIDE `ops/` at `src/plugins/`; the `#[path]`
+// alias wires it into this tree (the crate root is pre-wired only for the families). The
+// ribbon reads it straight as `wo_renderer_wasm::ops::plugin_registry`.
+#[path = "../plugins/mod.rs"]
+pub mod plugin_registry;
 pub mod toc;
 
 /// What a family op sees: the handle, the body being edited, the caret and the selection anchor
@@ -40,6 +46,7 @@ pub const FAMILIES: &[(&str, &[&str])] = &[
     ("lang", lang::OPS),
     ("page_decor", page_decor::OPS),
     ("shapes", shapes::OPS),
+    ("plugins", plugins::OPS),
 ];
 
 /// Does any family answer `op`?
@@ -59,6 +66,7 @@ pub fn dispatch(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         op if lang::OPS.contains(&op) => lang::apply(op, value, ctx),
         op if page_decor::OPS.contains(&op) => page_decor::apply(op, value, ctx),
         op if shapes::OPS.contains(&op) => shapes::apply(op, value, ctx),
+        op if plugins::OPS.contains(&op) => plugins::apply(op, value, ctx),
 
         _ => Err(format!("Unknown structure op: {}", op)),
     }
@@ -135,6 +143,12 @@ mod tests {
                 // remaining stubs (`STUBS`: shape / text box / WordArt) stay honest about what
                 // the renderer lays out — no floating drawing.
                 if shapes::OPS.contains(&op) && !shapes::STUBS.contains(&op) {
+                    continue;
+                }
+                // The plugins family implements all its ops (registry + lifecycle: the engine
+                // state is `src/plugins/`, not the document, so the ops succeed on purpose).
+                // Its own tests hold the contract.
+                if plugins::OPS.contains(&op) {
                     continue;
                 }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
