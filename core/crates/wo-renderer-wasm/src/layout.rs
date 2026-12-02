@@ -282,6 +282,39 @@ pub struct LaidOutShape {
     pub height_emu: u32,
 }
 
+/// A floating rect (the engine's `wp:anchor` equivalent) that the line breaker wraps text
+/// around. Laid out from a `DocxBlock::Image` whose `float` is set, carried by
+/// [`LayoutEngine::layout_paragraph`] so each wrapping line's available width narrows exactly
+/// over the rect's vertical band — text resumes the full line width below it, and a line at
+/// the side of a `left` float starts at the float's right edge. This is the "float box in the
+/// line breaker" the shapes family's wrap controls sit on top of; the model's parsed `wp:anchor`
+/// wrap mode (`DocxImage.wrap_mode`) rides along and is honored by the line breaker.
+#[derive(Debug, Clone)]
+pub struct LaidOutFloat {
+    /// Horizontal anchor: `"left"` or `"right"` (an `wp:anchor` `positionH` alignment).
+    pub align: String,
+    /// Left edge of the rect, in page px.
+    pub x: f32,
+    /// Top edge of the rect, in page px (the page's content-box coordinate the line breaker
+    /// compares each line's top against).
+    pub y: f32,
+    /// Width of the rect, in page px.
+    pub width: f32,
+    /// Height of the rect, in page px.
+    pub height: f32,
+    /// The wrap mode the anchor asks for (`"square"` narrows both sides the rect touches;
+    /// `"top-and-bottom"` narrows only over the band and never at the side; `"none"` is no
+    /// wrap at all) — honored as far as the single-side anchor allows.
+    pub wrap_mode: String,
+}
+
+impl LaidOutFloat {
+    /// The bottom edge of the rect — a line whose top is at or below it no longer wraps.
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+}
+
 /// A comment anchor of a laid-out page, mapped to the line its marker run lands on. The
 /// zero-width Start / End / Reference marker runs never add ink to the flow, so the painter
 /// hangs each of them in the left margin at this line's box instead.
@@ -1177,10 +1210,12 @@ impl LayoutEngine {
         let mut prev_ilvl: Option<u8> = None;
         let mut list_counters: [u32; 9] = [0; 9];
 
-        // Float layout state: tracks floats that text should wrap around
-        // For simplicity, we track the most recent float on each side
-        let mut current_float_left: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
-        let mut current_float_right: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
+        // Float layout state: the floating rects text wraps around right now. A floated
+        // `DocxBlock::Image` pushes its rect when it is laid out, each subsequent paragraph's
+        // `layout_paragraph` narrows its wrapping lines over the rect's vertical band, and a
+        // paragraph below the rect's bottom stops narrowing (floats never carry past their
+        // band — the `square` wrap the shapes family's controls name).
+        let mut active_floats: Vec<LaidOutFloat> = Vec::new();
 
         // Shape tree pre-pass: every `DocxShape` is anchored (wp:anchor) — place it at its
         // requested margin at the current flow position and register it in the SAME side-track
@@ -1200,15 +1235,22 @@ impl LayoutEngine {
                     .as_ref()
                     .map(|f| f.align.as_str())
                     .unwrap_or("left");
-                let (x, side) = if align == "right" {
-                    (
-                        pl.content_x + pl.content_width - sh_w_px,
-                        &mut current_float_right,
-                    )
+                let x = if align == "right" {
+                    pl.content_x + pl.content_width - sh_w_px
                 } else {
-                    (pl.content_x, &mut current_float_left)
+                    pl.content_x
                 };
-                let bottom = cursor_y + sh_h_px;
+                // Wrap resolve (SHAPES-MODEL x SHAPES-HOST-WRAP): the floated images' single
+                // side-track became `active_floats` — the shape registers there too, so the
+                // body text wraps around its rect like around a `square`-wrap float.
+                active_floats.push(LaidOutFloat {
+                    align: align.to_string(),
+                    x,
+                    y: cursor_y,
+                    width: sh_w_px,
+                    height: sh_h_px,
+                    wrap_mode: "square".to_string(),
+                });
                 page_shapes.push(LaidOutShape {
                     shape_type: shape.shape_type.clone(),
                     x,
@@ -1226,7 +1268,6 @@ impl LayoutEngine {
                     width_emu: shape.width_emu,
                     height_emu: shape.height_emu,
                 });
-                *side = Some((x, sh_w_px, bottom));
             }
         }
 
@@ -1246,6 +1287,8 @@ impl LayoutEngine {
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
+                        // Floats never cross pages.
+                        active_floats.clear();
                     }
 
                     // Spacing before
@@ -1269,41 +1312,18 @@ impl LayoutEngine {
                         .unwrap_or(1.15);
                     let line_h_pt = default_fs * spacing_line_factor;
 
-                    // Check if we've passed any floats (clear them when cursor goes below)
-                    if let Some((x, w, bottom)) = &current_float_left {
-                        if cursor_y >= *bottom {
-                            current_float_left = None;
-                        }
-                    }
-                    if let Some((x, w, bottom)) = &current_float_right {
-                        if cursor_y >= *bottom {
-                            current_float_right = None;
-                        }
-                    }
+                    // Check if we've passed any floats (clear them when cursor goes below —
+                    // a rect whose bottom sits above the current line wraps no further line).
+                    active_floats.retain(|f| cursor_y < f.bottom());
 
                     // Check if this is a list paragraph
                     let is_list = para.properties.num_id.is_some();
                     let num_id = para.properties.num_id;
                     let ilvl = para.properties.ilvl.unwrap_or(0);
 
-                    // Calculate available width for text, accounting for floats
-                    let (float_left_width, float_right_width) =
-                        match (&current_float_left, &current_float_right) {
-                            (Some((x, w, bottom)), _) if cursor_y < *bottom => (Some(*w), None),
-                            (_, Some((x, w, bottom))) if cursor_y < *bottom => (None, Some(*w)),
-                            (Some((x, w, bottom)), Some((xr, wr, bottomr))) => {
-                                let left_active = cursor_y < *bottom;
-                                let right_active = cursor_y < *bottomr;
-                                (left_active.then_some(*w), right_active.then_some(*wr))
-                            }
-                            _ => (None, None),
-                        };
-
-                    // Calculate the effective content width, accounting for floats
-                    let effective_content_width = pl.content_width
-                        - float_left_width.unwrap_or(0.0)
-                        - float_right_width.unwrap_or(0.0);
-
+                    // The floats are passed straight to `layout_paragraph`; per line it narrows
+                    // only over each rect's vertical band (so lines below a float resume the
+                    // full content width). The paragraph's own width is the full content width.
                     let (laid_paras, para_h, indent_left_px, indent_first_px, max_row_w) =
                         if is_list {
                             // List paragraph: use special indent based on ilvl
@@ -1369,10 +1389,7 @@ impl LayoutEngine {
                             // Layout with list indent
                             // For list paragraphs, all lines start at list_indent_px from content_x
                             // (no first-line indent), and the marker is drawn separately at content_x
-                            // Account for floats by using effective content width
-                            let float_offset =
-                                float_left_width.unwrap_or(0.0) + float_right_width.unwrap_or(0.0);
-                            let max_row_w = effective_content_width - list_indent_px;
+                            let max_row_w = pl.content_width - list_indent_px;
                             let (mut laid_paras, para_h) = self.layout_paragraph(
                                 para,
                                 BlockPath::BodyBlock(bi),
@@ -1383,6 +1400,7 @@ impl LayoutEngine {
                                 max_content_y,
                                 default_fs,
                                 line_h_pt,
+                                &active_floats,
                             );
 
                             // Add list marker info to the paragraph
@@ -1422,8 +1440,7 @@ impl LayoutEngine {
                             // already px (twips / 20 = pt, × PT_TO_PX) — never scale again
                             let indent_left_px = indent_left;
                             let indent_first_px = indent_first.unwrap_or(0.0);
-                            // Account for floats by using effective content width
-                            let max_row_w = effective_content_width - indent_left_px;
+                            let max_row_w = pl.content_width - indent_left_px;
 
                             let (laid_paras, para_h) = self.layout_paragraph(
                                 para,
@@ -1435,6 +1452,7 @@ impl LayoutEngine {
                                 max_content_y,
                                 default_fs,
                                 line_h_pt,
+                                &active_floats,
                             );
 
                             (
@@ -1459,6 +1477,8 @@ impl LayoutEngine {
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
+                        // Floats never cross pages.
+                        active_floats.clear();
                         let (mut relaid, _) = self.layout_paragraph(
                             para,
                             BlockPath::BodyBlock(bi),
@@ -1469,6 +1489,7 @@ impl LayoutEngine {
                             max_content_y,
                             default_fs,
                             line_h_pt,
+                            &active_floats,
                         );
                         // Add list marker info if this is a list paragraph
                         if is_list {
@@ -1597,6 +1618,7 @@ impl LayoutEngine {
                                     cursor_y + row_h_px,
                                     cf,
                                     cf * 1.15,
+                                    &[], // a table cell's own column is already its bounds
                                 );
                                 page_marks.append(&mut comment_marks_for(cp, &cl));
                                 page_revs.extend(revision_marks_for(&self.font_library, cp, &cl));
@@ -1618,16 +1640,15 @@ impl LayoutEngine {
 
                     // Check if this is a floated image
                     if let Some(ref float) = image.float {
-                        // Floating image: position at the appropriate margin
-                        let (x, align) = if float.align == "left" {
-                            // Position at left margin
-                            (pl.content_x, &mut current_float_left)
+                        // Floating image: position at the appropriate margin. A `left` float
+                        // anchors at the content box's left edge, a `right` float at the right
+                        // edge; the rect it occupies joins the line breaker's wrap set
+                        // (`active_floats`) so following paragraphs' lines narrow exactly over
+                        // its vertical band.
+                        let x = if float.align == "left" {
+                            pl.content_x
                         } else {
-                            // Position at right margin (align with right edge of content)
-                            (
-                                pl.content_x + pl.content_width - img_w_px,
-                                &mut current_float_right,
-                            )
+                            pl.content_x + pl.content_width - img_w_px
                         };
 
                         // Check if image fits on current page
@@ -1645,11 +1666,10 @@ impl LayoutEngine {
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
                             // Clear floats when moving to a new page (floats don't cross pages)
-                            *align = None;
+                            active_floats.clear();
                         }
 
                         // Create laid-out float image
-                        let image_bottom = cursor_y + img_h_px;
                         let laid_out_image = LaidOutImage {
                             bytes: image.bytes.clone(),
                             x,
@@ -1666,12 +1686,17 @@ impl LayoutEngine {
                         };
                         page.images.push(laid_out_image);
 
-                        // Update float state for text wrapping
-                        *align = Some((x, img_w_px, image_bottom));
-
-                        // For floats, we don't advance the cursor vertically
-                        // (text will flow beside the float)
-                        // cursor_y += img_h_px;
+                        // Update float state for text wrapping: the rect wraps the lines whose
+                        // boxes overlap its band, at the model's wrap mode. For floats, we
+                        // don't advance the cursor vertically (text will flow beside the float).
+                        active_floats.push(LaidOutFloat {
+                            align: float.align.clone(),
+                            x,
+                            y: cursor_y,
+                            width: img_w_px,
+                            height: img_h_px,
+                            wrap_mode: image.wrap_mode.clone(),
+                        });
                     } else {
                         // Inline image: normal flow
                         // Check if image fits on current page
@@ -1822,6 +1847,7 @@ impl LayoutEngine {
                 },
                 default_fs,
                 line_h_pt,
+                &[], // a header/footer band never wraps around a body float
             );
             y += h;
             out.extend(laid);
@@ -1910,6 +1936,46 @@ impl LayoutEngine {
         consumed
     }
 
+    /// The text column a line whose box begins at `y` may use, given the paragraph's absolute
+    /// left edge `indent_px`, its full width `max_width_px`, its first-line indent and the
+    /// active [`LaidOutFloat`] rects. Returns the line's start x (the paragraph's column,
+    /// pushed right of a `left` float whose vertical band the line's box overlaps) and the
+    /// width available past it (the paragraph's full width, narrowed by a `right` float's
+    /// intrusion). A float whose band the line does not overlap narrows nothing — text resumes
+    /// the full width just below it: the wrap-around the shapes family's `wrapping` control
+    /// names.
+    fn line_text_bounds(
+        &self,
+        y: f32,
+        line_h_px: f32,
+        indent_px: f32,
+        first_indent_px: f32,
+        line_num: u32,
+        max_width_px: f32,
+        floats: &[LaidOutFloat],
+    ) -> (f32, f32) {
+        let base_left = indent_px + if line_num == 0 { first_indent_px } else { 0.0 };
+        // The paragraph's right edge (absolute) — a float never widens a line.
+        let right_edge = indent_px + max_width_px;
+        let mut left = base_left;
+        let mut right = right_edge;
+        for f in floats {
+            // Only a rect whose vertical band this line's box overlaps narrows the line.
+            if y < f.bottom() && y + line_h_px > f.y {
+                // `top-and-bottom` never wraps at the side; `none`/`behind-text` lets text run
+                // across the rect instead of around it.
+                if f.wrap_mode != "top-and-bottom" && f.wrap_mode != "none" {
+                    if f.align == "left" {
+                        left = left.max(f.x + f.width);
+                    } else {
+                        right = right.min(f.x);
+                    }
+                }
+            }
+        }
+        (left, (right - left).max(0.0))
+    }
+
     fn layout_paragraph(
         &mut self,
         para: &DocxParagraph,
@@ -1921,11 +1987,26 @@ impl LayoutEngine {
         max_y: f32,
         default_fs_pt: f32,
         line_h_pt: f32,
+        floats: &[LaidOutFloat],
     ) -> (Vec<LaidOutParagraph>, f32) {
         let base_lh_px = line_h_pt * PT_TO_PX;
         let mut lines: Vec<LaidOutLine> = Vec::new();
         let mut cursor_y = start_y;
         let mut line_num = 0u32;
+
+        // The available text column at the top of the current line: the paragraph's own (with
+        // `first_indent` on its first line) column, narrowed by any `LaidOutFloat` whose
+        // vertical band this line's box overlaps. `.0` is where the line's first glyph goes
+        // (pushed right of a `left` float), `.1` how wide the line may run past it.
+        let mut current_bounds = self.line_text_bounds(
+            cursor_y,
+            base_lh_px,
+            indent_px,
+            first_indent_px,
+            line_num,
+            max_width_px,
+            floats,
+        );
 
         // Collect formatted runs
         struct FormattedChunk<'a> {
@@ -2032,7 +2113,9 @@ impl LayoutEngine {
         }
 
         let mut current_line_chars: Vec<LaidOutChar> = Vec::new();
-        let mut cur_x = indent_px + if line_num == 0 { first_indent_px } else { 0.0 };
+        // `current_bounds.0` is the current line's left edge (pushed right of a `left` float
+        // whose band the line overlaps), `current_bounds.1` the width it may run past that.
+        let mut cur_x = current_bounds.0;
 
         for (chunk_i, chunk) in chunks.iter().enumerate() {
             let last_chunk = chunk_i + 1 == chunks.len();
@@ -2050,19 +2133,27 @@ impl LayoutEngine {
 
                 if ch == '\n' {
                     // Force line break
-                    let line_w =
-                        cur_x - (indent_px + if line_num == 0 { first_indent_px } else { 0.0 });
+                    let line_w = cur_x - current_bounds.0;
                     if !current_line_chars.is_empty() {
                         lines.push(LaidOutLine {
                             chars: std::mem::take(&mut current_line_chars),
-                            x: indent_px + if line_num == 0 { first_indent_px } else { 0.0 },
+                            x: current_bounds.0,
                             y: cursor_y,
                             width: line_w.max(0.0),
                             height: base_lh_px,
                         });
                         cursor_y += base_lh_px;
                         line_num += 1;
-                        cur_x = indent_px;
+                        current_bounds = self.line_text_bounds(
+                            cursor_y,
+                            base_lh_px,
+                            indent_px,
+                            first_indent_px,
+                            line_num,
+                            max_width_px,
+                            floats,
+                        );
+                        cur_x = current_bounds.0;
                     }
                     ci += 1;
                     continue;
@@ -2071,27 +2162,41 @@ impl LayoutEngine {
                 let ch_w = self.font_library.char_advance(ch, chunk.font_size_pt) * PT_TO_PX;
 
                 // Check if we need to wrap (for space characters)
-                if ch == ' ' && !current_line_chars.is_empty() && cur_x + ch_w > max_width_px {
+                if ch == ' '
+                    && !current_line_chars.is_empty()
+                    && cur_x + ch_w > current_bounds.0 + current_bounds.1
+                {
                     // Wrap at this space
                     if !current_line_chars.is_empty() {
                         lines.push(LaidOutLine {
                             chars: std::mem::take(&mut current_line_chars),
-                            x: indent_px + if line_num == 0 { first_indent_px } else { 0.0 },
+                            x: current_bounds.0,
                             y: cursor_y,
-                            width: cur_x
-                                - (indent_px + if line_num == 0 { first_indent_px } else { 0.0 }),
+                            width: cur_x - current_bounds.0,
                             height: base_lh_px,
                         });
                         cursor_y += base_lh_px;
                         line_num += 1;
-                        cur_x = indent_px;
+                        current_bounds = self.line_text_bounds(
+                            cursor_y,
+                            base_lh_px,
+                            indent_px,
+                            first_indent_px,
+                            line_num,
+                            max_width_px,
+                            floats,
+                        );
+                        cur_x = current_bounds.0;
                     }
                     ci += 1;
                     continue;
                 }
 
                 // For non-space: check if word exceeds line width
-                if ch != ' ' && cur_x + ch_w > max_width_px && !current_line_chars.is_empty() {
+                if ch != ' '
+                    && cur_x + ch_w > current_bounds.0 + current_bounds.1
+                    && !current_line_chars.is_empty()
+                {
                     // Check if this char starts a new word (preceded by space)
                     let starts_new_word = current_line_chars
                         .last()
@@ -2126,8 +2231,7 @@ impl LayoutEngine {
                                     .sum();
                                 lines.push(LaidOutLine {
                                     chars: keep,
-                                    x: indent_px
-                                        + if line_num == 0 { first_indent_px } else { 0.0 },
+                                    x: current_bounds.0,
                                     y: cursor_y,
                                     width: line_w,
                                     height: base_lh_px,
@@ -2136,7 +2240,16 @@ impl LayoutEngine {
                             cursor_y += base_lh_px;
                             line_num += 1;
                             current_line_chars = rest;
-                            cur_x = indent_px
+                            current_bounds = self.line_text_bounds(
+                                cursor_y,
+                                base_lh_px,
+                                indent_px,
+                                first_indent_px,
+                                line_num,
+                                max_width_px,
+                                floats,
+                            );
+                            cur_x = current_bounds.0
                                 + current_line_chars
                                     .iter()
                                     .map(|lc| {
@@ -2158,15 +2271,23 @@ impl LayoutEngine {
                                     .sum();
                                 lines.push(LaidOutLine {
                                     chars: std::mem::take(&mut current_line_chars),
-                                    x: indent_px
-                                        + if line_num == 0 { first_indent_px } else { 0.0 },
+                                    x: current_bounds.0,
                                     y: cursor_y,
                                     width: line_w,
                                     height: base_lh_px,
                                 });
                                 cursor_y += base_lh_px;
                                 line_num += 1;
-                                cur_x = indent_px;
+                                current_bounds = self.line_text_bounds(
+                                    cursor_y,
+                                    base_lh_px,
+                                    indent_px,
+                                    first_indent_px,
+                                    line_num,
+                                    max_width_px,
+                                    floats,
+                                );
+                                cur_x = current_bounds.0;
                             }
                         }
                     }
@@ -2205,7 +2326,7 @@ impl LayoutEngine {
                 .sum();
             lines.push(LaidOutLine {
                 chars: std::mem::take(&mut current_line_chars),
-                x: indent_px + if line_num == 0 { first_indent_px } else { 0.0 },
+                x: current_bounds.0,
                 y: cursor_y,
                 width: line_w,
                 height: base_lh_px,
@@ -4249,6 +4370,134 @@ mod tests {
         assert!(!page.paragraphs.is_empty(), "Should have paragraphs");
     }
 
+    /// `layout_paragraph` wraps text around a `LaidOutFloat` rect: a line whose box overlaps
+    /// a `left` float's vertical band starts at the float's right edge and wraps within the
+    /// remaining column; a line beside a `right` float keeps the paragraph's left edge but
+    /// clips at the float's left edge; and a line below the float's bottom resumes the full
+    /// column — the `square` wrap the shapes family's controls name. The same text without a
+    /// float lays out on fewer, full-width lines.
+    #[test]
+    fn layout_paragraph_wraps_text_around_a_laid_out_float() {
+        use wo_ooxml::model::{DocxParagraph, DocxRun};
+
+        let (mut engine, _) = test_fonts();
+        let para = DocxParagraph {
+            runs: vec![DocxRun {
+                text: "The quick brown fox jumps over the lazy dog. ".repeat(12),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // A 200×120 px `left` float at the top of a 600 px-wide column.
+        let left = [LaidOutFloat {
+            align: "left".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+            wrap_mode: "square".into(),
+        }];
+        let (wrapped, _) = engine.layout_paragraph(
+            &para,
+            BlockPath::default(),
+            0.0,    // start_y
+            0.0,    // indent_px
+            0.0,    // first_indent_px
+            600.0,  // max_width_px
+            5000.0, // max_y
+            12.0,   // default_fs_pt
+            14.4,   // line_h_pt
+            &left,
+        );
+        let wrapped = &wrapped[0].lines;
+
+        // A line at the side of the float starts at its right edge and wraps inside the
+        // narrowed column (never across the float).
+        let beside: Vec<_> = wrapped.iter().filter(|l| l.y < 120.0).collect();
+        assert!(!beside.is_empty(), "some lines sit beside the float");
+        for l in &beside {
+            assert!(
+                (l.x - 200.0).abs() < 0.01,
+                "a line at a left float's side starts at its right edge (x={})",
+                l.x
+            );
+            assert!(
+                l.x + l.width <= 600.0 + 0.01,
+                "the side line wraps within the narrowed column (right={})",
+                l.x + l.width
+            );
+        }
+
+        // A line below the float's band returns to the paragraph's left edge and runs wide.
+        let below: Vec<_> = wrapped.iter().filter(|l| l.y >= 120.0).collect();
+        assert!(!below.is_empty(), "text resumes below the float's band");
+        for l in &below {
+            assert!(
+                (l.x - 0.0).abs() < 0.01 && l.width > 500.0,
+                "a line below the float resumes the full column (x={}, w={})",
+                l.x,
+                l.width
+            );
+        }
+
+        // The same text with no float: fewer, full-width lines from the paragraph's edge.
+        let (plain, _) = engine.layout_paragraph(
+            &para,
+            BlockPath::default(),
+            0.0,
+            0.0,
+            0.0,
+            600.0,
+            5000.0,
+            12.0,
+            14.4,
+            &[],
+        );
+        assert!(
+            plain[0].lines.len() < wrapped.len(),
+            "no float -> fewer lines (plain {} vs wrapped {})",
+            plain[0].lines.len(),
+            wrapped.len()
+        );
+        assert!(
+            plain[0].lines.iter().all(|l| (l.x - 0.0).abs() < 0.01),
+            "no float -> every line starts at the paragraph's left edge"
+        );
+
+        // A `right` float mirrors the narrowing from the paragraph's right edge.
+        let right = [LaidOutFloat {
+            align: "right".into(),
+            x: 400.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+            wrap_mode: "square".into(),
+        }];
+        let (rwrapped, _) = engine.layout_paragraph(
+            &para,
+            BlockPath::default(),
+            0.0,
+            0.0,
+            0.0,
+            600.0,
+            5000.0,
+            12.0,
+            14.4,
+            &right,
+        );
+        for l in rwrapped[0].lines.iter().filter(|l| l.y < 120.0) {
+            assert!(
+                (l.x - 0.0).abs() < 0.01,
+                "a line beside a right float keeps the paragraph's left edge"
+            );
+            assert!(
+                l.x + l.width <= 400.0 + 0.01,
+                "lines beside a right float clip at its left edge (right={})",
+                l.x + l.width
+            );
+        }
+    }
+
     /// A floating shape is laid out beside the floats: its rect sits at the requested margin
     /// (EMU → px, right-aligned to the content box), the engine's per-page shape list carries
     /// it with its Z-order, and the body text still flows beside it.
@@ -4303,5 +4552,87 @@ mod tests {
 
         // Wrapping still lays out the paragraph (text flows beside the shape).
         assert!(!page.paragraphs.is_empty(), "text wraps beside the shape");
+    }
+
+    /// End to end: a floated `DocxImage` enters the line breaker's wrap set, so the paragraph
+    /// that follows it wraps around the laid-out rect — a line over the rect's band is pushed
+    /// right of a `left` float, and the paragraph's tail resumes its left edge below the band.
+    #[test]
+    fn floated_image_end_to_end_wraps_following_paragraph() {
+        use wo_ooxml::model::{DocxImage, DocxImageFloat};
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::new();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "lead-in.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Image(DocxImage {
+            bytes: vec![1, 2, 3, 4],
+            width_emu: 12700 * 150, // 150 pt ≈ 200 px
+            height_emu: 12700 * 80, // 80 pt ≈ 106 px
+            wrap_mode: "square".into(),
+            float: Some(DocxImageFloat {
+                align: "left".into(),
+                offset_x: 0,
+                offset_y: 0,
+            }),
+        }));
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "The quick brown fox jumps over the lazy dog. ".repeat(12),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let page = &pages[0];
+        let img = page
+            .images
+            .iter()
+            .find(|i| i.float.is_some())
+            .expect("the floated image is laid out");
+        assert!(
+            (img.x - page.layout.content_x).abs() < 1.0,
+            "the float anchors at the content box's left edge"
+        );
+
+        // The paragraph after the float: lines over the rect's band start at its right edge.
+        let wrap = &page.paragraphs[1];
+        let beside: Vec<_> = wrap
+            .lines
+            .iter()
+            .filter(|l| l.y < img.y + img.height && l.y + l.height > img.y)
+            .collect();
+        assert!(
+            !beside.is_empty(),
+            "some lines sit beside the laid-out float"
+        );
+        for l in &beside {
+            assert!(
+                l.x >= img.x + img.width - 1.0,
+                "a line beside a left float starts right of it (x={}, float right={})",
+                l.x,
+                img.x + img.width
+            );
+        }
+
+        // The paragraph's tail resumes the full column once it passes the float's bottom.
+        let below: Vec<_> = wrap
+            .lines
+            .iter()
+            .filter(|l| l.y >= img.y + img.height)
+            .collect();
+        if let Some(last) = below.last() {
+            assert!(
+                last.x < img.x + img.width - 1.0,
+                "text below the float returns to the column's left (x={})",
+                last.x
+            );
+        }
     }
 }
