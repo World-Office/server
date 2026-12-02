@@ -1242,6 +1242,13 @@ pub struct DocxBody {
     /// Parsed from word/settings.xml if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<DocxSettings>,
+    /// The document's shape tree: every floating drawing (`wps:wsp` inside a `wp:anchor`),
+    /// in document order — the Z-order, a later entry draws in front of an earlier one. The
+    /// ribbon's Draw controls (align / group / merge / bring-forward / send-backward /
+    /// wrapping) act on this list. Each shape also carries its verbatim `<w:drawing>`
+    /// subtree so a foreign producer's full property set round-trips unchanged.
+    #[serde(default)]
+    pub shapes: Vec<DocxShape>,
 }
 
 impl DocxBody {
@@ -1263,6 +1270,7 @@ impl DocxBody {
             sdt_wraps: Vec::new(),
             unmanaged_parts: Vec::new(),
             settings: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -1288,6 +1296,7 @@ impl DocxBody {
             sdt_wraps: Vec::new(),
             unmanaged_parts: Vec::new(),
             settings: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -1955,6 +1964,68 @@ impl Default for DocxImage {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocxImageFloat {
     /// Horizontal alignment: "left" or "right" margin.
+    #[serde(default)]
+    pub align: String,
+    /// Horizontal offset from the anchor margin, in EMUs.
+    #[serde(default)]
+    pub offset_x: u32,
+    /// Vertical offset from the top of the page (or current position), in EMUs.
+    #[serde(default)]
+    pub offset_y: u32,
+}
+
+/// A floating shape in the document body: the model's own shape primitive, parsed from a
+/// `wp:anchor` that carries a `wps:wsp` word-processing shape (`wp:anchor` `a:graphicData`
+/// uri = the wordprocessingShape schema). Kept z-ordered on [`DocxBody::shapes`] — a later
+/// entry draws in front of an earlier one. The layout engine places it beside the floated
+/// images and wraps text around its rect; the ribbon's Draw controls (align / group / merge
+/// / bring-forward / send-backward) act on this tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxShape {
+    /// The auto-shape kind — a DrawingML preset geometry name (`a:prstGeom` `prst`):
+    /// "rect", "roundRect", "ellipse", "diamond", "triangle", "line", "isocelesTriangle", ….
+    pub shape_type: String,
+    /// Width in EMUs (`wp:extent` `cx`).
+    pub width_emu: u32,
+    /// Height in EMUs (`wp:extent` `cy`).
+    pub height_emu: u32,
+    /// Float positioning from the `wp:anchor`'s positionH/positionV, like [`DocxImageFloat`].
+    #[serde(default)]
+    pub float: Option<DocxShapeFloat>,
+    /// Fill colour as `RRGGBB` (`a:solidFill`), `None` = the default fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Border colour as `RRGGBB` (`a:ln`), `None` = the default outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// The text the shape holds (`w:txbxContent` paragraphs) — a text box IS a shape with
+    /// text. Empty for a plain auto shape.
+    #[serde(default)]
+    pub text: Vec<DocxParagraph>,
+    /// Text-wrap mode the body flows around this shape with: "square" / "none" (and the
+    /// other `wp:wrap*` names when a foreign producer wrote them).
+    #[serde(default)]
+    pub wrap_mode: String,
+    /// Selection state — the target of the Draw panel's align / group / merge / order /
+    /// wrapping ops. A freshly selected shape is the active op target.
+    #[serde(default)]
+    pub selected: bool,
+    /// Group: the indices (into [`DocxBody::shapes`]) of the shapes this shape groups when
+    /// the `group` op bound them into one unit. `merge` instead REPLACES its members with a
+    /// single combined shape (empty `members`).
+    #[serde(default)]
+    pub members: Vec<u32>,
+    /// The verbatim `<w:drawing>…</w:drawing>` subtree, captured at parse time and re-emitted
+    /// unchanged by the serializer so every shape property (effects, geometry adjustments,
+    /// text, …) survives a round trip exactly.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verbatim: String,
+}
+
+/// Horizontal + vertical placement of a floating shape (`wp:anchor` positionH/positionV).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxShapeFloat {
+    /// Horizontal alignment: "left", "center", "right", "inside" or "outside".
     #[serde(default)]
     pub align: String,
     /// Horizontal offset from the anchor margin, in EMUs.

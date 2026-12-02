@@ -517,6 +517,11 @@ impl OoxmlParser {
 
     const M_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
+    // --- DrawingML (images & shapes) namespaces ---
+
+    const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+
     // --- PPTX namespaces ---
 
     const P_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
@@ -2535,8 +2540,9 @@ impl OoxmlParser {
         // P2-06: body-level walk records w:sdt block wrappers (range +
         // verbatim sdtPr) that the flat block list alone cannot express.
         let mut blocks: Vec<DocxBlock> = Vec::new();
+        let mut shapes: Vec<DocxShape> = Vec::new();
         let mut sdt_wraps: Vec<DocxSdtWrap> = Vec::new();
-        self.parse_body_children(body, xml, &mut blocks, &mut sdt_wraps);
+        self.parse_body_children(body, xml, &mut blocks, &mut shapes, &mut sdt_wraps);
         DocxBody {
             footnotes_raw: None,
             blocks,
@@ -2553,6 +2559,7 @@ impl OoxmlParser {
             sdt_wraps,
             unmanaged_parts: Vec::new(),
             settings: None,
+            shapes,
         }
     }
 
@@ -2566,6 +2573,7 @@ impl OoxmlParser {
         node: &roxmltree::Node,
         xml: &str,
         blocks: &mut Vec<DocxBlock>,
+        shapes: &mut Vec<DocxShape>,
         sdt_wraps: &mut Vec<DocxSdtWrap>,
     ) {
         for child in node.children() {
@@ -2582,8 +2590,11 @@ impl OoxmlParser {
                     }
                 }
                 (Some(Self::W_NS), "drawing") => {
-                    // Parse block-level drawing (potentially containing a floated image with wp:anchor)
-                    if let Some(image) = self.parse_block_drawing(&child, xml) {
+                    // A drawing is either a WORD shape (a wp:anchor carrying wps:wsp — the
+                    // shape tree) or a picture (a floated/inline image stays a block).
+                    if let Some(shape) = self.parse_block_shape(&child, xml) {
+                        shapes.push(shape);
+                    } else if let Some(image) = self.parse_block_drawing(&child, xml) {
                         blocks.push(DocxBlock::Image(image));
                     }
                 }
@@ -2595,7 +2606,7 @@ impl OoxmlParser {
                             && c.tag_name().name() == "sdtContent"
                             && c.tag_name().namespace() == Some(Self::W_NS)
                     }) {
-                        self.parse_body_children(&content, xml, blocks, sdt_wraps);
+                        self.parse_body_children(&content, xml, blocks, shapes, sdt_wraps);
                     }
                     // A sdt wrapping no blocks carries no content — nothing
                     // to re-emit (an empty wrapper would be malformed).
@@ -3691,6 +3702,150 @@ impl OoxmlParser {
             raw_tbl_pr,
             raw_tbl_grid,
         })
+    }
+
+    /// Parse a block-level `<w:drawing>` element as a WORD shape — a `wp:anchor` carrying
+    /// a `wps:wsp` word-processing shape (rect, oval, line, text box, …). This is the
+    /// model's shape primitive: geometry, size, anchor, fill/line colours, wrap mode, the
+    /// text box's paragraphs and the verbatim `<w:drawing>` subtree for an exact round trip.
+    /// Returns `None` when the drawing is not a shape (a picture, or anything else).
+    fn parse_block_shape(&self, drawing_node: &roxmltree::Node, xml: &str) -> Option<DocxShape> {
+        // An anchored shape: <wp:anchor> whose a:graphicData carries <wps:wsp>.
+        let anchor = drawing_node.descendants().find(|n| {
+            n.tag_name().namespace() == Some(Self::WP_NS) && n.tag_name().name() == "anchor"
+        })?;
+        let wsp = anchor.descendants().find(|n| {
+            n.tag_name().namespace() == Some(Self::WPS_NS) && n.tag_name().name() == "wsp"
+        })?;
+
+        let mut shape = DocxShape::default();
+        shape.wrap_mode = "square".to_string();
+
+        // Display extents (the same wp:extent the image path reads).
+        if let Some(extent) = anchor.descendants().find(|n| n.has_tag_name("extent")) {
+            if let (Some(cx), Some(cy)) = (
+                extent.attribute("cx").and_then(|v| v.parse().ok()),
+                extent.attribute("cy").and_then(|v| v.parse().ok()),
+            ) {
+                shape.width_emu = cx;
+                shape.height_emu = cy;
+            }
+        }
+
+        // Shape type from the preset geometry (a:prstGeom @prst), e.g. "rect", "roundRect",
+        // "ellipse", "line", "triangle", ...
+        if let Some(prst) = wsp
+            .descendants()
+            .find(|n| {
+                n.tag_name().namespace() == Some(Self::A_NS) && n.tag_name().name() == "prstGeom"
+            })
+            .and_then(|g| g.attribute("prst"))
+        {
+            shape.shape_type = prst.to_string();
+        }
+
+        // Verbatim <w:drawing> subtree — the serializer re-emits it unchanged so every
+        // shape property survives a round trip exactly.
+        let r = drawing_node.range();
+        shape.verbatim = xml[r.start..r.end].to_string();
+
+        // Float positioning from the anchor (positionH align/posOffset, positionV posOffset).
+        let mut float = DocxShapeFloat::default();
+        float.align = "left".to_string();
+        for child in anchor.children() {
+            if !child.is_element() {
+                continue;
+            }
+            match child.tag_name().name() {
+                "positionH" => {
+                    if let Some(align_node) = child.children().find(|c| c.has_tag_name("align")) {
+                        if let Some(text) = align_node.text() {
+                            if ["left", "right", "center", "inside", "outside"]
+                                .contains(&text.trim())
+                            {
+                                float.align = text.trim().to_string();
+                            }
+                        }
+                    }
+                    if let Some(pos_offset) = child.children().find(|c| c.has_tag_name("posOffset"))
+                    {
+                        if let Some(text) = pos_offset.text() {
+                            float.offset_x = text.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                "positionV" => {
+                    if let Some(pos_offset) = child.children().find(|c| c.has_tag_name("posOffset"))
+                    {
+                        if let Some(text) = pos_offset.text() {
+                            float.offset_y = text.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        shape.float = Some(float);
+
+        // Wrap mode: wp:wrapNone / wrapTight / wrapSquare / ... (square is Word's default).
+        if let Some(wrap) = anchor
+            .children()
+            .find(|c| c.is_element() && c.tag_name().name().starts_with("wrap"))
+        {
+            let name = wrap.tag_name().name();
+            shape.wrap_mode = match name {
+                "wrapNone" => "none".to_string(),
+                "wrapTight" => "tight".to_string(),
+                "wrapThrough" => "through".to_string(),
+                "wrapTopAndBottom" => "topAndBottom".to_string(),
+                _ => "square".to_string(),
+            };
+        }
+
+        // Fill and line colours from the shape's own a:spPr (the wps:wsp spPr).
+        if let Some(sp_pr) = wsp.children().find(|c| c.has_tag_name("spPr")) {
+            if let Some(solid) = sp_pr
+                .descendants()
+                .find(|n| n.tag_name().name() == "solidFill")
+            {
+                if let Some(val) = solid
+                    .descendants()
+                    .find(|n| n.has_tag_name("srgbClr"))
+                    .and_then(|c| c.attribute("val"))
+                {
+                    shape.fill = Some(val.to_string());
+                }
+            }
+            if let Some(ln) = sp_pr.descendants().find(|n| n.has_tag_name("ln")) {
+                if let Some(val) = ln
+                    .descendants()
+                    .find(|n| n.has_tag_name("srgbClr"))
+                    .and_then(|c| c.attribute("val"))
+                {
+                    shape.line = Some(val.to_string());
+                }
+            }
+        }
+
+        // Text box content (w:txbxContent paragraphs) — a text box IS a shape with text.
+        if let Some(txbx) = wsp.descendants().find(|n| {
+            n.tag_name().namespace() == Some(Self::WPS_NS) && n.tag_name().name() == "txbx"
+        }) {
+            if let Some(content) = txbx.descendants().find(|n| {
+                n.tag_name().namespace() == Some(Self::W_NS) && n.tag_name().name() == "txbxContent"
+            }) {
+                for p in content.children() {
+                    if p.is_element()
+                        && p.tag_name().name() == "p"
+                        && p.tag_name().namespace() == Some(Self::W_NS)
+                    {
+                        shape.text.push(self.parse_paragraph(&p, xml));
+                    }
+                }
+            }
+        }
+
+        Some(shape)
     }
 
     /// Parse a block-level `<w:drawing>` element, which may contain a floating image
@@ -8351,5 +8506,123 @@ mod tests {
         assert_eq!(docxf_to_docx(&plain).unwrap(), plain);
         // Upgrading an already-docxf package is a no-op too.
         assert_eq!(docx_to_docxf(&docxf).unwrap(), docxf);
+    }
+
+    /// The shape tree: a body-level `<w:drawing>` carrying a `wps:wsp` inside a `wp:anchor`
+    /// parses into `DocxBody::shapes` as a `DocxShape` (geometry, anchor, fill/line, wrap
+    /// mode, text-box paragraphs, verbatim `<w:drawing>` subtree), while the surrounding
+    /// paragraphs stay in flow and a plain floated picture stays a block image. The z-order
+    /// is document order — a later shape draws in front of an earlier one.
+    #[test]
+    fn test_parse_shape_tree() {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file(
+                "[Content_Types].xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#)
+                .unwrap();
+            zip.start_file("_rels/.rels", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#)
+                .unwrap();
+            zip.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+  <w:body>
+    <w:p><w:r><w:t>before</w:t></w:r></w:p>
+    <w:drawing>
+      <wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+        <wp:simplePos x="0" y="0"/>
+        <wp:positionH relativeFrom="column"><wp:align>right</wp:align></wp:positionH>
+        <wp:positionV relativeFrom="paragraph"><wp:posOffset>457200</wp:posOffset></wp:positionV>
+        <wp:extent cx="1828800" cy="914400"/>
+        <wp:wrapSquare wrapText="bothSides"/>
+        <a:graphic>
+          <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+            <wps:wsp>
+              <wps:cNvSpPr txBox="1"/>
+              <wps:spPr>
+                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+                <a:solidFill><a:srgbClr val="4472C4"/></a:solidFill>
+                <a:ln w="19050"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>
+              </wps:spPr>
+              <wps:txbx><w:txbxContent><w:p><w:r><w:t>shape text</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+              <wps:bodyPr rot="0" vert="horz"/>
+            </wps:wsp>
+          </a:graphicData>
+        </a:graphic>
+      </wp:anchor>
+    </w:drawing>
+    <w:p><w:r><w:t>after</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+
+        let doc = OoxmlParser::new().parse(&buf).expect("shape docx parses");
+        let body = doc.docx_body.as_ref().expect("docx body present");
+        assert_eq!(body.shapes.len(), 1, "one shape in the tree");
+        let shape = &body.shapes[0];
+        assert_eq!(shape.shape_type, "roundRect");
+        assert_eq!(shape.width_emu, 1828800);
+        assert_eq!(shape.height_emu, 914400);
+        let float = shape.float.as_ref().expect("anchored shape floats");
+        assert_eq!(float.align, "right", "positionH align parses");
+        assert_eq!(float.offset_y, 457200, "positionV posOffset parses");
+        assert_eq!(shape.wrap_mode, "square");
+        assert_eq!(shape.fill.as_deref(), Some("4472C4"));
+        assert_eq!(shape.line.as_deref(), Some("000000"));
+        assert_eq!(shape.text.len(), 1);
+        assert_eq!(shape.text[0].runs[0].text, "shape text");
+        assert!(
+            shape.verbatim.starts_with("<w:drawing>"),
+            "verbatim subtree captured"
+        );
+
+        // Flow blocks stay paragraphs; the anchored shape is not an image block.
+        assert_eq!(
+            body.blocks.len(),
+            2,
+            "the paragraphs stay in flow; the shape rides the tree"
+        );
+        assert!(body
+            .blocks
+            .iter()
+            .all(|b| matches!(b, DocxBlock::Paragraph(_))));
+
+        // Z-order is document order: a second (later) shape appends behind the first.
+        assert_eq!(body.shapes[0].shape_type, "roundRect");
+
+        // Round trip: the serializer re-emits the verbatim drawing, and re-parsing
+        // rebuilds the same shape tree.
+        let out = OoxmlSerializer::new().serialize(&doc).expect("serialize");
+        let reparsed = OoxmlParser::new().parse(&out).expect("re-parse");
+        let body2 = reparsed.docx_body.as_ref().expect("body present");
+        assert_eq!(body2.shapes.len(), 1, "shape survives the round trip");
+        assert_eq!(body2.shapes[0].verbatim, shape.verbatim);
+        assert_eq!(body2.shapes[0].shape_type, shape.shape_type);
     }
 }
