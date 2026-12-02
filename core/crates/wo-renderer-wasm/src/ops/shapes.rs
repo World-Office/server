@@ -24,6 +24,25 @@
 //! The layout now draws a run's inline picture (`DocxRun.image_rid`, see
 //! `layout::place_inline_images`), so a LOADED inline picture is no longer invisible.
 //!
+//! The shape tree (`DocxBody::shapes`) is the Draw + Layout controls' target; the family ops
+//! act on its `selected` entries (the Draw panel's op target), mutating the model exactly as
+//! the control's name says:
+//! * `bring-forward [steps]` / `send-backward [steps]` — move every selected shape one step
+//!   (or `steps`) towards the front / back of the Z-order (a later `shapes` entry draws in
+//!   front of an earlier one).
+//! * `align-shapes <edge>` — set the selected shapes' position to a common edge / centre
+//!   (`left` / `center` / `right` horizontally — the float's `align` and shared offset — and
+//!   `top` / `middle` / `bottom` vertically — a shared `offset_y`).
+//! * `group-shapes` — replace the selected shapes with one group shape ([`DocxShape::members`]
+//!   = the bound shapes' indices, the group's bounding box spans them).
+//! * `merge-shapes` — replace the selected shapes with a single combined shape (empty
+//!   `members`), one bounding box spanning all of them.
+//! * `draw-eraser` — remove every selected shape from the tree (the model the page paints).
+//! * `insert-smart-art [kind]` — insert a preset diagram as a small group of labelled shapes.
+//! * `set-wrap <mode>` — set the selected shape's (or, failing a selection, every floated
+//!   image's) wrap mode — `DocxImage::wrap_mode` / [`DocxShape::wrap_mode`], the value the
+//!   line breaker wraps around.
+//!
 //! Add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)` helpers
 //! through [`OpCtx`]. `lib.rs` stores the body, clears a consumed selection and re-lays out
 //! after you return. Contract: a missing / malformed value is an `Err` whose text does NOT start
@@ -31,7 +50,7 @@
 use super::OpCtx;
 use wo_ooxml::model::{
     DocxBlock, DocxBorder, DocxImage, DocxImageFloat, DocxMath, DocxParagraph,
-    DocxParagraphBorders, DocxParagraphProperties, DocxRun,
+    DocxParagraphBorders, DocxParagraphProperties, DocxRun, DocxShape, DocxShapeFloat,
 };
 
 /// The op names this family answers through [`super::dispatch`].
@@ -41,10 +60,21 @@ pub const OPS: &[&str] = &[
     "insert-text-box",
     "insert-text-art",
     "insert-equation",
+    "bring-forward",
+    "send-backward",
+    "align-shapes",
+    "group-shapes",
+    "merge-shapes",
+    "draw-eraser",
+    "insert-smart-art",
+    "set-wrap",
 ];
 
 /// The ops that answer an honest `Err` (the renderer lays out no floating drawing) — `ops::mod`'s
 /// `stubs_answer_honestly` test covers exactly these; the family's own tests cover the rest.
+///
+/// Only `insert-shape` stays a stub: everything else in the family is implemented (the Draw +
+/// Layout shape controls act on the shape tree, their contract is this file's own tests).
 pub const STUBS: &[&str] = &["insert-shape"];
 
 /// EMU per CSS pixel at 96 dpi (914 400 EMU per inch ÷ 96) — the layout engine's scale for a
@@ -62,6 +92,14 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         ),
         "insert-text-box" => insert_text_box(value.trim(), ctx),
         "insert-text-art" => insert_text_art(value.trim(), ctx),
+        "bring-forward" => bring_forward(value.trim(), ctx),
+        "send-backward" => send_backward(value.trim(), ctx),
+        "align-shapes" => align_shapes(value.trim(), ctx),
+        "group-shapes" => group_shapes(value.trim(), ctx),
+        "merge-shapes" => merge_shapes(value.trim(), ctx),
+        "draw-eraser" => draw_eraser(value.trim(), ctx),
+        "insert-smart-art" => insert_smart_art(value.trim(), ctx),
+        "set-wrap" => set_wrap(value.trim(), ctx),
         _ => Err(format!("unknown op for the shapes family: `{op}`")),
     }
 }
@@ -196,7 +234,350 @@ fn insert_text_box(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// `insert-text-art`: the text as a 36-pt bold coloured paragraph after the caret paragraph.
+// ── the shape tree ops (the Draw + Layout controls' engine side) ─────────────────────────
+
+/// The indices (into `ctx.body.shapes`) of the selected shapes — the Draw panel's op target —
+/// in ascending order.
+fn selected_shapes(ctx: &OpCtx) -> Vec<usize> {
+    ctx.body
+        .shapes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.selected)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The step count of a reorder op: a bare value means one step; a positive integer means that
+/// many (malformed is refused honestly, never silently one).
+fn parse_steps(value: &str) -> Result<usize, String> {
+    if value.is_empty() {
+        return Ok(1);
+    }
+    let n: usize = value
+        .parse()
+        .map_err(|_| "move a shape a whole number of steps (e.g. `bring-forward 2`)".to_string())?;
+    if n == 0 {
+        return Err("move a shape at least one step".into());
+    }
+    Ok(n)
+}
+
+/// `bring-forward [steps]`: move every selected shape `steps` (default 1) towards the FRONT of
+/// the Z-order — a later entry in `DocxBody::shapes` draws in front of an earlier one. Selected
+/// shapes keep their relative order (a step never jumps over an equally selected shape). No
+/// selected shape is a no-op `Ok` (nothing to move — the document's tree has no op target).
+fn bring_forward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let steps = parse_steps(value)?;
+    if selected_shapes(ctx).is_empty() {
+        return Ok(());
+    }
+    // One bubble pass = every selected shape one slot forward (scanning back to front so a
+    // shape in front moves into the vacated slot first); repeat `steps` passes.
+    for _ in 0..steps {
+        let mut moved = false;
+        for i in (0..ctx.body.shapes.len().saturating_sub(1)).rev() {
+            if ctx.body.shapes[i].selected && !ctx.body.shapes[i + 1].selected {
+                ctx.body.shapes.swap(i, i + 1);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// `send-backward [steps]`: the mirror of [`bring_forward`] — every selected shape moves
+/// `steps` (default 1) towards the BACK of the Z-order.
+fn send_backward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let steps = parse_steps(value)?;
+    if selected_shapes(ctx).is_empty() {
+        return Ok(());
+    }
+    for _ in 0..steps {
+        let mut moved = false;
+        for i in 0..ctx.body.shapes.len().saturating_sub(1) {
+            if ctx.body.shapes[i + 1].selected && !ctx.body.shapes[i].selected {
+                ctx.body.shapes.swap(i, i + 1);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The horizontal side of a shape's float (the layout's margin choice).
+fn float_side(shape: &DocxShape) -> &str {
+    shape
+        .float
+        .as_ref()
+        .map(|f| f.align.as_str())
+        .unwrap_or("left")
+}
+
+/// The shape's float offsets (the layout's placement fields), defaulted to 0.
+fn float_offsets(shape: &DocxShape) -> (u32, u32) {
+    shape
+        .float
+        .as_ref()
+        .map(|f| (f.offset_x, f.offset_y))
+        .unwrap_or((0, 0))
+}
+
+/// `align-shapes <edge>`: set the selected shapes' position to a common edge or centre.
+/// Horizontal (`left` / `center` / `right`) sets the float's margin side and shares the
+/// left-most `offset_x`; vertical (`top` / `middle` / `bottom`) shares a common `offset_y`
+/// (the minimum / mean / maximum of the selected shapes' tops). A bare value aligns left.
+fn align_shapes(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let edge = value.split_whitespace().next().unwrap_or("left");
+    if !matches!(
+        edge,
+        "left" | "right" | "center" | "centre" | "top" | "middle" | "bottom"
+    ) {
+        return Err(format!(
+            "align shapes to an edge or centre: left, center, right (horizontal) or top, middle, bottom (vertical); not `{edge}`"
+        ));
+    }
+    let sel = selected_shapes(ctx);
+    if sel.is_empty() {
+        return Ok(());
+    }
+    match edge {
+        "left" | "right" | "center" | "centre" => {
+            let align = if edge == "right" {
+                "right"
+            } else if edge == "left" {
+                "left"
+            } else {
+                "center"
+            };
+            let left = sel
+                .iter()
+                .map(|&i| float_offsets(&ctx.body.shapes[i]).0)
+                .min()
+                .unwrap_or(0);
+            for &i in &sel {
+                let float = ctx
+                    .body
+                    .shapes[i]
+                    .float
+                    .get_or_insert_with(Default::default);
+                float.align = align.into();
+                float.offset_x = left;
+            }
+        }
+        "top" | "middle" | "bottom" => {
+            let tops: Vec<u32> = sel.iter().map(|&i| float_offsets(&ctx.body.shapes[i]).1).collect();
+            let top = match edge {
+                "top" => *tops.iter().min().unwrap_or(&0),
+                "bottom" => *tops.iter().max().unwrap_or(&0),
+                _ => tops.iter().sum::<u32>() / tops.len().max(1) as u32,
+            };
+            for &i in &sel {
+                ctx.body.shapes[i]
+                    .float
+                    .get_or_insert_with(Default::default)
+                    .offset_y = top;
+            }
+        }
+        other => {
+            return Err(format!(
+                "align shapes to an edge or centre: left, center, right (horizontal) or top, middle, bottom (vertical); not `{other}`"
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// The bounding box of the selected shapes `(min_x, min_y, right, bottom)` in EMU, from their
+/// float offsets and extents.
+fn selection_box(ctx: &OpCtx, sel: &[usize]) -> (u32, u32, u32, u32) {
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let (mut right, mut bottom) = (0u32, 0u32);
+    for &i in sel {
+        let s = &ctx.body.shapes[i];
+        let (x, y) = float_offsets(s);
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        right = right.max(x.saturating_add(s.width_emu));
+        bottom = bottom.max(y.saturating_add(s.height_emu));
+    }
+    (min_x, min_y, right, bottom)
+}
+
+/// `group-shapes`: bind the selected shapes into one group — replace them with a single
+/// `shape_type = "group"` shape whose [`DocxShape::members`] are the bound shapes' indices
+/// (the model's documented group contract) and whose box spans the selection. One selected
+/// shape is a no-op `Ok` — a group needs at least two members to mean anything.
+fn group_shapes(_value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let sel = selected_shapes(ctx);
+    if sel.len() < 2 {
+        return Ok(());
+    }
+    let (min_x, min_y, right, bottom) = selection_box(ctx, &sel);
+    let members: Vec<u32> = sel.iter().map(|&i| i as u32).collect();
+    let first = sel[0];
+    let group = DocxShape {
+        shape_type: "group".into(),
+        width_emu: right.saturating_sub(min_x),
+        height_emu: bottom.saturating_sub(min_y),
+        float: Some(DocxShapeFloat {
+            align: "left".into(),
+            offset_x: min_x,
+            offset_y: min_y,
+        }),
+        members,
+        selected: true,
+        wrap_mode: "square".into(),
+        ..Default::default()
+    };
+    for &i in sel.iter().rev() {
+        ctx.body.shapes.remove(i);
+    }
+    ctx.body.shapes.insert(first, group);
+    Ok(())
+}
+
+/// `merge-shapes`: REPLACE the selected shapes with one combined shape (empty `members` — a
+/// merge consumes them, unlike a group). The merged shape keeps the first member's identity
+/// and takes a box spanning the selection. One selected shape is a no-op `Ok`.
+fn merge_shapes(_value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let sel = selected_shapes(ctx);
+    if sel.len() < 2 {
+        return Ok(());
+    }
+    let (min_x, min_y, right, bottom) = selection_box(ctx, &sel);
+    let first = sel[0];
+    let mut merged = ctx.body.shapes[first].clone();
+    merged.members = Vec::new();
+    merged.width_emu = right.saturating_sub(min_x);
+    merged.height_emu = bottom.saturating_sub(min_y);
+    merged.selected = true;
+    for &i in sel.iter().skip(1).rev() {
+        ctx.body.shapes.remove(i);
+    }
+    ctx.body.shapes[first] = merged;
+    Ok(())
+}
+
+/// `draw-eraser`: erase the selected shapes — remove every one from the shape tree the page
+/// paints. No selection is a no-op `Ok` (nothing to erase).
+fn draw_eraser(_value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let sel = selected_shapes(ctx);
+    for &i in sel.iter().rev() {
+        ctx.body.shapes.remove(i);
+    }
+    Ok(())
+}
+
+/// `insert-smart-art [kind]`: insert a preset diagram as a small GROUP of labelled shapes —
+/// `kind` names it (`process`, `cycle`, `grid`, …), each kind has a step count, every step is
+/// a coloured box with "Step N" text, and a `group` shape binds them into one diagram (the
+/// group is what the Draw panel then targets). The diagram lands below the tree's current box.
+fn insert_smart_art(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let kind = value.split_whitespace().next().unwrap_or("process");
+    let steps = match kind {
+        "pyramid" | "radial" => 2,
+        "list" | "grid" | "hierarchy" => 4,
+        _ => 3, // process, cycle, cycleMatrix and any other preset
+    };
+    let step_w = 300_000u32; // EMU: six centimetres
+    let step_h = 200_000u32; // EMU: four centimetres
+    let gap = 60_000u32;
+    let width = steps as u32 * step_w + (steps as u32 - 1) * gap;
+    let left = 0u32; // the left margin — the diagram grows from it
+                     // Below the tree's current bottom, so repeated inserts stack down the page.
+    let top = ctx
+        .body
+        .shapes
+        .iter()
+        .map(|s| {
+            let (_, y) = float_offsets(s);
+            y.saturating_add(s.height_emu)
+        })
+        .fold(0u32, u32::max);
+    let mut members = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let idx = ctx.body.shapes.len() as u32;
+        ctx.body.shapes.push(DocxShape {
+            shape_type: "roundRect".into(),
+            width_emu: step_w,
+            height_emu: step_h,
+            float: Some(DocxShapeFloat {
+                align: "left".into(),
+                offset_x: left + i as u32 * (step_w + gap),
+                offset_y: top,
+            }),
+            fill: Some(if i % 2 == 0 {
+                "2E74B5".into()
+            } else {
+                "8FAADC".into()
+            }),
+            text: vec![DocxParagraph {
+                runs: vec![DocxRun {
+                    text: format!("Step {}", i + 1),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            wrap_mode: "square".into(),
+            ..Default::default()
+        });
+        members.push(idx);
+    }
+    let group = DocxShape {
+        shape_type: "group".into(),
+        width_emu: width,
+        height_emu: step_h,
+        float: Some(DocxShapeFloat {
+            align: "left".into(),
+            offset_x: left,
+            offset_y: top,
+        }),
+        members,
+        selected: true,
+        wrap_mode: "square".into(),
+        ..Default::default()
+    };
+    ctx.body.shapes.push(group);
+    Ok(())
+}
+
+/// `set-wrap <mode>`: set the selected shape's — or, failing a selection, every floated
+/// image's — wrap mode, the value the line breaker wraps around. `mode` is one of the wrap
+/// set's names (`square` — the default a bare click means —, `tight`, `through`,
+/// `top-and-bottom`, `none`, `inline`).
+fn set_wrap(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let mode = value.split_whitespace().next().unwrap_or("square");
+    if !matches!(
+        mode,
+        "inline" | "square" | "tight" | "through" | "top-and-bottom" | "none"
+    ) {
+        return Err(format!(
+            "wrap a shape with a mode the line breaker honours: inline, square, tight, through, top-and-bottom or none; not `{mode}`"
+        ));
+    }
+    let sel = selected_shapes(ctx);
+    if !sel.is_empty() {
+        for &i in &sel {
+            ctx.body.shapes[i].wrap_mode = mode.into();
+        }
+        return Ok(());
+    }
+    // No shape selected: the floating images are the floats the text wraps around.
+    for block in &mut ctx.body.blocks {
+        if let DocxBlock::Image(img) = block {
+            img.wrap_mode = mode.into();
+        }
+    }
+    Ok(())
+}
 /// WordArt IS display lettering; the model has no text effects (outline, fill, warp), so this
 /// is plain large type — real, editable, round-tripped — not a pretend effect.
 fn insert_text_art(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
@@ -756,5 +1137,241 @@ mod shapes_tests {
         .expect_err("refused");
         assert!(!e.starts_with("insert-image"), "{e}");
         assert!(e.contains("invalid float syntax"), "{e}");
+    }
+
+    // ── the shape tree ops ───────────────────────────────────────────────────────────────
+
+    /// A shape: `shape_type`, extent and a float at `(x, y)` on `align`.
+    fn shaped(name: &str, w: u32, h: u32, x: u32, y: u32, align: &str) -> DocxShape {
+        DocxShape {
+            shape_type: name.into(),
+            width_emu: w,
+            height_emu: h,
+            float: Some(DocxShapeFloat {
+                align: align.into(),
+                offset_x: x,
+                offset_y: y,
+            }),
+            wrap_mode: "square".into(),
+            ..Default::default()
+        }
+    }
+
+    /// A context with three unselected shapes (`rect0` at (0,0), `rect1` at (1000,1000),
+    /// `rect2` at (2000,2000), each 100×50) plus the two paragraphs.
+    fn shape_ctx() -> OpCtx<'static> {
+        let mut c = ctx();
+        for (name, (x, y)) in [
+            ("rect0", (0, 0)),
+            ("rect1", (1000, 1000)),
+            ("rect2", (2000, 2000)),
+        ] {
+            c.body.shapes.push(shaped(name, 100, 50, x, y, "left"));
+        }
+        c
+    }
+
+    fn select(c: &mut OpCtx, idx: usize) {
+        c.body.shapes[idx].selected = true;
+    }
+
+    /// The shape tree's `shape_type`s, in z-order.
+    fn types(body: &DocxBody) -> Vec<String> {
+        body.shapes.iter().map(|s| s.shape_type.clone()).collect()
+    }
+
+    /// `bring-forward` moves the selected shape one step towards the front of the z-order and
+    /// stays an honest no-op Ok when the shape is already there or nothing is selected.
+    #[test]
+    fn bring_forward_moves_the_selected_shape_one_step_in_z() {
+        let mut c = shape_ctx(); // rect0 rect1(sel) rect2
+        select(&mut c, 1);
+        apply("bring-forward", "", &mut c).expect("move");
+        assert_eq!(types(c.body), ["rect0", "rect2", "rect1"]);
+        assert!(c.body.shapes[2].selected, "moved to the front");
+        // Already in front: the op still answers Ok and changes nothing.
+        apply("bring-forward", "", &mut c).expect("no-op");
+        assert_eq!(types(c.body), ["rect0", "rect2", "rect1"]);
+        // A multi-step bring-forward moves twice.
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        apply("bring-forward", "2", &mut c).expect("two steps");
+        assert_eq!(types(c.body), ["rect1", "rect2", "rect0"]);
+        // Multiple selected shapes hop together, keeping their relative order.
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        select(&mut c, 1);
+        apply("bring-forward", "", &mut c).expect("group hop");
+        assert_eq!(types(c.body), ["rect2", "rect0", "rect1"]);
+    }
+
+    /// `send-backward` mirrors bring-forward: one step towards the back of the z-order.
+    #[test]
+    fn send_backward_moves_the_selected_shape_one_step_in_z() {
+        let mut c = shape_ctx(); // rect0 rect1(sel) rect2
+        select(&mut c, 1);
+        apply("send-backward", "", &mut c).expect("move");
+        assert_eq!(types(c.body), ["rect1", "rect0", "rect2"]);
+        assert!(c.body.shapes[0].selected, "moved to the back");
+        // Already at the back: still Ok, nothing changes.
+        apply("send-backward", "", &mut c).expect("no-op");
+        assert_eq!(types(c.body), ["rect1", "rect0", "rect2"]);
+    }
+
+    /// `align-shapes` sets the selected shapes' position to the named common edge / centre —
+    /// the float's side and a shared offset for horizontal, a shared offset_y for vertical.
+    #[test]
+    fn align_shapes_sets_a_common_edge_and_centre() {
+        let mut c = shape_ctx(); // rect0 rect1(sel) rect2
+        select(&mut c, 0);
+        select(&mut c, 1);
+        apply("align-shapes", "left", &mut c).expect("align");
+        assert_eq!(
+            float_offsets(&c.body.shapes[0]).0,
+            float_offsets(&c.body.shapes[1]).0
+        );
+        assert_eq!(float_side(&c.body.shapes[0]), "left");
+        // Right: both float sides flip to the right margin line.
+        apply("align-shapes", "right", &mut c).expect("align");
+        assert_eq!(float_side(&c.body.shapes[0]), "right");
+        assert_eq!(float_side(&c.body.shapes[1]), "right");
+        // Vertical: a shared offset_y (the minimum top is the common top line).
+        apply("align-shapes", "top", &mut c).expect("align");
+        let (_, y0) = float_offsets(&c.body.shapes[0]);
+        let (_, y1) = float_offsets(&c.body.shapes[1]);
+        assert_eq!(y0, y1, "common top");
+        // A bad edge is refused honestly.
+        let e = apply("align-shapes", "corner", &mut c).expect_err("refused");
+        assert!(!e.starts_with("align-shapes"), "{e}");
+    }
+
+    /// `group-shapes` replaces the selected shapes with one group shape whose `members` record
+    /// the bound shapes' indices and whose box spans them.
+    #[test]
+    fn group_shapes_binds_selected_shapes_into_one_group() {
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        select(&mut c, 1);
+        apply("group-shapes", "", &mut c).expect("group");
+        assert_eq!(c.body.shapes.len(), 2, "the members left the flat tree");
+        assert_eq!(types(c.body), ["group", "rect2"]);
+        let g = &c.body.shapes[0];
+        assert_eq!(g.shape_type, "group");
+        assert_eq!(g.members, vec![0, 1], "the bound shapes' indices");
+        assert!(g.selected, "the group is the new op target");
+        assert_eq!((g.width_emu, g.height_emu), (1100, 1050), "spans A+B");
+        // One selected shape is a no-op Ok — a group needs two members.
+        let mut c = shape_ctx();
+        select(&mut c, 1);
+        apply("group-shapes", "", &mut c).expect("no-op");
+        assert_eq!(c.body.shapes.len(), 3);
+    }
+
+    /// `merge-shapes` replaces the selected shapes with ONE combined shape (empty `members`),
+    /// keeping the first member's identity and a box spanning the whole selection.
+    #[test]
+    fn merge_shapes_replaces_selected_shapes_with_one_combined() {
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        select(&mut c, 2);
+        apply("merge-shapes", "", &mut c).expect("merge");
+        assert_eq!(
+            c.body.shapes.len(),
+            2,
+            "one combined shape + the untouched rect1"
+        );
+        assert_eq!(types(c.body), ["rect0", "rect1"]);
+        let m = &c.body.shapes[0];
+        assert_eq!(m.shape_type, "rect0", "keeps the first member's identity");
+        assert!(m.members.is_empty(), "a merge consumes its members");
+        assert_eq!((m.width_emu, m.height_emu), (2100, 2050), "spans A and C");
+        assert!(m.selected);
+    }
+
+    /// `draw-eraser` removes every selected shape from the tree the page paints.
+    #[test]
+    fn draw_eraser_removes_the_selected_shapes() {
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        select(&mut c, 1);
+        apply("draw-eraser", "", &mut c).expect("erase");
+        assert_eq!(types(c.body), ["rect2"]);
+        // Nothing selected: an honest Ok no-op (the page had no op target).
+        apply("draw-eraser", "", &mut c).expect("no-op");
+        assert_eq!(c.body.shapes.len(), 1);
+    }
+
+    /// `insert-smart-art` lands a preset diagram as a small GROUP of labelled shapes.
+    #[test]
+    fn insert_smart_art_lands_a_group_diagram() {
+        let mut c = ctx();
+        apply("insert-smart-art", "", &mut c).expect("insert");
+        assert_eq!(c.body.shapes.len(), 4, "3 labelled steps + their group");
+        let g = &c.body.shapes[3];
+        assert_eq!(g.shape_type, "group");
+        assert_eq!(g.members, vec![0, 1, 2], "the diagram binds its steps");
+        assert!(g.selected, "the diagram is the Draw panel's target");
+        for (i, s) in c.body.shapes[..3].iter().enumerate() {
+            assert_eq!(s.shape_type, "roundRect");
+            assert_eq!(
+                s.text[0].runs[0].text,
+                format!("Step {}", i + 1),
+                "each step carries its label"
+            );
+        }
+        // A different preset changes the step count but still lands a group.
+        let mut c = ctx();
+        apply("insert-smart-art", "grid", &mut c).expect("insert");
+        assert_eq!(c.body.shapes.len(), 5, "4 steps + their group");
+        assert_eq!(c.body.shapes[4].members, vec![0, 1, 2, 3]);
+    }
+
+    /// `set-wrap` sets the selected shapes' wrap mode; without a selection it wraps the floated
+    /// images (the floats the line breaker wraps around). A mode outside the wrap set is refused.
+    #[test]
+    fn set_wrap_sets_the_targets_wrap_mode() {
+        let mut c = shape_ctx();
+        select(&mut c, 0);
+        select(&mut c, 1);
+        apply("set-wrap", "tight", &mut c).expect("wrap");
+        assert_eq!(c.body.shapes[0].wrap_mode, "tight");
+        assert_eq!(c.body.shapes[1].wrap_mode, "tight");
+        assert_eq!(c.body.shapes[2].wrap_mode, "square", "untouched stays");
+        // No shape selected: every floated image picks the mode up (the wrap set honours it).
+        let mut c = ctx();
+        c.body.blocks.push(DocxBlock::Image(DocxImage {
+            wrap_mode: "inline".into(),
+            float: Some(DocxImageFloat::default()),
+            ..Default::default()
+        }));
+        apply("set-wrap", "square", &mut c).expect("wrap image");
+        let DocxBlock::Image(img) = &c.body.blocks[2] else {
+            panic!("the image block");
+        };
+        assert_eq!(img.wrap_mode, "square");
+        // A wrap mode outside the set is refused, by name.
+        let e = apply("set-wrap", "bogus", &mut c).expect_err("refused");
+        assert!(!e.starts_with("set-wrap"), "{e}");
+        assert!(e.contains("square"), "{e}");
+    }
+
+    /// The shape-tree ops answer Ok on a document without shapes — no selection is a no-op,
+    /// never a fake change and never a fabricated shape.
+    #[test]
+    fn shape_tree_ops_are_honest_noops_with_no_selection() {
+        let mut c = ctx();
+        for op in [
+            "bring-forward",
+            "send-backward",
+            "align-shapes",
+            "group-shapes",
+            "merge-shapes",
+            "draw-eraser",
+            "set-wrap",
+        ] {
+            apply(op, "", &mut c).expect("no-op");
+        }
+        assert!(c.body.shapes.is_empty());
+        assert_eq!(c.body.blocks.len(), 2);
     }
 }

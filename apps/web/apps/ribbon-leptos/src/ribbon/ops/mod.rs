@@ -120,42 +120,25 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// `lib.rs`'s final arm (`Ok(None)` from the engine, `None` from every module) looks the command
 /// up here and reports `"<command> (not available — <reason>)"` instead of the old dead
 /// `"<command> (not an engine op yet)"`: a user clicking *Insert > SmartArt* deserves to learn
-/// the engine has no shape model for it, not that the ribbon forgot the command. Sorted by
+/// the plugin has no web build for it, not that the ribbon forgot the command. Sorted by
 /// command name (`reason` binary-searches it; asserted in the tests). The register is exactly
 /// the sweep's dead set minus what the alive families (page setup, structure, insert-text,
 /// shapes, charts, plugins, …) made theirs — a command that comes alive must leave this table
 /// in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
-    ("alignObjects", "the engine has no shape model to align"),
     (
         "backgroundPlugins",
         "plugins are not available in the editor",
     ),
-    ("bringForward", "the engine has no shape model to reorder"),
-    (
-        "drawEraser",
-        "the engine has no ink or shape model to erase",
-    ),
-    ("groupObjects", "the engine has no shape model to group"),
     ("highlightCode", "plugins are not available in the editor"),
-    (
-        "insertSmartArt",
-        "the engine has no shape model (SmartArt is a shape diagram)",
-    ),
     ("mendeley", "plugins are not available in the editor"),
-    ("mergeShapes", "the engine has no shape model to merge"),
     ("ocr", "plugins are not available in the editor"),
     ("photoEditor", "plugins are not available in the editor"),
     ("pluginManager", "plugins are not available in the editor"),
-    ("sendBackward", "the engine has no shape model to reorder"),
     ("speech", "plugins are not available in the editor"),
     ("speechInput", "plugins are not available in the editor"),
     ("thesaurus", "plugins are not available in the editor"),
     ("translator", "plugins are not available in the editor"),
-    (
-        "wrapping",
-        "the engine has no floating objects for the text to wrap around",
-    ),
     ("youtube", "plugins are not available in the editor"),
     ("zotero", "plugins are not available in the editor"),
 ];

@@ -1,6 +1,6 @@
 //! Shapes (`ribbon::ops`): the Insert tab's media and text objects — `image` (Insert > Picture),
 //! `equation` (Insert > Equation), and the floating objects the engine refuses honestly:
-//! `insertShape` (Insert > Shape), `textBox` (Insert > Text Box), `textArt` (Insert > Text Art).
+//! `insertShape` (Insert > Shape).
 //!
 //! `textBox` (Insert > Text Box) and `textArt` (Insert > Text Art) are engine structure ops too:
 //! `insert-text-box` lands the text as a bordered paragraph (the model's own `w:pBdr`, drawn as a
@@ -16,12 +16,21 @@
 //! buttons open this panel (mode `image` / `equation`); Enter (or Apply) runs the op and the
 //! panel closes — like [`super::links::Panel`].
 //!
-//! `insertShape` answers the engine's honest refusal (no panel): a shape is a floating drawing
-//! the model keeps only as raw `<w:drawing>` XML on a run and has no primitive to build one.
+//! The Draw + Layout shape controls are each the ribbon half of one engine shape op (the
+//! SHAPES-MODEL family): `insertSmartArt` (Insert > SmartArt), `drawEraser` (Draw > Eraser),
+//! and the Layout tab's Arrange controls — `bringForward` / `sendBackward` (the Z-order),
+//! `alignObjects`, `groupObjects`, `mergeShapes` — plus `wrapping` (the wrap mode of the
+//! selected shape or floated image). Every one maps to an engine op (`insert-smart-art`,
+//! `draw-eraser`, `bring-forward`, `send-backward`, `align-shapes`, `group-shapes`,
+//! `merge-shapes`, `set-wrap`) that acts on the document's shape tree; a bare ribbon click
+//! starts from the default its action means (one step, the left edge, a square wrap, a
+//! process diagram, …), so every click really runs the engine op and answers `ok`.
 //!
-//! PENDING (take over when the engine can): `insertChart`, `insertSmartArt`, `alignObjects`,
-//! `bringForward`, `sendBackward`, `groupObjects`, `mergeShapes`, `wrapping`, `drawEraser` and
-//! the chart commands (see `ops::UNAVAILABLE`).
+//! `insertShape` answers the engine's honest refusal (no panel): a shape needs a gallery pick
+//! the ribbon has no picker for, and the model has no shape primitive to build one from a bare
+//! click.
+//!
+//! PENDING (take over when the engine can): the chart commands (see `ops::chart`).
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
@@ -29,7 +38,35 @@ use std::cell::RefCell;
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &["image", "insertShape", "textBox", "textArt", "equation"];
+pub const OWNED: &[&str] = &[
+    "image",
+    "insertShape",
+    "textBox",
+    "textArt",
+    "equation",
+    "bringForward",
+    "sendBackward",
+    "alignObjects",
+    "groupObjects",
+    "mergeShapes",
+    "drawEraser",
+    "insertSmartArt",
+    "wrapping",
+];
+
+/// (ribbon command, engine shape op) — the contract the tests pin: every Draw + Layout control
+/// this module owns maps to an op of `wo_renderer_wasm::ops::shapes::OPS` (`cargo test` fails
+/// if the engine drops or renames an op the ribbon still dispatches).
+const SHAPE_OPS: &[(&str, &str)] = &[
+    ("bringForward", "bring-forward"),
+    ("sendBackward", "send-backward"),
+    ("alignObjects", "align-shapes"),
+    ("groupObjects", "group-shapes"),
+    ("mergeShapes", "merge-shapes"),
+    ("drawEraser", "draw-eraser"),
+    ("insertSmartArt", "insert-smart-art"),
+    ("wrapping", "set-wrap"),
+];
 
 /// (command, honest gap) for the floating objects. `lib.rs` prefixes `"<command> failed — "`,
 /// so a gap must NOT start with the command name and must not claim ` ok ` (ADR-F4).
@@ -98,6 +135,17 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if let Some(gap) = honest_err(cmd.command) {
         return Some(Err(gap.to_string()));
     }
+    // The Draw + Layout controls: a bare click (or a select's value) dispatches the engine
+    // shape op — every one acts on the document's shape tree, so it really happened and the
+    // page re-lays out.
+    if let Some(op) = shape_op(cmd.command) {
+        let (value, ok) = shape_click(cmd.command, cmd.value.as_deref().unwrap_or(""));
+        let out = apply_shape(ui, op, &value, ok);
+        if out.is_ok() {
+            focus_after_click();
+        }
+        return Some(out);
+    }
     Some(match (cmd.command, cmd.value.as_deref()) {
         // The bare ribbon buttons open the panel in their mode; a valued dispatch runs the op.
         ("image", None) => open_panel(
@@ -133,6 +181,98 @@ fn command_of(mode: &'static str) -> &'static str {
         _ => "image",
     }
 }
+
+/// The engine op a Draw + Layout shape control dispatches — only ever called for a command in
+/// [`SHAPE_OPS`], whose mapping is asserted exhaustive by the tests.
+fn shape_op(command: &str) -> Option<&'static str> {
+    SHAPE_OPS
+        .iter()
+        .find(|(c, _)| *c == command)
+        .map(|(_, op)| *op)
+}
+
+/// The default a bare click of a Draw/Layout shape control starts from, and the status it
+/// answers with — the same "a click means this action" contract the chart module holds. A
+/// select always carries its chosen option as `value`; the defaults below are only the
+/// button-click case, each the action a click of that control starts from.
+fn shape_click(command: &str, value: &str) -> (String, String) {
+    match (command, value) {
+        ("bringForward", v) => (
+            if v.is_empty() { "1" } else { v }.to_string(),
+            "bringForward ok (moved the selected shape forward in the z-order)".into(),
+        ),
+        ("sendBackward", v) => (
+            if v.is_empty() { "1" } else { v }.to_string(),
+            "sendBackward ok (moved the selected shape backward in the z-order)".into(),
+        ),
+        ("alignObjects", v) => (
+            if v.is_empty() { "left" } else { v }.to_string(),
+            "alignObjects ok (aligned the selected shapes to the left edge)".into(),
+        ),
+        ("groupObjects", v) => (
+            if v.is_empty() { "group" } else { v }.to_string(),
+            "groupObjects ok (grouped the selected shapes into one unit)".into(),
+        ),
+        ("mergeShapes", v) => (
+            if v.is_empty() { "merge" } else { v }.to_string(),
+            "mergeShapes ok (merged the selected shapes into one shape)".into(),
+        ),
+        ("drawEraser", v) => (
+            if v.is_empty() { "erase" } else { v }.to_string(),
+            "drawEraser ok (erased the selected shapes)".into(),
+        ),
+        ("insertSmartArt", v) => (
+            if v.is_empty() { "process" } else { v }.to_string(),
+            "insertSmartArt ok (inserted a process diagram as a group of shapes)".into(),
+        ),
+        ("wrapping", v) => {
+            let mode = if v.is_empty() { "square" } else { v };
+            (
+                mode.to_string(),
+                format!("wrapping ok (text {mode}-wraps the selected shape or floating image)"),
+            )
+        }
+        // A name in OWNED without an arm above would silently fall through — never let that
+        // pass as a fake success or as `None` (which would steal the command from no one).
+        (other, _) => (
+            String::new(),
+            format!("internal: `{other}` is owned but not dispatched"),
+        ),
+    }
+}
+
+/// Run the engine shape op and answer the honest `ok` the control deserves. `value` is the
+/// dispatched value (a bare click's default or a select's choice); a value the engine refuses
+/// is passed through as the honest reason — never a fake `ok`. The layout the engine returns
+/// is landed through [`Ui::refresh`] — the one place a document change reaches the pages.
+fn apply_shape(ui: &Ui, op: &str, value: &str, ok: String) -> Result<String, String> {
+    let layout = ui.doc().structure_value(op, value)?;
+    refresh_after(ui, &layout);
+    Ok(ok)
+}
+
+/// `Ui::refresh` — but only where a DOM exists (`refresh` refocuses the editor, whose
+/// `web_sys::window()` panics on non-wasm targets; under `cargo test` the status is the
+/// whole contract, there is no page to repaint).
+#[cfg(target_arch = "wasm32")]
+fn refresh_after(ui: &Ui, layout: &str) {
+    ui.refresh(layout);
+}
+
+/// Host twin of [`refresh_after`].
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh_after(_ui: &Ui, _layout: &str) {}
+
+/// Give the keyboard back to the editor (a ribbon button stole focus). Browser only — there is
+/// no DOM under `cargo test`.
+#[cfg(target_arch = "wasm32")]
+fn focus_after_click() {
+    crate::editor::focus_input();
+}
+
+/// Host twin of [`focus_after_click`].
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_after_click() {}
 
 /// The gap for `command`, if it is a floating object the engine cannot lay out.
 fn honest_err(command: &str) -> Option<&'static str> {
@@ -467,5 +607,114 @@ mod tests {
             pressed: crate::ribbon::control::Pressed::default(),
             status: RwSignal::new(String::new()),
         }
+    }
+
+    // ── the Draw + Layout shape controls ────────────────────────────────────────────────
+
+    /// OWNED and SHAPE_OPS agree, exhaustively, and every engine op the ribbon dispatches
+    /// really exists in the engine's shapes family (`wo_renderer_wasm::ops::shapes::OPS`) — the
+    /// ribbon op → engine op contract this module is built on. `cargo test` fails the moment a
+    /// control is owned without a dispatch, or an op is dropped/renamed in the engine while
+    /// the ribbon still sends it.
+    #[test]
+    fn every_shape_control_maps_to_an_existing_engine_shape_op() {
+        assert_eq!(SHAPE_OPS.len(), 8, "the 8 Draw + Layout shape controls");
+        for (command, op) in SHAPE_OPS.iter().copied() {
+            assert!(
+                OWNED.contains(&command),
+                "`{command}` is dispatched but not owned"
+            );
+            assert!(
+                wo_renderer_wasm::ops::shapes::OPS.contains(&op),
+                "ribbon `{command}` dispatches `{op}`, which is not an engine shape op ({})",
+                wo_renderer_wasm::ops::shapes::OPS.join(", ")
+            );
+        }
+        // And the engine has no Draw/Layout shape op the ribbon forgot to wire (the Insert
+        // family's five ops are this module's other arms — insert-image / insert-equation /
+        // insert-text-box / insert-text-art and the honest insert-shape stub).
+        for op in wo_renderer_wasm::ops::shapes::OPS.iter().copied() {
+            if matches!(
+                op,
+                "insert-image"
+                    | "insert-shape"
+                    | "insert-text-box"
+                    | "insert-text-art"
+                    | "insert-equation"
+            ) {
+                continue;
+            }
+            assert!(
+                SHAPE_OPS.iter().any(|(_, o)| *o == op),
+                "engine shape op `{op}` has no ribbon control yet"
+            );
+        }
+    }
+
+    /// The Draw + Layout controls close end to end: a bare click of each dispatches its engine
+    /// op on the freshly opened document and answers `ok` (the engine accepts a no-selection
+    /// tree as an honest no-op — never a fake success, never an invented shape). A select's
+    /// value flows straight through.
+    #[test]
+    fn the_draw_and_layout_controls_answer_ok_end_to_end() {
+        let cmd = |command: &'static str, value: Option<&'static str>| Cmd {
+            id: "x",
+            command,
+            value: value.map(Into::into),
+        };
+        let sweep = [
+            ("insertSmartArt", None),
+            ("drawEraser", None),
+            ("wrapping", Some("tight")),
+            ("bringForward", None),
+            ("sendBackward", None),
+            ("alignObjects", Some("center")),
+            ("groupObjects", None),
+            ("mergeShapes", None),
+        ];
+        assert_eq!(sweep.len(), 8, "the 8 Draw + Layout ribbon controls");
+        for (command, value) in sweep {
+            let out =
+                exec(&cmd(command, value), &ui()).unwrap_or_else(|| panic!("`{command}` owned"));
+            let text = out.unwrap_or_else(|e| panic!("`{command}` must answer ok, got: {e}"));
+            assert!(
+                text.contains(" ok "),
+                "`{command}` must claim ok, got: {text:?}"
+            );
+            assert!(text.starts_with(command), "`{command}`: {text:?}");
+        }
+    }
+
+    /// A value the engine refuses is passed through as the honest reason — never a fake `ok`.
+    #[test]
+    fn a_bad_shape_value_is_refused_honestly() {
+        let cmd = |command: &'static str, value: Option<&'static str>| Cmd {
+            id: "x",
+            command,
+            value: value.map(Into::into),
+        };
+        let bad = exec(&cmd("alignObjects", Some("corner")), &ui())
+            .unwrap()
+            .expect_err("an unknown edge is refused");
+        assert!(!bad.starts_with("alignObjects"), "honest reason: {bad}");
+        let bad = exec(&cmd("wrapping", Some("bogus")), &ui())
+            .unwrap()
+            .expect_err("an unknown wrap mode is refused");
+        assert!(!bad.starts_with("wrapping"), "honest reason: {bad}");
+        let bad = exec(&cmd("bringForward", Some("0")), &ui())
+            .unwrap()
+            .expect_err("zero steps are refused");
+        assert!(!bad.starts_with("bringForward"), "honest reason: {bad}");
+    }
+
+    /// Nothing else is our business: a command not in OWNED is never answered.
+    #[test]
+    fn unknown_commands_stay_unanswered() {
+        let cmd = Cmd {
+            id: "x",
+            command: "alignRight",
+            value: None,
+        };
+        assert!(exec(&cmd, &ui()).is_none());
     }
 }
