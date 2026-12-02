@@ -1128,7 +1128,7 @@ impl LayoutEngine {
         let mut prev_num_id: Option<u32> = None;
         let mut prev_ilvl: Option<u8> = None;
         let mut list_counters: [u32; 9] = [0; 9];
-        
+
         // Float layout state: tracks floats that text should wrap around
         // For simplicity, we track the most recent float on each side
         let mut current_float_left: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
@@ -1190,16 +1190,17 @@ impl LayoutEngine {
                     let ilvl = para.properties.ilvl.unwrap_or(0);
 
                     // Calculate available width for text, accounting for floats
-                    let (float_left_width, float_right_width) = match (&current_float_left, &current_float_right) {
-                        (Some((x, w, bottom)), _) if cursor_y < *bottom => (Some(*w), None),
-                        (_, Some((x, w, bottom))) if cursor_y < *bottom => (None, Some(*w)),
-                        (Some((x, w, bottom)), Some((xr, wr, bottomr))) => {
-                            let left_active = cursor_y < *bottom;
-                            let right_active = cursor_y < *bottomr;
-                            (left_active.then_some(*w), right_active.then_some(*wr))
-                        }
-                        _ => (None, None),
-                    };
+                    let (float_left_width, float_right_width) =
+                        match (&current_float_left, &current_float_right) {
+                            (Some((x, w, bottom)), _) if cursor_y < *bottom => (Some(*w), None),
+                            (_, Some((x, w, bottom))) if cursor_y < *bottom => (None, Some(*w)),
+                            (Some((x, w, bottom)), Some((xr, wr, bottomr))) => {
+                                let left_active = cursor_y < *bottom;
+                                let right_active = cursor_y < *bottomr;
+                                (left_active.then_some(*w), right_active.then_some(*wr))
+                            }
+                            _ => (None, None),
+                        };
 
                     // Calculate the effective content width, accounting for floats
                     let effective_content_width = pl.content_width
@@ -1272,7 +1273,8 @@ impl LayoutEngine {
                             // For list paragraphs, all lines start at list_indent_px from content_x
                             // (no first-line indent), and the marker is drawn separately at content_x
                             // Account for floats by using effective content width
-                            let float_offset = float_left_width.unwrap_or(0.0) + float_right_width.unwrap_or(0.0);
+                            let float_offset =
+                                float_left_width.unwrap_or(0.0) + float_right_width.unwrap_or(0.0);
                             let max_row_w = effective_content_width - list_indent_px;
                             let (mut laid_paras, para_h) = self.layout_paragraph(
                                 para,
@@ -1522,7 +1524,10 @@ impl LayoutEngine {
                             (pl.content_x, &mut current_float_left)
                         } else {
                             // Position at right margin (align with right edge of content)
-                            (pl.content_x + pl.content_width - img_w_px, &mut current_float_right)
+                            (
+                                pl.content_x + pl.content_width - img_w_px,
+                                &mut current_float_right,
+                            )
                         };
 
                         // Check if image fits on current page
@@ -1793,6 +1798,7 @@ impl LayoutEngine {
                 height: h_px,
                 width_emu: w_emu,
                 height_emu: h_emu,
+                float: None,
             });
             *cursor_y += h_px;
             consumed += h_px;
@@ -4078,10 +4084,10 @@ mod tests {
     #[test]
     fn a_floated_image_positions_at_left_margin_and_text_wraps() {
         use wo_ooxml::model::{DocxImage, DocxImageFloat};
-        
+
         let mut engine = LayoutEngine::new();
         let mut body = DocxBody::new();
-        
+
         // Add a paragraph
         body.push_paragraph(DocxParagraph {
             runs: vec![DocxRun {
@@ -4090,12 +4096,12 @@ mod tests {
             }],
             ..Default::default()
         });
-        
+
         // Add a floated image
         body.blocks.push(DocxBlock::Image(DocxImage {
             bytes: vec![1, 2, 3, 4],
             width_emu: 12700 * 100, // 100 pixels wide
-            height_emu: 12700 * 50,  // 50 pixels high
+            height_emu: 12700 * 50, // 50 pixels high
             wrap_mode: "square".to_string(),
             float: Some(DocxImageFloat {
                 align: "left".to_string(),
@@ -4103,7 +4109,7 @@ mod tests {
                 offset_y: 0,
             }),
         }));
-        
+
         // Add another paragraph
         body.push_paragraph(DocxParagraph {
             runs: vec![DocxRun {
@@ -4112,21 +4118,27 @@ mod tests {
             }],
             ..Default::default()
         });
-        
+
         let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
         assert!(!pages.is_empty(), "Should have at least one page");
-        
+
         // Check that the floated image is positioned at the left margin
         let page = &pages[0];
         assert!(!page.images.is_empty(), "Should have at least one image");
         let img = &page.images[0];
-        assert!(img.x < page.layout.content_x + 1.0, "Floated image should be at left margin");
+        assert!(
+            img.x < page.layout.content_x + 1.0,
+            "Floated image should be at left margin"
+        );
         assert!(img.float.is_some(), "Image should have float info");
-        
-        // The image width should be 100 pixels
+
+        // The image width should be ~133.33 pixels (100 points * 4/3)
         let img_w_px = img.width;
-        assert!((img_w_px - 100.0).abs() < 1.0, "Image width should be ~100px");
-        
+        assert!(
+            (img_w_px - 133.333).abs() < 1.0,
+            "Image width should be ~133.33px (100 points)"
+        );
+
         // Text in the following paragraphs should be laid out - we can't easily verify
         // the narrowed width without more complex assertions, but at least verify
         // the layout didn't crash

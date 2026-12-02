@@ -30,8 +30,8 @@
 //! with the op name; unit tests live in [`shapes_tests`] (inline — this family's file).
 use super::OpCtx;
 use wo_ooxml::model::{
-    DocxBlock, DocxBorder, DocxImage, DocxImageFloat, DocxMath, DocxParagraph, DocxParagraphBorders,
-    DocxParagraphProperties, DocxRun,
+    DocxBlock, DocxBorder, DocxImage, DocxImageFloat, DocxMath, DocxParagraph,
+    DocxParagraphBorders, DocxParagraphProperties, DocxRun,
 };
 
 /// The op names this family answers through [`super::dispatch`].
@@ -79,16 +79,22 @@ fn caret_block(ctx: &OpCtx) -> usize {
 fn insert_image(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     // Parse optional float arguments: "float left" or "float right"
     let (bytes_str, float_anchor) = if value.starts_with("float ") {
-        let parts: Vec<&str> = value.splitn(2, char::is_whitespace).collect();
-        if parts.len() == 2 && (parts[0] == "float" && (parts[1] == "left" || parts[1] == "right")) {
+        let parts: Vec<&str> = value.splitn(3, char::is_whitespace).collect();
+        if parts.len() >= 2 && parts[0] == "float" && (parts[1] == "left" || parts[1] == "right") {
             let align = parts[1];
-            let rest = value[parts[0].len() + 1 + parts[1].len()..].trim();
+            let rest = if parts.len() >= 3 { parts[2] } else { "" };
             if rest.is_empty() {
-                return Err("float image needs its bytes (a data URL or base64 PNG, JPEG, GIF or BMP)".into());
+                return Err(
+                    "float image needs its bytes (a data URL or base64 PNG, JPEG, GIF or BMP)"
+                        .into(),
+                );
             }
             (rest, Some(align.to_string()))
         } else {
-            return Err("invalid float syntax; use 'float left <data-url>' or 'float right <data-url>'".into());
+            return Err(
+                "invalid float syntax; use 'float left <data-url>' or 'float right <data-url>'"
+                    .into(),
+            );
         }
     } else {
         (value, None)
@@ -105,7 +111,11 @@ fn insert_image(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         bytes,
         width_emu: width.saturating_mul(EMU_PER_PX),
         height_emu: height.saturating_mul(EMU_PER_PX),
-        wrap_mode: if float_anchor.is_some() { "square".into() } else { "inline".into() },
+        wrap_mode: if float_anchor.is_some() {
+            "square".into()
+        } else {
+            "inline".into()
+        },
         float: float_anchor.map(|align| DocxImageFloat {
             align,
             offset_x: 0,

@@ -229,6 +229,7 @@ fn test_layout_image_basic() {
         width_emu: 12700, // 1 point = 4/3 pixels
         height_emu: 12700,
         wrap_mode: "inline".to_string(),
+        float: None,
     };
 
     let body = DocxBody {
@@ -256,6 +257,7 @@ fn test_layout_image_with_paragraphs() {
         width_emu: 25400, // 2 points = 8/3 pixels
         height_emu: 25400,
         wrap_mode: "inline".to_string(),
+        float: None,
     };
 
     let paragraph = DocxParagraph {
@@ -287,6 +289,7 @@ fn test_flat_paragraphs_with_images() {
         width_emu: 12700,
         height_emu: 12700,
         wrap_mode: "inline".to_string(),
+        float: None,
     };
 
     let paragraph = DocxParagraph {

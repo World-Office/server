@@ -3697,20 +3697,24 @@ impl OoxmlParser {
     /// (`<wp:anchor>`) or an inline image (`<wp:inline>`). Returns `None` if the drawing
     /// cannot be parsed as an image.
     fn parse_block_drawing(&self, drawing_node: &roxmltree::Node, xml: &str) -> Option<DocxImage> {
-        const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-        
+        const WP_NS: &str =
+            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+
         // Look for wp:anchor or wp:inline
-        let anchor_node = drawing_node.descendants().find(|n| {
-            n.tag_name().namespace() == Some(WP_NS) && n.tag_name().name() == "anchor"
-        });
-        let inline_node = drawing_node.descendants().find(|n| {
-            n.tag_name().namespace() == Some(WP_NS) && n.tag_name().name() == "inline"
-        });
-        
+        let anchor_node = drawing_node
+            .descendants()
+            .find(|n| n.tag_name().namespace() == Some(WP_NS) && n.tag_name().name() == "anchor");
+        let inline_node = drawing_node
+            .descendants()
+            .find(|n| n.tag_name().namespace() == Some(WP_NS) && n.tag_name().name() == "inline");
+
         let mut image = DocxImage::default();
-        
+
         // Parse extent (required for both inline and anchor)
-        if let Some(extent) = drawing_node.descendants().find(|n| n.has_tag_name("extent")) {
+        if let Some(extent) = drawing_node
+            .descendants()
+            .find(|n| n.has_tag_name("extent"))
+        {
             if let (Some(cx), Some(cy)) = (
                 extent.attribute("cx").and_then(|v| v.parse().ok()),
                 extent.attribute("cy").and_then(|v| v.parse().ok()),
@@ -3723,17 +3727,17 @@ impl OoxmlParser {
         } else {
             return None;
         }
-        
+
         // Parse wrap mode and float information
         if let Some(anchor) = anchor_node {
             // Floating image via wp:anchor
             image.wrap_mode = "square".to_string(); // Default wrap mode for anchored images
-            
+
             // Parse horizontal alignment from positionH
             let mut align = "left".to_string();
             let mut offset_x = 0u32;
             let mut offset_y = 0u32;
-            
+
             if let Some(pos_h) = anchor.children().find(|c| c.has_tag_name("positionH")) {
                 if let Some(align_node) = pos_h.children().find(|c| c.has_tag_name("align")) {
                     if let Some(text) = align_node.text() {
@@ -3748,7 +3752,7 @@ impl OoxmlParser {
                     }
                 }
             }
-            
+
             if let Some(pos_v) = anchor.children().find(|c| c.has_tag_name("positionV")) {
                 if let Some(pos_offset) = pos_v.children().find(|c| c.has_tag_name("posOffset")) {
                     if let Some(text) = pos_offset.text() {
@@ -3758,7 +3762,7 @@ impl OoxmlParser {
                     }
                 }
             }
-            
+
             // Map align values to our internal representation
             // In Word, align can be "left", "right", "center", "inside", "outside"
             // We'll map "left" and "right" to our float align, and others to "left" for now
@@ -3767,7 +3771,7 @@ impl OoxmlParser {
             } else {
                 align = "left".to_string();
             }
-            
+
             image.float = Some(DocxImageFloat {
                 align,
                 offset_x,
@@ -3781,11 +3785,11 @@ impl OoxmlParser {
             // Neither anchor nor inline - not a supported image
             return None;
         }
-        
+
         // TODO: Parse actual image bytes from blip - for now, we just parse the metadata
         // In a full implementation, we would resolve the blip's r:embed relationship
         // and read the image bytes from the media parts.
-        
+
         Some(image)
     }
 
