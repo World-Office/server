@@ -6,10 +6,13 @@
 # readout, the headless clipboard …) and not a gap — the catalogue rule
 # (docs/superpowers/plans/2026-11-29-leptos-port-gap-catalogue.md). Exit 0 iff gaps == 0; exit 2 when
 # the sweep produced no rows (a crash — never read that as "zero gaps"). Prints a compact summary
-# (the af director sees only the last 1500 chars) and writes the full report to /tmp/wo-gaps.md.
+# (the af director sees only the last 1500 chars) and writes the full report to $WO_GAPS_OUT (default
+# /tmp/wo-gaps.md). Parallel accept gates must each set WO_GAPS_OUT and WO_GAPS_LOG per worktree —
+# the sweep's own server port is already unique per run (common.sh), these two paths are not.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 LOG="${WO_GAPS_LOG:-/tmp/wo-gaps-sweep.log}"
+export WO_GAPS_OUT="${WO_GAPS_OUT:-/tmp/wo-gaps.md}"
 export WO_E2E_NODE_MODULES="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 bash apps/web/apps/ribbon-leptos/gate/common.sh apps/web/apps/ribbon-leptos/gate/sweep.cjs >"$LOG" 2>&1
 # ponytail: prefer /usr/bin/python3; a PATH `python3` is used only if it is a REAL interpreter (a venv shim whose
@@ -19,7 +22,7 @@ PYTHON="${PYTHON:-/usr/bin/python3}"
 if [ "$(python3 -c 'import re; print(1)' 2>/dev/null)" = "1" ]; then PYTHON=python3; fi
 [ -x "$PYTHON" ] || PYTHON=/usr/bin/python3
 exec "$PYTHON" - "$LOG" <<'EOF'
-import re, sys, collections
+import os, re, sys, collections
 rows = []
 for l in open(sys.argv[1], errors="replace"):
     m = re.match(r"^PASS (.+?):(\S+) (ok|err|other) «(.*)» \((.*)\)$", l.rstrip("\n"))
@@ -71,7 +74,7 @@ for fam in sorted(by, key=lambda f: -len(by[f])):
     full.append("\n## %s — %d\n" % (fam, len(by[fam])))
     for r in by[fam]:
         full.append("- `%s` (%s) · %s" % (r["id"], r["tab"], reason(r["st"])))
-open("/tmp/wo-gaps.md", "w").write("\n".join(full) + "\n")
+open(os.environ["WO_GAPS_OUT"], "w").write("\n".join(full) + "\n")
 # WHY each family is stuck, before the counts: a director planning the next rung needs
 # "the engine has no floating objects", not a sample of ids. One line per DISTINCT reason
 # with the ids it covers (nine chart controls share one reason), oldest family first; the
@@ -84,7 +87,7 @@ for r in gaps:
     seen.setdefault((family(r), head), []).append(r["id"])
 for (fam, why), ids in sorted(seen.items(), key=lambda kv: (len(kv[1]), kv[0])):
     print("why %s — %d gap(s) %s: %s" % (fam, len(ids), " ".join("`%s`" % i for i in ids[:5]) + (" …" if len(ids) > 5 else ""), why))
-print("GAPS %d of %d controls (ok %d) — full report: /tmp/wo-gaps.md" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows)))
+print("GAPS %d of %d controls (ok %d) — full report: %s" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows), os.environ["WO_GAPS_OUT"]))
 for fam in sorted(by, key=lambda f: -len(by[f])):
     print("%s %d" % (fam, len(by[fam])))
 sys.exit(0 if not gaps else 1)
