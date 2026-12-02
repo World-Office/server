@@ -14,6 +14,7 @@
 //!
 //! Gates judge pixels and the engine (`window.woProbe`), not the status text.
 pub mod ai;
+pub mod chart;
 pub mod clipboard;
 pub mod comments;
 pub mod fields;
@@ -82,6 +83,7 @@ impl Ui {
 /// sanctioned overlaps are exactly [`ENGINE_OVERLAP`], nothing else may shadow the engine.
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     ai::exec(cmd, ui)
+        .or_else(|| chart::exec(cmd, ui))
         .or_else(|| clipboard::exec(cmd, ui))
         .or_else(|| find_replace::exec(cmd, ui))
         .or_else(|| page_setup::exec(cmd, ui))
@@ -117,11 +119,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 ///
 /// `lib.rs`'s final arm (`Ok(None)` from the engine, `None` from every module) looks the command
 /// up here and reports `"<command> (not available — <reason>)"` instead of the old dead
-/// `"<command> (not an engine op yet)"`: a user clicking *Insert > Chart* deserves to learn the
-/// engine has no chart model, not that the ribbon forgot the command. Sorted by command name
-/// (`reason` binary-searches it; asserted in the tests). The register is exactly the sweep's
-/// dead set minus what PAGE-SETUP / STRUCTURE-OPS / INSERT-TEXT made alive — a command that
-/// comes alive must leave this table in the same commit (the sweep gate fails otherwise).
+/// `"<command> (not an engine op yet)"`: a user clicking *Insert > SmartArt* deserves to learn
+/// the engine has no shape model for it, not that the ribbon forgot the command. Sorted by
+/// command name (`reason` binary-searches it; asserted in the tests). The register is exactly
+/// the sweep's dead set minus what the alive families (page setup, structure, insert-text,
+/// shapes, charts, plugins, …) made theirs — a command that comes alive must leave this table
+/// in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("alignObjects", "the engine has no shape model to align"),
     (
@@ -130,44 +133,11 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ),
     ("bringForward", "the engine has no shape model to reorder"),
     (
-        "chart3DRotation",
-        "the engine has no chart model (no 3-D view of it)",
-    ),
-    (
-        "chartAdvancedSettings",
-        "the engine has no chart model (no settings beyond the type)",
-    ),
-    (
-        "chartElements",
-        "the engine has no chart model (no elements to add)",
-    ),
-    (
-        "chartHeight",
-        "the engine has no chart model (nothing to size)",
-    ),
-    (
-        "chartType",
-        "the engine has no chart model (no type to pick)",
-    ),
-    (
-        "chartWidth",
-        "the engine has no chart model (nothing to size)",
-    ),
-    (
-        "chartWrapping",
-        "the engine has no chart model (nothing for the text to wrap)",
-    ),
-    (
         "drawEraser",
         "the engine has no ink or shape model to erase",
     ),
-    (
-        "editChartData",
-        "the engine has no chart model (no data to edit)",
-    ),
     ("groupObjects", "the engine has no shape model to group"),
     ("highlightCode", "plugins are not available in the editor"),
-    ("insertChart", "the engine has no chart model"),
     (
         "insertSmartArt",
         "the engine has no shape model (SmartArt is a shape diagram)",
@@ -182,10 +152,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
     ("speechInput", "plugins are not available in the editor"),
     ("thesaurus", "plugins are not available in the editor"),
     ("translator", "plugins are not available in the editor"),
-    (
-        "updateChartData",
-        "the engine has no chart model (no data to update)",
-    ),
     (
         "wrapping",
         "the engine has no floating objects for the text to wrap around",
@@ -206,6 +172,7 @@ pub fn reason(command: &str) -> Option<&'static str> {
 pub fn Panels(ui: Ui) -> impl IntoView {
     view! {
         <ai::Panel ui/>
+        <chart::Panel ui/>
         <clipboard::Panel ui/>
         <find_replace::Panel ui/>
         <font::Panel ui/>
@@ -269,6 +236,7 @@ mod tests {
     fn module_sets() -> Vec<(&'static str, &'static [&'static str])> {
         vec![
             ("ai", ai::OWNED),
+            ("chart", chart::OWNED),
             ("clipboard", clipboard::OWNED),
             ("find_replace", find_replace::OWNED),
             ("page_setup", page_setup::OWNED),
