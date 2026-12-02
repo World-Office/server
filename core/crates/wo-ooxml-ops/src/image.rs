@@ -36,6 +36,7 @@ impl<'a> DocModel<'a> {
             width_emu,
             height_emu,
             wrap_mode: wrap_mode_str,
+            float: None,
         };
 
         if after_para == self.body.blocks.len() {

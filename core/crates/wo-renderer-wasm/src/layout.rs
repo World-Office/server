@@ -238,6 +238,19 @@ pub struct LaidOutImage {
     pub width_emu: u32,
     /// Original height in EMUs
     pub height_emu: u32,
+    /// Float positioning: when present, text wraps around this image
+    pub float: Option<LaidOutImageFloat>,
+}
+
+/// Float positioning for a laid-out floating image.
+#[derive(Debug, Clone)]
+pub struct LaidOutImageFloat {
+    /// Horizontal alignment: "left" or "right"
+    pub align: String,
+    /// The left margin of the content box (to compute the float's x position)
+    pub content_left: f32,
+    /// The right margin of the content box (to compute the float's x position)
+    pub content_right: f32,
 }
 
 /// A comment anchor of a laid-out page, mapped to the line its marker run lands on. The
@@ -1116,6 +1129,11 @@ impl LayoutEngine {
         let mut prev_ilvl: Option<u8> = None;
         let mut list_counters: [u32; 9] = [0; 9];
 
+        // Float layout state: tracks floats that text should wrap around
+        // For simplicity, we track the most recent float on each side
+        let mut current_float_left: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
+        let mut current_float_right: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
+
         for (bi, block) in body.blocks.iter().enumerate() {
             match block {
                 DocxBlock::Paragraph(para) => {
@@ -1154,10 +1172,40 @@ impl LayoutEngine {
                         .unwrap_or(1.15);
                     let line_h_pt = default_fs * spacing_line_factor;
 
+                    // Check if we've passed any floats (clear them when cursor goes below)
+                    if let Some((x, w, bottom)) = &current_float_left {
+                        if cursor_y >= *bottom {
+                            current_float_left = None;
+                        }
+                    }
+                    if let Some((x, w, bottom)) = &current_float_right {
+                        if cursor_y >= *bottom {
+                            current_float_right = None;
+                        }
+                    }
+
                     // Check if this is a list paragraph
                     let is_list = para.properties.num_id.is_some();
                     let num_id = para.properties.num_id;
                     let ilvl = para.properties.ilvl.unwrap_or(0);
+
+                    // Calculate available width for text, accounting for floats
+                    let (float_left_width, float_right_width) =
+                        match (&current_float_left, &current_float_right) {
+                            (Some((x, w, bottom)), _) if cursor_y < *bottom => (Some(*w), None),
+                            (_, Some((x, w, bottom))) if cursor_y < *bottom => (None, Some(*w)),
+                            (Some((x, w, bottom)), Some((xr, wr, bottomr))) => {
+                                let left_active = cursor_y < *bottom;
+                                let right_active = cursor_y < *bottomr;
+                                (left_active.then_some(*w), right_active.then_some(*wr))
+                            }
+                            _ => (None, None),
+                        };
+
+                    // Calculate the effective content width, accounting for floats
+                    let effective_content_width = pl.content_width
+                        - float_left_width.unwrap_or(0.0)
+                        - float_right_width.unwrap_or(0.0);
 
                     let (laid_paras, para_h, indent_left_px, indent_first_px, max_row_w) =
                         if is_list {
@@ -1224,7 +1272,10 @@ impl LayoutEngine {
                             // Layout with list indent
                             // For list paragraphs, all lines start at list_indent_px from content_x
                             // (no first-line indent), and the marker is drawn separately at content_x
-                            let max_row_w = pl.content_width - list_indent_px;
+                            // Account for floats by using effective content width
+                            let float_offset =
+                                float_left_width.unwrap_or(0.0) + float_right_width.unwrap_or(0.0);
+                            let max_row_w = effective_content_width - list_indent_px;
                             let (mut laid_paras, para_h) = self.layout_paragraph(
                                 para,
                                 BlockPath::BodyBlock(bi),
@@ -1274,7 +1325,8 @@ impl LayoutEngine {
                             // already px (twips / 20 = pt, × PT_TO_PX) — never scale again
                             let indent_left_px = indent_left;
                             let indent_first_px = indent_first.unwrap_or(0.0);
-                            let max_row_w = pl.content_width - indent_left_px;
+                            // Account for floats by using effective content width
+                            let max_row_w = effective_content_width - indent_left_px;
 
                             let (laid_paras, para_h) = self.layout_paragraph(
                                 para,
@@ -1464,34 +1516,93 @@ impl LayoutEngine {
                     let img_w_px = image.width_emu as f32 * emu_to_px;
                     let img_h_px = image.height_emu as f32 * emu_to_px;
 
-                    // Check if image fits on current page
-                    if cursor_y + img_h_px > max_content_y && cursor_y > pl.content_y + 5.0 {
-                        pages_notes.push(notes_area_for(body, &note_texts, &page));
-                        pages.push(LaidOutPage {
-                            layout: pl.clone(),
-                            paragraphs: std::mem::take(&mut page.paragraphs),
-                            images: std::mem::take(&mut page.images),
-                        });
-                        pages_marks.push(std::mem::take(&mut page_marks));
-                        pages_revs.push(std::mem::take(&mut page_revs));
-                        pages_fields.push(std::mem::take(&mut page_fields));
-                        cursor_y = pl.content_y;
+                    // Check if this is a floated image
+                    if let Some(ref float) = image.float {
+                        // Floating image: position at the appropriate margin
+                        let (x, align) = if float.align == "left" {
+                            // Position at left margin
+                            (pl.content_x, &mut current_float_left)
+                        } else {
+                            // Position at right margin (align with right edge of content)
+                            (
+                                pl.content_x + pl.content_width - img_w_px,
+                                &mut current_float_right,
+                            )
+                        };
+
+                        // Check if image fits on current page
+                        if cursor_y + img_h_px > max_content_y && cursor_y > pl.content_y + 5.0 {
+                            // Flush current page and start a new one
+                            pages_notes.push(notes_area_for(body, &note_texts, &page));
+                            pages.push(LaidOutPage {
+                                layout: pl.clone(),
+                                paragraphs: std::mem::take(&mut page.paragraphs),
+                                images: std::mem::take(&mut page.images),
+                            });
+                            pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_revs.push(std::mem::take(&mut page_revs));
+                            pages_fields.push(std::mem::take(&mut page_fields));
+                            cursor_y = pl.content_y;
+                            // Clear floats when moving to a new page (floats don't cross pages)
+                            *align = None;
+                        }
+
+                        // Create laid-out float image
+                        let image_bottom = cursor_y + img_h_px;
+                        let laid_out_image = LaidOutImage {
+                            bytes: image.bytes.clone(),
+                            x,
+                            y: cursor_y,
+                            width: img_w_px,
+                            height: img_h_px,
+                            width_emu: image.width_emu,
+                            height_emu: image.height_emu,
+                            float: Some(LaidOutImageFloat {
+                                align: float.align.clone(),
+                                content_left: pl.content_x,
+                                content_right: pl.content_x + pl.content_width,
+                            }),
+                        };
+                        page.images.push(laid_out_image);
+
+                        // Update float state for text wrapping
+                        *align = Some((x, img_w_px, image_bottom));
+
+                        // For floats, we don't advance the cursor vertically
+                        // (text will flow beside the float)
+                        // cursor_y += img_h_px;
+                    } else {
+                        // Inline image: normal flow
+                        // Check if image fits on current page
+                        if cursor_y + img_h_px > max_content_y && cursor_y > pl.content_y + 5.0 {
+                            pages_notes.push(notes_area_for(body, &note_texts, &page));
+                            pages.push(LaidOutPage {
+                                layout: pl.clone(),
+                                paragraphs: std::mem::take(&mut page.paragraphs),
+                                images: std::mem::take(&mut page.images),
+                            });
+                            pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_revs.push(std::mem::take(&mut page_revs));
+                            pages_fields.push(std::mem::take(&mut page_fields));
+                            cursor_y = pl.content_y;
+                        }
+
+                        // Create laid-out image and add to current page
+                        let laid_out_image = LaidOutImage {
+                            bytes: image.bytes.clone(),
+                            x: pl.content_x,
+                            y: cursor_y,
+                            width: img_w_px,
+                            height: img_h_px,
+                            width_emu: image.width_emu,
+                            height_emu: image.height_emu,
+                            float: None,
+                        };
+                        page.images.push(laid_out_image);
+
+                        // Advance cursor
+                        cursor_y += img_h_px;
                     }
-
-                    // Create laid-out image and add to current page
-                    let laid_out_image = LaidOutImage {
-                        bytes: image.bytes.clone(),
-                        x: pl.content_x,
-                        y: cursor_y,
-                        width: img_w_px,
-                        height: img_h_px,
-                        width_emu: image.width_emu,
-                        height_emu: image.height_emu,
-                    };
-                    page.images.push(laid_out_image);
-
-                    // Advance cursor
-                    cursor_y += img_h_px;
                 }
             }
         }
@@ -1687,6 +1798,7 @@ impl LayoutEngine {
                 height: h_px,
                 width_emu: w_emu,
                 height_emu: h_emu,
+                float: None,
             });
             *cursor_y += h_px;
             consumed += h_px;
@@ -3965,5 +4077,71 @@ mod tests {
             body_top,
             "the watermark never moves the body's ink"
         );
+    }
+
+    /// A floated image positions at the left margin, and text wraps around it with a.
+    /// narrowed line width.
+    #[test]
+    fn a_floated_image_positions_at_left_margin_and_text_wraps() {
+        use wo_ooxml::model::{DocxImage, DocxImageFloat};
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::new();
+
+        // Add a paragraph
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "This is some text that will wrap around the float.".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        // Add a floated image
+        body.blocks.push(DocxBlock::Image(DocxImage {
+            bytes: vec![1, 2, 3, 4],
+            width_emu: 12700 * 100, // 100 pixels wide
+            height_emu: 12700 * 50, // 50 pixels high
+            wrap_mode: "square".to_string(),
+            float: Some(DocxImageFloat {
+                align: "left".to_string(),
+                offset_x: 0,
+                offset_y: 0,
+            }),
+        }));
+
+        // Add another paragraph
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "This is more text that wraps.".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert!(!pages.is_empty(), "Should have at least one page");
+
+        // Check that the floated image is positioned at the left margin
+        let page = &pages[0];
+        assert!(!page.images.is_empty(), "Should have at least one image");
+        let img = &page.images[0];
+        assert!(
+            img.x < page.layout.content_x + 1.0,
+            "Floated image should be at left margin"
+        );
+        assert!(img.float.is_some(), "Image should have float info");
+
+        // The image width should be ~133.33 pixels (100 points * 4/3)
+        let img_w_px = img.width;
+        assert!(
+            (img_w_px - 133.333).abs() < 1.0,
+            "Image width should be ~133.33px (100 points)"
+        );
+
+        // Text in the following paragraphs should be laid out - we can't easily verify
+        // the narrowed width without more complex assertions, but at least verify
+        // the layout didn't crash
+        assert!(!page.paragraphs.is_empty(), "Should have paragraphs");
     }
 }

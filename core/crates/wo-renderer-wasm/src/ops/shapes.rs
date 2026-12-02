@@ -30,8 +30,8 @@
 //! with the op name; unit tests live in [`shapes_tests`] (inline — this family's file).
 use super::OpCtx;
 use wo_ooxml::model::{
-    DocxBlock, DocxBorder, DocxImage, DocxMath, DocxParagraph, DocxParagraphBorders,
-    DocxParagraphProperties, DocxRun,
+    DocxBlock, DocxBorder, DocxImage, DocxImageFloat, DocxMath, DocxParagraph,
+    DocxParagraphBorders, DocxParagraphProperties, DocxRun,
 };
 
 /// The op names this family answers through [`super::dispatch`].
@@ -75,19 +75,52 @@ fn caret_block(ctx: &OpCtx) -> usize {
 }
 
 /// `insert-image`: a `DocxImage` block after the caret paragraph, at the picture's native size.
+/// Optionally accepts "float left" or "float right" to create a floating image.
 fn insert_image(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    if value.is_empty() {
+    // Parse optional float arguments: "float left" or "float right"
+    let (bytes_str, float_anchor) = if value.starts_with("float ") {
+        let parts: Vec<&str> = value.splitn(3, char::is_whitespace).collect();
+        if parts.len() >= 2 && parts[0] == "float" && (parts[1] == "left" || parts[1] == "right") {
+            let align = parts[1];
+            let rest = if parts.len() >= 3 { parts[2] } else { "" };
+            if rest.is_empty() {
+                return Err(
+                    "float image needs its bytes (a data URL or base64 PNG, JPEG, GIF or BMP)"
+                        .into(),
+                );
+            }
+            (rest, Some(align.to_string()))
+        } else {
+            return Err(
+                "invalid float syntax; use 'float left <data-url>' or 'float right <data-url>'"
+                    .into(),
+            );
+        }
+    } else {
+        (value, None)
+    };
+
+    if bytes_str.is_empty() {
         return Err(
             "the picture needs its bytes (a data URL or base64 PNG, JPEG, GIF or BMP)".into(),
         );
     }
-    let bytes = decode_base64(value)?;
+    let bytes = decode_base64(bytes_str)?;
     let (width, height) = image_dimensions(&bytes)?;
     let image = DocxImage {
         bytes,
         width_emu: width.saturating_mul(EMU_PER_PX),
         height_emu: height.saturating_mul(EMU_PER_PX),
-        wrap_mode: "inline".into(),
+        wrap_mode: if float_anchor.is_some() {
+            "square".into()
+        } else {
+            "inline".into()
+        },
+        float: float_anchor.map(|align| DocxImageFloat {
+            align,
+            offset_x: 0,
+            offset_y: 0,
+        }),
     };
     let after = caret_block(ctx);
     ctx.body.blocks.insert(after + 1, DocxBlock::Image(image));
@@ -663,5 +696,65 @@ mod shapes_tests {
         assert!(r.bold);
         assert_eq!(r.font_size, Some(72));
         assert!(r.color.as_deref().is_some_and(|c| c.len() == 6));
+    }
+
+    /// A floated image with "float left" or "float right" lands as a DocxImage block with float.
+    #[test]
+    fn a_floated_image_lands_after_the_caret_paragraph_with_float() {
+        let mut c = ctx();
+        let png = picture(image::ImageFormat::Png, 60, 40);
+        let before = c.body.blocks.len();
+        apply(
+            "insert-image",
+            &format!("float left data:image/png;base64,{}", base64(&png)),
+            &mut c,
+        )
+        .expect("insert");
+        assert_eq!(c.body.blocks.len(), before + 1);
+        let DocxBlock::Image(img) = &c.body.blocks[1] else {
+            panic!("the picture sits right after the caret paragraph");
+        };
+        assert_eq!(img.bytes, png, "the bytes round-trip through the base64");
+        assert_eq!((img.width_emu, img.height_emu), (60 * 9525, 40 * 9525));
+        assert_eq!(img.wrap_mode, "square");
+        assert!(img.float.is_some(), "image should have float information");
+        let float = img.float.as_ref().unwrap();
+        assert_eq!(float.align, "left");
+        assert_eq!(float.offset_x, 0);
+        assert_eq!(float.offset_y, 0);
+    }
+
+    /// A floated image with "float right" works similarly.
+    #[test]
+    fn a_floated_image_can_be_right_aligned() {
+        let mut c = ctx();
+        let png = picture(image::ImageFormat::Gif, 10, 10);
+        apply(
+            "insert-image",
+            &format!("float right data:image/gif;base64,{}", base64(&png)),
+            &mut c,
+        )
+        .expect("insert");
+        let DocxBlock::Image(img) = &c.body.blocks[1] else {
+            panic!("picture");
+        };
+        assert_eq!(img.wrap_mode, "square");
+        let float = img.float.as_ref().unwrap();
+        assert_eq!(float.align, "right");
+    }
+
+    /// Invalid float syntax is refused.
+    #[test]
+    fn invalid_float_syntax_is_refused() {
+        let mut c = ctx();
+        let png = picture(image::ImageFormat::Png, 10, 10);
+        let e = apply(
+            "insert-image",
+            &format!("float invalid data:image/png;base64,{}", base64(&png)),
+            &mut c,
+        )
+        .expect_err("refused");
+        assert!(!e.starts_with("insert-image"), "{e}");
+        assert!(e.contains("invalid float syntax"), "{e}");
     }
 }
