@@ -1,0 +1,697 @@
+//! The engine's chart model — the state the ribbon's Chart Design controls act on, laid out
+//! like a float.
+//!
+//! A chart is one model: a [`ChartType`] (`chart-type`), the data it plots — named
+//! [`ChartSeries`] mapped over [`ChartModel::categories`] (`edit-chart-data` /
+//! `update-chart-data`) — the [`ChartElements`] it shows (`chart-elements`: title, legend,
+//! axes, data labels), a 3-D view ([`ChartRotation`]: rotX / rotY / rotZ / perspective —
+//! `chart-3d-rotation`), a size in EMU (`chart-width` / `chart-height`), and a wrap mode
+//! ([`ChartWrapping`] — `chart-wrapping`), the engine's answer to "text wraps around the
+//! chart like a float".
+//!
+//! The engine keeps at most one current chart per document (the model is built purely through
+//! the family ops in [`crate::ops::chart`] and this module's own tests — parsing a document's
+//! `<c:chart>` XML is a follow-up, as is the ribbon wiring; the ribbon's Chart Design controls
+//! cannot close end to end until a chart block exists in the document body). The model records
+//! what the controls set, and [`ChartModel::layout_as_float`] describes how the chart would
+//! sit in the page next to the text — the same float placement the layout engine gives a
+//! floated image (`layout.rs` `DocxBlock::Image` with a `float`): EMU → px as `emu / 12700 ×
+//! 4/3`, a left / right anchor inside the content box, and the content-box margins carried so
+//! the text pool beside the chart narrows exactly over the chart's vertical band.
+//!
+//! The module is wired into the crate root as `ops::chart_model` (the `#[path]` alias — the
+//! crate root is pre-wired only for the families; this family's ops module, `ops::chart`,
+//! reads and writes the model from there).
+
+/// EMU per CSS pixel at 96 dpi (914 400 EMU per inch ÷ 96) — `width_emu → px` is the same
+/// scale the layout engine uses for an image extent (`layout.rs`: EMU ÷ 12700 × 4/3).
+pub const EMU_PER_PX: u32 = 9525;
+
+/// The chart type gallery (`chart-type`): the `c:chart` `c:barChart` family the plot uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartType {
+    /// Vertical bars (the default; `c:barChart` with `c:barDir val="col"`).
+    Column,
+    /// Horizontal bars (`c:barDir val="bar"`).
+    Bar,
+    /// A line over the categories (`c:lineChart`).
+    Line,
+    /// A pie of each series' values (`c:pieChart`).
+    Pie,
+    /// Area under the line (`c:areaChart`).
+    Area,
+    /// XY scatter of the values (`c:scatterChart`).
+    Scatter,
+    /// A combined plot (the gallery's combo entry).
+    Combo,
+}
+
+impl ChartType {
+    /// The name the ribbon's gallery spells, lower-case.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartType::Column => "column",
+            ChartType::Bar => "bar",
+            ChartType::Line => "line",
+            ChartType::Pie => "pie",
+            ChartType::Area => "area",
+            ChartType::Scatter => "scatter",
+            ChartType::Combo => "combo",
+        }
+    }
+
+    /// Parse a gallery token ("Column", "BAR", …) — unknown names are refused by name.
+    pub fn parse(name: &str) -> Option<ChartType> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "column" | "col" | "column-chart" => Some(ChartType::Column),
+            "bar" | "bar-chart" => Some(ChartType::Bar),
+            "line" | "line-chart" => Some(ChartType::Line),
+            "pie" | "pie-chart" => Some(ChartType::Pie),
+            "area" | "area-chart" => Some(ChartType::Area),
+            "scatter" | "scatter-chart" => Some(ChartType::Scatter),
+            "combo" | "combo-chart" => Some(ChartType::Combo),
+            _ => None,
+        }
+    }
+}
+
+/// How text wraps around the chart (`chart-wrapping`) — the float wraps the engine already
+/// honours for floated images (`square`), plus the chart-only choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartWrapping {
+    /// Text wraps around the chart's rectangle on both sides (the image float's `square`).
+    Square,
+    /// Text stops above the chart and resumes below it.
+    TopAndBottom,
+    /// No wrap: the chart floats but text runs across behind it.
+    None,
+}
+
+impl ChartWrapping {
+    /// The wrap token the control speaks.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartWrapping::Square => "square",
+            ChartWrapping::TopAndBottom => "top-and-bottom",
+            ChartWrapping::None => "none",
+        }
+    }
+
+    /// Parse a wrap token; `inline` is accepted as `None` (in flow, no wrap).
+    pub fn parse(name: &str) -> Option<ChartWrapping> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "square" => Some(ChartWrapping::Square),
+            "top-and-bottom" | "topandbottom" | "top_and_bottom" => {
+                Some(ChartWrapping::TopAndBottom)
+            }
+            "none" | "inline" | "behind-text" => Some(ChartWrapping::None),
+            _ => None,
+        }
+    }
+}
+
+/// One plotted series: a name (the legend label) and a value per category.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartSeries {
+    /// The series name — its legend label.
+    pub name: String,
+    /// One value per category slot (the `c:val` list of the series).
+    pub values: Vec<f64>,
+}
+
+impl ChartSeries {
+    /// A new series with no values yet.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            values: Vec::new(),
+        }
+    }
+}
+
+/// The chart's visual elements (`chart-elements`) — the dropdown's add/remove toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartElements {
+    /// The chart title.
+    pub title: bool,
+    /// The legend (series names).
+    pub legend: bool,
+    /// The category / value axes.
+    pub axes: bool,
+    /// The value labels on each data point.
+    pub data_labels: bool,
+}
+
+impl Default for ChartElements {
+    fn default() -> Self {
+        Self {
+            title: false,
+            legend: true,
+            axes: true,
+            data_labels: false,
+        }
+    }
+}
+
+impl ChartElements {
+    /// The names this element set knows — the values `chart-elements` accepts.
+    pub const NAMES: [&'static str; 4] = ["title", "legend", "axes", "data-labels"];
+
+    /// The state of the element named by `name` (a [`ChartElements::NAMES`] token), if any.
+    pub fn field_value(&self, name: &str) -> Option<bool> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "title" => Some(self.title),
+            "legend" => Some(self.legend),
+            "axes" => Some(self.axes),
+            "data-labels" | "datalabels" | "data_labels" => Some(self.data_labels),
+            _ => None,
+        }
+    }
+
+    /// Set the named element (a [`ChartElements::NAMES`] token) to `on`. `None` = no such name.
+    pub fn set(&mut self, name: &str, on: bool) -> Option<()> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "title" => {
+                self.title = on;
+                Some(())
+            }
+            "legend" => {
+                self.legend = on;
+                Some(())
+            }
+            "axes" => {
+                self.axes = on;
+                Some(())
+            }
+            "data-labels" | "datalabels" | "data_labels" => {
+                self.data_labels = on;
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The 3-D view (`chart-3d-rotation`) — the `c:rotX` / `c:rotY` / `c:rotZ` / `c:perspective`
+/// view angles in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartRotation {
+    /// Rotation about the X axis (the `c:rotX` elevation), degrees.
+    pub rot_x: i32,
+    /// Rotation about the Y axis (the `c:rotY` rotation), degrees.
+    pub rot_y: i32,
+    /// Rotation about the Z axis (the `c:rotZ` roll), degrees.
+    pub rot_z: i32,
+    /// The `c:perspective` foreshortening, degrees.
+    pub perspective: i32,
+}
+
+impl Default for ChartRotation {
+    fn default() -> Self {
+        Self {
+            rot_x: 0,
+            rot_y: 0,
+            rot_z: 0,
+            perspective: 0,
+        }
+    }
+}
+
+/// The `chart-advanced-settings` extras — options that change how the data is shown without
+/// changing the data itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartAdvanced {
+    /// The category axis's title (empty = none).
+    pub axis_title: String,
+    /// Where the legend sits: "right" (default), "top", "bottom" or "left".
+    pub legend_position: String,
+    /// Data labels carry the percentage (a pie's label) instead of the raw value.
+    pub show_percent: bool,
+    /// The column gap width as a percentage of the bar width (the ribbon's 0–500 slider).
+    pub gap_width: u32,
+}
+
+impl Default for ChartAdvanced {
+    fn default() -> Self {
+        Self {
+            axis_title: String::new(),
+            legend_position: "right".into(),
+            show_percent: false,
+            gap_width: 150,
+        }
+    }
+}
+
+/// The engine's chart model: type, series/categories, elements, 3-D rotation and extent — the
+/// whole of what a Chart Design ribbon control edits, plus the wrap mode that makes it a float.
+#[derive(Debug, Clone)]
+pub struct ChartModel {
+    pub chart_type: ChartType,
+    /// The chart's title text (the element toggled by [`ChartElements::title`] labels it with).
+    pub title: String,
+    /// The plotted series, one row of the data table.
+    pub series: Vec<ChartSeries>,
+    /// The category axis labels — one per value slot of every series.
+    pub categories: Vec<String>,
+    /// The visible elements.
+    pub elements: ChartElements,
+    /// The 3-D view.
+    pub rotation: ChartRotation,
+    /// The advanced display settings.
+    pub advanced: ChartAdvanced,
+    /// The chart's extent in EMU (the `chart-width` / `chart-height` controls).
+    pub width_emu: u32,
+    pub height_emu: u32,
+    /// How text wraps around the chart (`chart-wrapping`).
+    pub wrapping: ChartWrapping,
+    /// The float anchor — `Some("left")` / `Some("right")` places the chart at that margin
+    /// like a floated image; `None` leaves it at the left margin.
+    pub float_align: Option<String>,
+}
+
+impl Default for ChartModel {
+    fn default() -> Self {
+        Self {
+            chart_type: ChartType::Column,
+            title: "Chart".into(),
+            series: vec![ChartSeries {
+                name: "Series 1".into(),
+                values: vec![10.0, 20.0, 30.0],
+            }],
+            categories: vec![
+                "Category 1".into(),
+                "Category 2".into(),
+                "Category 3".into(),
+            ],
+            elements: ChartElements::default(),
+            rotation: ChartRotation::default(),
+            advanced: ChartAdvanced::default(),
+            // Word's default chart extent: 6 × 3.5 in (914 400 EMU per inch).
+            width_emu: 6 * 914_400,
+            height_emu: 3 * 914_400 + 457_200,
+            wrapping: ChartWrapping::Square,
+            float_align: None,
+        }
+    }
+}
+
+impl ChartModel {
+    /// A fresh default chart.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of plotted series.
+    pub fn series_count(&self) -> usize {
+        self.series.len()
+    }
+
+    /// Number of category slots.
+    pub fn category_count(&self) -> usize {
+        self.categories.len()
+    }
+
+    /// Replace the whole data table from parsed `(categories, series)` rows — `edit-chart-data`.
+    /// Every series must fill every category slot, and there must be at least one category.
+    pub fn replace_data(
+        &mut self,
+        categories: Vec<String>,
+        series: Vec<ChartSeries>,
+    ) -> Result<(), String> {
+        if categories.is_empty() {
+            return Err("a chart needs at least one category".into());
+        }
+        for s in &series {
+            if s.values.len() != categories.len() {
+                return Err(format!(
+                    "series `{}` has {} values for {} categories",
+                    s.name,
+                    s.values.len(),
+                    categories.len()
+                ));
+            }
+        }
+        self.categories = categories;
+        self.series = series;
+        Ok(())
+    }
+
+    /// Update the values of the named series in place, appending new ones (`update-chart-data`
+    /// — the "chart updates when you edit the data" flow). The value row must fill every
+    /// category slot the chart already has.
+    pub fn update_series(&mut self, name: &str, values: Vec<f64>) -> Result<(), String> {
+        if values.len() != self.categories.len() {
+            return Err(format!(
+                "series `{name}` has {} values for {} categories",
+                values.len(),
+                self.categories.len()
+            ));
+        }
+        match self.series.iter_mut().find(|s| s.name == name) {
+            Some(s) => s.values = values,
+            None => self.series.push(ChartSeries {
+                name: name.into(),
+                values,
+            }),
+        }
+        Ok(())
+    }
+
+    /// A chart is well formed when every series fills every category slot.
+    pub fn is_well_formed(&self) -> bool {
+        !self.categories.is_empty()
+            && !self.series.is_empty()
+            && self
+                .series
+                .iter()
+                .all(|s| s.values.len() == self.categories.len())
+    }
+}
+
+// ── the float layout ────────────────────────────────────────────────────────────────────
+
+/// The content box a floating object is placed in — the margins the layout engine gives a
+/// page's body text (`layout.rs` `LaidOutPage.layout`'s content box).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartContentBox {
+    /// Left edge of the text column.
+    pub content_x: f32,
+    /// Top of the text column.
+    pub content_y: f32,
+    /// Usable width.
+    pub content_width: f32,
+    /// Usable height.
+    pub content_height: f32,
+}
+
+/// Float positioning of a laid-out chart — the margins its [`LaidOutChart`] hangs between, so
+/// the text pool beside the chart can be narrowed exactly like a floated image's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaidOutChartFloat {
+    /// Horizontal anchor: "left" or "right".
+    pub align: String,
+    /// The left margin of the content box (the anchor for a left-aligned chart).
+    pub content_left: f32,
+    /// The right margin of the content box (the anchor for a right-aligned chart).
+    pub content_right: f32,
+}
+
+/// A chart laid out like a float: its pixel rectangle inside a content box, the extent that
+/// produced it, and the wrap margins text lines beside it can key on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaidOutChart {
+    /// X position in pixels.
+    pub x: f32,
+    /// Y position in pixels.
+    pub y: f32,
+    /// Width in pixels.
+    pub width: f32,
+    /// Height in pixels.
+    pub height: f32,
+    /// The extent the pixel size came from (EMU).
+    pub width_emu: u32,
+    pub height_emu: u32,
+    /// The float placement; `None` = no wrap behaviour (in flow at the left margin).
+    pub float: Option<LaidOutChartFloat>,
+}
+
+impl LaidOutChart {
+    /// The width left for text on a line whose band overlaps the chart (`y..y+height`) —
+    /// "text wraps around the chart like a float". A line fully above or below the chart (or a
+    /// chart the wrap mode says not to wrap) keeps the whole pool.
+    pub fn text_pool_width(&self, box_: &ChartContentBox, line_y: f32, line_bottom: f32) -> f32 {
+        if self.float.is_none() {
+            return box_.content_width;
+        }
+        if line_bottom <= self.y || line_y >= self.y + self.height {
+            return box_.content_width;
+        }
+        (box_.content_width - self.width).max(0.0)
+    }
+}
+
+impl ChartModel {
+    /// EMU → pixels at 96 dpi — the layout engine's scale (`emu / 12700 × 4/3`); `layout.rs`
+    /// computes an image's pixel extent exactly this way.
+    pub fn emu_to_px(emu: u32) -> f32 {
+        emu as f32 / 12700.0 * 4.0 / 3.0
+    }
+
+    /// Lay the chart out like a floated image inside a content box: the left / right anchor,
+    /// the EMU extent at 96 dpi, and the wrap margins. A `float_align` of `None` still floats
+    /// at the left margin but with no wrap behaviour (like the `none` wrap choice).
+    pub fn layout_as_float(&self, box_: &ChartContentBox) -> LaidOutChart {
+        let width = ChartModel::emu_to_px(self.width_emu);
+        let height = ChartModel::emu_to_px(self.height_emu);
+        let (x, align, floats) = match self.float_align.as_deref() {
+            Some("right") => (
+                box_.content_x + box_.content_width - width,
+                "right".to_string(),
+                self.wrapping != ChartWrapping::None,
+            ),
+            _ => (
+                box_.content_x,
+                "left".to_string(),
+                self.wrapping != ChartWrapping::None,
+            ),
+        };
+        LaidOutChart {
+            x,
+            y: box_.content_y,
+            width,
+            height,
+            width_emu: self.width_emu,
+            height_emu: self.height_emu,
+            float: if floats {
+                Some(LaidOutChartFloat {
+                    align,
+                    content_left: box_.content_x,
+                    content_right: box_.content_x + box_.content_width,
+                })
+            } else {
+                None
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh chart is a well-formed column chart at Word's default 6 × 3.5 in extent.
+    #[test]
+    fn a_fresh_chart_is_a_well_formed_column_chart() {
+        let chart = ChartModel::new();
+        assert_eq!(chart.chart_type, ChartType::Column);
+        assert!(chart.is_well_formed());
+        assert_eq!(chart.series_count(), 1);
+        assert_eq!(chart.category_count(), 3);
+        assert_eq!(chart.series[0].values, vec![10.0, 20.0, 30.0]);
+        assert_eq!(chart.width_emu, 6 * 914_400);
+        assert_eq!(chart.height_emu, 3 * 914_400 + 457_200);
+        assert!(chart.elements.legend);
+        assert!(chart.elements.axes);
+        assert!(!chart.elements.title);
+    }
+
+    /// The type gallery parses every supported type and refuses unknown names.
+    #[test]
+    fn the_type_gallery_parses_every_supported_type() {
+        for (token, ty) in [
+            ("column", ChartType::Column),
+            ("Bar", ChartType::Bar),
+            ("LINE", ChartType::Line),
+            ("pie", ChartType::Pie),
+            ("area", ChartType::Area),
+            ("scatter", ChartType::Scatter),
+            ("combo", ChartType::Combo),
+        ] {
+            assert_eq!(ChartType::parse(token), Some(ty), "{token}");
+        }
+        assert_eq!(ChartType::parse("doughnut"), None);
+        assert_eq!(ChartType::parse(""), None);
+    }
+
+    /// The chart-elements set knows its four toggles and refuses unknown ones.
+    #[test]
+    fn the_elements_set_toggles_its_four_toggles_only() {
+        let mut e = ChartElements::default();
+        assert_eq!(e.field_value("legend"), Some(true));
+        assert_eq!(e.set("data-labels", true), Some(()));
+        assert!(e.data_labels);
+        assert_eq!(e.set("title", true), Some(()));
+        assert!(e.title);
+        assert_eq!(e.set("legend", false), Some(()));
+        assert!(!e.legend);
+        assert_eq!(e.set("wobble", true), None, "unknown element name");
+        assert_eq!(e.set("dataLabels", false), Some(()), "alias accepted");
+        assert!(!e.data_labels);
+    }
+
+    /// replace_data swaps the whole table (the edit-chart-data contract) and validates the
+    /// rectangle shape; a row whose length misses the categories is refused.
+    #[test]
+    fn replace_data_swaps_the_table_and_validates_the_rectangle() {
+        let mut chart = ChartModel::new();
+        chart
+            .replace_data(
+                vec!["Q1".into(), "Q2".into()],
+                vec![
+                    ChartSeries {
+                        name: "North".into(),
+                        values: vec![1.0, 2.0],
+                    },
+                    ChartSeries {
+                        name: "South".into(),
+                        values: vec![3.0, 4.0],
+                    },
+                ],
+            )
+            .expect("valid rectangle");
+        assert_eq!(chart.categories, vec!["Q1", "Q2"]);
+        assert_eq!(chart.series_count(), 2);
+        assert!(chart.is_well_formed());
+        // A short row is refused and nothing changes.
+        let before = chart.clone();
+        let e = chart
+            .replace_data(
+                vec!["Q1".into(), "Q2".into()],
+                vec![ChartSeries {
+                    name: "North".into(),
+                    values: vec![1.0],
+                }],
+            )
+            .expect_err("short row");
+        assert!(e.contains("has 1 values for 2 categories"), "{e}");
+        assert_eq!(chart.categories, before.categories);
+        // A blank category axis is refused too.
+        let e = chart
+            .replace_data(vec![], vec![])
+            .expect_err("no categories");
+        assert!(e.contains("at least one category"), "{e}");
+    }
+
+    /// update_series refreshes an existing series in place and appends brand-new ones (the
+    /// update-chart-data contract), always against the chart's own category count.
+    #[test]
+    fn update_series_refreshes_in_place_and_appends_new_ones() {
+        let mut chart = ChartModel::new();
+        assert_eq!(chart.series[0].name, "Series 1");
+        chart
+            .update_series("Series 1", vec![7.0, 8.0, 9.0])
+            .expect("existing series");
+        assert_eq!(chart.series[0].values, vec![7.0, 8.0, 9.0]);
+        assert_eq!(chart.series_count(), 1);
+        chart
+            .update_series("South", vec![1.0, 2.0, 3.0])
+            .expect("new series");
+        assert_eq!(chart.series_count(), 2);
+        assert_eq!(chart.series[1].name, "South");
+        // A row that misses the category count is refused and changes nothing.
+        let e = chart
+            .update_series("Series 1", vec![1.0, 2.0])
+            .expect_err("short");
+        assert!(e.contains("has 2 values for 3 categories"), "{e}");
+        assert_eq!(chart.series[0].values, vec![7.0, 8.0, 9.0]);
+    }
+
+    /// Rotation, wrapping and size round out the model: the 3-D view, the wrap mode and the
+    /// width/height controls all land on the chart.
+    #[test]
+    fn rotation_wrap_and_size_all_land_on_the_chart() {
+        let mut chart = ChartModel::new();
+        chart.rotation = ChartRotation {
+            rot_x: 15,
+            rot_y: 30,
+            rot_z: 5,
+            perspective: 25,
+        };
+        assert_eq!(chart.rotation.rot_y, 30);
+        chart.wrapping = ChartWrapping::TopAndBottom;
+        assert_eq!(chart.wrapping.label(), "top-and-bottom");
+        chart.width_emu = 100 * 9525;
+        chart.height_emu = 50 * 9525;
+        // The EMU→px scale is 4/3 px per point (9525 EMU = 1 px).
+        let box_ = ChartContentBox {
+            content_x: 72.0,
+            content_y: 72.0,
+            content_width: 500.0,
+            content_height: 700.0,
+        };
+        let laid = chart.layout_as_float(&box_);
+        assert!((laid.width - 100.0).abs() < 0.01, "{}", laid.width);
+        assert!((laid.height - 50.0).abs() < 0.01, "{}", laid.height);
+    }
+
+    /// A chart laid out like a float: a left-anchored chart sits at the content box's left
+    /// edge, a right-anchored one at the right edge, and both carry the margins the text wrap
+    /// keys on — exactly the placement `layout.rs` gives a floated image.
+    #[test]
+    fn a_chart_lays_out_beside_the_text_like_a_float() {
+        let box_ = ChartContentBox {
+            content_x: 72.0,
+            content_y: 40.0,
+            content_width: 500.0,
+            content_height: 700.0,
+        };
+        let mut chart = ChartModel::new();
+        chart.width_emu = 12700 * 100; // 100 pt × 4/3 = 133.33 px
+        chart.height_emu = 12700 * 50;
+        chart.float_align = Some("left".into());
+        let left = chart.layout_as_float(&box_);
+        assert_eq!(
+            left.x, box_.content_x,
+            "left-anchored at the content box's left edge"
+        );
+        assert_eq!(left.y, box_.content_y);
+        assert!((left.width - 133.333).abs() < 0.01, "{}", left.width);
+        assert!((left.height - 66.667).abs() < 0.01, "{}", left.height);
+        let f = left.float.as_ref().expect("square wrap floats it");
+        assert_eq!(f.align, "left");
+        assert_eq!(f.content_left, 72.0);
+        assert_eq!(f.content_right, 572.0);
+
+        chart.float_align = Some("right".into());
+        let right = chart.layout_as_float(&box_);
+        assert!(
+            (right.x - (box_.content_x + box_.content_width - right.width)).abs() < 0.01,
+            "right-anchored at the content box's right edge: {}",
+            right.x
+        );
+        assert_eq!(
+            right.float.as_ref().expect("floats").align,
+            "right",
+            "the wrap side follows the anchor"
+        );
+
+        // A line over the chart's band loses the chart's width; one below keeps the pool —
+        // the "text wraps around the chart" behaviour, matching the float text run.
+        assert!((left.text_pool_width(&box_, 45.0, 60.0) - (500.0 - 133.333)).abs() < 0.01);
+        assert_eq!(left.text_pool_width(&box_, 800.0, 820.0), 500.0);
+        assert_eq!(left.text_pool_width(&box_, 5.0, 20.0), 500.0);
+    }
+
+    /// The `none` wrap choice turns the float's wrap behaviour off: the chart still sits at
+    /// the margin but never narrows the text pool.
+    #[test]
+    fn no_wrap_floats_the_chart_without_narrowing_the_text_pool() {
+        let box_ = ChartContentBox {
+            content_x: 72.0,
+            content_y: 40.0,
+            content_width: 500.0,
+            content_height: 700.0,
+        };
+        let mut chart = ChartModel::new();
+        chart.width_emu = 12700 * 100;
+        chart.height_emu = 12700 * 50;
+        chart.wrapping = ChartWrapping::None;
+        let laid = chart.layout_as_float(&box_);
+        assert_eq!(laid.x, box_.content_x, "still at the left margin");
+        assert!(
+            laid.float.is_none(),
+            "no wrap → not a float for the text run"
+        );
+        assert_eq!(laid.text_pool_width(&box_, 45.0, 60.0), 500.0);
+    }
+}

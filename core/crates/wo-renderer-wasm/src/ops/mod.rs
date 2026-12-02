@@ -14,8 +14,14 @@ pub mod lang;
 pub mod notes;
 // The family file is `page-decor.rs` (a module name cannot carry a hyphen — the `#[path]`
 // keeps the file name the family gate and the scope spell).
+pub mod chart;
 #[path = "page-decor.rs"]
 pub mod page_decor;
+// The chart model lives OUTSIDE `ops/` at `src/chart/`; the `#[path]` alias wires it into
+// this tree (the crate root is pre-wired only for the families). The chart family reads and
+// writes it straight as [`crate::ops::chart_model`].
+#[path = "../chart/mod.rs"]
+pub mod chart_model;
 pub mod plugins;
 pub mod revisions;
 pub mod shapes;
@@ -46,6 +52,7 @@ pub const FAMILIES: &[(&str, &[&str])] = &[
     ("lang", lang::OPS),
     ("page_decor", page_decor::OPS),
     ("shapes", shapes::OPS),
+    ("chart", chart::OPS),
     ("plugins", plugins::OPS),
 ];
 
@@ -66,6 +73,7 @@ pub fn dispatch(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         op if lang::OPS.contains(&op) => lang::apply(op, value, ctx),
         op if page_decor::OPS.contains(&op) => page_decor::apply(op, value, ctx),
         op if shapes::OPS.contains(&op) => shapes::apply(op, value, ctx),
+        op if chart::OPS.contains(&op) => chart::apply(op, value, ctx),
         op if plugins::OPS.contains(&op) => plugins::apply(op, value, ctx),
 
         _ => Err(format!("Unknown structure op: {}", op)),
@@ -149,6 +157,13 @@ mod tests {
                 // state is `src/plugins/`, not the document, so the ops succeed on purpose).
                 // Its own tests hold the contract.
                 if plugins::OPS.contains(&op) {
+                    continue;
+                }
+                // The chart family implements all its ops (the engine chart model in
+                // `src/chart/`: every Chart Design control acts on it; the model is per
+                // document, not in the body, so the ops succeed on purpose). Its own tests
+                // hold the contract.
+                if chart::OPS.contains(&op) {
                     continue;
                 }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");
