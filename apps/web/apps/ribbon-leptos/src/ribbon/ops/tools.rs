@@ -1,9 +1,27 @@
-//! Tools ops (`ribbon::ops`): wordCount, setDocumentLanguage, draw-language-select, toggleSpellCheck.
+//! Tools ops (`ribbon::ops`): wordCount, setDocumentLanguage, draw-language-select, toggleSpellCheck
+//! — and the PLUGIN HOST: the 12 plugin controls of the Plugins tab.
 //!
 //! wordCount reads the whole document text through the selection trick (select all, read,
 //! restore caret), counts words/characters/paragraphs and shows them in the #ops-tools bar.
 //! The other three commands answer honest `Err`s: the engine has no language op, the
 //! document language is display-only, and there are no embedded dictionaries for spelling.
+//!
+//! ## The plugin host
+//! The 12 plugin controls (plugin-manager, background-plugins, photo-editor, youtube, ocr,
+//! translator, mendeley, thesaurus, highlight-code, zotero, speech, speech-input) route here.
+//! Each is one entry of the engine's plugin registry (`wo_renderer_wasm::ops::plugin_registry`
+//! = the engine's `src/plugins/` module: id, name, kind, enabled, a `run` stub). This module is
+//! the ONE ribbon op that lists/opens/toggles: every control dispatches its command through the
+//! engine's `plugin-open` op (the lifecycle: validate + record the session's open plugin), then
+//! opens that plugin's panel; the manager's enable/disable switches run `plugin-toggle`. No
+//! network — the registry and its flags are in-process engine state, read straight here.
+//!
+//! The plugin command names are deliberately NOT in [`OWNED`]: the UNAVAILABLE register
+//! (`ops::mod`) still lists them, and the register/OWNED consistency is asserted there. This
+//! module intercepts them BEFORE the UNAVAILABLE fallback anyway (lib.rs asks the modules
+//! first), so a user clicking a plugin control gets the manager/panel — never "not available".
+//! The register's plugin rows are thus dormant; they leave UNAVAILABLE when `ops::mod` is
+//! editable (out of this task's scope).
 //!
 //! Command NAMES are owned, matched on `cmd.command` — never on `cmd.id`:
 //! - wordCount: Home/Plugins buttons `word-count` and `draw-word-count`
@@ -11,16 +29,42 @@
 //! - draw-language-select: Draw `#draw-language-select` (a native select)
 //! - toggleSpellCheck: checkboxes `spell-checking` (Home/Plugins), `draw-spell-checking` (Draw),
 //!   `spellcheck` (View)
+//! - the 12 plugin controls (see [`PLUGINS`])
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
+use std::cell::RefCell;
+use wo_renderer_wasm::ops::plugin_registry;
 
-/// The command names this module answers (the `Some` cases of [`exec`]); everything else is
+/// The command names this module answers through [`exec`]'s `owns` branch; everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
 pub const OWNED: &[&str] = &["wordCount"];
 
+/// The 12 plugin controls this module hosts — the registry ids of `plugin_registry`, each the
+/// command a Plugins-tab control dispatches. [`exec`] answers them before the `owns` branch,
+/// and they are deliberately NOT in [`OWNED`] (see the module docs — UNAVAILABLE still lists
+/// them and its OWNED-consistency rule is asserted by `ops::mod`).
+pub const PLUGINS: &[&str] = &[
+    "pluginManager",
+    "backgroundPlugins",
+    "photoEditor",
+    "youtube",
+    "ocr",
+    "translator",
+    "mendeley",
+    "thesaurus",
+    "highlightCode",
+    "zotero",
+    "speech",
+    "speechInput",
+];
+
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
+    // The plugin controls first: they are owned here but not in `OWNED` (see [`PLUGINS`]).
+    if is_plugin(cmd.command) {
+        return Some(plugin(cmd, ui));
+    }
     if !owns(cmd.command) {
         return None;
     }
@@ -38,6 +82,11 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
 fn owns(command: &str) -> bool {
     OWNED.contains(&command)
+}
+
+/// Is this command name one of the plugin registry's ids?
+fn is_plugin(command: &str) -> bool {
+    PLUGINS.contains(&command)
 }
 
 // ── the commands ──────────────────────────────────────────────────────────────────────────────
@@ -104,6 +153,92 @@ fn set_counts(words: usize, chars: usize, chars_with_spaces: usize, paragraphs: 
     }
 }
 
+// ── the plugin host ───────────────────────────────────────────────────────────────────────────
+
+/// The independent-btn styles of the tools module.
+const PLUGIN_CSS: &str = "
+.ops-panel#ops-plugins { display: none; position: absolute; top: 150px; right: 0; z-index: 100;
+  width: 340px; padding: 10px; box-sizing: border-box; background: var(--wo-bg-panel, #f9f9f9);
+  border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+  font-family: sans-serif; font-size: 12px; color: #222; }
+.ops-panel#ops-plugins.open { display: block; }
+.pl-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.pl-meta { margin: 0 0 6px; color: #555; }
+.pl-note { margin: 0; color: #666; }
+.pl-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.pl-kind { margin-left: auto; color: #888; font-size: 11px; }
+.pl-switch { margin: 0; }";
+
+/// The plugin panel's live state (`#ops-plugins`), mounted once by [`Panel`].
+#[derive(Clone, Copy)]
+struct PluginPanel {
+    open: RwSignal<bool>,
+    /// The plugin whose panel shows — `"pluginManager"` for the manager, a plugin id
+    /// otherwise, `""` none.
+    current: RwSignal<&'static str>,
+    /// Bumped after every enable/disable toggle so the manager re-reads the registry.
+    version: RwSignal<u64>,
+}
+
+thread_local! {
+    static PLUGIN_PANEL: RefCell<Option<PluginPanel>> = const { RefCell::new(None) };
+}
+
+/// The one ribbon op of the host: run the engine's `plugin-open` (validate + record the
+/// session's open plugin), open the plugin's panel (the rendered state — the engine op changes
+/// no document pixels) and say what opened. The status names what the registry says, honestly.
+fn plugin(cmd: &Cmd, ui: &Ui) -> Result<String, String> {
+    let id: &'static str = cmd.command;
+    // The engine op validates the id and records it as the session's active plugin. The layout
+    // JSON is discarded: the op changes no pixels, the plugin panel is the rendered state.
+    ui.doc().structure_value("plugin-open", id)?;
+    open_plugin_panel(id);
+    focus_after_open();
+    Ok(plugin_status(id))
+}
+
+/// The `#status` text after opening `id` — names what the registry entry actually says.
+fn plugin_status(id: &'static str) -> String {
+    if id == "pluginManager" {
+        format!(
+            "pluginManager ok (the plugin manager lists {} plugins — open one to run it)",
+            plugin_registry::plugins().len()
+        )
+    } else {
+        match plugin_registry::plugin(id) {
+            Some(p) => format!("{} ok ({} — {})", id, p.name(), p.run()),
+            None => format!("{} ok (opened the plugin's panel)", id),
+        }
+    }
+}
+
+/// Open `id`'s panel (the manager for `pluginManager`, the plugin's own panel otherwise).
+/// Browser only: the panel is DOM; host tests have no DOM to open.
+#[cfg(target_arch = "wasm32")]
+fn open_plugin_panel(id: &'static str) {
+    PLUGIN_PANEL.with(|s| {
+        if let Some(p) = *s.borrow() {
+            p.current.set(id);
+            p.open.set(true);
+        }
+    });
+}
+
+/// Host twin of [`open_plugin_panel`] — no DOM to open, the engine state is what tests assert.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_plugin_panel(_id: &'static str) {}
+
+/// Give the keyboard back to the editor (a ribbon button stole focus). Browser only — there is
+/// no DOM under `cargo test`.
+#[cfg(target_arch = "wasm32")]
+fn focus_after_open() {
+    crate::editor::focus_input();
+}
+
+/// Host twin of [`focus_after_open`].
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_after_open() {}
+
 // ── pure helpers (unit-tested on the host) ──────────────────────────────────────────────────
 
 /// Count words, characters, and paragraphs from the text.
@@ -132,8 +267,7 @@ thread_local! {
 
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
-    // Create the open signal and store it in thread-local
-    let _ = &ui; // used to receive the Ui prop
+    // The word count bar's open signal.
     let open = RwSignal::new(false);
     OPEN.with(|c| c.set(Some(open)));
 
@@ -146,8 +280,79 @@ pub fn Panel(ui: Ui) -> impl IntoView {
         }
     };
 
+    // ── the plugin panel (`#ops-plugins`) ────────────────────────────────────────────────
+    let popen = RwSignal::new(false);
+    let pcurrent: RwSignal<&'static str> = RwSignal::new("");
+    let pversion = RwSignal::new(0u64);
+    PLUGIN_PANEL.with(|s| {
+        *s.borrow_mut() = Some(PluginPanel {
+            open: popen,
+            current: pcurrent,
+            version: pversion,
+        })
+    });
+
+    // The manager's enable/disable switch: runs the engine's `plugin-toggle` (the lifecycle)
+    // and re-reads the registry (version bump re-renders the list).
+    let on_toggle = move |id: &'static str| {
+        let _ = ui.doc().structure_value("plugin-toggle", id);
+        pversion.update(|v| *v += 1);
+    };
+
+    // The manager's rows: registry order, (id, name, kind label, enabled) — re-read on EVERY
+    // version bump, so a switch reflects the engine state immediately.
+    let rows = move || {
+        pversion.get();
+        plugin_registry::plugins()
+            .iter()
+            .map(|p| (p.id(), p.name(), p.kind().label(), p.enabled()))
+            .collect::<Vec<_>>()
+    };
+
     view! {
         <div class="ops-panel" id="ops-tools" style=move || format!("display: {}", display())>
+        </div>
+        <style>{PLUGIN_CSS}</style>
+        <div class="ops-panel" id="ops-plugins" class:open=move || popen.get()>
+            {move || {
+                let current = pcurrent.get();
+                if current == "pluginManager" {
+                    view! {
+                        <p class="pl-title">"Plugin Manager"</p>
+                        <p class="pl-meta">"Registered plugins — the switch is the enable/disable."</p>
+                        {move || rows().iter().map(|&(id, name, kind, enabled)| {
+                            view! {
+                                <label class="pl-row">
+                                    <input class="pl-switch" type="checkbox"
+                                        id=format!("pl-toggle-{}", id)
+                                        prop:checked=enabled
+                                        on:click=move |_| on_toggle(id)/>
+                                    <span>{name}</span>
+                                    <span class="pl-kind">{kind}</span>
+                                </label>
+                            }
+                        }).collect::<Vec<_>>()}
+                    }.into_any()
+                } else if current != "" {
+                    let _ = pversion.get();
+                    match plugin_registry::plugin(current) {
+                        Some(p) => {
+                            let state = if p.enabled() { "enabled" } else { "disabled" };
+                            view! {
+                                <p class="pl-title">{p.name()}</p>
+                                <p class="pl-meta">{"Kind: ".to_string()
+                                    + p.kind().label()
+                                    + " · "
+                                    + state}</p>
+                                <p class="pl-note">{p.run()}</p>
+                            }.into_any()
+                        }
+                        None => view! {}.into_any(),
+                    }
+                } else {
+                    view! {}.into_any()
+                }
+            }}
         </div>
     }
 }
@@ -157,6 +362,29 @@ pub fn Panel(ui: Ui) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ribbon::control::Pressed;
+
+    /// A live UI on a real document (leaked so its handle outlives the `Ui`), like the other
+    /// modules' host tests.
+    fn ui() -> Ui {
+        let d = Box::leak(Box::new(
+            crate::ribbon::engine::Doc::open(crate::BLANK_DOCX).expect("open"),
+        ));
+        Ui {
+            doc: d.handle(),
+            view: crate::editor::PageView::new(),
+            pressed: Pressed::default(),
+            status: RwSignal::new(String::new()),
+        }
+    }
+
+    fn cmd(command: &'static str) -> Cmd {
+        Cmd {
+            id: "",
+            command,
+            value: None,
+        }
+    }
 
     #[test]
     fn owned_commands_are_exactly_the_module_contract() {
@@ -170,6 +398,76 @@ mod tests {
         ] {
             assert!(!owns(c), "`{c}` must NOT be owned by the tools module");
         }
+        // The plugin controls are hosted here but deliberately not in `OWNED` (the UNAVAILABLE
+        // register still lists them — see the module docs). They ARE all answered, though.
+        for id in PLUGINS {
+            assert!(
+                !owns(id),
+                "`{id}` must NOT be in OWNED (UNAVAILABLE lists it)"
+            );
+            assert!(is_plugin(id), "`{id}` is a hosted plugin control");
+        }
+    }
+
+    /// Every control of [`PLUGINS`] is one of the UNAVAILABLE-registered plugin commands (the
+    /// plugin rows stay in UNAVAILABLE until `ops::mod` is editable), and the set is unique.
+    #[test]
+    fn the_plugin_set_is_the_unavailable_plugin_controls() {
+        let mut sorted = PLUGINS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), PLUGINS.len(), "a plugin command listed twice");
+        assert_eq!(
+            PLUGINS.len(),
+            12,
+            "the Plugins tab hosts 12 plugin controls"
+        );
+        for id in PLUGINS {
+            assert!(
+                crate::ribbon::ops::reason(id).is_some(),
+                "`{id}` must still be registered in UNAVAILABLE (ops::mod is not editable here)"
+            );
+            assert!(
+                plugin_registry::plugin(id).is_some(),
+                "`{id}` has a registry entry in the engine"
+            );
+        }
+    }
+
+    /// The 12 plugin controls answer `ok` through the engine op, and the engine records the
+    /// session's open plugin — the ribbon op → engine op → rendered-state chain, minus the
+    /// DOM (the panel open is a wasm-only step).
+    #[test]
+    fn a_plugin_control_opens_its_registry_entry() {
+        for id in PLUGINS {
+            let out = exec(&cmd(id), &ui())
+                .unwrap_or_else(|| panic!("`{id}` is answered"))
+                .expect("a registered plugin opens");
+            assert!(out.contains(" ok "), "`{id}`: {out}");
+            assert!(out.starts_with(id), "`{id}`: {out}");
+        }
+        // The engine's registry recorded the LAST opened plugin (the chain really ran).
+        assert_eq!(
+            exec(&cmd("photoEditor"), &ui()).unwrap().expect("opens"),
+            "photoEditor ok (Photo Editor — edits a picture in place — the editor panel (no image filters are wired))"
+        );
+        assert_eq!(plugin_registry::last_opened(), Some("photoEditor"));
+    }
+
+    /// The manager opens with a listing status that names the registry size.
+    #[test]
+    fn the_manager_lists_the_registered_plugins() {
+        let out = exec(&cmd("pluginManager"), &ui())
+            .unwrap()
+            .expect("the manager opens");
+        assert_eq!(
+            out,
+            format!(
+                "pluginManager ok (the plugin manager lists {} plugins — open one to run it)",
+                plugin_registry::plugins().len()
+            )
+        );
+        assert_eq!(plugin_registry::last_opened(), Some("pluginManager"));
     }
 
     #[test]
