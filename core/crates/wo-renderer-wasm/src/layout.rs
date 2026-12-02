@@ -253,6 +253,35 @@ pub struct LaidOutImageFloat {
     pub content_right: f32,
 }
 
+/// A laid-out floating shape — the renderer's view of one [`wo_ooxml::model::DocxShape`]: its
+/// rect beside the floated images and its Z-order (a later entry draws in front of an earlier
+/// one). Shapes ride the engine (like [`CommentMark`]): `LaidOutPage` is a public struct the
+/// edit path clones freely, so the shape tree's laid-out rects live on the engine that laid
+/// the page out — [`LayoutEngine::shapes`], one slice per page.
+#[derive(Debug, Clone)]
+pub struct LaidOutShape {
+    /// The auto-shape kind — the DrawingML preset geometry name ("rect", "roundRect", …).
+    pub shape_type: String,
+    /// Left edge in pixels.
+    pub x: f32,
+    /// Top edge in pixels.
+    pub y: f32,
+    /// Width in pixels.
+    pub width: f32,
+    /// Height in pixels.
+    pub height: f32,
+    /// Z-order: the shape's index in `DocxBody::shapes` — a later shape draws in front.
+    pub z: u32,
+    /// Selection state — the Draw panel's op target.
+    pub selected: bool,
+    /// The shape's text (its text box paragraphs joined), "" for a plain auto shape.
+    pub text: String,
+    /// Original width in EMUs.
+    pub width_emu: u32,
+    /// Original height in EMUs.
+    pub height_emu: u32,
+}
+
 /// A comment anchor of a laid-out page, mapped to the line its marker run lands on. The
 /// zero-width Start / End / Reference marker runs never add ink to the flow, so the painter
 /// hangs each of them in the left margin at this line's box instead.
@@ -974,6 +1003,11 @@ pub struct LayoutEngine {
     /// Per page, the header and footer bands (see [`PageFurniture`]) — empty bands for a
     /// document with no header and no footer, or a page whose section slot is empty.
     furniture: Vec<PageFurniture>,
+    /// Per page, the shape tree's laid-out rects (see [`LaidOutShape`]) — the same deal as
+    /// [`Self::comment_marks`], one slice per page, filled by every `layout_document` run.
+    /// The shape tree parses into `DocxBody::shapes`; here each shape gets its floating rect
+    /// beside the floated images (the text wraps around it through the same side-track).
+    shapes: Vec<Vec<LaidOutShape>>,
 }
 
 impl Default for LayoutEngine {
@@ -992,6 +1026,7 @@ impl LayoutEngine {
             field_marks: Vec::new(),
             note_areas: Vec::new(),
             furniture: Vec::new(),
+            shapes: Vec::new(),
         }
     }
 
@@ -1032,6 +1067,16 @@ impl LayoutEngine {
     /// footer bands, empty when the page's section slot holds no region.
     pub fn furniture(&self, page_index: usize) -> Option<&PageFurniture> {
         self.furniture.get(page_index)
+    }
+
+    /// The shape tree's laid-out rects of page `page_index` — empty for an out-of-range index
+    /// or a document without shapes. Each [`LaidOutShape`] is one `DocxBody::shapes` entry
+    /// positioned beside the floated images, with its Z-order.
+    pub fn shapes(&self, page_index: usize) -> &[LaidOutShape] {
+        self.shapes
+            .get(page_index)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn load_font(&mut self, font_data: &[u8]) {
@@ -1122,6 +1167,9 @@ impl LayoutEngine {
         // notes areas built from it at every flush below.
         let note_texts = footnote_note_texts(body.footnotes_raw.as_deref().unwrap_or(""));
         let mut pages_notes: Vec<Option<NotesArea>> = Vec::new();
+        // The page's laid-out shapes (the shape tree), flushed exactly alongside `page_marks`.
+        let mut page_shapes: Vec<LaidOutShape> = Vec::new();
+        let mut pages_shapes: Vec<Vec<LaidOutShape>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -1133,6 +1181,54 @@ impl LayoutEngine {
         // For simplicity, we track the most recent float on each side
         let mut current_float_left: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
         let mut current_float_right: Option<(f32, f32, f32)> = None; // (x, width, bottom_y)
+
+        // Shape tree pre-pass: every `DocxShape` is anchored (wp:anchor) — place it at its
+        // requested margin at the current flow position and register it in the SAME side-track
+        // the floated images use, so the body text wraps around its rect too. Its rect is
+        // recorded per page (with Z-order = its index in `body.shapes`) so the painter can
+        // draw the tree; shapes are floating, so they never advance the cursor.
+        {
+            let emu_to_px = PT_TO_PX / 12700.0;
+            for (zi, shape) in body.shapes.iter().enumerate() {
+                let sh_w_px = shape.width_emu as f32 * emu_to_px;
+                let sh_h_px = shape.height_emu as f32 * emu_to_px;
+                if sh_w_px <= 0.0 || sh_h_px <= 0.0 {
+                    continue;
+                }
+                let align = shape
+                    .float
+                    .as_ref()
+                    .map(|f| f.align.as_str())
+                    .unwrap_or("left");
+                let (x, side) = if align == "right" {
+                    (
+                        pl.content_x + pl.content_width - sh_w_px,
+                        &mut current_float_right,
+                    )
+                } else {
+                    (pl.content_x, &mut current_float_left)
+                };
+                let bottom = cursor_y + sh_h_px;
+                page_shapes.push(LaidOutShape {
+                    shape_type: shape.shape_type.clone(),
+                    x,
+                    y: cursor_y,
+                    width: sh_w_px,
+                    height: sh_h_px,
+                    z: zi as u32,
+                    selected: shape.selected,
+                    text: shape
+                        .text
+                        .iter()
+                        .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    width_emu: shape.width_emu,
+                    height_emu: shape.height_emu,
+                });
+                *side = Some((x, sh_w_px, bottom));
+            }
+        }
 
         for (bi, block) in body.blocks.iter().enumerate() {
             match block {
@@ -1146,6 +1242,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_shapes.push(std::mem::take(&mut page_shapes));
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
@@ -1358,6 +1455,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_shapes.push(std::mem::take(&mut page_shapes));
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
@@ -1431,6 +1529,7 @@ impl LayoutEngine {
                             images: std::mem::take(&mut page.images),
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
+                        pages_shapes.push(std::mem::take(&mut page_shapes));
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
@@ -1467,6 +1566,7 @@ impl LayoutEngine {
                                 images: std::mem::take(&mut page.images),
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_shapes.push(std::mem::take(&mut page_shapes));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -1540,6 +1640,7 @@ impl LayoutEngine {
                                 images: std::mem::take(&mut page.images),
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_shapes.push(std::mem::take(&mut page_shapes));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -1582,6 +1683,7 @@ impl LayoutEngine {
                                 images: std::mem::take(&mut page.images),
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
+                            pages_shapes.push(std::mem::take(&mut page_shapes));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -1614,6 +1716,8 @@ impl LayoutEngine {
         self.field_marks = pages_fields;
         pages_notes.push(notes_area_for(body, &note_texts, &page));
         self.note_areas = pages_notes;
+        pages_shapes.push(page_shapes);
+        self.shapes = pages_shapes;
         pages.push(page);
         // The pages' furniture: the header band above and the footer band below the content
         // box, the region each page's number and the section's flags pick (first / even / odd).
@@ -4143,5 +4247,61 @@ mod tests {
         // the narrowed width without more complex assertions, but at least verify
         // the layout didn't crash
         assert!(!page.paragraphs.is_empty(), "Should have paragraphs");
+    }
+
+    /// A floating shape is laid out beside the floats: its rect sits at the requested margin
+    /// (EMU → px, right-aligned to the content box), the engine's per-page shape list carries
+    /// it with its Z-order, and the body text still flows beside it.
+    #[test]
+    fn a_floating_shape_lays_out_beside_the_floats() {
+        use wo_ooxml::model::{DocxShape, DocxShapeFloat};
+
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::new();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Text that wraps around the floating shape.".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.shapes.push(DocxShape {
+            shape_type: "roundRect".to_string(),
+            width_emu: 12700 * 100, // 100 pt wide
+            height_emu: 12700 * 50, // 50 pt high
+            float: Some(DocxShapeFloat {
+                align: "right".to_string(),
+                offset_x: 0,
+                offset_y: 0,
+            }),
+            ..Default::default()
+        });
+
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(pages.len(), 1, "one page");
+        let page = &pages[0];
+
+        // The shape tree's laid-out rect rides the engine, one slice per page.
+        let laid = engine.shapes(0);
+        assert_eq!(laid.len(), 1, "the shape is laid out once");
+        let shape = &laid[0];
+        assert_eq!(shape.shape_type, "roundRect");
+        assert_eq!(shape.z, 0, "first shape in the tree = z-order 0");
+        assert!(shape.x >= page.layout.content_x, "at/after the left margin");
+
+        // EMU → px: width_emu / 12700 × 4/3.
+        assert!((shape.width - 133.333).abs() < 1.0, "100 pt ≈ 133.33 px");
+        assert!((shape.height - 66.666).abs() < 1.0, "50 pt ≈ 66.67 px");
+
+        // Right-aligned float: the shape's right edge is the content box's right edge.
+        let content_right = page.layout.content_x + page.layout.content_width;
+        assert!(
+            (shape.x + shape.width - content_right).abs() < 1.0,
+            "right-aligned to the content box (right edge {})",
+            shape.x + shape.width
+        );
+
+        // Wrapping still lays out the paragraph (text flows beside the shape).
+        assert!(!page.paragraphs.is_empty(), "text wraps beside the shape");
     }
 }

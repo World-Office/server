@@ -1915,7 +1915,11 @@ impl OoxmlSerializer {
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
   <w:body>"#,
         );
 
@@ -2006,6 +2010,18 @@ impl OoxmlSerializer {
                 }
                 for _ in valid_wraps.iter().filter(|w| w.end == i) {
                     xml.push_str("</w:sdtContent></w:sdt>");
+                }
+            }
+
+            // The shape tree: re-emit each floating drawing's verbatim <w:drawing> subtree
+            // (captured at parse time) so every shape property survives the round trip
+            // exactly. Shapes are anchored — they float beside the text flow — so emitting
+            // them after the body's in-flow blocks changes no meaning, only document order.
+            for shape in &body.shapes {
+                if !shape.verbatim.is_empty() {
+                    xml.push_str("    ");
+                    xml.push_str(shape.verbatim.as_str());
+                    xml.push('\n');
                 }
             }
 
@@ -5970,6 +5986,7 @@ mod tests {
                 footer: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -6119,6 +6136,7 @@ mod tests {
                 footer: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -6263,6 +6281,7 @@ mod tests {
                 footer: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![
                     DocxBlock::Paragraph(DocxParagraph {
                         raw_flds: Vec::new(),
@@ -6430,6 +6449,7 @@ mod tests {
                 footer: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![DocxBlock::Table(DocxTable {
                     rows: vec![
                         DocxTableRow {
@@ -7534,6 +7554,7 @@ mod tests {
                 footer: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -7606,6 +7627,7 @@ mod tests {
                 settings: None,
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
+                shapes: Vec::new(),
                 blocks: vec![],
                 raw_sect_pr: None,
                 header: None,
