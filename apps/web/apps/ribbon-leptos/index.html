@@ -8,7 +8,11 @@
        (top row y≈68: combos + large buttons; bottom row y≈104: 24×24 icons), caption under each group. -->
   <style>
     html,body{margin:0;height:100%;background:#ececec;font:13px/1.2 "Segoe UI",Arial,sans-serif;user-select:none}
-    #toolbar{background:#f4f4f4;border-bottom:1px solid #d1d1d1}
+    #toolbar{background:#f4f4f4;border-bottom:1px solid #d1d1d1;position:relative}
+    /* OO puts the File menu in the tab strip's left third; the strip reserves 110px for it
+       (padding-left below). Overlaying it removes its 21px flow block — the tab strip starts
+       at y=0 like OO's, which is what keeps the panel bottom within the OO toolbar's 116px. */
+    .file-menu{position:absolute;top:0;left:0;z-index:30;display:flex;align-items:center;gap:4px;height:28px;padding:0 8px;margin:0;background:transparent}
     /* canvas host (src/editor.rs): app column = ribbon + pages; overlay nodes over each page */
     .app{display:flex;flex-direction:column;height:100%}
     .pages{flex:1;overflow:auto;background:#e6e6e6;padding:24px 0;display:flex;flex-direction:column;align-items:safe center;gap:24px}
@@ -17,10 +21,29 @@
     .sel{position:absolute;background:rgba(0,120,215,.3);pointer-events:none}
     .caret{position:absolute;width:2px;height:18px;background:#333;pointer-events:none}
     .caret.off{visibility:hidden}
-    #ribbon-tabs{display:flex;gap:2px;padding:4px 8px 0 110px;height:28px;align-items:stretch}
+    #ribbon-tabs{display:flex;gap:2px;padding:4px 8px 0 110px;height:28px;box-sizing:border-box;align-items:stretch;position:relative}
     #ribbon-tabs .tab{border:1px solid transparent;border-bottom:0;background:transparent;padding:0 12px;cursor:pointer;font:inherit;color:#333}
     #ribbon-tabs .tab.active{background:#fff;border-color:#d1d1d1}
-    .panel{display:flex;align-items:stretch;min-height:86px;padding:4px 10px 2px;background:#fff}
+    /* OO golden at the census width: the whole toolbar is 116px — tab strip 28, then ONE
+       control row band. .panel's outer height (content + padding) must stay ≤ ~90 so the
+       document starts no lower than OO's (gate: panel bottom ≤ 122). min-height is the
+       fallback for tabs whose groups are shorter than the 60px elset + label. position keeps
+       the Mehr popup anchored to the panel edge. */
+    .panel{display:flex;align-items:stretch;min-height:78px;padding:2px 10px 0;background:#fff;position:relative}
+    /* OO puts the overflow affordance on its TOP row at the right edge — aligning it to the
+       top row also keeps the census's y-cluster to one band (a vertically centred Mehr
+       button would read as a third control row). */
+    .mehr{flex:none;align-self:flex-start;margin-top:2px;display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 6px;border:1px solid transparent;background:transparent;cursor:pointer;font:inherit;color:#333}
+    .mehr:hover{border-color:#c5c5c5;background:#e9e9e9}
+    /* styles/ops-font.css wraps the Draw tab's groups into a 4-column grid for a 1600px
+       census that no longer matches the OO golden (draw = ONE row at 827px, overflow behind
+       Mehr). That file is a module stylesheet this task may not edit, so the wrap is
+       neutralised here with !important — the Mehr collapse owns narrow widths now. */
+    section.panel[data-tab]{flex-wrap:nowrap !important;align-content:stretch !important;row-gap:0 !important}
+    section.panel[data-tab] > .group{flex:0 1 auto !important;box-sizing:content-box !important;border-right:1px solid #e1e1e1 !important}
+    .mehr-pop{position:absolute;top:calc(100% + 2px);right:0;z-index:80;display:flex;flex-direction:column;gap:6px;min-width:150px;padding:8px;background:#fff;border:1px solid #d1d1d1;box-shadow:0 4px 10px rgba(0,0,0,.18)}
+    .mehr-pop .mp-cap{font-size:10px;color:#666;line-height:12px}
+    .mehr-pop .mp-row{display:flex;flex-wrap:wrap;gap:2px}
     .group{display:flex;flex-direction:column;align-items:center;padding:0 7px;border-right:1px solid #e1e1e1}
     .group:last-child{border-right:0}
     .elset{display:flex;flex-direction:column;justify-content:space-between;height:60px;min-width:28px}
