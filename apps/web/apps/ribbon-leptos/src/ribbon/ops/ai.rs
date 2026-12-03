@@ -2,12 +2,14 @@
 //!
 //! Does one of two things:
 //! * Opens the AI panel for the requested feature when the command carries no value (the button
-//!   click from the ribbon).
-//! * Calls the leptos-port server's AI endpoints (or a stub when no backend is configured) and
-//!   applies the result to the document when the command carries a value (a panel choice).
+//!   click from the ribbon). The panel holds a real prompt input whose Run button re-dispatches
+//!   the same command WITH a value.
+//! * Calls the leptos-port server's AI endpoints and applies the returned markdown to the
+//!   document when the command carries a value.
 //!
 //! The server endpoints are accessed via web_sys fetch (the app is client-only, trunk CSR).
-//! When no server URL is configured, a stub implementation returns instructional text.
+//! When no backend is configured (`window.AI_BASE_URL` unset), the value path answers honestly
+//! "AI not wired — set AI_BASE_URL..." instead of faking a success or mutating the document.
 //!
 //! Endpoint map (when backend is configured):
 //! * AI settings: GET /ai/config
@@ -21,67 +23,55 @@
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
-use js_sys::Reflect;
 use leptos::prelude::*;
+#[cfg(target_arch = "wasm32")]
+use js_sys::Reflect;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+#[cfg(target_arch = "wasm32")]
 use web_sys::window;
 
-// AI Panel component - represents all AI panels
-#[component]
-pub fn Panel(ui: Ui) -> impl IntoView {
-    let _ = &ui;
-    view! {
-        <div class="ops-panel ai-panel" id="ops-ai-settings">
-            <h3>"AI Settings"</h3>
-            <p>"Configure AI backend URL (set AI_BASE_URL on host page)"</p>
-            <p>"Example: AI_BASE_URL = 'http://localhost:4000'"</p>
-        </div>
-        <div class="ops-panel ai-panel" id="ops-ai-chatbot">
-            <h3>"AI Chatbot"</h3>
-            <p>"Ask the AI assistant questions about your document."</p>
-        </div>
-        <div class="ops-panel ai-panel" id="ops-ai-summarization">
-            <h3>"AI Summarization"</h3>
-            <p>"Generate a summary of the document."</p>
-        </div>
-        <div class="ops-panel ai-panel" id="ops-ai-translation">
-            <h3>"AI Translation"</h3>
-            <p>"Translate selected text to another language."</p>
-        </div>
-        <div class="ops-panel ai-panel" id="ops-ai-grammar-spelling">
-            <h3>"AI Grammar & Spelling"</h3>
-            <p>"Check grammar and spelling of selected text."</p>
-        </div>
-        <div class="ops-panel ai-panel" id="ops-ai-assistant">
-            <h3>"AI Assistant"</h3>
-            <p>"Create AI-powered content or perform document tasks."</p>
-        </div>
-    }
+/// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
+fn owns(command: &str) -> bool {
+    OWNED.contains(&command)
 }
 
-/// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &[
-    "aiSettings",
-    "aiChatbot",
-    "aiSummarization",
-    "aiTranslation",
-    "aiGrammarSpelling",
-    "ai-assistant",
-];
+/// The server-side task label for a ribbon command; the `/ai/generate` payload maps the prompt
+/// onto that task when a real backend answers.
+fn task_for(command: &str) -> &'static str {
+    match command {
+        "aiSettings" => "settings",
+        "aiChatbot" => "chatbot",
+        "aiSummarization" => "summarize",
+        "aiTranslation" => "translate",
+        "aiGrammarSpelling" => "proofread",
+        "ai-assistant" => "assistant",
+        _ => "assistant",
+    }
+}
 
 /// Base URL for AI endpoints. Can be configured via a global or fetched from the host page.
 /// Falls back to relative paths (same origin as the app).
 fn ai_base_url() -> String {
-    // Try to read from window.AI_BASE_URL (set by the host page)
-    let win = window().expect("no window");
-    let base = Reflect::get(&win, &JsValue::from_str("AI_BASE_URL"))
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_else(|| String::from("/"));
-    base.trim_end_matches('/').to_string()
+    // Try to read from window.AI_BASE_URL (set by the host page). Native tests have no window
+    // (web-sys statics are unreachable outside wasm), so this is wasm-only by construction.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(win) = window() else {
+            return String::new();
+        };
+        let base = Reflect::get(&win, &JsValue::from_str("AI_BASE_URL"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        return base.trim_end_matches('/').to_string();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    String::new()
 }
 
-/// Whether AI backend is configured (not empty and not a placeholder).
+/// Whether AI backend is configured (a non-empty `window.AI_BASE_URL`; native tests have no
+/// window and are never "configured", so the honest not-wired path is what they exercise).
 fn ai_configured() -> bool {
     let base = ai_base_url();
     !base.is_empty() && base != "/" && !base.contains("STUB")
@@ -89,6 +79,7 @@ fn ai_configured() -> bool {
 
 /// Apply an AI-generated text replacement to the current selection in the document.
 /// Uses the engine's insert_text operation.
+#[cfg(target_arch = "wasm32")]
 fn apply_ai_text(ui: &Ui, replacement: &str) -> Result<String, String> {
     let result = ui.doc().insert_text(replacement);
     match result {
@@ -100,22 +91,84 @@ fn apply_ai_text(ui: &Ui, replacement: &str) -> Result<String, String> {
     }
 }
 
-/// Stub implementation for when no AI backend is configured.
-/// Returns instructional text for each AI feature.
-fn ai_stub(task: &str, prompt: &str) -> String {
-    match task {
-        "settings" => {
-            format!("AI Settings: Configure AI_BASE_URL on the host page to enable AI features.")
-        }
-        "chatbot" => format!(
-            "Chatbot response to '{}': Configure AI backend to enable this feature.",
-            &prompt.chars().take(50).collect::<String>()
-        ),
-        "summarize" => format!("Summary: Configure AI backend to get document summaries."),
-        "translate" => format!("Translation: Configure AI backend to enable translation."),
-        "proofread" => format!("Grammar check: Configure AI backend to enable proofreading."),
-        _ => format!("AI {task}: Configure AI backend to enable this feature."),
+/// `POST {base}/ai/generate` with `{prompt, format:"markdown"}`; returns the `markdown` field of
+/// the JSON response. Mirrors `lib.rs::fetch_doc` (plain web-sys, one wasm module, no JS glue).
+#[cfg(target_arch = "wasm32")]
+async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
+    let url = format!("{base}/ai/generate");
+    let win = window().ok_or("no window")?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    let headers = web_sys::Headers::new().map_err(|_| "headers failed")?;
+    headers
+        .set("Content-Type", "application/json")
+        .map_err(|_| "set header failed")?;
+    init.set_headers(&headers);
+    let body = serde_json::json!({ "prompt": prompt, "format": "markdown" }).to_string();
+    init.set_body(&JsValue::from_str(&body));
+    let req = web_sys::Request::new_with_str_and_init(&url, &init)
+        .map_err(|_| "request rejected")?;
+    let resp = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .map_err(|_| "network error")?
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| "no response")?;
+    if !resp.ok() {
+        return Err(format!("{} {}", resp.status(), url));
     }
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "body read failed")?)
+        .await
+        .map_err(|_| "body parse failed")?
+        .as_string()
+        .ok_or("body not text")?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("bad json: {e}"))?;
+    v.get("markdown")
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "no markdown in response".to_string())
+}
+
+/// Handle an AI action with a value (from the panel's Run button).
+///
+/// * Not configured: honest "AI not wired" status — never touch the document.
+/// * Configured: POST to `/ai/generate`, apply the returned markdown to the selection, and set
+///   `#status` when the fetch lands (async; the immediate return says the request went out).
+#[cfg(target_arch = "wasm32")]
+async fn ai_run_async(base: String, command: &'static str, prompt: String, ui: Ui) {
+    let out = match ai_generate(&base, &prompt).await {
+        Ok(md) => match apply_ai_text(&ui, &md) {
+            Ok(s) => format!("{command} ok ({s})"),
+            Err(e) => format!("{command} failed — {e}"),
+        },
+        Err(e) => format!("{command} failed — {e}"),
+    };
+    ui.status.set(out);
+}
+
+/// Handle an AI action with a value (from the panel's Run button).
+///
+/// * Not configured: honest "AI not wired" status — never touch the document.
+/// * Configured: POST to `/ai/generate`, apply the returned markdown to the selection, and set
+///   `#status` when the fetch lands (async; the immediate return says the request went out).
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+fn handle_ai_action(command: &'static str, value: &str, ui: &Ui) -> Result<String, String> {
+    let _ = task_for(command); // label for future task-specific prompts
+    if !ai_configured() {
+        return Ok(format!(
+            "{command}: AI not wired — set window.AI_BASE_URL on the host page (e.g. the litellm proxy URL)"
+        ));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let base = ai_base_url();
+        let prompt = value.to_string();
+        wasm_bindgen_futures::spawn_local(ai_run_async(base, command, prompt, *ui));
+        Ok(format!("{command} ok (AI request sent…)"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    Err(format!(
+        "{command}: async backend call only runs in the browser; AI not wired — set window.AI_BASE_URL on the host page"
+    ))
 }
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
@@ -126,7 +179,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     // If there's a value, it's a direct action from the panel
     if let Some(ref value) = cmd.value {
         return Some(handle_ai_action(cmd.command, value, ui));
-    }
+    } // `Cmd.command` is `&'static str`, so the spawned future can own it
 
     // No value: open the panel
     Some(Ok(open_panel(cmd.command)))
@@ -145,40 +198,110 @@ fn open_panel(command: &str) -> String {
     }
 }
 
-/// Handle AI action with a value (from the panel).
-fn handle_ai_action(command: &str, value: &str, ui: &Ui) -> Result<String, String> {
-    let task = match command {
-        "aiSettings" => "settings",
-        "aiChatbot" => "chatbot",
-        "aiSummarization" => "summarize",
-        "aiTranslation" => "translate",
-        "aiGrammarSpelling" => "proofread",
-        "ai-assistant" => "assistant",
-        _ => return Err(format!("unknown AI command: {command}")),
+/// One AI feature's panel body: a prompt input + Run button. Run re-dispatches the command with
+/// the typed value, exactly like `links.rs`'s panel submits a valued command.
+#[component]
+fn AiRunBox(
+    ui: Ui,
+    command: &'static str,
+    title: &'static str,
+    placeholder: &'static str,
+) -> impl IntoView {
+    let text = RwSignal::new(String::new());
+    let status = ui.status;
+    let run = move || {
+        let prompt = text.get();
+        if prompt.trim().is_empty() {
+            status.set(format!("{command}: type a prompt first"));
+            return;
+        }
+        let out = match exec(
+            &Cmd {
+                id: "",
+                command,
+                value: Some(prompt),
+            },
+            &ui,
+        ) {
+            Some(Ok(t)) => t,
+            Some(Err(e)) => format!("{command} failed — {e}"),
+            None => format!("{command} (not an engine op yet)"),
+        };
+        status.set(out);
     };
-
-    if !ai_configured() {
-        // Stub mode: generate instructional text and apply it
-        let response = ai_stub(task, value);
-        apply_ai_text(ui, &response)?;
-        return Ok(format!("{command} ok (stub)"));
+    let on_input = move |e: web_sys::Event| text.set(event_target_value(&e));
+    let on_key = move |e: web_sys::KeyboardEvent| {
+        if e.key() == "Enter" {
+            run();
+        }
+    };
+    view! {
+        <div class="ops-panel ai-feature">
+            <h3>{title}</h3>
+            <input
+                class="ai-prompt"
+                placeholder=placeholder
+                prop:value=move || text.get()
+                on:input=on_input
+                on:keydown=on_key
+            />
+            <button class="ai-run" on:click=move |_| run()>"Run"</button>
+        </div>
     }
-
-    // Real backend mode: would call the appropriate endpoint asynchronously
-    // For now, return an honest message that async is needed
-    Err(format!(
-        "{command} needs async backend call — not implemented in sync exec yet"
-    ))
 }
 
-/// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
-fn owns(command: &str) -> bool {
-    OWNED.contains(&command)
+/// AI panel: one Run box per feature. `#ops-ai-*` ids mirror the feature names so the sweep's
+/// per-control status text matches what a human would click.
+#[component]
+pub fn Panel(ui: Ui) -> impl IntoView {
+    view! {
+        <div class="ops-panel ai-panel" id="ops-ai-settings">
+            <h3>"AI Settings"</h3>
+            <p>{move || {
+                let b = ai_base_url();
+                if b.is_empty() { "Backend: not configured — set window.AI_BASE_URL on the host page".to_string() }
+                else { format!("Backend: {b}") }
+            }}</p>
+        </div>
+        <div class="ops-panel ai-panel" id="ops-ai-chatbot">
+            <AiRunBox ui command="aiChatbot" title="AI Chatbot" placeholder="Ask about the document…"/>
+        </div>
+        <div class="ops-panel ai-panel" id="ops-ai-summarization">
+            <AiRunBox ui command="aiSummarization" title="AI Summarization" placeholder="Document text to summarize…"/>
+        </div>
+        <div class="ops-panel ai-panel" id="ops-ai-translation">
+            <AiRunBox ui command="aiTranslation" title="AI Translation" placeholder="Text to translate…"/>
+        </div>
+        <div class="ops-panel ai-panel" id="ops-ai-grammar-spelling">
+            <AiRunBox ui command="aiGrammarSpelling" title="AI Grammar & Spelling" placeholder="Text to proofread…"/>
+        </div>
+        <div class="ops-panel ai-panel" id="ops-ai-assistant">
+            <AiRunBox ui command="ai-assistant" title="AI Assistant" placeholder="What should AI create or do?…"/>
+        </div>
+    }
 }
 
-#[cfg(test)]
+/// The command names this module answers (the `Some` cases of [`exec`]).
+pub const OWNED: &[&str] = &[
+    "aiSettings",
+    "aiChatbot",
+    "aiSummarization",
+    "aiTranslation",
+    "aiGrammarSpelling",
+    "ai-assistant",
+];
+
 mod tests {
     use super::*;
+
+    fn test_ui() -> Ui {
+        Ui {
+            doc: 0,
+            view: crate::editor::PageView::new(),
+            pressed: crate::ribbon::control::Pressed::default(),
+            status: RwSignal::new(String::new()),
+        }
+    }
 
     #[test]
     fn owns_correct_commands() {
@@ -205,12 +328,7 @@ mod tests {
 
     #[test]
     fn exec_returns_none_for_unknown_commands() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
+        let ui = test_ui();
         let cmd = Cmd {
             id: "x",
             command: "bold",
@@ -220,161 +338,50 @@ mod tests {
     }
 
     #[test]
-    fn exec_opens_settings_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-        let cmd = Cmd {
-            id: "x",
-            command: "aiSettings",
-            value: None,
-        };
-        let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-settings panel opened");
+    fn exec_opens_panel_without_value() {
+        let ui = test_ui();
+        for (command, expected) in [
+            ("aiSettings", "ai-settings panel opened"),
+            ("aiChatbot", "ai-chatbot panel opened"),
+            ("aiSummarization", "ai-summarization panel opened"),
+            ("aiTranslation", "ai-translation panel opened"),
+            ("aiGrammarSpelling", "ai-grammar-spelling panel opened"),
+            ("ai-assistant", "ai-assistant-panel opened"),
+        ] {
+            let cmd = Cmd {
+                id: "x",
+                command,
+                value: None,
+            };
+            let result = exec(&cmd, &ui).expect("owned");
+            assert_eq!(result.unwrap(), expected, "{command}");
+        }
     }
 
     #[test]
-    fn exec_opens_chatbot_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
+    fn value_path_is_honest_when_unconfigured() {
+        // No window in native tests => never "configured": the value path must say AI is not
+        // wired and must NOT touch the document (stub text must not be inserted).
+        let ui = test_ui();
         let cmd = Cmd {
             id: "x",
             command: "aiChatbot",
-            value: None,
+            value: Some("hello".to_string()),
         };
         let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-chatbot panel opened");
-    }
-
-    #[test]
-    fn exec_opens_summarization_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-        let cmd = Cmd {
-            id: "x",
-            command: "aiSummarization",
-            value: None,
-        };
-        let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-summarization panel opened");
-    }
-
-    #[test]
-    fn exec_opens_translation_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-        let cmd = Cmd {
-            id: "x",
-            command: "aiTranslation",
-            value: None,
-        };
-        let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-translation panel opened");
-    }
-
-    #[test]
-    fn exec_opens_grammar_spelling_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-        let cmd = Cmd {
-            id: "x",
-            command: "aiGrammarSpelling",
-            value: None,
-        };
-        let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-grammar-spelling panel opened");
-    }
-
-    #[test]
-    fn exec_opens_assistant_panel_without_value() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-        let cmd = Cmd {
-            id: "x",
-            command: "ai-assistant",
-            value: None,
-        };
-        let result = exec(&cmd, &ui).expect("owned");
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "ai-assistant-panel opened");
-    }
-
-    #[test]
-    fn ai_stub_returns_instructional_text() {
-        let text = ai_stub("settings", "");
-        assert!(text.contains("AI Settings"));
-        assert!(text.contains("Configure AI_BASE_URL"));
-    }
-
-    #[test]
-    fn open_panel_returns_correct_status_for_all_panels() {
-        assert_eq!(open_panel("aiSettings"), "ai-settings panel opened");
-        assert_eq!(open_panel("aiChatbot"), "ai-chatbot panel opened");
-        assert_eq!(
-            open_panel("aiSummarization"),
-            "ai-summarization panel opened"
+        let status = result.unwrap();
+        assert!(
+            status.contains("AI not wired"),
+            "expected honest not-wired status, got: {status}"
         );
-        assert_eq!(open_panel("aiTranslation"), "ai-translation panel opened");
-        assert_eq!(
-            open_panel("aiGrammarSpelling"),
-            "ai-grammar-spelling panel opened"
-        );
-        assert_eq!(open_panel("ai-assistant"), "ai-assistant-panel opened");
     }
 
     #[test]
-    fn all_ai_commands_opened_without_value_return_ok() {
-        let ui = Ui {
-            doc: 0,
-            view: crate::editor::PageView::new(),
-            pressed: crate::ribbon::control::Pressed::default(),
-            status: RwSignal::new(String::new()),
-        };
-
-        for command in OWNED {
-            let cmd = Cmd {
-                id: "x",
-                command: *command,
-                value: None,
-            };
-            let result = exec(&cmd, &ui).expect(&format!("{command} should be owned"));
-            assert!(
-                result.is_ok(),
-                "{command} should return Ok when opening panel"
-            );
-            let status = result.unwrap();
-            assert!(
-                status.contains("panel opened"),
-                "{command} status should mention panel opened: {status}"
-            );
+    fn task_for_maps_every_command() {
+        for c in OWNED {
+            assert!(!task_for(c).is_empty(), "{c}");
         }
+        assert_eq!(task_for("aiChatbot"), "chatbot");
+        assert_eq!(task_for("aiGrammarSpelling"), "proofread");
     }
 }

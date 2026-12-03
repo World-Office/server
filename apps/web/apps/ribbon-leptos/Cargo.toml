@@ -34,7 +34,7 @@ web-sys = { version = "0.3", features = [
   "Navigator", "Clipboard", "HtmlInputElement", "HtmlSelectElement", "HtmlButtonElement",
   "CssStyleDeclaration", "DomTokenList", "Node", "Text",
   # `?doc=<url>` boot (src/lib.rs): read the query string, fetch the document as bytes
-  "Location", "Request", "RequestInit", "Response",
+  "Location", "Request", "RequestInit", "Response", "Headers",
 ] }
 wasm-bindgen-futures = "0.4"
 
