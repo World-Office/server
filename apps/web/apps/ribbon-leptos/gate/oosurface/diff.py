@@ -193,6 +193,56 @@ def not_localised(dir_):
     return other.name, sorted(set(same) | set(tabs))
 
 
+def surfaces(dir_):
+    """Right-click context menu + sidebar presence vs the OO reference contract.
+
+    Honest-by-construction: a WO that exposes no context menu and no sidebar
+    reports explicit findings (not silence), so "all clickable tabs, right-click,
+    side bars" are all measured surfaces — not just the resting ribbon.
+    Returns {"ok": bool, "contextmenu": {...}, "sidebar": {...}, "findings": [...]}.
+    Only scored when the WO capture recorded them (wo.json). Warning-only gate;
+    does not flip per-tab ok — the tab gate stays the ribbon gate.
+    """
+    import json as _json
+    ref_path = Path(__file__).with_name("surfaces-oo.json")
+    try:
+        ref = _json.loads(ref_path.read_text())
+    except Exception:
+        return {"ok": True, "findings": ["no surfaces-oo.json reference next to diff.py"]}
+    try:
+        wo = _json.loads((dir_ / "wo.json").read_text())
+        surfaces = wo.get("surfaces", {})
+    except Exception:
+        return {"ok": True, "findings": ["no surfaces recorded in wo.json (older capture)"]}
+    findings = []
+    ctx = surfaces.get("contextmenu")
+    ref_items = {_norm(x) for x in ref["contextmenu"]["doc"]}
+    if isinstance(ctx, dict) and "error" in ctx:
+        findings.append(f"contextmenu probe error: {ctx['error']}")
+        ctx_ok = False
+    elif not ctx or not ctx:
+        findings.append("no right-click context menu found in WO (OO doc menu: "
+                        + ", ".join(ref["contextmenu"]["doc"][:6]) + " …)")
+        ctx_ok = False
+    else:
+        wo_items = {_norm(i) for m in ctx for i in m.get("items", [])}
+        missing = sorted(ref_items - wo_items)
+        ctx_ok = bool(wo_items)
+        if missing:
+            findings.append(f"context menu missing OO items: {', '.join(missing[:8])}")
+    side = surfaces.get("sidebar")
+    if isinstance(side, dict) and "error" in side:
+        findings.append(f"sidebar probe error: {side['error']}")
+        side_ok = False
+    elif not side:
+        findings.append("no sidebar panels found in WO at census width (OO exposes contextual sidebars)")
+        side_ok = False
+    else:
+        side_ok = bool(side)
+    return {"ok": ctx_ok and side_ok, "contextmenu": ctx_ok, "sidebar": side_ok,
+            "findings": findings}
+
+
 def analyse(dir_):
     oo = json.loads((dir_ / "oo.json").read_text())
     wo = json.loads((dir_ / "wo.json").read_text())
@@ -223,6 +273,7 @@ def analyse(dir_):
                             "groups": (len(groups["groups"][key]["oo"]["groups"]), len(groups["groups"][key]["wo"]["groups"])),
                             "buttons": (len(tab["buttons"]), len(geo["ribbon"])), "order": (oo_l["order"], wo_l["order"]), "height": res_height}
     res["styles"] = styles(st)
+    res["surfaces"] = surfaces(dir_)
     res["locale_other"], res["not_localised"] = not_localised(dir_)
     return res
 

@@ -87,6 +87,52 @@ const BOX = `const box = (e) => { const r = e.getBoundingClientRect(); return { 
     stylesData[key] = { wo: data.style };
   }
 
+  // ── SURFACES: right-click context menu + sidebars/dialogs that OO exposes ----
+  const surfaces = await (async () => {
+    const res = { contextmenu: null, sidebar: null, dialogs: [] };
+    // 1) right-click the document area (canvas/page) and read any visible menu items
+    try {
+      const pageEl = await page.$('.page, #page, canvas').catch(() => null);
+      if (pageEl) {
+        const bx = await pageEl.boundingBox();
+        if (bx) {
+          await page.mouse.click(bx.x + bx.width * 0.5, bx.y + bx.height * 0.5, { button: 'right' });
+          await sleep(700);
+        }
+      }
+      res.contextmenu = await page.evaluate(() => {
+        const out = [];
+        for (const sel of ['#ctx-menu', '#contextMenu', '.ctx-menu', '[role=menu]', '.menu-popup', '.dropdown-menu']) {
+          const els = [...document.querySelectorAll(sel)].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+          for (const e of els) {
+            out.push({
+              id: e.id || e.className,
+              items: [...e.querySelectorAll('[role=menuitem], li, .menu-item, .context-item, [data-ctx], button')]
+                .map((b) => (b.getAttribute('data-ctx') || b.getAttribute('title') || b.textContent || '').trim().slice(0, 50))
+                .filter(Boolean).slice(0, 60),
+            });
+          }
+        }
+        return out;
+      });
+    } catch (e) { res.contextmenu = { error: String(e.message).slice(0, 120) }; }
+    // 2) sidebars / fixed right or left panels
+    try {
+      res.sidebar = await page.evaluate(() => {
+        const out = [];
+        for (const sel of ['aside', '[class*=sidebar]', '[class*=side-panel]', '#rp-', '.rp-panel', '[class*=right-panel]', '.panel-left', '.panel-right']) {
+          for (const e of document.querySelectorAll(sel)) {
+            const r = e.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) out.push({ sel, cls: String(e.className).slice(0, 50), w: Math.round(r.width), h: Math.round(r.height) });
+          }
+        }
+        return out.slice(0, 10);
+      });
+    } catch (e) { res.sidebar = { error: String(e.message).slice(0, 120) }; }
+    return res;
+  })();
+  census.surfaces = surfaces;
+
   fs.writeFileSync(path.join(OUT, 'wo.json'), JSON.stringify(census, null, 1));
   fs.writeFileSync(path.join(OUT, 'groups.json'), JSON.stringify({ tag: TAG, groups: groupsData }, null, 1));
   fs.writeFileSync(path.join(OUT, 'styles.json'), JSON.stringify({ tag: TAG, wo: Object.fromEntries(Object.entries(stylesData).map(([k, v]) => [k, v.wo])), oo: {} }, null, 1));

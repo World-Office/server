@@ -32,7 +32,7 @@ if req_tabbar == "1" and tabbar:
 json.dump({"tab": tab, "ok": ok, "coverage": cov, "missing": (t or {}).get("missing", []),
            "extra": (t or {}).get("extra", []), "findings": (t or {}).get("findings", []),
            "height": (t or {}).get("height"), "rows": (t or {}).get("rows"),
-           "tabbar_findings": tabbar}, open(out, "w"))
+           "tabbar_findings": tabbar, "surfaces": res.get("surfaces", {})}, open(out, "w"))
 sys.exit(0 if ok else 1)
 EOF
 RC=$?
@@ -44,5 +44,8 @@ print("PASS" if v["ok"] else "FAIL", f"{v['tab']} coverage {v['coverage']:.0f}%"
       f"missing {len(v['missing'])} extra {len(v['extra'])} findings {len(v['findings'])} height {v['height']}")
 if v.get("tabbar_findings"):
     print("  tabbar:", "; ".join(v["tabbar_findings"]))
+surf = v.get("surfaces")
+if surf:
+    print("  surfaces:", "ok" if surf.get("ok") else "gap — " + "; ".join(surf.get("findings", [])))
 EOF
 exit $RC
