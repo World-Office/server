@@ -1,10 +1,48 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 11 tabs, 52 groups, 196 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 53 groups, 198 controls.
 use crate::types::*;
 use Cond::*;
 
 pub fn tabs() -> Vec<Tab> {
     vec![
+        Tab {
+            id: "file",
+            label: "File",
+            when: None,
+            groups: vec![Group {
+                id: "file-commands",
+                label: "File",
+                when: None,
+                controls: vec![
+                    Control {
+                        id: "file-open",
+                        label: Some("Open"),
+                        tooltip: Some("Open"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "openFile",
+                            icon: "File",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    },
+                    Control {
+                        id: "file-save",
+                        label: Some("Save"),
+                        tooltip: Some("Save"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "saveFile",
+                            icon: "FileText",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    },
+                ],
+            }],
+        },
         Tab {
             id: "home",
             label: "Home",
@@ -2984,7 +3022,10 @@ pub fn tabs() -> Vec<Tab> {
         Tab {
             id: "chart-design",
             label: "Chart Design",
-            when: None,
+            when: Some(Ctx {
+                field: "chartSelected",
+                default: false,
+            }),
             groups: vec![
                 Group {
                     id: "chart-elements",
@@ -3214,15 +3255,15 @@ mod tests {
     #[test]
     fn matches_ts_source_of_truth() {
         let t = tabs();
-        assert_eq!(t.len(), 11);
+        assert_eq!(t.len(), 12);
         let groups: usize = t.iter().map(|x| x.groups.len()).sum();
-        assert_eq!(groups, 52);
+        assert_eq!(groups, 53);
         let controls: usize = t
             .iter()
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 196);
+        assert_eq!(controls, 198);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
