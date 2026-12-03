@@ -218,8 +218,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "strikethrough",
-                            label: Some("Strikethrough"),
-                            tooltip: Some("Strikethrough"),
+                            label: Some("Durchgestrichen (Strikethrough)"),
+                            tooltip: Some("Durchgestrichen (Strikethrough)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "strike",
@@ -231,8 +231,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "superscript",
-                            label: Some("Superscript"),
-                            tooltip: Some("Superscript"),
+                            label: Some("Hochgestellt (Superscript)"),
+                            tooltip: Some("Hochgestellt (Superscript)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "superscript",
@@ -244,8 +244,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "subscript",
-                            label: Some("Subscript"),
-                            tooltip: Some("Subscript"),
+                            label: Some("Tiefgestellt (Subscript)"),
+                            tooltip: Some("Tiefgestellt (Subscript)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "subscript",
