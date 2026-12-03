@@ -116,6 +116,8 @@ mod tests {
             "durchgestrichen" => "strikethrough",
             "hochgestellt" => "superscript",
             "tiefgestellt" => "subscript",
+            "größe" => "size",
+            "umbrüche" => "breaks",
             other => other,
         }
     }
@@ -259,6 +261,48 @@ mod tests {
                 norm(&l),
                 norm_key,
                 "{id}: label {l:?} must normalise to the wording diff.py canon-maps to the golden key"
+            );
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+        }
+    }
+
+    /// PARITY-LAYOUT regression: every OO golden Layout-tab key (gate/oosurface/oo.json
+    /// tab "layout": margins/orientation/size/columns/breaks/linenumbers/hyphenation) must
+    /// survive the parity capture. "Size" starts with "S", so the capture's chrome filter
+    /// silently ate it (layout coverage sat at 85.7%, missing: size): its label now leads
+    /// with OO's German demo wording, which diff.py::DE_EN canon-maps to the golden key
+    /// "size" (the draw tab's "Auswahl (Select)" convention). The other six already
+    /// matched — the English labels pass the filter and norm straight onto their keys.
+    #[test]
+    fn layout_tab_labels_survive_parity_capture() {
+        let layout = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "layout")
+            .expect("no layout tab");
+        for (id, golden_key) in [
+            ("page-orientation", "orientation"),
+            ("page-size", "size"),
+            ("page-margins", "margins"),
+            ("columns", "columns"),
+            ("line-numbers", "linenumbers"),
+            ("hyphenation", "hyphenation"),
+            ("breaks", "breaks"),
+        ] {
+            let c = layout
+                .groups
+                .iter()
+                .flat_map(|g| &g.controls)
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("layout tab keeps {id} (the OO golden shows it)"));
+            let l = c.label.expect("layout control carries a label");
+            assert_eq!(
+                de_en(&norm(&l)),
+                golden_key,
+                "{id}: label {l:?} must canon onto the OO golden key"
             );
             let low = l.to_lowercase();
             assert!(

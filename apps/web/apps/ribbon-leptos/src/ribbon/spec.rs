@@ -1527,8 +1527,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "page-size",
-                            label: Some("Size"),
-                            tooltip: Some("Size"),
+                            label: Some("Größe (Size)"),
+                            tooltip: Some("Größe (Size)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "pageSize",
