@@ -94,4 +94,65 @@ mod tests {
             "Chart Design must be hidden while no chart is selected"
         );
     }
+
+    /// The capture's chrome filter, verbatim alternatives from wo-local-capture.cjs
+    /// (lowercased): `^(Back|Save|Download As|Print|Protect|Info|Help|S)` — written for the
+    /// OLD vanilla app's toolbar, but it filters THIS capture too, and any label starting
+    /// with one of these never reaches the parity scorer (diff.py::coverage).
+    const CHROME_PREFIXES: [&str; 8] = [
+        "back",
+        "save",
+        "download as",
+        "print",
+        "protect",
+        "info",
+        "help",
+        "s",
+    ];
+    /// diff.py::DE_EN rows relevant to the home character run: the scorer canon-maps the
+    /// German OO golden labels (and WO labels) through exactly this wording.
+    fn de_en(k: &str) -> &str {
+        match k {
+            "durchgestrichen" => "strikethrough",
+            "hochgestellt" => "superscript",
+            "tiefgestellt" => "subscript",
+            other => other,
+        }
+    }
+    /// diff.py::_norm: lowercase, drop shortcut hints and punctuation — only the text
+    /// before the first "(" is compared.
+    fn norm(label: &str) -> String {
+        let head = label.split('(').next().unwrap_or("");
+        head.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    }
+
+    /// PARITY-HOME regression: the home tab's strike/sup/sub controls must survive the OO
+    /// parity capture. The English names all start with "S", so CHROME_PREFIXES silently
+    /// ate them (home coverage sat at 78.6% with exactly those three missing). The labels
+    /// therefore lead with the German wording and carry the English name in parentheses —
+    /// the harness is bilingual by design (the OO golden runs the German demo locale and
+    /// diff.py maps both sides through one DE_EN table). This pins presence on home,
+    /// DE_EN normalisation and filter survival in one assert.
+    #[test]
+    fn home_char_controls_labels_survive_parity_capture() {
+        let home = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "home")
+            .expect("no home tab");
+        for c in home.groups.iter().flat_map(|g| &g.controls) {
+            let id = c.id;
+            if !matches!(id, "strikethrough" | "superscript" | "subscript") {
+                continue;
+            }
+            let l = c.label.expect("control carries a label");
+            let low = l.to_lowercase();
+            assert!(
+                de_en(&norm(&l)) == id && !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must normalise to the OO golden key and dodge CHROME_PREFIXES"
+            );
+        }
+    }
 }
