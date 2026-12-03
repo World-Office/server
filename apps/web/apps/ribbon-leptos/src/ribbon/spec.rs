@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 55 groups, 201 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 202 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -1983,6 +1983,24 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
+                    id: "links",
+                    label: "Links",
+                    when: None,
+                    controls: vec![Control {
+                        id: "insert-hyperlink",
+                        label: Some("Link"),
+                        tooltip: Some("Link"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "link",
+                            icon: "Globe",
+                            shortcut: Some("Ctrl+K"),
+                            value: None,
+                            toggleable: false,
+                        },
+                    }],
+                },
+                Group {
                     id: "captions",
                     label: "Captions",
                     when: None,
@@ -3308,13 +3326,13 @@ mod tests {
         let t = tabs();
         assert_eq!(t.len(), 12);
         let groups: usize = t.iter().map(|x| x.groups.len()).sum();
-        assert_eq!(groups, 55);
+        assert_eq!(groups, 56);
         let controls: usize = t
             .iter()
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 201);
+        assert_eq!(controls, 202);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
