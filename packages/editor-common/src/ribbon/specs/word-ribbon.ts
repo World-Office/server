@@ -812,7 +812,12 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "draw-select",
               type: "button",
               icon: "MousePointer2",
-              label: "Select",
+              // "Select" starts with "S", so the parity capture's chrome filter
+              // (wo-local-capture.cjs: /^(Back|Save|...|S)/i) silently ate it and the Draw
+              // tab scored 50% with "select" missing. Lead with OO's German demo wording
+              // ("Auswahl" — diff.py canon-maps it to the golden key "select"), the same
+              // bilingual convention as the ins tab's "Form (Shape)".
+              label: "Auswahl (Select)",
               command: "drawSelect",
             },
             {

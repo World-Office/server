@@ -233,4 +233,38 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), n, "duplicate control id across ins groups");
     }
+
+    /// PARITY-DRAW regression: the OO golden Draw tab shows exactly two controls at the
+    /// census width — "Auswahl" (select) and "Radierer" (eraser) — so both golden keys must
+    /// be matched for coverage. "Select" starts with "S", so the capture's chrome filter
+    /// silently ate it (draw coverage sat at 50%, missing: select): its label now leads
+    /// with OO's German demo wording, which diff.py::DE_EN canon-maps to the golden key
+    /// "select" (the ins tab's "Form (Shape)" convention). "Eraser" already matched — its
+    /// English label IS the DE_EN target of "radierer". Both labels must dodge the filter.
+    #[test]
+    fn draw_tab_tools_labels_survive_parity_capture() {
+        let draw = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "draw")
+            .expect("no draw tab");
+        for (id, norm_key) in [("draw-select", "auswahl"), ("draw-eraser", "eraser")] {
+            let c = draw
+                .groups
+                .iter()
+                .flat_map(|g| &g.controls)
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("draw tab keeps {id} (the OO golden shows it)"));
+            let l = c.label.expect("draw tool carries a label");
+            assert_eq!(
+                norm(&l),
+                norm_key,
+                "{id}: label {l:?} must normalise to the wording diff.py canon-maps to the golden key"
+            );
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+        }
+    }
 }

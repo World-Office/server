@@ -1302,8 +1302,8 @@ pub fn tabs() -> Vec<Tab> {
                     controls: vec![
                         Control {
                             id: "draw-select",
-                            label: Some("Select"),
-                            tooltip: Some("Select"),
+                            label: Some("Auswahl (Select)"),
+                            tooltip: Some("Auswahl (Select)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "drawSelect",
