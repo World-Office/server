@@ -957,7 +957,13 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Orientation",
               command: "pageOrientation",
             },
-            { id: "page-size", type: "button", icon: "File", label: "Size", command: "pageSize" },
+            {
+              id: "page-size",
+              type: "button",
+              icon: "File",
+              label: "Größe (Size)",
+              command: "pageSize",
+            },
             {
               id: "page-margins",
               type: "button",
