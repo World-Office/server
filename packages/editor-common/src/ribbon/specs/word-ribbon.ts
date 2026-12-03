@@ -92,6 +92,35 @@ export const globalViewGroup: RibbonGroupSpec = {
 export const wordRibbonSpec: RibbonSpec = {
   tabs: [
     {
+      // OO's Datei is the FIRST tab-strip entry (golden gate/oosurface/oo.json tabbar[0]:
+      // File, Startseite, …). The backstage surface lives in the host chrome; the tab carries
+      // the file commands the ribbon owns (ops/file.rs) so the entry is functional.
+      id: "file",
+      label: "File",
+      groups: [
+        {
+          id: "file-commands",
+          label: "File",
+          controls: [
+            {
+              id: "file-open",
+              type: "button",
+              icon: "File",
+              label: "Open",
+              command: "openFile",
+            },
+            {
+              id: "file-save",
+              type: "button",
+              icon: "FileText",
+              label: "Save",
+              command: "saveFile",
+            },
+          ],
+        },
+      ],
+    },
+    {
       id: "home",
       label: "Home",
       groups: [
@@ -1751,6 +1780,9 @@ export const wordRibbonSpec: RibbonSpec = {
     {
       id: "chart-design",
       label: "Chart Design",
+      // OO shows Diagrammdesign ONLY while a chart is selected (contextual tab); the strip
+      // must not carry it otherwise (parity gate finding: "tabs WO always shows").
+      visible: (ctx) => ctx.chartSelected,
       groups: [
         {
           id: "chart-elements",

@@ -60,3 +60,38 @@ pub fn TabBar(tabs: Memo<Vec<Tab>>, active: RwSignal<&'static str>) -> impl Into
         </div>
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ribbon::spec;
+    use crate::types::RibbonContext;
+
+    /// OO golden tab bar (gate/oosurface/oo.json `tabbar`): Datei first, and Diagrammdesign
+    /// present ONLY while a chart is selected. The spec must carry both facts — `file` as the
+    /// first tab, `chart-design` gated on the contextual `chartSelected` flag that no plain
+    /// editing context satisfies (the parity gate fails on "tabs missing in WO" / "always shows").
+    #[test]
+    fn file_tab_first_and_chart_design_contextual() {
+        let tabs = spec::tabs();
+        assert_eq!(
+            tabs.first().map(|t| t.id),
+            Some("file"),
+            "File must be the first tab (OO golden tabbar[0] = Datei)"
+        );
+        let chart = tabs
+            .iter()
+            .find(|t| t.id == "chart-design")
+            .expect("chart-design stays in the spec");
+        let when = chart
+            .when
+            .expect("chart-design must be contextual (when: ctx.chartSelected)");
+        let editing = RibbonContext {
+            is_edit_mode: true,
+            ..Default::default()
+        };
+        assert!(
+            !when.eval(&editing),
+            "Chart Design must be hidden while no chart is selected"
+        );
+    }
+}
