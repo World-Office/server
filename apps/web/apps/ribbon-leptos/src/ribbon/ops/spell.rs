@@ -3,6 +3,17 @@
 //! toggleSpellCheck — host-only UI toggle for spell checking. No dictionaries are embedded,
 //! so no actual spelling is checked, but the toggle state is tracked honestly.
 //!
+//! # Phase 0 Ledger Awareness
+//! 
+//! This module is the ribbon-side host for one of the 8 Phase 0 L0 ledger items:
+//! - **Item**: `statusbar.btn-doc-spell` (referencesToggleSpellCheck control family)
+//! - **Description**: Statusbar spell-check toggle button
+//! - **Host crate**: `ribbon-leptos`
+//! - **Host file**: `src/ribbon/ops/spell.rs`
+//! - **Ribbon op file**: `src/ribbon/ops/spell.rs` (self)
+//! - **Acceptance criteria**: Statusbar spell toggle asks the engine (which has no dicts); 
+//!   LEDGER status shows `(not available — no dictionaries are embedded)` until wo-spell lands.
+//! 
 //! PENDING (take over when implemented): none
 use super::Ui;
 use crate::ribbon::control::Cmd;
