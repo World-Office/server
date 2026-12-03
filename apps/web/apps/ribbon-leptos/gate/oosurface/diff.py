@@ -214,7 +214,9 @@ def analyse(dir_):
         if wo_bottom is not None and wo_bottom - oo_bottom > 6:
             findings = [f"height: WO ribbon ends at {wo_bottom}px, OO toolbar at {oo_bottom}px (+{wo_bottom - oo_bottom}px of document space)"] + findings
         res_height = (oo_bottom, wo_bottom)
-        if groups["groups"][key]["oo"]["overflow"]:
+        oo_overflows = groups["groups"][key]["oo"].get("overflow")
+        wo_mehr = any(_norm(b["label"]) in AFFORDANCE for b in geo["ribbon"])
+        if oo_overflows and not wo_mehr and wo_l["rows"] > oo_l["rows"]:
             findings.append(f"OO collapses {len(tab.get('hiddenButtons', []))} control(s) behind \"Mehr\" at this width ({len(tab['buttons'])} visible); WO shows all {len(geo['ribbon'])} in {wo_l['rows']} row(s)")
         res["tabs"][key] = {"wo_tab": geo.get("label"), "ok": ok and not findings, "findings": findings, "coverage": pct,
                             "missing": missing, "extra": extra, "rows": (oo_l["rows"], wo_l["rows"]),
