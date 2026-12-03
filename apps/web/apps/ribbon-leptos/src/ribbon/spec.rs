@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 53 groups, 198 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 55 groups, 201 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -972,8 +972,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "insert-shape",
-                            label: Some("Shape"),
-                            tooltip: Some("Shape"),
+                            label: Some("Form (Shape)"),
+                            tooltip: Some("Form (Shape)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "insertShape",
@@ -1012,6 +1012,24 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
+                    id: "comments",
+                    label: "Comments",
+                    when: None,
+                    controls: vec![Control {
+                        id: "insert-comment",
+                        label: Some("Comment"),
+                        tooltip: Some("Comment"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "addComment",
+                            icon: "MessageSquare",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    }],
+                },
+                Group {
                     id: "links",
                     label: "Links",
                     when: None,
@@ -1028,6 +1046,39 @@ pub fn tabs() -> Vec<Tab> {
                             toggleable: false,
                         },
                     }],
+                },
+                Group {
+                    id: "header-footer",
+                    label: "Header & Footer",
+                    when: None,
+                    controls: vec![
+                        Control {
+                            id: "insert-header-footer",
+                            label: Some("Header & Footer"),
+                            tooltip: Some("Header & Footer"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "editHeader",
+                                icon: "AlignJustify",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "insert-page-number",
+                            label: Some("Page Number"),
+                            tooltip: Some("Page Number"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "insertPageNumber",
+                                icon: "Hash",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                    ],
                 },
                 Group {
                     id: "text",
@@ -3257,13 +3308,13 @@ mod tests {
         let t = tabs();
         assert_eq!(t.len(), 12);
         let groups: usize = t.iter().map(|x| x.groups.len()).sum();
-        assert_eq!(groups, 53);
+        assert_eq!(groups, 55);
         let controls: usize = t
             .iter()
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 198);
+        assert_eq!(controls, 201);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
