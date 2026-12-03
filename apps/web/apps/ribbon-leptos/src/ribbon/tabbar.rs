@@ -155,4 +155,82 @@ mod tests {
             );
         }
     }
+
+    /// PARITY-INS regression: the ins tab must carry the controls the OO golden shows at
+    /// the census width (gate/oosurface/oo.json tab "ins" — coverage was 64.3%, missing
+    /// comment/headerfooter/pagenumber/shape). The three added controls reuse commands
+    /// other tabs already own (comments.rs addComment, headers.rs editHeader, fields.rs
+    /// insertPageNumber), so no op or register entry changes.
+    #[test]
+    fn insert_tab_has_oo_ins_controls() {
+        let ins = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "insert")
+            .expect("no insert tab");
+        for (id, command) in [
+            ("insert-comment", "addComment"),
+            ("insert-header-footer", "editHeader"),
+            ("insert-page-number", "insertPageNumber"),
+        ] {
+            let c = ins
+                .groups
+                .iter()
+                .flat_map(|g| &g.controls)
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("ins tab is missing control {id}"));
+            match &c.kind {
+                crate::types::Kind::Button { command: cmd, .. } => assert_eq!(
+                    *cmd, command,
+                    "{id} must dispatch {command} (owned by an existing op)"
+                ),
+                k => panic!("{id} must stay a button, got {k:?}"),
+            }
+        }
+    }
+
+    /// PARITY-INS regression: "Shape" starts with "S", so the capture's chrome filter
+    /// silently ate it (ins coverage missing: shape). Its label now leads with OO's German
+    /// wording ("Form (Shape)") — diff.py canon-maps "form" to the golden key "shape" —
+    /// and, like every parity-critical ins label, must not start with a chrome prefix.
+    #[test]
+    fn insert_tab_shape_label_survives_parity_capture() {
+        let ins = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "insert")
+            .expect("no insert tab");
+        let shape = ins
+            .groups
+            .iter()
+            .flat_map(|g| &g.controls)
+            .find(|c| c.id == "insert-shape")
+            .expect("ins tab keeps insert-shape");
+        let l = shape.label.expect("shape carries a label");
+        assert_eq!(norm(&l), "form", "label must lead with OO's German wording");
+        let low = l.to_lowercase();
+        assert!(
+            !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+            "shape label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+        );
+    }
+
+    /// PARITY-INS regression: unlike the generated per-group uniqueness check, every group
+    /// of the ACTIVE tab mounts at once, so control ids must not repeat across the whole
+    /// ins tab (the new insert-page-number shares its name with the links tab's control).
+    #[test]
+    fn insert_tab_control_ids_unique_across_groups() {
+        let ins = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "insert")
+            .expect("no insert tab");
+        let mut ids: Vec<&str> = ins
+            .groups
+            .iter()
+            .flat_map(|g| &g.controls)
+            .map(|c| c.id)
+            .collect();
+        ids.sort_unstable();
+        let n = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "duplicate control id across ins groups");
+    }
 }

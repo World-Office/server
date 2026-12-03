@@ -590,7 +590,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "insert-shape",
               type: "button",
               icon: "Shapes",
-              label: "Shape",
+              // OO's wording first: the oosurface capture drops any label starting with "S",
+              // so the bare English name would be invisible to the Insert-tab parity gate.
+              label: "Form (Shape)",
               command: "insertShape",
             },
             {
@@ -610,6 +612,19 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
+          id: "comments",
+          label: "Comments",
+          controls: [
+            {
+              id: "insert-comment",
+              type: "button",
+              icon: "MessageSquare",
+              label: "Comment",
+              command: "addComment",
+            },
+          ],
+        },
+        {
           id: "links",
           label: "Links",
           controls: [
@@ -620,6 +635,26 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Link",
               command: "link",
               shortcut: "Ctrl+K",
+            },
+          ],
+        },
+        {
+          id: "header-footer",
+          label: "Header & Footer",
+          controls: [
+            {
+              id: "insert-header-footer",
+              type: "button",
+              icon: "AlignJustify",
+              label: "Header & Footer",
+              command: "editHeader",
+            },
+            {
+              id: "insert-page-number",
+              type: "button",
+              icon: "Hash",
+              label: "Page Number",
+              command: "insertPageNumber",
             },
           ],
         },
