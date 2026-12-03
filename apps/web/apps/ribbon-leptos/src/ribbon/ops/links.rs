@@ -4,6 +4,21 @@
 //! takes the address and links the selected text, `insert-bookmark` takes a name and spans the
 //! selection (a bare caret makes a point bookmark). The bare ribbon buttons open this panel;
 //! Enter (or Apply) runs the op and the panel closes.
+//!
+//! # Phase 0 Ledger Awareness
+//! 
+//! This module is the ribbon-side host for one of the 8 Phase 0 L0 ledger items:
+//! - **Item**: `references.dlg-bookmarks` (Dialog rclass)
+//! - **Description**: Bookmarks dialog through Insert > Bookmark button
+//! - **Host crate**: `ribbon-leptos`
+//! - **Host file**: `src/ribbon/ops/links.rs`
+//! - **Ribbon op file**: `src/ribbon/ops/links.rs` (self)
+//! - **Acceptance criteria**: Bookmarks dialog answers `(not an engine op yet)`; 
+//!   REFERENCES tab Link > Bookmarks must open DIALOG_IDS["Bookmarks"] with add/goto/delete.
+//! 
+//! Note: Current implementation: bookmark insertion works (call-side), but dialog background
+//! iterative start landing: insetBookmark op lands first, then dialog uplift turns it into
+//! the DIALOG_IDS["Bookmarks"] with list/CRUD.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;

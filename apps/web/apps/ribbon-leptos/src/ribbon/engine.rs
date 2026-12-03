@@ -5,6 +5,46 @@
 //! carries — default A4/portrait/72 pt (1"). Every layout-returning engine call reads it
 //! through [`Doc::page`]; the page-setup module (`ribbon::ops::page_setup`) changes it via
 //! [`Doc::set_page_setup`].
+//!
+//! # Phase 0 Ledger Awareness
+//! 
+//! This engine module is the gateway for multiple Phase 0 L0 ledger items:
+//! 
+//! 1. **Item**: `insert.insert-spreadsheet`
+//!    - **Description**: Embed spreadsheet object into document
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: N/A (not implemented)
+//!    - **Ribbon op file**: N/A (awaits spreadsheet engine op "insert-spreadsheet")
+//!    - **Acceptance criteria**: Insert > Spreadsheet opens DIALOG_IDS["InsertSpreadsheet"];
+//!      engine op returns embedded XLSX body part and layout update.
+//! 
+//! 2. **Item**: `file.home` (Backstage section)
+//!    - **Description**: OO File-screen Home section in backstage left rail
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: N/A (backstage chrome, not engine)
+//!    - **Ribbon op file**: N/A (backstage module owns this)
+//!    - **Acceptance criteria**: Backstage displays Info/Home/Layout/References/Collaboration
+//!      rail OR divergence declared in ledger with `divergence: OO sectioned backstage`.
+//! 
+//! 3. **Item**: `file.layout` (Backstage section)
+//!    - **Description**: OO File-screen Layout section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 4. **Item**: `file.references` (Backstage section)
+//!    - **Description**: OO File-screen References section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 5. **Item**: `file.collaboration` (Backstage section)
+//!    - **Description**: OO File-screen Collaboration section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 6. **Item**: `plugins.plugin-manager`
+//!    - **Description**: Plugin manager UI on top of the existing plugin-sdk package
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: `src/ribbon/ops/tools.rs`
+//!    - **Ribbon op file**: `src/ribbon/ops/tools.rs`
+//!    - **Acceptance criteria**: Plugins > Plugin Manager opens DIALOG_IDS["PluginManager"]
+//!      listing available plugins with enable/disable controls.
 
 use crate::ribbon::commands::{command_to_format, structure_op_for_command};
 use crate::ribbon::control::Cmd;
