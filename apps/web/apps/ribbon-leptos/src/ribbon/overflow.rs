@@ -293,4 +293,30 @@ mod tests {
         // re-settles once real widths exist, so a boot frame never hides everything
         assert_eq!(split_at(&[0.0, 0.0, 0.0], 827.0), None);
     }
+
+    #[test]
+    fn split_one_pixel_overflow_collapses_only_the_tail() {
+        // one pixel past the line: only the group that no longer fits hides, the rest stay
+        // — pins the exact-fit boundary the census width (827px) sits on
+        assert_eq!(split_at(&[300.0, 300.0, 226.0], 826.0), None);
+        assert_eq!(split_at(&[300.0, 300.0, 226.0], 825.0), Some(2));
+    }
+
+    #[test]
+    fn split_cut_is_monotone_in_avail() {
+        // cut = first hidden index = visible count; widening the line can only REVEAL
+        // groups (cut non-decreasing), narrowing can only hide — a violation would make
+        // groups jump left of shown ones on resize
+        let widths = [320.0, 260.0, 180.0, 240.0, 90.0];
+        let mut prev = 0usize; // nothing visible at "zero" width
+        for a in (200..=1100).step_by(7).map(f64::from) {
+            let cut = split_at(&widths, a).unwrap_or(widths.len());
+            assert!(
+                cut >= prev,
+                "avail {a}: cut {cut} < {prev} — a wider line showed FEWER groups"
+            );
+            prev = cut;
+        }
+        assert_eq!(prev, widths.len(), "a wide-enough line shows everything");
+    }
 }
