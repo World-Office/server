@@ -1229,6 +1229,20 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
+          id: "links",
+          label: "Links",
+          controls: [
+            {
+              id: "insert-hyperlink",
+              type: "button",
+              icon: "Globe",
+              label: "Link",
+              command: "link",
+              shortcut: "Ctrl+K",
+            },
+          ],
+        },
+        {
           id: "captions",
           label: "Captions",
           controls: [
@@ -1972,3 +1986,5 @@ export const wordRibbonSpec: RibbonSpec = {
     },
   ],
 }
+
+// #[test] regression pin for this spec lives in apps/web/apps/ribbon-leptos/src/ribbon/tabbar.rs (references_tab_labels_survive_parity_capture).

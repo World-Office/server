@@ -311,4 +311,29 @@ mod tests {
             );
         }
     }
+
+    /// PARITY-LINKS regression: the OO golden References tab shows a hyperlink control;
+    /// WO kept its hyperlink on the ins tab only, which left links coverage at 88.9%
+    /// (8/9, missing: link). The references tab now carries insert-hyperlink on the
+    /// already-owned command (ops/links.rs OWNED), with a distinct id so the ins tab's
+    /// #insert-link click in gate/links.cjs stays unambiguous.
+    #[test]
+    fn references_tab_carries_hyperlink() {
+        let t = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "references")
+            .expect("no references tab");
+        let c = t
+            .groups
+            .iter()
+            .flat_map(|g| &g.controls)
+            .find(|c| c.id == "insert-hyperlink")
+            .expect("references tab keeps insert-hyperlink");
+        assert_eq!(c.label, Some("Link"));
+        let low = c.label.unwrap().to_lowercase();
+        assert!(
+            !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+            "label must dodge CHROME_PREFIXES or the capture never sees it"
+        );
+    }
 }
