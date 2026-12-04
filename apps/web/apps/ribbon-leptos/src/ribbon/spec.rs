@@ -2249,7 +2249,7 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
-                    id: "comments",
+                    id: "review-comments",
                     label: "Comments",
                     when: None,
                     controls: vec![
@@ -2268,8 +2268,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "delete-comment",
-                            label: Some("Delete"),
-                            tooltip: Some("Delete"),
+                            label: Some("Entfernen (Delete)"),
+                            tooltip: Some("Entfernen (Delete)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "deleteComment",

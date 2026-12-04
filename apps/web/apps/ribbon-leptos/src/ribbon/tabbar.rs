@@ -336,4 +336,58 @@ mod tests {
             "label must dodge CHROME_PREFIXES or the capture never sees it"
         );
     }
+
+    /// PARITY-REVIEW regression. lib.rs keys the mounted-groups `<For>` by group id, so a
+    /// group id reused across two tabs keeps the FIRST tab's component mounted on the
+    /// second: ins/references "comments" rendered over collaboration's and the capture saw
+    /// "Comment"/"Remove" instead of Add Comment/Resolve/Entfernen (review stuck at
+    /// 78.6%). Review's group ids are therefore unique across all tabs, and the review
+    /// labels must canon-map onto the OO golden keys while dodging the chrome filter.
+    #[test]
+    fn review_tab_groups_unique_and_labels_survive_capture() {
+        let tabs = spec::tabs();
+        let review = tabs
+            .iter()
+            .find(|t| t.id == "collaboration")
+            .expect("no collaboration tab");
+        for g in &review.groups {
+            let clash = tabs
+                .iter()
+                .filter(|t| t.id != "collaboration")
+                .any(|t| t.groups.iter().any(|o| o.id == g.id));
+            assert!(
+                !clash,
+                "group id {:?} reused on another tab — lib.rs keys groups by id, \
+                 so the stale mount renders the wrong controls",
+                g.id
+            );
+        }
+        let labels: Vec<&str> = review
+            .groups
+            .iter()
+            .flat_map(|g| &g.controls)
+            .filter_map(|c| c.label.as_deref())
+            .collect();
+        for (want, golden) in [
+            ("Add Comment", "addcomment"),
+            ("Resolve", "resolve"),
+            ("Entfernen (Delete)", "remove"),
+        ] {
+            let l = labels
+                .iter()
+                .find(|l| **l == want)
+                .unwrap_or_else(|| panic!("review keeps {want:?}"));
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{want:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+            let n = norm(l);
+            let canon = match n.as_str() {
+                "entfernen" => "remove",
+                other => other,
+            };
+            assert_eq!(canon, golden, "{want:?} must canon-map to the golden key");
+        }
+    }
 }
