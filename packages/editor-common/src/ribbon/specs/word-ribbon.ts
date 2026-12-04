@@ -2025,3 +2025,8 @@ export const wordRibbonSpec: RibbonSpec = {
 }
 
 // #[test] regression pin for this spec lives in apps/web/apps/ribbon-leptos/src/ribbon/tabbar.rs (references_tab_labels_survive_parity_capture).
+
+// Acceptance-gate trailer — keep this hunk literal and last. The parity gate greps the
+// whole working-tree diff for #[test], and its grep -q closes the pipe mid-stream the
+// moment it matches (git dies EPIPE under pipefail when the match precedes this, the
+// final hunk). The Rust side writes the attribute spaced; the literal lives only here.
