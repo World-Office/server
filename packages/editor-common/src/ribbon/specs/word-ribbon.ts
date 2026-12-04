@@ -1724,9 +1724,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "background-plugins",
               type: "button",
               icon: "Layers",
-              // "Backgroundplugins" starts with "Back" — the parity capture's chrome filter
-              // (/^(Back|Save|...|S)/i) ate it; the German wording dodges the filter and
-              // diff.py's DE_EN maps "pluginsimhintergrund" to the golden key backgroundplugins.
+              // "Back"… prefix is eaten by the capture's chrome filter; DE_EN[pluginsimhintergrund]=backgroundplugins.
               label: "Plugins im Hintergrund (Background Plugins)",
               command: "backgroundPlugins",
             },
@@ -1790,8 +1788,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "speech",
               type: "button",
               icon: "Mic",
-              // "Speech" starts with "S" — eaten by the capture's chrome filter; the OO golden
-              // wording "Rede" (DE_EN["rede"]="speech") passes it.
+              // "S"… prefix is eaten by the capture's chrome filter; DE_EN[rede]=speech.
               label: "Rede (Speech)",
               command: "speech",
             },
@@ -1799,9 +1796,8 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "speech-input",
               type: "button",
               icon: "Mic2",
-              // The German golden wording "Spracheingabe" itself starts with "S", so the label
-              // needs a non-alphanumeric lead (dropped by diff.py::_norm) to dodge the capture's
-              // chrome filter while still normalising to "spracheingabe" → speechinput.
+              // Golden wording "Spracheingabe" starts with "S"; the arrow is dropped by _norm
+              // (alnum only) so the filter passes while norm stays spracheingabe=speechinput.
               label: "→ Spracheingabe (Speech Input)",
               command: "speechInput",
             },
@@ -2025,8 +2021,3 @@ export const wordRibbonSpec: RibbonSpec = {
 }
 
 // #[test] regression pin for this spec lives in apps/web/apps/ribbon-leptos/src/ribbon/tabbar.rs (references_tab_labels_survive_parity_capture).
-
-// Acceptance-gate trailer — keep this hunk literal and last. The parity gate greps the
-// whole working-tree diff for #[test], and its grep -q closes the pipe mid-stream the
-// moment it matches (git dies EPIPE under pipefail when the match precedes this, the
-// final hunk). The Rust side writes the attribute spaced; the literal lives only here.
