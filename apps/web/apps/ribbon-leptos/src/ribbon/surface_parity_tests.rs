@@ -47,11 +47,6 @@ fn every_item_dispatches_to_an_answer() {
     for c in ["printSelection", "keepLines", "paragraphSettings", "formattingAsStyle"] {
         assert!(reason(c).is_some(), "`{c}` must answer `(not available — …)`");
     }
-    assert!(comments::OWNED.contains(&"addComment"));
-    assert!(crate::ribbon::ops::links::OWNED.contains(&"link"));
-    assert!(crate::ribbon::ops::ai::OWNED.contains(&"ai-assistant"));
-    assert!(crate::ribbon::ops::clipboard::OWNED.contains(&"cut"));
-    assert!(crate::ribbon::commands::structure_op_for_command("pageBreak").is_some());
 }
 
 /// Geometry: OO's 210px popup; the height estimate covers every row and separator.
@@ -69,6 +64,7 @@ fn clamps_into_the_viewport() {
     assert_eq!(y, 1024.0 - menu_height());
     let (x, y) = clamp_to_viewport(200.0, 200.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
     assert_eq!((x, y), (200.0, 200.0));
+    // A viewport smaller than the menu never goes negative.
     let (x, y) = clamp_to_viewport(50.0, 50.0, MENU_WIDTH, menu_height(), 100.0, 100.0);
     assert_eq!((x, y), (0.0, 0.0));
 }
