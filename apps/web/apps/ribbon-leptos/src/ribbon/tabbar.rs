@@ -431,4 +431,64 @@ mod tests {
             "protect tab must carry exactly protect-document + encrypt"
         );
     }
+
+    /// PARITY-VIEW regression. The OO golden view tab (gate/oosurface/oo.json, tab "view")
+    /// carries seven keys; WO matched four (57.1%) with fittopage/fittowidth/multiplepages
+    /// missing because those controls lived only in the home/plugins "view" group, which
+    /// never renders on the view tab. The three fit/pages controls now sit in the view
+    /// tab's zoom group; their labels must canon-map onto the golden keys while dodging
+    /// the capture's chrome filter, and the four keys that already matched must stay.
+    /// The view groups' ids stay unique across all tabs (lib.rs keys mounted groups by
+    /// id — a reuse renders the previous tab's stale controls).
+    #[test]
+    fn view_tab_labels_survive_parity_capture() {
+        let tabs = spec::tabs();
+        let view = tabs.iter().find(|t| t.id == "view").expect("no view tab");
+        for g in &view.groups {
+            let clash = tabs
+                .iter()
+                .filter(|t| t.id != "view")
+                .any(|t| t.groups.iter().any(|o| o.id == g.id));
+            assert!(
+                !clash,
+                "group id {:?} reused on another tab — lib.rs keys groups by id, \
+                 so the stale mount renders the wrong controls",
+                g.id
+            );
+        }
+        let mut seen = 0;
+        for c in view.groups.iter().flat_map(|g| &g.controls) {
+            let id = c.id;
+            let golden = match id {
+                "zoom-100" => "zoomto100",
+                "navigation" => "headings",
+                "dark-document" => "darkdocument",
+                "interface-theme" => "interfacetheme",
+                "view-fit-to-page" => "fittopage",
+                "view-fit-to-width" => "fittowidth",
+                "view-multiple-pages" => "multiplepages",
+                _ => continue,
+            };
+            seen += 1;
+            let l = c.label.as_deref().expect("control carries a label");
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+            let n = norm(l);
+            let canon = match n.as_str() {
+                "auf100zoomen" => "zoomto100",
+                "überschriften" => "headings",
+                "dunklesdokument" => "darkdocument",
+                "themaderbenutzeroberfläche" => "interfacetheme",
+                other => other,
+            };
+            assert_eq!(canon, golden, "{id}: must canon-map to the OO golden key");
+        }
+        assert_eq!(
+            seen, 7,
+            "view tab must keep the four matching golden keys and carry fit/page x2 + multiple pages"
+        );
+    }
 }

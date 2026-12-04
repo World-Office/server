@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 202 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 205 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -2483,6 +2483,45 @@ pub fn tabs() -> Vec<Tab> {
                                 toggleable: false,
                             },
                         },
+                        Control {
+                            id: "view-fit-to-page",
+                            label: Some("Fit to page"),
+                            tooltip: Some("Fit to page"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "fitToPage",
+                                icon: "Maximize",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "view-fit-to-width",
+                            label: Some("Fit to width"),
+                            tooltip: Some("Fit to width"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "fitToWidth",
+                                icon: "Maximize2",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "view-multiple-pages",
+                            label: Some("Multiple pages"),
+                            tooltip: Some("Multiple pages"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "multiplePages",
+                                icon: "Layout",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
                     ],
                 },
                 Group {
@@ -3332,7 +3371,7 @@ mod tests {
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 202);
+        assert_eq!(controls, 205);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
