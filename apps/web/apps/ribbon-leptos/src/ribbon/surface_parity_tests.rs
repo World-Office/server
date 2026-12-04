@@ -5,8 +5,8 @@ use crate::ribbon::engine::Doc;
 use crate::ribbon::ops::{comments, reason};
 use crate::ribbon::sidebar::comment_rows;
 
-/// The menu is the OO text-doc menu: the census's 11 live-verified items, in OO order, with
-/// OO's labels and OO's group separators (gate/oosurface/surfaces-oo.json `contextmenu.doc`).
+/// The menu is the OO text-doc menu: the census's 11 items, in OO order, with OO's labels
+/// and group separators (gate/oosurface/surfaces-oo.json `contextmenu.doc`).
 #[test]
 fn items_are_the_oo_text_menu_in_oo_order() {
     let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
@@ -27,8 +27,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
 }
 
 /// Every item routes somewhere honest — an owning module, an engine op, or the UNAVAILABLE
-/// register — never a dead dispatch. And the four commands OO owns but this editor has no
-/// engine op for REALLY answer the honest `(not available — …)`.
+/// register — never a dead dispatch; the four commands OO owns but this editor has no engine
+/// op for REALLY answer `(not available — …)`.
 #[test]
 fn every_item_dispatches_to_an_answer() {
     for it in ITEMS {
@@ -56,8 +56,7 @@ fn every_item_dispatches_to_an_answer() {
     assert!(crate::ribbon::commands::structure_op_for_command("pageBreak").is_some());
 }
 
-/// Geometry: the menu is OO's 210px popup and the height estimate covers every row and
-/// separator (the viewport clamp reserves exactly it).
+/// Geometry: OO's 210px popup; the height estimate covers every row and separator.
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
@@ -67,7 +66,7 @@ fn menu_geometry_matches_oo() {
     assert!((menu_height() - (11.0 * 26.0 + 5.0 * 9.0 + 8.0)).abs() < 1e-9);
 }
 
-/// Clamping keeps the popup inside the viewport (never negative, cursor wins away from edges).
+/// Clamping keeps the popup inside the viewport (cursor wins away from the edges).
 #[test]
 fn clamps_into_the_viewport() {
     let (x, y) = clamp_to_viewport(1200.0, 1000.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
@@ -88,7 +87,7 @@ fn sidebar_lists_threads_from_the_engine_model() {
         Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
     ));
     assert!(comment_rows(d).is_empty());
-    // The engine anchors a comment to the selection: type a line, select it, comment it.
+    // The engine anchors a comment to the selection: type, select, comment.
     d.insert_text("abc def").expect("type");
     d.key("End", false, false).expect("end");
     d.key("Home", false, true).expect("select all");
