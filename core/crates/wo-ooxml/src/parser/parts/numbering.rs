@@ -2,12 +2,11 @@
 
 use std::io::Cursor;
 
-use roxmltree::Document as XmlDoc;
 use crate::model::*;
 use crate::parser::OoxmlParser;
+use roxmltree::Document as XmlDoc;
 
 impl OoxmlParser {
-
     /// Parse `word/numbering.xml` into the typed `DocxNumbering` (P2-05).
     ///
     /// Every `w:abstractNum` (with all its `w:lvl` children: start, numFmt,
@@ -88,7 +87,13 @@ impl OoxmlParser {
         };
         Some(DocxNumLevel {
             ilvl,
-            start: self.child_val(lvl, "start").and_then(|v| v.parse().ok()),
+            // LIST-START-EMIT: w:start defaults to 1, so an explicit
+            // start="1" is canonicalized away — the model (and the
+            // re-emitted numbering.xml) keeps only non-default starts.
+            start: self
+                .child_val(lvl, "start")
+                .and_then(|v| v.parse().ok())
+                .filter(|v| *v != 1),
             num_fmt: self.child_val(lvl, "numFmt"),
             lvl_text: self.child_val(lvl, "lvlText"),
             lvl_jc: self.child_val(lvl, "lvlJc"),

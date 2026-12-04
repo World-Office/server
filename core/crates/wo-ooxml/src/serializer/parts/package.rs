@@ -8,7 +8,6 @@ use crate::serializer::OoxmlSerializer;
 
 use crate::serializer::escape_xml;
 
-
 /// True when the body carries a parsed (non-empty) numbering part — the
 /// P2-05 signal that numbering.xml must be emitted even when no body
 /// paragraph happens to reference a numId.
@@ -56,7 +55,6 @@ pub(crate) fn body_uses_numbering(body: &DocxBody) -> bool {
     }
     false
 }
-
 
 impl OoxmlSerializer {
     pub fn new() -> Self {
@@ -159,7 +157,7 @@ impl OoxmlSerializer {
                 zip.start_file("word/numbering.xml", options)?;
                 let xml = match parsed_numbering {
                     Some(n) => self.build_numbering_xml_from(n),
-                    None => self.build_numbering_xml(),
+                    None => self.build_numbering_xml_for(body), // LIST-START-EMIT: body starts ride into numbering.xml
                 };
                 zip.write_all(xml.as_bytes())?;
             }
