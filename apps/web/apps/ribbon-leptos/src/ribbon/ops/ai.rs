@@ -24,6 +24,23 @@
 //! * AI assistant: POST /api/ai/tools with tool name and arguments
 //!
 //! Standing rule: ONLY tud + local models via the litellm proxy; NEVER z.ai Mon–Fri 14:00–18:00 SGT.
+//!
+//! SUPERSEDED — tf/AI-HOST-CLIENT (e30b4dcc, +362 lines here) never merged and is fully
+//! superseded by the WIRING-AI-ROUNDTRIP work that landed first on leptos-port (6e4e4758,
+//! b01872eb). Nothing in it survives review:
+//! * its "streaming" call was not streaming — it read the whole body with `resp.text()` and its
+//!   own comment admitted SSE "would require additional handling"; the server has no SSE route
+//!   either (`wo-docserver::ai::ai_generate` answers ONE JSON object, which this module's
+//!   `ai_generate` parses via the `markdown` field);
+//! * its unconfigured path inserted stub text into the document (`ai_stub` + `apply_ai_text`) —
+//!   a fake success this module deliberately replaced with the honest "AI not wired" answer
+//!   that never mutates the document;
+//! * its configured path was a dead end: `Err("… needs async backend call …")` with no fetch;
+//!   this module actually fetches (`spawn_local` → `ai_run_async`);
+//! * its `AiSettings {model, temperature, max_tokens, stream}` does not match the real
+//!   `GET /ai/config` shape `{base_url, model, key_set, mode}` and would fail to parse;
+//!   `AiStream`/`StreamChunk` were test-only simulations of a chunk shape no server produces.
+//! Pinned by `tf_ai_host_client_branch_is_superseded` in the tests below.
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
@@ -471,5 +488,34 @@ mod tests {
         assert!(!m.contains("not wired"), "{m}");
         assert!(m.contains("500"), "{m}");
         assert!(m.contains("https://ai.example/ai/generate"), "{m}");
+    }
+
+    #[test]
+    fn tf_ai_host_client_branch_is_superseded() {
+        // Pin the three contracts that supersede tf/AI-HOST-CLIENT (e30b4dcc) — a re-apply of
+        // that branch would regress each of these.
+        // (1) The branch built `?task=` query URLs and claimed streaming; the wiring POSTs the
+        //     docserver route and reads the `markdown` field of its ONE JSON answer (no SSE).
+        assert_eq!(
+            generate_url("http://127.0.0.1:8700/"),
+            "http://127.0.0.1:8700/ai/generate"
+        );
+        // (2) The branch's unconfigured value path inserted stub text into the document
+        //     (ai_stub → apply_ai_text); the wiring answers honestly and never mutates it.
+        let ui = test_ui();
+        let cmd = Cmd {
+            id: "x",
+            command: "aiSummarization",
+            value: Some("sum this".to_string()),
+        };
+        let out = exec(&cmd, &ui).expect("owned").unwrap();
+        assert!(out.contains("AI not wired"), "{out}");
+        assert!(!out.contains("Summary:"), "no branch stub text: {out}");
+        // (3) The branch's configured path was a dead end — Err("needs async backend call");
+        //     the wiring never returns that refusal: the native (no-window) value path answers
+        //     the honest not-wired line instead.
+        let native = handle_ai_action("aiChatbot", "hello", &ui).expect("honest Ok off-browser");
+        assert!(native.contains("AI not wired"), "{native}");
+        assert!(!native.contains("async backend call"), "{native}");
     }
 }
