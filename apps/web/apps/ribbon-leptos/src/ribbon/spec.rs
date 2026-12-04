@@ -3048,8 +3048,8 @@ pub fn tabs() -> Vec<Tab> {
                 controls: vec![
                     Control {
                         id: "ai-settings",
-                        label: Some("Settings"),
-                        tooltip: Some("Settings"),
+                        label: Some("Einstellungen (Settings)"),
+                        tooltip: Some("Einstellungen (Settings)"),
                         when: None,
                         kind: Kind::Button {
                             command: "aiSettings",
@@ -3074,8 +3074,8 @@ pub fn tabs() -> Vec<Tab> {
                     },
                     Control {
                         id: "ai-summarization",
-                        label: Some("Summarization"),
-                        tooltip: Some("Summarization"),
+                        label: Some("Zusammenfassen (Summarization)"),
+                        tooltip: Some("Zusammenfassen (Summarization)"),
                         when: None,
                         kind: Kind::Button {
                             command: "aiSummarization",
