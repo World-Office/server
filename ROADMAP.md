@@ -22,9 +22,10 @@ plus the ribbon-leptos parity gates (`apps/web/apps/ribbon-leptos/gate/`).
 - **AI value path wired end-to-end in code**: `index.html` defaults
   `window.AI_BASE_URL` to same-origin; docserver serves `POST /ai/generate`
   (ai.rs; the previous single-inline-handler layout was split in the wo-refactor
-  campaign); live `editor.cloud.graphwiz.ai/ai/generate` answers
-  (currently the honest "provider unreachable" until a litellm gateway is
-  provisioned on the VPS — infra, not code). `gate/ai-roundtrip.sh` ALL PASS:
+  campaign); live `editor.cloud.graphwiz.ai/ai/generate` answers.
+  Provider: the single existing litellm instance `192.168.42.20:4000`
+  (AI_BASE_URL default in ai.rs; no new gateway will be provisioned, key via
+  AI_API_KEY/LITELLM_API_KEY). `gate/ai-roundtrip.sh` ALL PASS:
   wired leg lands markdown, unwired leg stays honest and does not mutate the doc.
 - **Command dispatch:** gaps 0 of 214 (ok 157, err 19, DEAD 0); `cargo test --lib`
   225 green; generated ribbon spec up to date (12 tabs / 56 groups / 205 controls).
@@ -84,8 +85,9 @@ belongs to Phase 2.
 SHAPES-HOST-WRAP verified + pinned at 8a047e26; SHAPES-HOST-WRAP-IMPL was
 already merged as cfcd7a53; PLUGINS-RIBBON-OPS wired to the engine plugin
 registry at 57ac2e9c, plugins tab parity 100%).
-Plus infra (outside code): provision a litellm gateway on the VPS (or set
-`AI_BASE_URL`) so the live `/ai/generate` round-trips real completions.
+Provider resolution (2026-12-04): no new litellm — the single instance at
+`192.168.42.20:4000` is the AI_BASE_URL default in ai.rs; live
+`/ai/generate` awaits reachability/creds for that endpoint from the VPS.
 
 ## Phase 2 — Measurement depth (harness)
 

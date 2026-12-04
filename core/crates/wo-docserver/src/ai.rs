@@ -7,7 +7,8 @@
 //!   - POST /api/documents/{id}/ai/propose   AI-attributed propose op
 //!
 //! The provider is OpenAI-compatible chat completions (default
-//! `http://127.0.0.1:4000/v1` = the local litellm proxy, model `glm-4.7`).
+//! `http://192.168.42.20:4000/v1` = the single existing litellm instance;
+//! the model default is env-overridable via `AI_MODEL`).
 //! Every handler that touches the LLM does a REAL call; failures surface as
 //! a 500 (honest — a green gate never hides a dead provider).
 
@@ -161,7 +162,7 @@ fn inline_md(s: &str) -> String {
 
 /// OpenAI-compatible chat completion against the configured provider.
 async fn chat(system: &str, prompt: &str) -> Result<String, AppError> {
-    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:4000/v1".into());
+    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://192.168.42.20:4000/v1".into());
     let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
     let key = std::env::var("AI_API_KEY")
         .or_else(|_| std::env::var("LITELLM_API_KEY"))
@@ -215,7 +216,7 @@ async fn chat(system: &str, prompt: &str) -> Result<String, AppError> {
 }
 
 fn provider() -> Value {
-    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:4000/v1".into());
+    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://192.168.42.20:4000/v1".into());
     let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
     let key_set =
         std::env::var_os("AI_API_KEY").is_some() || std::env::var_os("LITELLM_API_KEY").is_some();
