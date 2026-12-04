@@ -1,8 +1,6 @@
-/* The OO right-click context menu (PARITY-CONTEXT-SIDEBAR): OO's popup is 210px wide with
-   26px rows and 9px separators (census geometry, gate/oosurface/surfaces-oo.json). Hidden
-   until a right-click inside .page opens it — the capture/gate read `#ctx-menu` while it is
-   open, and closed it must measure 0x0. The height estimate in context_menu.rs must keep
-   matching these numbers (11 rows, 5 separators, 4+4 padding). */
+/* The OO right-click context menu: 210px wide, 26px rows, 9px separators (census geometry).
+   Hidden until a right-click inside .page opens it; closed it must measure 0x0. The height
+   estimate in context_menu.rs must keep matching these numbers (11 rows, 5 seps, 4+4 pad). */
 #ctx-menu{display:none;position:fixed;z-index:200;box-sizing:border-box;width:210px;flex-direction:column;padding:4px 0;background:#fff;border:1px solid #d1d1d1;box-shadow:0 4px 10px rgba(0,0,0,.18);user-select:none}
 #ctx-menu.open{display:flex}
 #ctx-menu .ctx-item{display:flex;align-items:center;height:26px;padding:0 14px;border:0;background:transparent;cursor:pointer;font:inherit;color:#333;text-align:left;white-space:nowrap}

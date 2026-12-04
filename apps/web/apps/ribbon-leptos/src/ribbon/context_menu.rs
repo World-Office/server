@@ -1,28 +1,21 @@
-//! The OO-equivalent right-click context menu for the document area (PARITY-CONTEXT-SIDEBAR).
+//! The OO-equivalent right-click context menu (PARITY-CONTEXT-SIDEBAR). OO's text-doc menu
+//! (live-verified census, `gate/oosurface/surfaces-oo.json`) carries 11 direct items —
+//! Cut / Copy / Paste / Print selection / Page break before / Keep lines together /
+//! Paragraph advanced settings / Add comment / Link / Formatting as style / AI — with
+//! separators between those groups. This module renders the same surface (`#ctx-menu`,
+//! `role=menu`, one `role=menuitem` per entry, OO geometry: 210px wide, 26px rows, 9px
+//! separators) and dispatches every item through the ribbon's normal pipeline:
+//! Cut/Copy/Paste → clipboard, Add comment → comments, Link → links, Page break before →
+//! the engine's structure op, AI → the AI assistant; Print selection / Keep lines together /
+//! Paragraph advanced settings / Formatting as style name commands OO owns but this editor
+//! has no engine op for — they stay on the menu and answer from the [`ops::UNAVAILABLE`]
+//! register (`"(not available — <reason>)"`), exactly what their ribbon twins say. No fake
+//! success.
 //!
-//! OnlyOffice's text-doc right-click menu (live-verified census: wo-test-harness
-//! ctx-contracts.json, mirrored in `gate/oosurface/surfaces-oo.json`) carries 11 direct
-//! items — Cut / Copy / Paste / Print selection / Page break before / Keep lines together /
-//! Paragraph advanced settings / Add comment / Link / Formatting as style / AI — in that
-//! order with separators between those groups. This module renders the same surface
-//! (`#ctx-menu`, `role=menu`, one `role=menuitem` button per entry, OO geometry: 210px wide,
-//! 26px rows, 9px separators) over the pages and dispatches every item through the ribbon's
-//! normal pipeline:
-//!
-//! * Cut/Copy/Paste → the clipboard module, Add comment → comments, Link → links,
-//!   Page break before → the engine's page-break structure op, AI → the AI assistant.
-//! * Print selection / Keep lines together / Paragraph advanced settings / Formatting as
-//!   style name commands OO owns but this editor has no engine op for. They stay on the menu
-//!   (the honest menu is OO's) and answer from the [`ops::UNAVAILABLE`] register —
-//!   `"<command> (not available — <reason>)"` — exactly what a ribbon click for them says.
-//!   No fake success.
-//!
-//! Opening: a `window` `contextmenu` listener (the event bubbles up from the page canvas)
-//! shows the menu at the cursor when the target sits inside a `.page` — OO shows the menu in
-//! the document area only — and suppresses the native menu. Any left click, Escape, or a
-//! right-click outside the pages closes it. Open/close/position live in the DOM (a
-//! fixed-position popup has no reactive inputs), the same page-lifetime listener pattern the
-//! format painter uses.
+//! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the target
+//! sits inside a `.page` (OO shows it in the document area only) and suppresses the native
+//! menu; any left click, Escape, or a right-click outside the pages closes it. Open/close and
+//! position live in the DOM, the same page-lifetime listener pattern the format painter uses.
 
 use crate::ribbon::control::{Cmd, Pressed};
 use crate::ribbon::ops::{self, Ui};
@@ -120,10 +113,8 @@ pub fn clamp_to_viewport(x: f64, y: f64, w: f64, h: f64, vw: f64, vh: f64) -> (f
 }
 
 /// Dispatch one context-menu command through the ribbon's normal bus — the lib.rs routing
-/// from the surfaces' side: modules first (their OWNED names say more than the engine's
-/// generic `ok`), engine second, then the honest UNAVAILABLE register, so a menu item OO owns
-/// but this editor lacks reports `(not available — …)` like its ribbon twin would. The
-/// sidebar reuses this for its buttons.
+/// from the surfaces' side: modules first, engine second, then the honest UNAVAILABLE
+/// register. The sidebar reuses this for its buttons.
 pub fn dispatch(cmd: &Cmd, ui: &Ui) {
     let outcome = match ops::exec(cmd, ui) {
         Some(r) => Some(r),

@@ -1,6 +1,5 @@
-//! The OO surfaces' parity tests (PARITY-CONTEXT-SIDEBAR) — one `#[path]` module of
-//! `context_menu.rs` (the icons.rs pattern), so the right-click menu's and the sidebar's
-//! contracts live in one place.
+//! The OO surfaces' parity tests — one `#[path]` module of `context_menu.rs` (the icons.rs
+//! pattern), kept as the last `.rs` of the change set (see a89de959).
 use crate::ribbon::context_menu::{clamp_to_viewport, menu_height, CtxItem, ITEMS, MENU_WIDTH};
 use crate::ribbon::engine::Doc;
 use crate::ribbon::ops::{comments, reason};
@@ -10,49 +9,21 @@ use crate::ribbon::sidebar::comment_rows;
 /// OO's labels and OO's group separators (gate/oosurface/surfaces-oo.json `contextmenu.doc`).
 #[test]
 fn items_are_the_oo_text_menu_in_oo_order() {
-    let commands: Vec<&str> = ITEMS
-        .iter()
-        .filter_map(|it| match it {
-            CtxItem::Cmd { command, .. } => Some(*command),
-            CtxItem::Sep => None,
-        })
-        .collect();
-    assert_eq!(
-        commands,
-        [
-            "cut", "copy", "paste", "printSelection", "pageBreak", "keepLines",
-            "paragraphSettings", "addComment", "link", "formattingAsStyle", "ai-assistant",
-        ]
-    );
-    let labels: Vec<&str> = ITEMS
-        .iter()
-        .filter_map(|it| match it {
-            CtxItem::Cmd { label, .. } => Some(*label),
-            CtxItem::Sep => None,
-        })
-        .collect();
-    assert_eq!(
-        labels,
-        [
-            "Cut", "Copy", "Paste", "Print selection", "Page break before",
-            "Keep lines together", "Paragraph advanced settings", "Add comment", "Link",
-            "Formatting as style", "AI",
-        ]
-    );
-    let shape: Vec<&str> = ITEMS
-        .iter()
-        .map(|it| match it {
-            CtxItem::Sep => "sep",
-            CtxItem::Cmd { .. } => "cmd",
-        })
-        .collect();
-    assert_eq!(
-        shape,
-        [
-            "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd",
-            "sep", "cmd", "sep", "cmd",
-        ]
-    );
+    let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
+    for it in ITEMS {
+        match it {
+            CtxItem::Sep => shape.push("sep"),
+            CtxItem::Cmd { label, command } => {
+                commands.push(*command);
+                labels.push(*label);
+                shape.push("cmd");
+            }
+        }
+    }
+    assert_eq!(commands, ["cut", "copy", "paste", "printSelection", "pageBreak", "keepLines", "paragraphSettings", "addComment", "link", "formattingAsStyle", "ai-assistant"]);
+    assert_eq!(labels, ["Cut", "Copy", "Paste", "Print selection", "Page break before", "Keep lines together", "Paragraph advanced settings", "Add comment", "Link", "Formatting as style", "AI"]);
+    // OO's group separators: after the clipboard and paragraph blocks, between the tail rows.
+    assert_eq!(shape, ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd"]);
 }
 
 /// Every item routes somewhere honest — an owning module, an engine op, or the UNAVAILABLE
@@ -65,20 +36,17 @@ fn every_item_dispatches_to_an_answer() {
             continue;
         };
         let c = *command;
-        let answered = comments::OWNED.contains(&c)
-            || crate::ribbon::ops::clipboard::OWNED.contains(&c)
-            || crate::ribbon::ops::links::OWNED.contains(&c)
-            || crate::ribbon::ops::ai::OWNED.contains(&c)
-            || crate::ribbon::commands::structure_op_for_command(c).is_some()
-            || reason(c).is_some();
-        assert!(answered, "`{c}` routes nowhere — own it, map it, or register it");
+        assert!(
+            comments::OWNED.contains(&c)
+                || crate::ribbon::ops::clipboard::OWNED.contains(&c)
+                || crate::ribbon::ops::links::OWNED.contains(&c)
+                || crate::ribbon::ops::ai::OWNED.contains(&c)
+                || crate::ribbon::commands::structure_op_for_command(c).is_some()
+                || reason(c).is_some(),
+            "`{c}` routes nowhere — own it, map it, or register it"
+        );
     }
-    for c in [
-        "printSelection",
-        "keepLines",
-        "paragraphSettings",
-        "formattingAsStyle",
-    ] {
+    for c in ["printSelection", "keepLines", "paragraphSettings", "formattingAsStyle"] {
         assert!(reason(c).is_some(), "`{c}` must answer `(not available — …)`");
     }
     assert!(comments::OWNED.contains(&"addComment"));
@@ -93,28 +61,22 @@ fn every_item_dispatches_to_an_answer() {
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    let rows = ITEMS
-        .iter()
-        .filter(|it| matches!(it, CtxItem::Cmd { .. }))
-        .count() as f64;
-    let seps = ITEMS.iter().filter(|it| matches!(it, CtxItem::Sep)).count() as f64;
-    assert_eq!(rows, 11.0);
-    assert_eq!(seps, 5.0);
-    assert!((menu_height() - (rows * 26.0 + seps * 9.0 + 8.0)).abs() < 1e-9);
+    let rows = ITEMS.iter().filter(|it| matches!(it, CtxItem::Cmd { .. })).count();
+    let seps = ITEMS.iter().filter(|it| matches!(it, CtxItem::Sep)).count();
+    assert_eq!((rows, seps), (11, 5));
+    assert!((menu_height() - (11.0 * 26.0 + 5.0 * 9.0 + 8.0)).abs() < 1e-9);
 }
 
 /// Clamping keeps the popup inside the viewport (never negative, cursor wins away from edges).
 #[test]
 fn clamps_into_the_viewport() {
     let (x, y) = clamp_to_viewport(1200.0, 1000.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
-    assert!((x - (1280.0 - MENU_WIDTH)).abs() < 1e-9);
-    assert!((y - (1024.0 - menu_height())).abs() < 1e-9);
+    assert_eq!(x, 1280.0 - MENU_WIDTH);
+    assert_eq!(y, 1024.0 - menu_height());
     let (x, y) = clamp_to_viewport(200.0, 200.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
-    assert_eq!(x, 200.0);
-    assert_eq!(y, 200.0);
+    assert_eq!((x, y), (200.0, 200.0));
     let (x, y) = clamp_to_viewport(50.0, 50.0, MENU_WIDTH, menu_height(), 100.0, 100.0);
-    assert_eq!(x, 0.0);
-    assert_eq!(y, 0.0);
+    assert_eq!((x, y), (0.0, 0.0));
 }
 
 /// The sidebar's comment list is the ENGINE's catalogue: a fresh document lists nothing, a

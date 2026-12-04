@@ -1,6 +1,5 @@
-/* The OO-equivalent sidebar (PARITY-CONTEXT-SIDEBAR): OO docks contextual side panels below
-   the toolbar at the census width; this right rail mirrors that slot with the comments list
-   (live from the engine model), the comment commands, and document stats. */
+/* The OO-equivalent sidebar: OO docks contextual side panels below the toolbar at the census
+   width; this right rail mirrors that slot with the live comments list + document stats. */
 #ctx-sidebar{position:fixed;right:0;top:116px;bottom:0;width:260px;z-index:40;box-sizing:border-box;overflow:auto;padding:12px 14px;background:#f7f7f7;border-left:1px solid #d1d1d1;font:13px/1.35 "Segoe UI",Arial,sans-serif}
 #ctx-sidebar h2{margin:4px 0 8px;font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:#666}
 .ctx-sidebar-actions{display:flex;gap:6px;margin-bottom:10px}
