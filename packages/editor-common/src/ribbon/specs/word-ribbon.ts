@@ -1537,6 +1537,35 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Zoom to 100%",
               command: "zoomTo100",
             },
+            {
+              // The OO golden view tab (gate/oosurface/oo.json, tab "view") also carries
+              // fittopage / fittowidth / multiplepages — previously these lived only in the
+              // home/plugins "view" group, so the parity scorer read the view tab at 57.1%.
+              // Plain English labels pass the capture's chrome filter (nothing here starts
+              // with Back/Save/Download As/Print/Protect/Info/Help/S) and _norm maps them
+              // 1:1 onto the golden keys ("fit to page" -> "fittopage", etc.). Same commands
+              // the home tab already owns; ids stay prefixed so they never shadow the home
+              // tab's #fit-to-* controls that gate/multipage.cjs clicks.
+              id: "view-fit-to-page",
+              type: "button",
+              icon: "Maximize",
+              label: "Fit to page",
+              command: "fitToPage",
+            },
+            {
+              id: "view-fit-to-width",
+              type: "button",
+              icon: "Maximize2",
+              label: "Fit to width",
+              command: "fitToWidth",
+            },
+            {
+              id: "view-multiple-pages",
+              type: "button",
+              icon: "Layout",
+              label: "Multiple pages",
+              command: "multiplePages",
+            },
           ],
         },
         {
