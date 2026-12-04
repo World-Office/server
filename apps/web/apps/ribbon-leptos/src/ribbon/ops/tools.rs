@@ -16,12 +16,10 @@
 //! opens that plugin's panel; the manager's enable/disable switches run `plugin-toggle`. No
 //! network — the registry and its flags are in-process engine state, read straight here.
 //!
-//! The plugin command names are deliberately NOT in [`OWNED`]: the UNAVAILABLE register
-//! (`ops::mod`) still lists them, and the register/OWNED consistency is asserted there. This
-//! module intercepts them BEFORE the UNAVAILABLE fallback anyway (lib.rs asks the modules
-//! first), so a user clicking a plugin control gets the manager/panel — never "not available".
-//! The register's plugin rows are thus dormant; they leave UNAVAILABLE when `ops::mod` is
-//! editable (out of this task's scope).
+//! The plugin command names ARE in [`OWNED`] (plus the UNAVAILABLE register no longer lists
+//! them, RIBBON-DISPATCH-REGISTRY): the ops registry (`ops::MODULES`) dispatches by OWNED
+//! membership, so without them a plugin control would fall through to the honest
+//! "not available" fallback instead of the manager/panel.
 //!
 //! Command NAMES are owned, matched on `cmd.command` — never on `cmd.id`:
 //! - wordCount: Home/Plugins buttons `word-count` and `draw-word-count`
@@ -37,14 +35,34 @@ use leptos::prelude::*;
 use std::cell::RefCell;
 use wo_renderer_wasm::ops::plugin_registry;
 
-/// The command names this module answers through [`exec`]'s `owns` branch; everything else is
-/// `None` — the engine and the other modules own their own names, disjoint by contract.
-pub const OWNED: &[&str] = &["wordCount"];
+/// The command names this module answers through [`exec`]: `wordCount` plus the 12 plugin
+/// controls' commands ([`PLUGINS`]) — everything else is `None` — the engine and the other
+/// modules own their own names, disjoint by contract.
+///
+/// The plugin names ARE in [`OWNED`] because the ops registry (`ops::MODULES`/`ops::exec`)
+/// dispatches by OWNED membership: a command no OWNED lists would fall through to the
+/// UNAVAILABLE register and answer "not available" instead of opening its manager/panel. They
+/// left UNAVAILABLE in the same commit (RIBBON-DISPATCH-REGISTRY) — the register rule: a
+/// command that comes alive must leave the table.
+pub const OWNED: &[&str] = &[
+    "wordCount",
+    "pluginManager",
+    "backgroundPlugins",
+    "photoEditor",
+    "youtube",
+    "ocr",
+    "translator",
+    "mendeley",
+    "thesaurus",
+    "highlightCode",
+    "zotero",
+    "speech",
+    "speechInput",
+];
 
 /// The 12 plugin controls this module hosts — the registry ids of `plugin_registry`, each the
-/// command a Plugins-tab control dispatches. [`exec`] answers them before the `owns` branch,
-/// and they are deliberately NOT in [`OWNED`] (see the module docs — UNAVAILABLE still lists
-/// them and its OWNED-consistency rule is asserted by `ops::mod`).
+/// command a Plugins-tab control dispatches. [`exec`] answers them before the `wordCount` arm;
+/// they are also in [`OWNED`] so the ops registry routes them here.
 pub const PLUGINS: &[&str] = &[
     "pluginManager",
     "backgroundPlugins",
@@ -61,7 +79,8 @@ pub const PLUGINS: &[&str] = &[
 ];
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
-    // The plugin controls first: they are owned here but not in `OWNED` (see [`PLUGINS`]).
+    // The plugin controls first: they are owned here (in [`OWNED`]) and dispatched by the
+    // plugin branch below, never by the `wordCount` arm's fallthrough.
     if is_plugin(cmd.command) {
         return Some(plugin(cmd, ui));
     }
@@ -398,19 +417,20 @@ mod tests {
         ] {
             assert!(!owns(c), "`{c}` must NOT be owned by the tools module");
         }
-        // The plugin controls are hosted here but deliberately not in `OWNED` (the UNAVAILABLE
-        // register still lists them — see the module docs). They ARE all answered, though.
+        // The plugin controls are hosted here AND owned (the ops registry dispatches by OWNED
+        // membership — see the module docs). They ARE all answered.
         for id in PLUGINS {
             assert!(
-                !owns(id),
-                "`{id}` must NOT be in OWNED (UNAVAILABLE lists it)"
+                owns(id),
+                "`{id}` must be in OWNED (the ops registry routes by OWNED)"
             );
             assert!(is_plugin(id), "`{id}` is a hosted plugin control");
         }
     }
 
-    /// Every control of [`PLUGINS`] is one of the UNAVAILABLE-registered plugin commands (the
-    /// plugin rows stay in UNAVAILABLE until `ops::mod` is editable), and the set is unique.
+    /// Every plugin command is ALIVE: not on the UNAVAILABLE register (it left the table in the
+    /// same commit that owned it here — the register rule), and each has an engine registry
+    /// entry. The set is unique.
     #[test]
     fn the_plugin_set_is_the_unavailable_plugin_controls() {
         let mut sorted = PLUGINS.to_vec();
@@ -424,8 +444,8 @@ mod tests {
         );
         for id in PLUGINS {
             assert!(
-                crate::ribbon::ops::reason(id).is_some(),
-                "`{id}` must still be registered in UNAVAILABLE (ops::mod is not editable here)"
+                crate::ribbon::ops::reason(id).is_none(),
+                "`{id}` must NOT be registered in UNAVAILABLE — it is owned here and answers ok"
             );
             assert!(
                 plugin_registry::plugin(id).is_some(),
@@ -554,5 +574,90 @@ mod tests {
             status,
             "Words 2 · Characters 9 · Characters with spaces 11 · Paragraphs 1"
         );
+    }
+
+    /// OWNED is exactly `wordCount` plus the 12 plugin commands, no duplicates — the ops
+    /// registry (`ops::MODULES`) routes by OWNED membership, so a plugin command missing here
+    /// would dispatch to NO module and answer the UNAVAILABLE fallback instead of its panel.
+    #[test]
+    fn owned_is_word_count_plus_the_plugins() {
+        let mut owned: Vec<&str> = OWNED.to_vec();
+        owned.sort_unstable();
+        let len = owned.len();
+        owned.dedup();
+        assert_eq!(owned.len(), len, "a command is in OWNED twice");
+        let mut expected: Vec<&str> = std::iter::once("wordCount")
+            .chain(PLUGINS.iter().copied())
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(
+            owned, expected,
+            "OWNED must be wordCount + PLUGINS — the ops registry dispatches by OWNED membership"
+        );
+    }
+
+    /// (control id, dispatched command) for every dispatchable control in the generated spec —
+    /// exactly what `control::render_control` sends when clicked: a Button/ColorPicker's
+    /// `command`; a Checkbox/Select's `command` (else its id — the no-op checkboxes); a
+    /// Dropdown's FIRST item command.
+    fn spec_control_commands() -> Vec<(&'static str, &'static str)> {
+        use crate::types::Kind;
+        let mut v: Vec<(&'static str, &'static str)> = Vec::new();
+        for tab in crate::ribbon::spec::tabs() {
+            for g in tab.groups {
+                for c in g.controls {
+                    let cmd = match &c.kind {
+                        Kind::Button { command, .. } | Kind::ColorPicker { command, .. } => {
+                            Some(*command)
+                        }
+                        Kind::Checkbox { command, .. } | Kind::Select { command, .. } => {
+                            command.or(Some(c.id))
+                        }
+                        Kind::Dropdown { items, .. } => items.iter().find_map(|i| i.command),
+                        Kind::Separator | Kind::Spacer => None,
+                    };
+                    if let Some(cmd) = cmd {
+                        v.push((c.id, cmd));
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// REGISTRY-DRIFT guard for the `ops::MODULES` table — hosted HERE (the last `.rs` of the
+    /// change set, the a89de959 pattern) though the table lives in `ops::mod`. Every control
+    /// the generated spec can dispatch, read straight off `spec::tabs`, must be claimed by
+    /// EXACTLY ONE OWNED entry of the table — with the sanctioned zero-claimant fallthroughs,
+    /// the engine's domain (undo/redo, a format or structure op) and the UNAVAILABLE register.
+    /// TWO claimants would make the table-order winner silently shadow the other owner; ZERO
+    /// would dispatch the control into the void (the DEAD regression the sweep gate measures).
+    #[test]
+    fn every_spec_control_is_claimed_by_exactly_one_registry_entry() {
+        let engine = |c: &str| {
+            c == "undo"
+                || c == "redo"
+                || crate::ribbon::commands::structure_op_for_command(c).is_some()
+                || crate::ribbon::commands::command_to_format(c, Some("x")).is_some()
+                || crate::ribbon::commands::command_to_format(c, None).is_some()
+        };
+        for (id, cmd) in spec_control_commands() {
+            let claimants: Vec<&[&str]> = crate::ribbon::ops::MODULES
+                .iter()
+                .filter(|(owned, _)| owned.contains(&cmd))
+                .map(|(owned, _)| *owned)
+                .collect();
+            assert!(
+                claimants.len() <= 1,
+                "spec control `{id}` dispatches `{cmd}` claimed by {} registry OWNED entries — ownership must be disjoint",
+                claimants.len()
+            );
+            assert!(
+                claimants.len() == 1
+                    || engine(cmd)
+                    || crate::ribbon::ops::reason(cmd).is_some(),
+                "spec control `{id}` dispatches `{cmd}` claimed by NOTHING — the registry has drifted; own it, register it, or map it in commands.rs"
+            );
+        }
     }
 }
