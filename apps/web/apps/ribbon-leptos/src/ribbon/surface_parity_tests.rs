@@ -5,8 +5,7 @@ use crate::ribbon::engine::Doc;
 use crate::ribbon::ops::{comments, reason};
 use crate::ribbon::sidebar::comment_rows;
 
-/// The menu is the OO text-doc menu: the census's 11 items, in OO order, with OO's labels
-/// and group separators (gate/oosurface/surfaces-oo.json `contextmenu.doc`).
+/// The menu is the census's 11 OO items, in OO order, with OO's labels and separators.
 #[test]
 fn items_are_the_oo_text_menu_in_oo_order() {
     let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
@@ -26,9 +25,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
     assert_eq!(shape, ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd"]);
 }
 
-/// Every item routes somewhere honest — an owning module, an engine op, or the UNAVAILABLE
-/// register — never a dead dispatch; the four commands OO owns but this editor has no engine
-/// op for REALLY answer `(not available — …)`.
+/// Every item routes somewhere honest — a module, an engine op, or UNAVAILABLE; the four
+/// commands OO owns but WO lacks REALLY answer `(not available — …)`.
 #[test]
 fn every_item_dispatches_to_an_answer() {
     for it in ITEMS {
@@ -78,11 +76,10 @@ fn clamps_into_the_viewport() {
     assert_eq!((x, y), (0.0, 0.0));
 }
 
-/// The sidebar's comment list is the ENGINE's catalogue: a fresh document lists nothing, a
-/// comment added through the engine appears with its author and text (and un-resolved).
+/// The sidebar's comment list is the ENGINE's catalogue: fresh = empty, a comment added
+/// through the engine appears with its author and text (un-resolved).
 #[test]
 fn sidebar_lists_threads_from_the_engine_model() {
-    // The leaked Doc releases its engine document on drop — it must outlive the test.
     let d = Box::leak(Box::new(
         Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
     ));
