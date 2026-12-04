@@ -993,8 +993,12 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                 // C2-2: <ol>/<ul> inline margin-left/text-indent -> w:ind.
                 let ind = list_style_to_ind(style.as_deref());
                 for item in items {
+                    // ILVL-NESTING: a leading U+E000 depth sentinel (written
+                    // by flatten_nested_list_markup for nested markup) is
+                    // read back into w:ilvl; flat items stay at level 0.
+                    let (ilvl_depth, content) = split_ilvl_marker(&item.content);
                     let runs = html_inlines_to_docx_runs(
-                        &item.content,
+                        &content,
                         &mut media,
                         &mut image_rels,
                         &mut comments,
@@ -1004,7 +1008,7 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), false)),
-                        ilvl: Some(0),
+                        ilvl: Some(u8::try_from(ilvl_depth).unwrap_or(u8::MAX)),
                         ..Default::default()
                     };
                     let props = apply_indent(props, &ind);
@@ -1029,8 +1033,12 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                 let list_start = start.filter(|v| *v != 1);
                 let ind = list_style_to_ind(style.as_deref());
                 for (idx, item) in items.iter().enumerate() {
+                    // ILVL-NESTING: a leading U+E000 depth sentinel (written
+                    // by flatten_nested_list_markup for nested markup) is
+                    // read back into w:ilvl; flat items stay at level 0.
+                    let (ilvl_depth, content) = split_ilvl_marker(&item.content);
                     let runs = html_inlines_to_docx_runs(
-                        &item.content,
+                        &content,
                         &mut media,
                         &mut image_rels,
                         &mut comments,
@@ -1040,7 +1048,7 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), true)),
-                        ilvl: Some(0),
+                        ilvl: Some(u8::try_from(ilvl_depth).unwrap_or(u8::MAX)),
                         start_value: if idx == 0 { list_start } else { None },
                         ..Default::default()
                     };
@@ -2601,16 +2609,33 @@ pub(crate) fn docx_body_to_html_blocks(doc: &OoxmlDocument) -> Vec<BlockElement>
                 (None, _) => None,
             };
             let ilvl = ilvl as usize;
-            let inlines = docx_runs_to_html_inlines(body, &para.runs);
+            let mut inlines = docx_runs_to_html_inlines(body, &para.runs);
+            if ilvl > 0 {
+                // ILVL-NESTING: the wo-html AST models <li> content as inline
+                // runs only, so the nesting depth cannot ride the list blocks
+                // themselves. Prefix items deeper than level 0 with a
+                // private-use depth sentinel (one U+E000 per level); the
+                // docx->html emitter (nest_list_markup) turns the flat
+                // serialized list into real nested <ol>/<ul> markup and
+                // strips the sentinels. Flat projections (ilvl 0 only) never
+                // carry the sentinel and stay byte-identical.
+                inlines.insert(
+                    0,
+                    InlineElement::Text {
+                        text: ilvl_marks(ilvl),
+                        style: None,
+                    },
+                );
+            }
             let item = ListItem { content: inlines };
-            // Flatten nesting: deep levels become items of the same list
-            // (indent depth is lost; ceiling noted).
+            // ILVL-NESTING: deep levels still land in the same flat list
+            // block here, but each item now carries its ilvl sentinel so the
+            // emitter can re-nest the markup (the AST itself stays flat).
             if let Some(BlockElement::OrderedList { items, .. }) = result
                 .last_mut()
                 .filter(|b| matches!(b, BlockElement::OrderedList { .. }) && ordered)
             {
                 items.push(item);
-                let _ = ilvl;
                 continue;
             }
             if let Some(BlockElement::UnorderedList { items, .. }) = result
@@ -2618,7 +2643,6 @@ pub(crate) fn docx_body_to_html_blocks(doc: &OoxmlDocument) -> Vec<BlockElement>
                 .filter(|b| matches!(b, BlockElement::UnorderedList { .. }) && !ordered)
             {
                 items.push(item);
-                let _ = ilvl;
                 continue;
             }
             if ordered {
@@ -5650,5 +5674,484 @@ pub(crate) fn wo_connector_to_visio(c: &WoVisioConnector) -> VisioConnector {
         routing_style: None,
         geometry: None,
         text: c.text.clone(),
+    }
+}
+
+// ── ILVL-NESTING: real nested <ol>/<ul> in the HTML projection ──────
+//
+// The wo-html document AST models list items as inline runs only
+// (`ListItem { content: Vec<InlineElement> }`), so a docx list whose
+// paragraphs carry w:ilvl 0..N cannot be expressed as nested list blocks
+// in the AST. Both conversion directions bridge through a private-use
+// depth sentinel on the item content instead:
+//
+//   docx -> html: docx_body_to_html_blocks prefixes items deeper than
+//   level 0 with `ilvl_marks(ilvl)`; nest_list_markup() (run by the
+//   docx->html emitter) rewrites the flat serialized <ul>/<ol> into
+//   genuinely nested markup and strips the sentinels.
+//
+//   html -> docx: flatten_nested_list_markup() (run before the wo-html
+//   parse, which silently drops a sub-list inside <li>) hoists nested
+//   <li> items out into flat sibling lists, prefixing each displaced
+//   item with its absolute depth sentinel; the list -> docx arms read
+//   the sentinel back into w:ilvl via split_ilvl_marker().
+//
+// U+E000 is private-use area: it never occurs in ordinary documents, is
+// left untouched by the HTML/XML escapers, and every emitter path sweeps
+// stray sentinels out of the final markup. Flat (ilvl 0 only) documents
+// carry no sentinel at all and convert byte-identically to before.
+pub(crate) const ILVL_MARK: char = '\u{E000}';
+
+/// The depth sentinel text for a list item at `depth` (one mark per level).
+pub(crate) fn ilvl_marks(depth: usize) -> String {
+    std::iter::repeat(ILVL_MARK).take(depth).collect()
+}
+
+/// Splits a list item's inline content into its nesting depth (the count of
+/// leading U+E000 marks on the first Text inline) and the content with the
+/// marker removed.
+pub(crate) fn split_ilvl_marker(content: &[InlineElement]) -> (usize, Vec<InlineElement>) {
+    let mut out = content.to_vec();
+    let mut depth = 0usize;
+    let mut stripped = false;
+    if let Some(InlineElement::Text { text, .. }) = out.first_mut() {
+        let marks = text.chars().take_while(|&c| c == ILVL_MARK).count();
+        if marks > 0 {
+            depth = marks;
+            *text = text.chars().skip(marks).collect();
+            stripped = true;
+        }
+    }
+    if stripped {
+        // A pure-marker item leaves an empty Text inline behind; drop it.
+        if let Some(InlineElement::Text { text, .. }) = out.first() {
+            if text.is_empty() {
+                out.remove(0);
+            }
+        }
+    }
+    (depth, out)
+}
+
+// ── token scanner shared by both passes ─────────────────────────────
+
+/// One HTML tag seen by the ILVL-NESTING scanners: lowercased name, whether
+/// it is a close tag, and the absolute index just past the tag's `>`.
+struct IlvlTag {
+    name: String,
+    is_close: bool,
+    end: usize,
+}
+
+/// Recognizes `<name ...>` / `</name>` at `start`. Returns `None` when the
+/// slice does not start with a tag-shaped token.
+fn ilvl_tag_at(s: &str, start: usize) -> Option<IlvlTag> {
+    let b = s.as_bytes();
+    if b.get(start) != Some(&b'<') {
+        return None;
+    }
+    let mut j = start + 1;
+    let is_close = b.get(j) == Some(&b'/');
+    if is_close {
+        j += 1;
+    }
+    let name_start = j;
+    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b':' || b[j] == b'-') {
+        j += 1;
+    }
+    if j == name_start {
+        return None;
+    }
+    let name = s[name_start..j].to_ascii_lowercase();
+    let gt = s[j..].find('>')?;
+    Some(IlvlTag {
+        name,
+        is_close,
+        end: j + gt + 1,
+    })
+}
+
+fn ilvl_is_list_tag(name: &str) -> bool {
+    name == "ul" || name == "ol"
+}
+
+// ── docx -> html: re-nest the flat serialized projection ────────────
+
+/// One flattened `<li>` captured from serialized output: absolute nesting
+/// depth and the raw inner markup with the depth sentinel removed.
+struct IlvlFlatLi {
+    depth: usize,
+    inner: String,
+}
+
+/// ILVL-NESTING docx->html: rewrites the flat serialized list blocks (whose
+/// deeper items carry the U+E000 depth sentinel) into genuinely nested
+/// <ol>/<ul> markup, stripping every sentinel. Input without sentinels is
+/// returned unchanged, so flat lists stay byte-identical.
+pub(crate) fn nest_list_markup(html: &str) -> String {
+    if !html.contains(ILVL_MARK) {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if !t.is_close && ilvl_is_list_tag(&t.name) {
+            // A root list: copy the prefix, emit its open tag verbatim
+            // (keeps id/style/start attrs), then re-render the items with
+            // real nesting.
+            out.push_str(&html[copied..i]);
+            out.push_str(&html[i..t.end]);
+            let (items, next) = ilvl_capture_flat_items(html, t.end, &t.name);
+            out.push_str(&ilvl_render_nested(&items, &t.name));
+            copied = next;
+            i = next;
+            continue;
+        }
+        i = t.end;
+    }
+    out.push_str(&html[copied.min(html.len())..]);
+    // Defensive sweep: header/footer furniture lists are converted through
+    // the same block pipeline but nested outside the body walk above; and
+    // any other stray sentinel must never reach the emitted markup.
+    if out.contains(ILVL_MARK) {
+        out.retain(|c| c != ILVL_MARK);
+    }
+    out
+}
+
+/// Captures the `<li>` items of one serialized list whose open tag ends at
+/// `start`; returns them plus the index just past the list's close tag.
+fn ilvl_capture_flat_items(html: &str, start: usize, tag: &str) -> (Vec<IlvlFlatLi>, usize) {
+    let mut items = Vec::new();
+    let mut i = start;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if t.is_close && t.name == tag {
+            return (items, t.end);
+        }
+        if !t.is_close && t.name == "li" {
+            let (inner, next) = ilvl_capture_li_inner(html, t.end);
+            let marks = inner.chars().take_while(|&c| c == ILVL_MARK).count();
+            items.push(IlvlFlatLi {
+                depth: marks,
+                inner: inner[marks * ILVL_MARK.len_utf8()..].to_string(),
+            });
+            i = next;
+            continue;
+        }
+        i = t.end;
+    }
+    (items, html.len())
+}
+
+/// Captures one `<li>` inner as raw markup up to its matching `</li>`
+/// (nested `<li>`s inside list markup are tolerated and kept inside).
+fn ilvl_capture_li_inner(html: &str, start: usize) -> (String, usize) {
+    let mut li_depth = 1usize;
+    let mut i = start;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            let ch = html[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            continue;
+        };
+        if t.name == "li" {
+            if t.is_close {
+                li_depth -= 1;
+                if li_depth == 0 {
+                    return (html[start..i].to_string(), t.end);
+                }
+            } else {
+                li_depth += 1;
+            }
+        }
+        i = t.end;
+    }
+    (html[start..].to_string(), html.len())
+}
+
+/// Renders captured flat items as genuinely nested `<tag>` markup: an item
+/// at depth d nests inside d open sub-lists of the same tag. The flat
+/// (depth-0-only) rendering is byte-identical to the wo-html serializer's
+/// own list format.
+fn ilvl_render_nested(items: &[IlvlFlatLi], tag: &str) -> String {
+    let mut out = String::new();
+    // open[d]: whether an <li> is currently open at depth d (d = 0 is the
+    // root list's own level).
+    let mut open: Vec<bool> = vec![false];
+    let indent = |d: usize| "  ".repeat(d + 1);
+
+    for it in items {
+        // docx w:ilvl is a u8; clamp pathological sentinels.
+        let d = it.depth.min(u8::MAX as usize);
+        while open.len() - 1 < d {
+            // Descend: the sub-list nests inside the still-open parent li.
+            out.push('\n');
+            out.push_str(&indent(open.len() - 1));
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            open.push(false);
+        }
+        while open.len() - 1 > d {
+            // Ascend: close this level's li and list, then the parent li
+            // that wrapped the closed sub-list (inline, HTML idiom).
+            let lvl = open.len() - 1;
+            if open[lvl] {
+                out.push_str("</li>");
+                open[lvl] = false;
+            }
+            out.push('\n');
+            out.push_str(&indent(lvl - 1));
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+            if *open.last().unwrap() {
+                out.push_str("</li>");
+                *open.last_mut().unwrap() = false;
+            }
+            open.pop();
+        }
+        if *open.last().unwrap() {
+            out.push_str("</li>");
+            *open.last_mut().unwrap() = false;
+        }
+        out.push('\n');
+        out.push_str(&indent(d));
+        out.push_str("<li>");
+        out.push_str(&it.inner);
+        *open.last_mut().unwrap() = true;
+    }
+    while open.len() > 1 {
+        let lvl = open.len() - 1;
+        if open[lvl] {
+            out.push_str("</li>");
+            open[lvl] = false;
+        }
+        out.push('\n');
+        out.push_str(&indent(lvl - 1));
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+        if *open.last().unwrap() {
+            out.push_str("</li>");
+            *open.last_mut().unwrap() = false;
+        }
+        open.pop();
+    }
+    if open[0] {
+        out.push_str("</li>");
+    }
+    out.push('\n');
+    out.push_str("</");
+    out.push_str(tag);
+    out.push_str(">\n");
+    out
+}
+
+// ── html -> docx: flatten nested markup before the parse ────────────
+
+/// True when the markup nests one list inside another (a sub-<ol>/<ul>
+/// inside an <li> or inside an open list region).
+fn ilvl_has_nested_lists(html: &str) -> bool {
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if ilvl_is_list_tag(&t.name) {
+            if t.is_close {
+                depth = depth.saturating_sub(1);
+            } else {
+                depth += 1;
+                if depth >= 2 {
+                    return true;
+                }
+            }
+        }
+        i = t.end;
+    }
+    false
+}
+
+/// ILVL-NESTING html->docx: hoists nested <li> items out of their parent
+/// lists into flat sibling lists, prefixing each displaced item with its
+/// absolute depth sentinel so the list -> docx arms rebuild w:ilvl.
+/// Markup without nesting returns None (parse the input unchanged —
+/// byte-identical behavior for flat lists).
+pub(crate) fn flatten_nested_list_markup(html: &str) -> Option<String> {
+    if !ilvl_has_nested_lists(html) {
+        return None;
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if !t.is_close && ilvl_is_list_tag(&t.name) {
+            // Each root list region is rewritten once, wholesale.
+            let mut items: Vec<(usize, String, String)> = Vec::new(); // (depth, inner, source tag)
+            let next = ilvl_collect_region(html, t.end, &t.name, 0, &mut items);
+            out.push_str(&html[copied..i]);
+            ilvl_emit_flattened(&mut out, &html[i..t.end], &t.name, &items);
+            copied = next;
+            i = next;
+            continue;
+        }
+        i = t.end;
+    }
+    out.push_str(&html[copied.min(html.len())..]);
+    Some(out)
+}
+
+/// Collects the flattened (depth, inner, source tag) items of one list
+/// region whose open tag ends at `start`; nested sub-regions recurse with
+/// depth + 1. Returns the index just past the region's close tag.
+fn ilvl_collect_region(
+    html: &str,
+    start: usize,
+    tag: &str,
+    depth: usize,
+    items: &mut Vec<(usize, String, String)>,
+) -> usize {
+    let mut i = start;
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if t.is_close {
+            if t.name == tag {
+                return t.end;
+            }
+            i = t.end; // stray </li> / </other>: skip
+            continue;
+        }
+        if t.name == "li" {
+            i = ilvl_capture_li(html, t.end, depth, tag, items);
+            continue;
+        }
+        if ilvl_is_list_tag(&t.name) {
+            let nested_tag = t.name.clone();
+            i = ilvl_collect_region(html, t.end, &nested_tag, depth + 1, items);
+            continue;
+        }
+        i = t.end;
+    }
+    html.len()
+}
+
+/// Captures one `<li>` at `depth` into `items`, stopping at the li's close;
+/// a nested list region inside the li is recursed into (its items land at
+/// depth + 1) and any trailing li content becomes its own item.
+fn ilvl_capture_li(
+    html: &str,
+    start: usize,
+    depth: usize,
+    tag: &str,
+    items: &mut Vec<(usize, String, String)>,
+) -> usize {
+    let mut seg_start = start;
+    let mut i = start;
+    let flush = |items: &mut Vec<(usize, String, String)>, seg: &str| {
+        // Leading/trailing whitespace of an li's text is insignificant in
+        // this projection; trimming keeps the rebuilt runs clean when the
+        // nested markup was pretty-printed (newline + indent before a
+        // sub-list).
+        let seg = seg.trim();
+        if !seg.is_empty() {
+            items.push((depth, seg.to_string(), tag.to_string()));
+        }
+    };
+    while i < html.len() {
+        let Some(t) = ilvl_tag_at(html, i) else {
+            let ch = html[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            continue;
+        };
+        if t.is_close {
+            if t.name == "li" {
+                flush(items, &html[seg_start..i]);
+                return t.end;
+            }
+            if t.name == tag {
+                // Region closed with the li left open: flush and let the
+                // region collector consume the close tag.
+                flush(items, &html[seg_start..i]);
+                return i;
+            }
+            i = t.end;
+            continue;
+        }
+        if t.name == "li" {
+            // Unclosed previous li: flush and let the collector parse this
+            // one as a sibling.
+            flush(items, &html[seg_start..i]);
+            return i;
+        }
+        if ilvl_is_list_tag(&t.name) {
+            flush(items, &html[seg_start..i]);
+            let nested_tag = t.name.clone();
+            i = ilvl_collect_region(html, t.end, &nested_tag, depth + 1, items);
+            seg_start = i;
+            continue;
+        }
+        i = t.end;
+    }
+    flush(items, &html[seg_start..]);
+    html.len()
+}
+
+/// Emits a list region flattened into sibling single-level lists: items are
+/// grouped into consecutive runs of equal source tag; the first run reuses
+/// the root open tag verbatim (its id/style/start attrs), later runs get a
+/// bare tag. Items at depth > 0 carry the depth sentinel so the docx list
+/// arms rebuild w:ilvl.
+fn ilvl_emit_flattened(
+    out: &mut String,
+    root_open_tag: &str,
+    root_tag: &str,
+    items: &[(usize, String, String)],
+) {
+    let mut idx = 0usize;
+    let mut first_run = true;
+    while idx < items.len() {
+        let run_tag = items[idx].2.clone();
+        let run_start = idx;
+        while idx < items.len() && items[idx].2 == run_tag {
+            idx += 1;
+        }
+        if first_run && run_tag == root_tag {
+            out.push_str(root_open_tag);
+        } else {
+            out.push('<');
+            out.push_str(&run_tag);
+            out.push('>');
+        }
+        for (depth, inner, _) in &items[run_start..idx] {
+            out.push_str("\n  <li>");
+            if *depth > 0 {
+                out.push_str(&ilvl_marks(*depth));
+            }
+            out.push_str(inner);
+            out.push_str("</li>");
+        }
+        out.push_str("\n</");
+        out.push_str(&run_tag);
+        out.push_str(">\n");
+        first_run = false;
     }
 }

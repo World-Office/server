@@ -11160,3 +11160,184 @@ startxref
     }
 }
 
+
+/// ILVL-NESTING: deeply nested docx lists (w:ilvl 0..N) must project as
+/// real nested <ol>/<ul> markup in the HTML projection (no longer a flat
+/// single-level list), and the reverse html->docx direction must rebuild
+/// the w:ilvl structure so the full docx -> html -> docx -> html cycle is
+/// verbatim-faithful.
+mod ilvl_nesting_tests {
+    use super::*;
+    use wo_ooxml::model::DocxBlock;
+
+    /// Builds an in-memory docx whose body is one list of paragraphs with
+    /// explicit (numId, ilvl) numbering.
+    fn make_ilvl_doc(items: &[(u32, u8, &str)]) -> OoxmlDocument {
+        let blocks: Vec<DocxBlock> = items
+            .iter()
+            .map(|(num_id, ilvl, text)| {
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("ListParagraph".to_string()),
+                    properties: DocxParagraphProperties {
+                        num_id: Some(*num_id),
+                        ilvl: Some(*ilvl),
+                        ..Default::default()
+                    },
+                    section_properties: None,
+                    runs: vec![DocxRun {
+                        text: text.to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            })
+            .collect();
+        OoxmlDocument {
+            format: OoxmlFormat::Docx,
+            version: "1.0".to_string(),
+            content_types: vec![],
+            main_part: Some("word/document.xml".to_string()),
+            shared_strings: vec![],
+            part_count: 1,
+            core_properties: CoreProperties::default(),
+            relationships: vec![],
+            xlsx_workbook: None,
+            docx_body: Some(DocxBody {
+                blocks,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// docx -> html: a bulleted list with ilvl 0..2 projects as genuinely
+    /// nested <ul> markup at the right depth, and the private-use depth
+    /// sentinel never leaks into the output.
+    #[test]
+    fn test_nested_ilvl_docx_projects_as_nested_lists() {
+        let doc = make_ilvl_doc(&[
+            (1, 0, "Level zero"),
+            (1, 1, "Level one"),
+            (1, 2, "Level two"),
+            (1, 0, "Level zero again"),
+        ]);
+        let docx = OoxmlSerializer::new().serialize(&doc).unwrap();
+        let html = String::from_utf8(DocxToHtmlConverter.convert(&docx).unwrap()).unwrap();
+
+        let expected_list = "<ul>\n  <li>Level zero\n  <ul>\n    <li>Level one\n    <ul>\n      <li>Level two</li>\n    </ul></li>\n  </ul></li>\n  <li>Level zero again</li>\n</ul>\n";
+        assert!(
+            html.contains(expected_list),
+            "nested <ul> projection mismatch, got: {html}"
+        );
+        assert!(
+            !html.contains(ILVL_MARK),
+            "depth sentinel leaked into the html projection: {html}"
+        );
+    }
+
+    /// html -> docx: nested <ol>/<ul> markup rebuilds the w:ilvl structure
+    /// (one numId per source list, one paragraph per item, ilvl = depth),
+    /// keeping inline formatting of the item content.
+    #[test]
+    fn test_nested_html_to_docx_rebuilds_ilvl() {
+        let html = br#"<html><body><ul><li>top</li><li>sub <strong>one</strong><ul><li>deep a</li><li>deep b</li></ul></li><li>tail</li></ul></body></html>"#;
+        let docx = HtmlToDocxConverter.convert(html).expect("html -> docx");
+        let doc = OoxmlParser::new().parse(&docx).unwrap();
+        let body = doc.docx_body.unwrap();
+        let paras = body.paragraphs().to_vec();
+
+        let want = [
+            (0, "top"),
+            (0, "sub "),
+            (1, "deep a"),
+            (1, "deep b"),
+            (0, "tail"),
+        ];
+        assert_eq!(
+            paras.len(),
+            want.len(),
+            "one paragraph per flattened item, got: {paras:?}"
+        );
+        for (para, (ilvl, text)) in paras.iter().zip(want) {
+            assert_eq!(para.properties.num_id, Some(1), "bullet numId kept");
+            assert_eq!(
+                para.properties.ilvl,
+                Some(ilvl),
+                "ilvl rebuilt for {text:?}"
+            );
+            let joined: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+            assert!(joined.contains(text), "text kept: {joined:?}");
+        }
+        // inline formatting of the displaced item survives
+        assert!(
+            paras[1].runs.iter().any(|r| r.bold),
+            "bold run inside the nested item kept"
+        );
+
+        // mixed-type nesting: a <ol> inside a <ul> flattens into sibling
+        // lists with per-item depth, so the deep items keep their level
+        // under their own numbering definition.
+        let mixed = br#"<html><body><ul><li>u</li><li>u2<ol><li>o-inner</li></ol></li></ul></body></html>"#;
+        let docx2 = HtmlToDocxConverter.convert(mixed).expect("mixed -> docx");
+        let doc2 = OoxmlParser::new().parse(&docx2).unwrap();
+        let body2 = doc2.docx_body.unwrap();
+        let paras2 = body2.paragraphs().to_vec();
+        let want2 = [(Some(1), 0, "u"), (Some(1), 0, "u2"), (Some(2), 1, "o-inner")];
+        assert_eq!(paras2.len(), want2.len(), "mixed flatten: {paras2:?}");
+        for (para, (num, ilvl, text)) in paras2.iter().zip(want2) {
+            assert_eq!(para.properties.num_id, num);
+            assert_eq!(para.properties.ilvl, Some(ilvl), "mixed ilvl for {text:?}");
+        }
+    }
+
+    /// Full fidelity target: docx -> html -> docx -> html is verbatim-
+    /// stable for a uniformly formatted nested list (the ROADMAP Phase 1
+    /// ceiling item), and the intermediate docx carries the rebuilt ilvl.
+    #[test]
+    fn test_nested_list_docx_html_docx_html_fidelity() {
+        let doc = make_ilvl_doc(&[
+            (2, 0, "Level zero"),
+            (2, 1, "Level one"),
+            (2, 2, "Level two"),
+            (2, 0, "Level zero again"),
+        ]);
+        let docx1 = OoxmlSerializer::new().serialize(&doc).unwrap();
+        let html1 = String::from_utf8(DocxToHtmlConverter.convert(&docx1).unwrap()).unwrap();
+        assert!(
+            html1.contains("<li>Level one\n    <ol>"),
+            "first projection nests: {html1}"
+        );
+
+        let docx2 = HtmlToDocxConverter.convert(html1.as_bytes()).expect("html -> docx");
+        let doc2 = OoxmlParser::new().parse(&docx2).unwrap();
+        let body2 = doc2.docx_body.unwrap();
+        let paras = body2.paragraphs().to_vec();
+        let want = [(0, "Level zero"), (1, "Level one"), (2, "Level two"), (0, "again")];
+        assert_eq!(paras.len(), want.len(), "structure rebuilt: {paras:?}");
+        for (para, (ilvl, _)) in paras.iter().zip(want) {
+            assert_eq!(para.properties.num_id, Some(2), "decimal numId kept");
+            assert_eq!(para.properties.ilvl, Some(ilvl));
+        }
+
+        let html2 = String::from_utf8(DocxToHtmlConverter.convert(&docx2).unwrap()).unwrap();
+        assert_eq!(
+            html1, html2,
+            "docx -> html -> docx -> html must be verbatim-faithful"
+        );
+        assert!(!html2.contains(ILVL_MARK), "no sentinel in the cycle");
+    }
+
+    /// Flat lists (ilvl 0 only) carry no sentinel and keep the exact
+    /// pre-existing flat projection byte-for-byte.
+    #[test]
+    fn test_flat_list_projection_stays_byte_identical() {
+        let doc = make_ilvl_doc(&[(1, 0, "One"), (1, 0, "Two"), (2, 0, "First")]);
+        let docx = OoxmlSerializer::new().serialize(&doc).unwrap();
+        let html = String::from_utf8(DocxToHtmlConverter.convert(&docx).unwrap()).unwrap();
+
+        assert!(
+            html.contains("  <ul>\n    <li>One</li>\n    <li>Two</li>\n  </ul>\n  <ol>\n    <li>First</li>\n  </ol>\n"),
+            "flat projection unchanged, got: {html}"
+        );
+        assert!(!html.contains(ILVL_MARK), "flat docs carry no sentinel");
+    }
+}
