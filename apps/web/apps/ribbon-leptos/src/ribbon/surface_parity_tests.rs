@@ -21,7 +21,7 @@ fn items_are_the_oo_text_menu_in_oo_order() {
     }
     assert_eq!(commands, ["cut", "copy", "paste", "printSelection", "pageBreak", "keepLines", "paragraphSettings", "addComment", "link", "formattingAsStyle", "ai-assistant"]);
     assert_eq!(labels, ["Cut", "Copy", "Paste", "Print selection", "Page break before", "Keep lines together", "Paragraph advanced settings", "Add comment", "Link", "Formatting as style", "AI"]);
-    // OO's group separators: after the clipboard and paragraph blocks, between the tail rows.
+    // OO's separators: after the clipboard and paragraph blocks, between the tail rows.
     assert_eq!(shape, ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd"]);
 }
 
@@ -58,9 +58,6 @@ fn every_item_dispatches_to_an_answer() {
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    let rows = ITEMS.iter().filter(|it| matches!(it, CtxItem::Cmd { .. })).count();
-    let seps = ITEMS.iter().filter(|it| matches!(it, CtxItem::Sep)).count();
-    assert_eq!((rows, seps), (11, 5));
     assert!((menu_height() - (11.0 * 26.0 + 5.0 * 9.0 + 8.0)).abs() < 1e-9);
 }
 
