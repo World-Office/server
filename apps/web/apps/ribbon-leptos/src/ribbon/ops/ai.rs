@@ -53,8 +53,10 @@ fn task_for(command: &str) -> &'static str {
 /// Base URL for AI endpoints. Can be configured via a global or fetched from the host page.
 /// Falls back to relative paths (same origin as the app).
 fn ai_base_url() -> String {
-    // Try to read from window.AI_BASE_URL (set by the host page). Native tests have no window
-    // (web-sys statics are unreachable outside wasm), so this is wasm-only by construction.
+    // window.AI_BASE_URL is set by index.html to the same origin (the docserver that
+    // serves /word/ also serves POST /ai/generate). Host pages may override it before boot.
+    // Native tests have no window (web-sys statics are unreachable outside wasm), so this
+    // is wasm-only by construction.
     #[cfg(target_arch = "wasm32")]
     {
         let Some(win) = window() else {
@@ -63,7 +65,10 @@ fn ai_base_url() -> String {
         let base = Reflect::get(&win, &JsValue::from_str("AI_BASE_URL"))
             .ok()
             .and_then(|v| v.as_string())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // same-origin default if the host page never set it
+                win.location().origin().map(|o| o.into()).unwrap_or_default()
+            });
         return base.trim_end_matches('/').to_string();
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -91,11 +96,17 @@ fn apply_ai_text(ui: &Ui, replacement: &str) -> Result<String, String> {
     }
 }
 
+/// `POST {base}/ai/generate` — the docserver route (lib.rs). Base may carry a trailing
+/// slash; normalise here so the URL never doubles up.
+fn generate_url(base: &str) -> String {
+    format!("{}/ai/generate", base.trim_end_matches('/'))
+}
+
 /// `POST {base}/ai/generate` with `{prompt, format:"markdown"}`; returns the `markdown` field of
 /// the JSON response. Mirrors `lib.rs::fetch_doc` (plain web-sys, one wasm module, no JS glue).
 #[cfg(target_arch = "wasm32")]
 async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
-    let url = format!("{base}/ai/generate");
+    let url = generate_url(&base);
     let win = window().ok_or("no window")?;
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
@@ -383,5 +394,13 @@ mod tests {
         }
         assert_eq!(task_for("aiChatbot"), "chatbot");
         assert_eq!(task_for("aiGrammarSpelling"), "proofread");
+    }
+
+    #[test]
+    fn generate_url_is_base_plus_ai_generate() {
+        // the value path must POST to {base}/ai/generate — the docserver route (lib.rs:1417)
+        assert_eq!(generate_url("https://editor.cloud.graphwiz.ai"), "https://editor.cloud.graphwiz.ai/ai/generate");
+        // trailing slash on the base must not double up
+        assert_eq!(generate_url("https://x.example/"), "https://x.example/ai/generate");
     }
 }

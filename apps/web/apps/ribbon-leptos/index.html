@@ -95,6 +95,12 @@
   <link data-trunk rel="css" href="styles/ops-tools.css">
   <link data-trunk rel="css" href="styles/ops-icons.css">
   <link data-trunk rel="rust" data-bin-pkg="wo-ribbon-leptos">
+  <script>
+    // AI backend base for the ribbon's AI value path (POST {base}/ai/generate).
+    // Same origin by default — the docserver serves /ai/generate on the same host
+    // that serves this /word/ bundle. Override by setting window.AI_BASE_URL before boot.
+    if (!window.AI_BASE_URL) window.AI_BASE_URL = window.location.origin;
+  </script>
 </head>
 <body></body>
 </html>
