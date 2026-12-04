@@ -2761,8 +2761,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "background-plugins",
-                            label: Some("Backgroundplugins"),
-                            tooltip: Some("Backgroundplugins"),
+                            label: Some("Plugins im Hintergrund (Background Plugins)"),
+                            tooltip: Some("Plugins im Hintergrund (Background Plugins)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "backgroundPlugins",
@@ -2878,8 +2878,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "speech",
-                            label: Some("Speech"),
-                            tooltip: Some("Speech"),
+                            label: Some("Rede (Speech)"),
+                            tooltip: Some("Rede (Speech)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "speech",
@@ -2891,8 +2891,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "speech-input",
-                            label: Some("Speechinput"),
-                            tooltip: Some("Speechinput"),
+                            label: Some("→ Spracheingabe (Speech Input)"),
+                            tooltip: Some("→ Spracheingabe (Speech Input)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "speechInput",

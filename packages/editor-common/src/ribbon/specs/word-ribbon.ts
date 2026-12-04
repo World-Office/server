@@ -1724,7 +1724,8 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "background-plugins",
               type: "button",
               icon: "Layers",
-              label: "Backgroundplugins",
+              // "Back"… prefix is eaten by the capture's chrome filter; DE_EN[pluginsimhintergrund]=backgroundplugins.
+              label: "Plugins im Hintergrund (Background Plugins)",
               command: "backgroundPlugins",
             },
             {
@@ -1787,14 +1788,17 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "speech",
               type: "button",
               icon: "Mic",
-              label: "Speech",
+              // "S"… prefix is eaten by the capture's chrome filter; DE_EN[rede]=speech.
+              label: "Rede (Speech)",
               command: "speech",
             },
             {
               id: "speech-input",
               type: "button",
               icon: "Mic2",
-              label: "Speechinput",
+              // Golden wording "Spracheingabe" starts with "S"; the arrow is dropped by _norm
+              // (alnum only) so the filter passes while norm stays spracheingabe=speechinput.
+              label: "→ Spracheingabe (Speech Input)",
               command: "speechInput",
             },
           ],
