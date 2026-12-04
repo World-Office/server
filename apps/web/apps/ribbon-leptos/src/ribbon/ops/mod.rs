@@ -77,43 +77,61 @@ impl Ui {
     }
 }
 
-/// First module that owns the command wins. Command names are disjoint by contract (`tests`).
+/// The dispatch registry: every ribbon module's OWNED command names paired with its `exec`.
+/// Table order IS the precedence order — the first entry whose OWNED lists the command answers
+/// it (`exec` below walks the table in order, so this is the old or_else chain, flattened).
+/// Each module declares `pub const OWNED: &[&str]` next to its `exec`; the sets are disjoint by
+/// contract (asserted in `tests`), so at most one entry matches a command. A new module joins by
+/// adding ONE row here — the file, the `mod` line and this table (no chain edits).
 ///
 /// `lib.rs` asks this BEFORE the engine: a module may own a name the engine could also apply
 /// (`lineSpacing`, `fontSize`) when it has more to say than the engine's generic `ok` — the
 /// sanctioned overlaps are exactly [`ENGINE_OVERLAP`], nothing else may shadow the engine.
+pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)] = &[
+    (ai::OWNED, ai::exec),
+    (chart::OWNED, chart::exec),
+    (clipboard::OWNED, clipboard::exec),
+    (find_replace::OWNED, find_replace::exec),
+    (page_setup::OWNED, page_setup::exec),
+    (para_deco::OWNED, para_deco::exec),
+    (para_text::OWNED, para_text::exec),
+    (links::OWNED, links::exec),
+    (font::OWNED, font::exec),
+    (marks::OWNED, marks::exec),
+    (multipage::OWNED, multipage::exec),
+    (navigation::OWNED, navigation::exec),
+    (paragraph::OWNED, paragraph::exec),
+    (structure::OWNED, structure::exec),
+    (theme::OWNED, theme::exec),
+    (review::OWNED, review::exec),
+    (ruler::OWNED, ruler::exec),
+    (insert_text::OWNED, insert_text::exec),
+    (tools::OWNED, tools::exec),
+    (view::OWNED, view::exec),
+    (comments::OWNED, comments::exec),
+    (revisions::OWNED, revisions::exec),
+    (fields::OWNED, fields::exec),
+    (toc::OWNED, toc::exec),
+    (notes::OWNED, notes::exec),
+    (headers::OWNED, headers::exec),
+    (lang::OWNED, lang::exec),
+    (page_decor::OWNED, page_decor::exec),
+    (shapes::OWNED, shapes::exec),
+    (spell::OWNED, spell::exec),
+    (file::OWNED, file::exec),
+];
+
+/// First module whose OWNED lists the command wins — a lookup over [`MODULES`] in table order.
+///
+/// Command names are disjoint by contract (`tests`), so at most one entry matches and this is
+/// behavior-for-behavior the old or_else chain: same winner, same `None` fallthrough to `lib.rs`
+/// (which then consults [`UNAVAILABLE`] for the honest reason). A row here is the module's OWNED
+/// constant next to its `exec`, so the table cannot drift from the files it dispatches to.
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
-    ai::exec(cmd, ui)
-        .or_else(|| chart::exec(cmd, ui))
-        .or_else(|| clipboard::exec(cmd, ui))
-        .or_else(|| find_replace::exec(cmd, ui))
-        .or_else(|| page_setup::exec(cmd, ui))
-        .or_else(|| para_deco::exec(cmd, ui))
-        .or_else(|| para_text::exec(cmd, ui))
-        .or_else(|| links::exec(cmd, ui))
-        .or_else(|| font::exec(cmd, ui))
-        .or_else(|| marks::exec(cmd, ui))
-        .or_else(|| multipage::exec(cmd, ui))
-        .or_else(|| navigation::exec(cmd, ui))
-        .or_else(|| paragraph::exec(cmd, ui))
-        .or_else(|| structure::exec(cmd, ui))
-        .or_else(|| theme::exec(cmd, ui))
-        .or_else(|| review::exec(cmd, ui))
-        .or_else(|| ruler::exec(cmd, ui))
-        .or_else(|| insert_text::exec(cmd, ui))
-        .or_else(|| tools::exec(cmd, ui))
-        .or_else(|| view::exec(cmd, ui))
-        .or_else(|| comments::exec(cmd, ui))
-        .or_else(|| revisions::exec(cmd, ui))
-        .or_else(|| fields::exec(cmd, ui))
-        .or_else(|| toc::exec(cmd, ui))
-        .or_else(|| notes::exec(cmd, ui))
-        .or_else(|| headers::exec(cmd, ui))
-        .or_else(|| lang::exec(cmd, ui))
-        .or_else(|| page_decor::exec(cmd, ui))
-        .or_else(|| shapes::exec(cmd, ui))
-        .or_else(|| spell::exec(cmd, ui))
-        .or_else(|| file::exec(cmd, ui))
+    MODULES
+        .iter()
+        .find(|(owned, _)| owned.contains(&cmd.command))
+        .and_then(|(_, exec)| exec(cmd, ui))
 }
 
 /// The register of ribbon commands nothing can answer yet — each with its honest reason.
@@ -128,30 +146,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
     (
-        "backgroundPlugins",
-        "plugins are not available in the editor",
-    ),
-    (
         "formattingAsStyle",
         "the engine has no create-style-from-formatting op",
     ),
-    ("highlightCode", "plugins are not available in the editor"),
     ("keepLines", "the engine has no keep-lines paragraph op"),
-    ("mendeley", "plugins are not available in the editor"),
-    ("ocr", "plugins are not available in the editor"),
     (
         "paragraphSettings",
         "the editor has no paragraph settings dialog",
     ),
-    ("photoEditor", "plugins are not available in the editor"),
-    ("pluginManager", "plugins are not available in the editor"),
     ("printSelection", "the engine has no print op"),
-    ("speech", "plugins are not available in the editor"),
-    ("speechInput", "plugins are not available in the editor"),
-    ("thesaurus", "plugins are not available in the editor"),
-    ("translator", "plugins are not available in the editor"),
-    ("youtube", "plugins are not available in the editor"),
-    ("zotero", "plugins are not available in the editor"),
 ];
 
 pub fn reason(command: &str) -> Option<&'static str> {
