@@ -634,10 +634,6 @@ async fn serve_editor_assets(
     Ok((axum::http::StatusCode::OK, headers, data))
 }
 
-// Direct-editor-path wrappers (frontend uses vite base /word/ etc.). The
-// browser never hits /editors/{type}/; these hardcode the editor type so
-// the cache-aware handlers serve the real paths.
-
 /// Fallback for flat editor-UI files (word/editor.js, word/wo-bridge.js,…)
 /// that the explicit routes don't cover. Serves with `Cache-Control:
 /// no-cache` — ServeDir's headerless responses let browsers keep stale JS
@@ -666,89 +662,38 @@ async fn serve_ui_fallback(
     Ok((axum::http::StatusCode::OK, headers, data))
 }
 
-async fn serve_word_index(
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_index(Path("word".to_string()), axum::extract::State(state)).await
-}
-
-async fn serve_word_assets(
-    Path(asset_path): Path<String>,
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_assets(
-        Path(("word".to_string(), format!("assets/{asset_path}"))),
-        axum::extract::State(state),
-    )
-    .await
-}
-
-async fn serve_sheet_index(
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_index(Path("sheet".to_string()), axum::extract::State(state)).await
-}
-
-async fn serve_sheet_assets(
-    Path(asset_path): Path<String>,
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_assets(
-        Path(("sheet".to_string(), format!("assets/{asset_path}"))),
-        axum::extract::State(state),
-    )
-    .await
-}
-
-async fn serve_slide_index(
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_index(Path("slide".to_string()), axum::extract::State(state)).await
-}
-
-async fn serve_slide_assets(
-    Path(asset_path): Path<String>,
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_assets(
-        Path(("slide".to_string(), format!("assets/{asset_path}"))),
-        axum::extract::State(state),
-    )
-    .await
-}
-
-async fn serve_diagram_index(
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_index(Path("diagram".to_string()), axum::extract::State(state)).await
-}
-
-async fn serve_diagram_assets(
-    Path(asset_path): Path<String>,
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_assets(
-        Path(("diagram".to_string(), format!("assets/{asset_path}"))),
-        axum::extract::State(state),
-    )
-    .await
-}
-
-async fn serve_pdf_index(
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_index(Path("pdf".to_string()), axum::extract::State(state)).await
-}
-
-async fn serve_pdf_assets(
-    Path(asset_path): Path<String>,
-    State(state): State<AppState>,
-) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    serve_editor_assets(
-        Path(("pdf".to_string(), format!("assets/{asset_path}"))),
-        axum::extract::State(state),
-    )
-    .await
+/// Register the direct editor paths the frontend actually uses (vite base:
+/// `/word/`): for every `$app` name this expands to the two route
+/// registrations `/{app}/` and `/{app}/assets/{*asset_path}` plus the two
+/// tiny closures that bake the app name into the shared cache-aware
+/// `serve_editor_index` / `serve_editor_assets` pair. One expansion point
+/// replaces the former ten handwritten `serve_{word,sheet,slide,diagram,pdf}_
+/// {index,assets}` wrappers; adding an editor app is now a single literal.
+macro_rules! editor_routes {
+    ($router:expr $(, $app:literal)+ $(,)?) => {{
+        let router = $router;
+        $(
+            let router = router
+                .route(
+                    concat!("/", $app, "/"),
+                    get(|State(state): State<AppState>| async move {
+                        serve_editor_index(Path($app.to_string()), axum::extract::State(state))
+                            .await
+                    }),
+                )
+                .route(
+                    concat!("/", $app, "/assets/{*asset_path}"),
+                    get(|Path(asset_path): Path<String>, State(state): State<AppState>| async move {
+                        serve_editor_assets(
+                            Path(($app.to_string(), format!("assets/{asset_path}"))),
+                            axum::extract::State(state),
+                        )
+                        .await
+                    }),
+                );
+        )+
+        router
+    }};
 }
 
 /// GET /wopi/files/:file_id  →  proxy CheckFileInfo to OCIS
@@ -1400,7 +1345,7 @@ pub fn create_app(config: DocServerConfig) -> Router {
     // Initialize metrics
     init_metrics();
 
-    let mut app = Router::new()
+    let base_router = Router::new()
         .route("/health", get(health_handler))
         .route("/hosting/discovery", get(discovery_handler))
         .route("/hosting/wopi/{*path}", any(hosting_wopi_handler))
@@ -1513,21 +1458,16 @@ pub fn create_app(config: DocServerConfig) -> Router {
         .route("/dictionaries/{*path}", get(serve_dictionary))
         // Editor bundle routes (WOPI-first bridge) — before fallback ServeDir
         .route("/editors/{type}/", get(serve_editor_index))
-        .route("/editors/{type}/{*asset_path}", get(serve_editor_assets))
-        // Direct editor paths the frontend actually uses (vite base: /word/).
-        // These must hit the cache-aware handlers, NOT the ServeDir fallback,
-        // so hashed assets get immutable caching and index.html revalidates.
-        .route("/word/", get(serve_word_index))
-        .route("/word/assets/{*asset_path}", get(serve_word_assets))
-        .route("/sheet/", get(serve_sheet_index))
-        .route("/sheet/assets/{*asset_path}", get(serve_sheet_assets))
-        .route("/slide/", get(serve_slide_index))
-        .route("/slide/assets/{*asset_path}", get(serve_slide_assets))
-        .route("/diagram/", get(serve_diagram_index))
-        .route("/diagram/assets/{*asset_path}", get(serve_diagram_assets))
-        .route("/pdf/", get(serve_pdf_index))
-        .route("/pdf/assets/{*asset_path}", get(serve_pdf_assets))
-        .with_state(state);
+        .route("/editors/{type}/{*asset_path}", get(serve_editor_assets));
+
+    // Direct editor paths the frontend actually uses (vite base: /word/).
+    // These must hit the cache-aware handlers, NOT the ServeDir fallback,
+    // so hashed assets get immutable caching and index.html revalidates.
+    // One `editor_routes!` call registers all ten of them (previously ten
+    // handwritten serve_{word,sheet,slide,diagram,pdf}_{index,assets}
+    // wrappers).
+    let mut app =
+        editor_routes!(base_router, "word", "sheet", "slide", "diagram", "pdf",).with_state(state);
 
     // Serve editor UI if the directory exists, otherwise fall back to landing page
     if static_files::editor_ui_service(&config.editor_ui_dir).is_some() {
@@ -1941,6 +1881,218 @@ mod tests {
             "flat editor files must revalidate after deploy"
         );
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    // ── Route table pin (regression gate for create_app) ────────────────
+
+    /// Every path `create_app` registers (including the conditional `/`
+    /// root, which is present whenever the editor UI dir exists). A dropped
+    /// or renamed registration must fail CI, so each path is probed below.
+    const PINNED_ROUTES: &[&str] = &[
+        "/health",
+        "/hosting/discovery",
+        "/hosting/wopi/{*path}",
+        "/wopi/files/{file_id}",
+        "/wopi/files/{file_id}/contents",
+        "/api/conversion/convert",
+        "/api/conversion/formats",
+        "/ai/config",
+        "/api/ai/tools",
+        "/ai/generate",
+        "/api/documents/{id}/ai/propose",
+        "/api/documents/{id}/ai/review",
+        "/api/documents/{id}/ai/review/reject",
+        "/api/documents/{id}/html",
+        "/api/documents/{id}/pages/count",
+        "/api/documents/{id}/pages/{page}",
+        "/api/documents/{id}/save",
+        "/api/documents/{id}/export",
+        "/api/documents/{id}/versions",
+        "/api/documents/new",
+        "/api/documents/{id}/contents",
+        "/api/documents/{id}/info",
+        "/api/documents/{id}",
+        "/api/documents",
+        "/api/documents/{id}/versions/{ts}/content",
+        "/api/documents/{id}/versions/{ts}/restore",
+        "/api/documents/{id}/import-docx",
+        "/api/documents/{id}/protect",
+        "/api/documents/{id}/lock",
+        "/api/documents/{id}/unlock",
+        "/api/plugins",
+        "/api/upload",
+        "/api/documents/{id}/collab/state",
+        "/api/documents/{id}/collab/ops",
+        "/api/documents/{id}/collab/sync",
+        "/api/documents/{id}/collab/resync",
+        "/api/documents/{id}/collab/stream",
+        "/api/documents/{id}/collab/presence",
+        "/agents",
+        "/api/agents/runs",
+        "/api/agents/runs/{run_id}",
+        "/api/agents/summary",
+        "/api/documents/{id}/ai/ocr",
+        "/demo/info",
+        "/demo/document",
+        "/dictionaries/{*path}",
+        "/editors/{type}/",
+        "/editors/{type}/{*asset_path}",
+        "/word/",
+        "/word/assets/{*asset_path}",
+        "/sheet/",
+        "/sheet/assets/{*asset_path}",
+        "/slide/",
+        "/slide/assets/{*asset_path}",
+        "/diagram/",
+        "/diagram/assets/{*asset_path}",
+        "/pdf/",
+        "/pdf/assets/{*asset_path}",
+        "/",
+    ];
+
+    /// Turn a registered route pattern into a concrete probe URI.
+    fn probe_uri(pattern: &str) -> String {
+        pattern
+            .replace("{*asset_path}", "app-deadbeef.js")
+            .replace("{*path}", "en-US.aff")
+            .replace("{file_id}", "demo.docx")
+            .replace("{id}", "probe-doc")
+            .replace("{page}", "1")
+            .replace("{ts}", "1")
+            .replace("{run_id}", "probe-run")
+            .replace("{type}", "word")
+    }
+
+    #[tokio::test]
+    async fn test_editor_route_table_pinned() {
+        // A real editor UI dir: the direct editor routes (`/word/`, …) serve
+        // 200 and unknown flat files 404 — that contrast is what makes the
+        // OPTIONS probe below a router-membership oracle (registered path →
+        // 405 method-not-allowed, unregistered path → fallback 404).
+        let dir = std::env::temp_dir().join(format!("wo-routepin-{}", std::process::id()));
+        for app in ["word", "sheet", "slide", "diagram", "pdf"] {
+            let assets = dir.join(app).join("assets");
+            std::fs::create_dir_all(&assets).unwrap();
+            std::fs::write(dir.join(app).join("index.html"), format!("<h1>{app}</h1>")).unwrap();
+        }
+        std::fs::write(
+            dir.join("word/assets/app-deadbeef.js"),
+            "// pinned-route probe",
+        )
+        .unwrap();
+
+        let mut cfg = test_config();
+        cfg.editor_ui_dir = dir.to_str().unwrap().to_string();
+        let app = create_app(cfg);
+
+        assert_eq!(
+            PINNED_ROUTES.len(),
+            59,
+            "route count drifted — update PINNED_ROUTES together with create_app"
+        );
+
+        for pattern in PINNED_ROUTES {
+            let uri = probe_uri(pattern);
+            if *pattern == "/hosting/wopi/{*path}" {
+                // `any(...)` route: the handler answers OPTIONS itself, so
+                // only require that the route exists (a resolvable editor
+                // type; an unknown type is the handler's own 404) instead of
+                // the fallback's 404.
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("OPTIONS")
+                            .uri("/hosting/wopi/word")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_ne!(
+                    resp.status(),
+                    StatusCode::NOT_FOUND,
+                    "route dropped: {pattern}"
+                );
+                continue;
+            }
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("OPTIONS")
+                        .uri(&uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "route missing or shadowed: {pattern} (probed as {uri})"
+            );
+        }
+
+        // Guardrail: the direct editor paths must really serve the UI.
+        for app_name in ["word", "sheet", "slide", "diagram", "pdf"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/{app_name}/"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "GET /{app_name}/ must 200");
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/word/assets/app-deadbeef.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET /word/assets must 200");
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable"),
+            "hashed assets must keep their immutable cache policy"
+        );
+
+        // Sanity for the oracle itself: an unregistered path must 404.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/definitely/not/routed")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Fast, non-async half of the pin: the registered-path inventory itself
+    /// must not grow or shrink silently.
+    #[test]
+    fn test_route_table_inventory_count() {
+        assert_eq!(PINNED_ROUTES.len(), 59);
+        assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
+        assert!(
+            PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
+            "direct editor routes must stay registered"
+        );
     }
 
     // ── Ported document API (contents/versions/protect/lock/collab) ──
