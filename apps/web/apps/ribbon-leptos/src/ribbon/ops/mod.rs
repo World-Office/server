@@ -37,6 +37,7 @@ pub mod page_setup;
 pub mod para_deco;
 pub mod para_text;
 pub mod paragraph;
+pub mod plugins;
 pub mod review;
 pub mod revisions;
 pub mod ruler;
@@ -107,6 +108,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (ruler::OWNED, ruler::exec),
     (insert_text::OWNED, insert_text::exec),
     (tools::OWNED, tools::exec),
+    (plugins::OWNED, plugins::exec),
     (view::OWNED, view::exec),
     (comments::OWNED, comments::exec),
     (revisions::OWNED, revisions::exec),
@@ -186,6 +188,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <para_text::Panel ui/>
         <links::Panel ui/>
         <tools::Panel ui/>
+        <plugins::Panel ui/>
         <insert_text::Panel ui/>
         <view::Panel ui/>
         <comments::Panel ui/>
@@ -255,6 +258,7 @@ mod tests {
             ("review", review::OWNED),
             ("ruler", ruler::OWNED),
             ("tools", tools::OWNED),
+            ("plugins", plugins::OWNED),
             ("view", view::OWNED),
             ("comments", comments::OWNED),
             ("revisions", revisions::OWNED),
