@@ -93,6 +93,10 @@ impl FormatConverter for DocxToHtmlConverter {
 
         let html_string = HtmlSerializer::new().serialize(&html_doc);
         let html_string = wrap_furniture(&doc, html_string);
+        // ILVL-NESTING: the flat serialized list blocks carry per-item depth
+        // sentinels; re-nest them into real nested <ol>/<ul> markup (a no-op
+        // for flat documents, which carry no sentinel).
+        let html_string = nest_list_markup(&html_string);
         Ok(html_string.into_bytes())
     }
 }
@@ -214,8 +218,16 @@ impl FormatConverter for HtmlToDocxConverter {
     }
 
     fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        // ILVL-NESTING: nested <ol>/<ul> markup must be flattened (with
+        // per-item depth sentinels) before the wo-html parse, which drops a
+        // sub-list inside <li>. No-op for flat input.
+        let flattened = std::str::from_utf8(data).ok().and_then(flatten_nested_list_markup);
+        let input: &[u8] = match &flattened {
+            Some(flat) => flat.as_bytes(),
+            None => data,
+        };
         let html_doc = HtmlParser::new()
-            .parse(data)
+            .parse(input)
             .map_err(|e| ConversionError::Parse(e.to_string()))?;
 
         let ooxml_doc = html_to_ooxml(&html_doc);
