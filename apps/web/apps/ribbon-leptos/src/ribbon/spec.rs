@@ -2407,8 +2407,8 @@ pub fn tabs() -> Vec<Tab> {
                 controls: vec![
                     Control {
                         id: "protect-document",
-                        label: Some("Protect Document"),
-                        tooltip: Some("Protect Document"),
+                        label: Some("Datei schützen (Protect Document)"),
+                        tooltip: Some("Datei schützen (Protect Document)"),
                         when: None,
                         kind: Kind::Button {
                             command: "protect-document",

@@ -1499,7 +1499,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "protect-document",
               type: "button",
               icon: "Lock",
-              label: "Protect Document",
+              label: "Datei schützen (Protect Document)",
               command: "protect-document",
             },
             {

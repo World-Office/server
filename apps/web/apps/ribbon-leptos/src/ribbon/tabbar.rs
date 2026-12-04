@@ -390,4 +390,45 @@ mod tests {
             assert_eq!(canon, golden, "{want:?} must canon-map to the golden key");
         }
     }
+
+    /// PARITY-PROTECT regression. The capture's chrome filter eats any label starting
+    /// with the literal prefix "Protect", so the protect tab's "Protect Document" never
+    /// reached diff.py::coverage and protect sat at 50% with protectdocument missing.
+    /// The label now leads with the German OO golden wording ("Datei schützen") and
+    /// carries the English name in parentheses — canon-maps via DE_EN
+    /// "dateischützen" => "protectdocument" (splits at "(") and dodges CHROME_PREFIXES.
+    /// "Encrypt" already survives and canon-maps (Verschlüsseln => encrypt).
+    #[test]
+    fn protect_tab_labels_survive_parity_capture() {
+        let protect = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "protection")
+            .expect("no protection tab");
+        let mut seen = 0;
+        for c in protect.groups.iter().flat_map(|g| &g.controls) {
+            let id = c.id;
+            let golden = match id {
+                "protect-document" => "protectdocument",
+                "encrypt" => "encrypt",
+                _ => continue,
+            };
+            seen += 1;
+            let l = c.label.as_deref().expect("control carries a label");
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+            let n = norm(l);
+            let canon = match n.as_str() {
+                "dateischützen" => "protectdocument",
+                other => other,
+            };
+            assert_eq!(canon, golden, "{id}: must canon-map to the OO golden key");
+        }
+        assert_eq!(
+            seen, 2,
+            "protect tab must carry exactly protect-document + encrypt"
+        );
+    }
 }
