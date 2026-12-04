@@ -1460,7 +1460,10 @@ impl OoxmlParser {
                     // properties the typed model cannot represent (vMerge in
                     // element form, tcBorders, ...) survive a round trip.
                     let r = child.range();
-                    raw_tc_pr = Some(xml[r.start..r.end].to_string());
+                    let mut tc_pr = DocxCellTcPr {
+                        raw: xml[r.start..r.end].to_string(),
+                        text_direction: None,
+                    };
                     column_span = self
                         .attr_ns(child, "gridSpan")
                         .and_then(|v| v.parse().ok())
@@ -1474,7 +1477,14 @@ impl OoxmlParser {
                         if inner.has_tag_name("shd") {
                             shading = self.attr_ns(inner, "fill").map(|s| s.to_string());
                         }
+                        // Cell text flow (RTL / rotated cells): typed on the
+                        // model, re-emitted verbatim with the raw subtree.
+                        if inner.has_tag_name("textDirection") {
+                            tc_pr.text_direction =
+                                self.attr_ns(inner, "val").map(|s| s.to_string());
+                        }
                     }
+                    raw_tc_pr = Some(tc_pr);
                 }
                 "p" => {
                     paragraphs.push(self.parse_paragraph(&child, xml));
@@ -1491,5 +1501,55 @@ impl OoxmlParser {
             shading,
             raw_tc_pr,
         }
+    }
+}
+
+#[cfg(test)]
+mod text_direction_tests {
+    use super::*;
+    use crate::OoxmlSerializer;
+
+    fn parse_cell(tc_pr_inner: &str) -> DocxTableCell {
+        let xml = format!(
+            "<w:tc xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:tcPr>{tc_pr_inner}</w:tcPr><w:p><w:r><w:t>RTL</w:t></w:r></w:p></w:tc>"
+        );
+        let doc = roxmltree::Document::parse(&xml).expect("cell xml parses");
+        OoxmlParser::new().parse_table_cell(&doc.root_element(), &xml)
+    }
+
+    /// `w:textDirection` is typed on the model AND re-emitted verbatim with
+    /// the raw `tcPr` subtree, so RTL table cells survive a full round trip.
+    #[test]
+    fn rtl_cell_text_direction_round_trips() {
+        let cell = parse_cell(r#"<w:tcW w:w="3000" w:type="dxa"/><w:textDirection w:val="tbRl"/>"#);
+        assert_eq!(cell.text_direction(), Some("tbRl"));
+        assert_eq!(
+            cell.raw_tc_pr
+                .as_ref()
+                .and_then(|tc| tc.text_direction.as_deref()),
+            Some("tbRl")
+        );
+        let out = OoxmlSerializer::new().serialize_table_cell(&cell);
+        assert!(
+            out.contains(
+                r#"<w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:textDirection w:val="tbRl"/></w:tcPr>"#
+            ),
+            "verbatim tcPr with textDirection must survive the round trip: {out}"
+        );
+    }
+
+    /// OO's default direction (`lrTb`) is authored by omission: a cell
+    /// without `w:textDirection` must not grow one on serialize.
+    #[test]
+    fn cell_without_text_direction_emits_none() {
+        let cell = parse_cell(r#"<w:tcW w:w="3000" w:type="dxa"/>"#);
+        assert_eq!(cell.text_direction(), None);
+        let out = OoxmlSerializer::new().serialize_table_cell(&cell);
+        assert!(
+            !out.contains("textDirection"),
+            "default-ltr cells must not synthesize a direction: {out}"
+        );
+        assert!(out.contains(r#"<w:tcW w:w="3000" w:type="dxa"/>"#));
     }
 }

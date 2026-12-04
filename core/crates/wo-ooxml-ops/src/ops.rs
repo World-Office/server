@@ -1,7 +1,7 @@
 //! Document operations and model for OOXML mutation
 
 use serde::{Deserialize, Serialize};
-use wo_ooxml::model::{DocxBody, DocxParagraph, DocxParagraphProperties};
+use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties};
 
 /// Wrap mode for images
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,5 +236,32 @@ impl<'a> DocModel<'a> {
                 self.section_apply_insert_break(*after_para, *cols)
             }
         }
+    }
+
+    /// Typed `w:textDirection/@w:val` of a table cell (e.g. `"tbRl"`,
+    /// `"btLr"` for RTL / rotated cells). Surfaced so ops consumers can keep
+    /// RTL table cells intact across docx -> model -> docx round trips; the
+    /// OO default (`lrTb`, omitted by Word) is reported as `None`.
+    pub fn table_cell_text_direction(
+        &self,
+        table: usize,
+        row: usize,
+        col: usize,
+    ) -> Result<Option<&str>, DocOpError> {
+        let block = self
+            .body
+            .blocks
+            .get(table)
+            .ok_or(DocOpError::TableIndexOutOfRange(table, row, col))?;
+        let table_block = match block {
+            DocxBlock::Table(t) => t,
+            _ => return Err(DocOpError::TableIndexOutOfRange(table, row, col)),
+        };
+        let cell = table_block
+            .rows
+            .get(row)
+            .and_then(|r| r.cells.get(col))
+            .ok_or(DocOpError::TableIndexOutOfRange(table, row, col))?;
+        Ok(cell.text_direction())
     }
 }

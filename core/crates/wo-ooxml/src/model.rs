@@ -2078,6 +2078,28 @@ pub struct DocxTableRow {
     pub is_header: bool,
 }
 
+/// Typed view of a cell's verbatim `<w:tcPr>` subtree: the raw XML (which
+/// the serializer re-emits unchanged) plus the properties worth surfacing
+/// on typed APIs. Dereferences to the raw XML string.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxCellTcPr {
+    /// Verbatim `<w:tcPr>` subtree as authored in word/document.xml.
+    pub raw: String,
+    /// `w:textDirection/@w:val` (e.g. `"tbRl"`, `"btLr"`). `None` when the
+    /// cell has no explicit direction: OO's default is `lrTb`, which Word
+    /// omits for default cells and the serializer never synthesizes.
+    #[serde(default)]
+    pub text_direction: Option<String>,
+}
+
+impl std::ops::Deref for DocxCellTcPr {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.raw
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocxTableCell {
     pub paragraphs: Vec<DocxParagraph>,
@@ -2085,10 +2107,21 @@ pub struct DocxTableCell {
     pub row_span: u32,
     pub width: Option<i32>,
     pub shading: Option<String>,
-    /// Verbatim `<w:tcPr>` subtree captured at parse time. When set, the
-    /// serializer emits it verbatim instead of the typed cell properties.
+    /// Verbatim `<w:tcPr>` subtree captured at parse time (with typed
+    /// `textDirection`). When set, the serializer emits it verbatim instead
+    /// of the typed cell properties.
     #[serde(default)]
-    pub raw_tc_pr: Option<String>,
+    pub raw_tc_pr: Option<DocxCellTcPr>,
+}
+
+impl DocxTableCell {
+    /// Typed `w:textDirection/@w:val` of this cell (`None` when the cell has
+    /// no explicit direction; OO's default `lrTb` is never synthesized).
+    pub fn text_direction(&self) -> Option<&str> {
+        self.raw_tc_pr
+            .as_ref()
+            .and_then(|tc| tc.text_direction.as_deref())
+    }
 }
 
 /// Styles from word/styles.xml.
