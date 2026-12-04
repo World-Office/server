@@ -4498,6 +4498,71 @@ mod tests {
         }
     }
 
+    /// Pin for the merged wrap impl (cfcd7a53): the model's `wrap_mode` reaches the line
+    /// breaker — `square` narrows the band's lines at the rect's edge, while `none` and
+    /// `top-and-bottom` never narrow a line's sides: their layout is exactly the no-float
+    /// baseline (the shapes family's `wrapping` control rests on this contract).
+    #[test]
+    fn wrap_mode_contract_square_narrows_none_and_top_and_bottom_do_not() {
+        use wo_ooxml::model::{DocxParagraph, DocxRun};
+
+        let (mut engine, _) = test_fonts();
+        let para = DocxParagraph {
+            runs: vec![DocxRun {
+                text: "The quick brown fox jumps over the lazy dog. ".repeat(12),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let float = |wrap_mode: &str| LaidOutFloat {
+            align: "left".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+            wrap_mode: wrap_mode.into(),
+        };
+        // `(start x, width)` of every line of `para` in a 600 px column.
+        let mut geometry = |floats: &[LaidOutFloat]| -> Vec<(f32, f32)> {
+            let (out, _) = engine.layout_paragraph(
+                &para,
+                BlockPath::default(),
+                0.0,
+                0.0,
+                0.0,
+                600.0,
+                5000.0,
+                12.0,
+                14.4,
+                floats,
+            );
+            out[0].lines.iter().map(|l| (l.x, l.width)).collect()
+        };
+
+        let plain = geometry(&[]);
+        for mode in ["none", "top-and-bottom"] {
+            // Neither mode narrows a side: line-identical to the no-float baseline.
+            let laid = geometry(&[float(mode)]);
+            assert_eq!(laid.len(), plain.len(), "{mode}: same count as no float");
+            assert_eq!(laid[0], plain[0], "{mode}: first line off the baseline");
+            assert_eq!(
+                laid.last(),
+                plain.last(),
+                "{mode}: tail line off the baseline"
+            );
+        }
+        // `square` wraps: band lines start at the rect's right edge -> more, narrower lines.
+        let square = geometry(&[float("square")]);
+        assert!(
+            square.len() > plain.len(),
+            "square: narrower lines -> more lines"
+        );
+        assert_eq!(
+            square[0].0, 200.0,
+            "square: first band line at the float's edge"
+        );
+    }
+
     /// A floating shape is laid out beside the floats: its rect sits at the requested margin
     /// (EMU → px, right-aligned to the content box), the engine's per-page shape list carries
     /// it with its Z-order, and the body text still flows beside it.
