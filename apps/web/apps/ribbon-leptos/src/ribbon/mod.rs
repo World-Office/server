@@ -1,8 +1,10 @@
 pub mod commands;
+pub mod context_menu;
 pub mod control;
 pub mod engine;
 pub mod group;
 pub mod ops;
 pub mod overflow;
+pub mod sidebar;
 pub mod spec;
 pub mod tabbar;
