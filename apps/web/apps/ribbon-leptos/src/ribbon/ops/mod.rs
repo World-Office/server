@@ -51,6 +51,7 @@ pub mod view;
 use crate::editor::PageView;
 use crate::ribbon::control::{Cmd, Pressed};
 use crate::ribbon::engine::Doc;
+use crate::ribbon::{context_menu, sidebar};
 use leptos::prelude::*;
 
 /// Everything a module may touch. `Copy`; all fields are signals or handles.
@@ -130,11 +131,21 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "backgroundPlugins",
         "plugins are not available in the editor",
     ),
+    (
+        "formattingAsStyle",
+        "the engine has no create-style-from-formatting op",
+    ),
     ("highlightCode", "plugins are not available in the editor"),
+    ("keepLines", "the engine has no keep-lines paragraph op"),
     ("mendeley", "plugins are not available in the editor"),
     ("ocr", "plugins are not available in the editor"),
+    (
+        "paragraphSettings",
+        "the editor has no paragraph settings dialog",
+    ),
     ("photoEditor", "plugins are not available in the editor"),
     ("pluginManager", "plugins are not available in the editor"),
+    ("printSelection", "the engine has no print op"),
     ("speech", "plugins are not available in the editor"),
     ("speechInput", "plugins are not available in the editor"),
     ("thesaurus", "plugins are not available in the editor"),
@@ -185,6 +196,10 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <shapes::Panel ui/>
         <spell::Panel ui/>
         <file::Panel ui/>
+        // The OO-equivalent surfaces (PARITY-CONTEXT-SIDEBAR): the document right-click menu
+        // and the comments/stats sidebar, both fixed-position — DOM order is irrelevant.
+        <context_menu::ContextMenu ui/>
+        <sidebar::SidebarPanel ui/>
     }
 }
 

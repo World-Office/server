@@ -28,14 +28,15 @@ pub const OWNED: &[&str] = &[
 ];
 
 /// One thread as the panel lists it — read from the engine's model (`Doc::model()`).
+/// `pub(crate)`: the sidebar (`ribbon::sidebar`) lists the same catalogue.
 #[derive(Clone, Debug, PartialEq)]
-struct Thread {
-    id: String,
-    author: String,
-    text: String,
-    resolved: bool,
+pub(crate) struct Thread {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    pub(crate) text: String,
+    pub(crate) resolved: bool,
     /// The commented text between the thread's Start and End markers ("" for a bare reference).
-    anchor: String,
+    pub(crate) anchor: String,
 }
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<Vec<Thread>>)>>;
@@ -250,8 +251,8 @@ fn list(model: &str) -> Vec<Thread> {
     threads
 }
 
-/// The document's threads, read from its model.
-fn threads(doc: &crate::ribbon::engine::Doc) -> Vec<Thread> {
+/// The document's threads, read from its model. `pub(crate)`: the sidebar lists them too.
+pub(crate) fn threads(doc: &crate::ribbon::engine::Doc) -> Vec<Thread> {
     list(&doc.model().unwrap_or_default())
 }
 
