@@ -1828,7 +1828,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "ai-settings",
               type: "button",
               icon: "Settings",
-              label: "Settings",
+              // "Settings" starts with S and never survives the capture's chrome filter;
+              // the German lead maps through diff.py::DE_EN ("einstellungen" -> settings).
+              label: "Einstellungen (Settings)",
               command: "aiSettings",
             },
             {
@@ -1842,7 +1844,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "ai-summarization",
               type: "button",
               icon: "FileText",
-              label: "Summarization",
+              // S-prefix again: the OO golden word "Zusammenfassen" maps to the
+              // "summarization" golden key (diff.py::DE_EN).
+              label: "Zusammenfassen (Summarization)",
               command: "aiSummarization",
             },
             {

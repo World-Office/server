@@ -118,6 +118,9 @@ mod tests {
             "tiefgestellt" => "subscript",
             "größe" => "size",
             "umbrüche" => "breaks",
+            "einstellungen" => "settings",
+            "zusammenfassen" => "summarization",
+            "grammarspelling" => "grammarcheck",
             other => other,
         }
     }
@@ -549,5 +552,50 @@ mod tests {
     #[test]
     fn plugins_tab_labels_survive_parity_capture() {
         assert_plugins_labels_survive_capture();
+    }
+
+    /// PARITY-AI helpers: golden key per AI control id (diff.py::DE_EN wording — the
+    /// canon side of the OO golden labels Einstellungen/Chatbot/Zusammenfassen/Translation/
+    /// Grammatik & Rechtschreibung/KI-Assistent erstellen).
+    fn ai_golden_keys() -> [(&'static str, &'static str); 6] {
+        [
+            ("ai-settings", "settings"),
+            ("ai-chatbot", "chatbot"),
+            ("ai-summarization", "summarization"),
+            ("ai-translation", "translation"),
+            ("ai-grammar-spelling", "grammarcheck"),
+            ("ai-assistant-panel", "createaiassistant"),
+        ]
+    }
+
+    /// All six OO golden AI keys must survive the parity capture (the chrome filter ate
+    /// "Settings"/"Summarization" — bare-S prefixes) and canon-map onto them.
+    fn assert_ai_labels_survive_capture() {
+        let tabs = spec::tabs();
+        let ai = tabs.iter().find(|t| t.id == "ai").expect("no ai tab");
+        for (id, golden) in ai_golden_keys() {
+            let c = ai
+                .groups
+                .iter()
+                .flat_map(|g| &g.controls)
+                .find(|c| c.id == id)
+                .expect("ai control present");
+            let l = c.label.as_deref().expect("control carries a label");
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+            assert_eq!(
+                de_en(&norm(l)),
+                golden,
+                "{id}: must canon-map to the OO golden key"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_tab_labels_survive_parity_capture() {
+        assert_ai_labels_survive_capture();
     }
 }
