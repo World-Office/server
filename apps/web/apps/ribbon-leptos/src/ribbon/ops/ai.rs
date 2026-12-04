@@ -8,8 +8,12 @@
 //!   document when the command carries a value.
 //!
 //! The server endpoints are accessed via web_sys fetch (the app is client-only, trunk CSR).
-//! When no backend is configured (`window.AI_BASE_URL` unset), the value path answers honestly
-//! "AI not wired — set AI_BASE_URL..." instead of faking a success or mutating the document.
+//! `window.AI_BASE_URL` defaults to the same origin (index.html): "unset" therefore means the
+//! origin serving the app must answer `POST /ai/generate` itself (the docserver does). When it
+//! does not (404) or is unreachable, the value path answers honestly
+//! "AI not wired — …" and NEVER mutates the document — no fake successes.
+//! When no backend is configured at all (native hosts: no window), the value path answers
+//! honestly "AI not wired" instead of faking a success or mutating the document.
 //!
 //! Endpoint map (when backend is configured):
 //! * AI settings: GET /ai/config
@@ -23,9 +27,9 @@
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
-use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use js_sys::Reflect;
+use leptos::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -67,7 +71,10 @@ fn ai_base_url() -> String {
             .and_then(|v| v.as_string())
             .unwrap_or_else(|| {
                 // same-origin default if the host page never set it
-                win.location().origin().map(|o| o.into()).unwrap_or_default()
+                win.location()
+                    .origin()
+                    .map(|o| o.into())
+                    .unwrap_or_default()
             });
         return base.trim_end_matches('/').to_string();
     }
@@ -75,11 +82,16 @@ fn ai_base_url() -> String {
     String::new()
 }
 
+/// Whether a base URL counts as a wired AI backend. Empty (the property unset and no origin to
+/// fall back to — native hosts) and the bare "/" mean not wired.
+fn base_is_wired(base: &str) -> bool {
+    !base.is_empty() && base != "/"
+}
+
 /// Whether AI backend is configured (a non-empty `window.AI_BASE_URL`; native tests have no
 /// window and are never "configured", so the honest not-wired path is what they exercise).
 fn ai_configured() -> bool {
-    let base = ai_base_url();
-    !base.is_empty() && base != "/" && !base.contains("STUB")
+    base_is_wired(&ai_base_url())
 }
 
 /// Apply an AI-generated text replacement to the current selection in the document.
@@ -90,7 +102,7 @@ fn apply_ai_text(ui: &Ui, replacement: &str) -> Result<String, String> {
     match result {
         Ok(layout) => {
             ui.refresh(&layout);
-            Ok(format!("AI text applied successfully"))
+            Ok("AI text applied successfully".to_string())
         }
         Err(e) => Err(format!("failed to apply AI text — {e}")),
     }
@@ -100,6 +112,24 @@ fn apply_ai_text(ui: &Ui, replacement: &str) -> Result<String, String> {
 /// slash; normalise here so the URL never doubles up.
 fn generate_url(base: &str) -> String {
     format!("{}/ai/generate", base.trim_end_matches('/'))
+}
+
+/// The honest value-path failure line for a fetch that never produced markdown. Status 404
+/// (the origin serving the app implements no /ai/generate) and status 0 (unreachable origin:
+/// refused, offline, CORS) both mean "AI not wired" — the panel says so and the document is
+/// left alone. Any other HTTP status is a live backend failing, reported verbatim.
+fn wire_failure(url: &str, status: u16) -> String {
+    match status {
+        0 => format!(
+            "AI not wired — {url} is unreachable; \
+             set window.AI_BASE_URL to a backend that answers POST /ai/generate"
+        ),
+        404 => format!(
+            "AI not wired — {url} answers 404; \
+             set window.AI_BASE_URL to a backend that implements POST /ai/generate"
+        ),
+        s => format!("POST /ai/generate failed — {s} {url}"),
+    }
 }
 
 /// `POST {base}/ai/generate` with `{prompt, format:"markdown"}`; returns the `markdown` field of
@@ -117,15 +147,15 @@ async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
     init.set_headers(&headers);
     let body = serde_json::json!({ "prompt": prompt, "format": "markdown" }).to_string();
     init.set_body(&JsValue::from_str(&body));
-    let req = web_sys::Request::new_with_str_and_init(&url, &init)
-        .map_err(|_| "request rejected")?;
+    let req =
+        web_sys::Request::new_with_str_and_init(&url, &init).map_err(|_| "request rejected")?;
     let resp = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
         .await
-        .map_err(|_| "network error")?
+        .map_err(|_| wire_failure(&url, 0))?
         .dyn_into::<web_sys::Response>()
         .map_err(|_| "no response")?;
     if !resp.ok() {
-        return Err(format!("{} {}", resp.status(), url));
+        return Err(wire_failure(&url, resp.status()));
     }
     let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "body read failed")?)
         .await
@@ -399,8 +429,47 @@ mod tests {
     #[test]
     fn generate_url_is_base_plus_ai_generate() {
         // the value path must POST to {base}/ai/generate — the docserver route (lib.rs:1417)
-        assert_eq!(generate_url("https://editor.cloud.graphwiz.ai"), "https://editor.cloud.graphwiz.ai/ai/generate");
+        assert_eq!(
+            generate_url("https://editor.cloud.graphwiz.ai"),
+            "https://editor.cloud.graphwiz.ai/ai/generate"
+        );
         // trailing slash on the base must not double up
-        assert_eq!(generate_url("https://x.example/"), "https://x.example/ai/generate");
+        assert_eq!(
+            generate_url("https://x.example/"),
+            "https://x.example/ai/generate"
+        );
+    }
+
+    #[test]
+    fn base_is_wired_only_for_a_real_base() {
+        assert!(base_is_wired("http://127.0.0.1:8700"));
+        assert!(base_is_wired("https://editor.cloud.graphwiz.ai"));
+        // unset / unusable bases keep the panel on the honest not-wired answer
+        assert!(!base_is_wired(""), "empty base = AI not wired");
+        assert!(!base_is_wired("/"), "bare slash base = AI not wired");
+    }
+
+    #[test]
+    fn wire_failure_missing_route_says_not_wired() {
+        // 404: the origin serving the app has no /ai/generate — the honest answer names it
+        let m = wire_failure("http://127.0.0.1:8701/ai/generate", 404);
+        assert!(m.contains("not wired"), "{m}");
+        assert!(m.contains("http://127.0.0.1:8701/ai/generate"), "{m}");
+    }
+
+    #[test]
+    fn wire_failure_unreachable_origin_says_not_wired() {
+        // status 0: refused / offline / CORS — same honest answer, no document mutation
+        let m = wire_failure("http://127.0.0.1:8702/ai/generate", 0);
+        assert!(m.contains("not wired"), "{m}");
+    }
+
+    #[test]
+    fn wire_failure_backend_error_is_reported_verbatim() {
+        // a live backend that errors is NOT "not wired" — the status reports it as-is
+        let m = wire_failure("https://ai.example/ai/generate", 500);
+        assert!(!m.contains("not wired"), "{m}");
+        assert!(m.contains("500"), "{m}");
+        assert!(m.contains("https://ai.example/ai/generate"), "{m}");
     }
 }
