@@ -12,10 +12,10 @@
 //! register (`"(not available — <reason>)"`), exactly what their ribbon twins say. No fake
 //! success.
 //!
-//! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the target
-//! sits inside a `.page` (OO shows it in the document area only) and suppresses the native
-//! menu; any left click, Escape, or a right-click outside the pages closes it. Open/close and
-//! position live in the DOM, the same page-lifetime listener pattern the format painter uses.
+//! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
+//! in the document area (OO shows it there only) and suppresses the native menu; any left
+//! click, Escape, or a right-click on the chrome closes it. Open/close and position live in
+//! the DOM, the same page-lifetime listener pattern the format painter uses.
 
 use crate::ribbon::control::{Cmd, Pressed};
 use crate::ribbon::ops::{self, Ui};
@@ -150,12 +150,26 @@ fn close() {
     }
 }
 
-/// Did the event land inside a `.page`? (The target is the canvas or an overlay inside it.)
-fn target_in_page(e: &web_sys::MouseEvent) -> bool {
-    e.target()
-        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        .and_then(|el| el.closest(".page").ok().flatten())
-        .is_some()
+/// Did the event land in the document area? OO shows the menu for the document region only —
+/// never on the ribbon chrome or the sidebar. `.page` covers the visible pages, but a
+/// right-click at a page element's CENTER can sit below the fold, where the hit-test yields
+/// the document root — still the document area. So the rule is coordinate-based: not on the
+/// chrome, and below the toolbar's bottom edge (where the document begins).
+fn in_document_area(e: &web_sys::MouseEvent) -> bool {
+    let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+        return false;
+    };
+    let on_chrome = |sel: &str| t.closest(sel).ok().flatten().is_some();
+    if on_chrome("#toolbar") || on_chrome("#ctx-sidebar") || on_chrome("#ctx-menu") {
+        return false;
+    }
+    let bottom = window()
+        .document()
+        .and_then(|d| d.get_element_by_id("toolbar"))
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        .map(|el| el.get_bounding_client_rect().bottom())
+        .unwrap_or(130.0);
+    f64::from(e.client_y()) > bottom
 }
 
 /// The viewport size (0×0 fallback: the clamp then parks the menu at the origin).
@@ -203,7 +217,7 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
     // outside the pages closes the menu; a right-click inside a page opens it at the cursor.
     let ctx_menu = Closure::wrap(
         Box::new(move |e: web_sys::MouseEvent| {
-            if target_in_page(&e) {
+            if in_document_area(&e) {
                 open_at(&e);
             } else {
                 close();
