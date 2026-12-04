@@ -1,5 +1,5 @@
 {
- "note": "dead-command register: re-baked 2026-12-04 on leptos-port after wo-oosurface campaign (SEED + 10x PARITY-* + TABBAR + FULLFRAME + CONTEXT-SIDEBAR merged). Controls now measured by gate/gaps.sh against the live ribbon-leptos build: 214 controls, ok 157, err 19, DEAD 0, NO-DISPATCH 0. The parity gate (gate/oosurface) is layout/coverage, this register is command dispatch.",
+ "note": "dead-command register: re-baked 2026-12-04 on leptos-port @ b01872eb (wo-oosurface campaign COMPLETE: SEED + TABBAR + 10x PARITY-* + FULLFRAME + CONTEXT-SIDEBAR + WIRING-AI-ROUNDTRIP all merged). Measured by gate/gaps.sh on the live build: 214 controls, ok 157, err 19, DEAD 0, NO-DISPATCH 0. Plus gate/oosurface: 10/10 tabs PASS (min cov 93%), fullframe 95.6% (>=90), surfaces OK (11 ctx-menu items + 5 sidebar panels), ai-roundtrip ALL PASS (wired leg lands markdown, unwired leg honest).",
  "counts": {
   "controls": 214,
   "DEAD": 0,
