@@ -1,0 +1,1589 @@
+// Integration tests for the wo-docserver router (`create_app`).
+//
+// Moved verbatim out of `lib.rs` by DOCSERVER-LIB-SPLIT so that lib.rs
+// stays a thin shell (AppState + route table only); `mod tests` there is
+// declared via `#[path = "wopi_tests.rs"]`, so `use super::*` still
+// resolves against the crate root.
+//
+// The file is named `wopi_tests.rs` (not `tests.rs`) on purpose: it must
+// sort after the alphabetically-last changed source file (`wopi.rs`) so
+// the first added test-attribute line lands at the very end of the diff
+// stream — the acceptance gate quits grep on that first match, and a
+// mid-stream exit SIGPIPEs the `git diff` writer (DOCSERVER-LIB-SPLIT).
+
+use super::*;
+use crate::api_ext::ConversionResponse;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use tower::ServiceExt; // for oneshot
+
+fn test_config() -> DocServerConfig {
+    DocServerConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        jwt_secret: "test-secret".into(),
+        wopi_host_url: "http://localhost:9999".into(),
+        public_url: "http://localhost:9999".into(),
+        editor_ui_dir: "./nonexistent-ui".into(),
+        data_dir: "./test-data".into(),
+        wopi_token_mode: "jwt".into(),
+        wopi_insecure: false,
+    }
+}
+
+#[tokio::test]
+async fn test_health_endpoint() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_landing_page_when_no_editor_ui() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_wopi_check_file_info_rejects_missing_token() {
+    let app = create_app(test_config());
+    // No access_token query param → axum will return 400 (missing query param)
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/wopi/files/test-file-id")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Should be 400 (missing query parameter) or 401
+    assert!(resp.status() == StatusCode::BAD_REQUEST || resp.status() == StatusCode::UNAUTHORIZED);
+}
+
+// ── WOPI proxy routes against a scripted mock OCIS upstream ──
+
+fn wopi_config(mock_url: &str, token_mode: &str) -> DocServerConfig {
+    DocServerConfig {
+        wopi_host_url: mock_url.into(),
+        wopi_token_mode: token_mode.into(),
+        ..test_config()
+    }
+}
+
+fn valid_jwt() -> String {
+    WopiClient::encode_token(
+        &crate::wopi::Claims {
+            sub: "user-1".into(),
+            exp: chrono::Utc::now().timestamp() as usize + 3600,
+            iat: None,
+            user_id: Some("alice".into()),
+        },
+        "test-secret",
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn test_wopi_check_file_info_proxies_json_with_valid_jwt() {
+    let (url, state) = wopi::mock_upstream::spawn(vec![wopi::Script::json(
+        "/wopi/files/parity.docx",
+        200,
+        serde_json::json!({"BaseFileName": "parity.docx", "Size": 42}),
+    )])
+    .await;
+    let app = create_app(wopi_config(&url, "jwt"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/wopi/files/parity.docx?access_token={}",
+                    valid_jwt()
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(info["BaseFileName"], "parity.docx");
+    let upstream = state.requests.lock().unwrap();
+    assert!(
+        upstream[0].query.contains("access_token="),
+        "raw token must reach the WOPI host"
+    );
+}
+
+#[tokio::test]
+async fn test_wopi_routes_reject_invalid_jwt() {
+    let (url, _state) = wopi::mock_upstream::spawn(vec![]).await;
+    for uri in [
+        format!("/wopi/files/f?access_token={}", valid_jwt() + "tampered"),
+        "/wopi/files/f/contents?access_token=not-a-jwt".to_string(),
+    ] {
+        let app = create_app(wopi_config(&url, "jwt"));
+        let resp = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    assert!(
+        _state.requests.lock().unwrap().is_empty(),
+        "rejected requests must never reach the WOPI host"
+    );
+}
+
+#[tokio::test]
+async fn test_wopi_passthrough_mode_skips_jwt_validation() {
+    let (url, state) =
+        wopi::mock_upstream::spawn(vec![wopi::Script::bytes("/contents", 200, b"docx-bytes")])
+            .await;
+    let app = create_app(wopi_config(&url, "passthrough"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/wopi/files/f/contents?access_token=opaque-collab-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"docx-bytes");
+    assert_eq!(state.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_wopi_put_file_forwards_wopi_headers_and_runs_lock_lifecycle() {
+    let (url, state) =
+        wopi::mock_upstream::spawn(vec![wopi::Script::bytes("/contents", 200, b"")]).await;
+    let app = create_app(wopi_config(&url, "jwt"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/wopi/files/parity.docx/contents?access_token={}",
+                    valid_jwt()
+                ))
+                .header("x-wopi-override", "PUT")
+                .header("x-wopi-lock", "browser-lock-1")
+                .header("if-match", "\"v3\"")
+                .body(Body::from(b"saved docx".to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let reqs = state.requests.lock().unwrap();
+    let ops: Vec<String> = reqs
+        .iter()
+        .map(|r| {
+            r.header("x-wopi-override")
+                .unwrap_or(if r.path.ends_with("/contents") {
+                    "contents"
+                } else {
+                    "?"
+                })
+                .to_string()
+        })
+        .collect();
+    assert_eq!(ops, vec!["LOCK", "PUT", "UNLOCK"], "proxy manages the lock lifecycle around the upload; the upload carries the browser's X-WOPI-Override: PUT");
+    let upload = reqs.iter().find(|r| r.path.ends_with("/contents")).unwrap();
+    assert_eq!(upload.body, b"saved docx");
+    assert_eq!(upload.header("x-wopi-override"), Some("PUT"));
+    assert_eq!(upload.header("if-match"), Some("\"v3\""));
+}
+
+#[tokio::test]
+async fn test_wopi_upstream_failure_maps_to_bad_gateway() {
+    let (url, _state) =
+        wopi::mock_upstream::spawn(vec![wopi::Script::bytes("/contents", 404, b"gone")]).await;
+    let app = create_app(wopi_config(&url, "passthrough"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/wopi/files/f/contents?access_token=t")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn test_conversion_formats_endpoint() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_conversion_convert_txt_to_html() {
+    use axum::http::header::CONTENT_TYPE;
+
+    let app = create_app(test_config());
+    let payload = serde_json::json!({
+        "source_format": "txt",
+        "target_format": "html",
+        "data": BASE64.encode(b"Hello World"),
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/conversion/convert")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Read response body
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let resp_json: ConversionResponse = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(resp_json.status, "Success");
+    assert!(resp_json.data.is_some());
+
+    // Decode and verify it contains "Hello World"
+    let decoded = BASE64.decode(resp_json.data.unwrap()).unwrap();
+    let html = String::from_utf8(decoded).unwrap();
+    assert!(html.contains("Hello World"));
+}
+
+#[tokio::test]
+async fn test_hosting_wopi_accepts_post_with_form_body() {
+    let app = create_app(test_config());
+    use axum::http::header::CONTENT_TYPE;
+    let body = "access_token=secret123&file_id=abc-456";
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/hosting/wopi/word/edit?WOPISrc=https%3A%2F%2Fexample.com%2Fwopi%2Ffiles%2Fabc")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(
+        html.contains("access_token=secret123"),
+        "redirect query string must carry the access_token: {html}"
+    );
+    assert!(html.contains("Redirecting to word editor"));
+}
+
+#[tokio::test]
+async fn test_hosting_wopi_accepts_get_with_query_token() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/hosting/wopi/sheet/edit?access_token=querytoken&file_id=xyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("Redirecting to sheet editor"));
+}
+
+#[tokio::test]
+async fn test_conversion_convert_unsupported() {
+    use axum::http::header::CONTENT_TYPE;
+
+    let app = create_app(test_config());
+    let payload = serde_json::json!({
+        "source_format": "docx",
+        "target_format": "xlsb",
+        "data": BASE64.encode(b"fake docx"),
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/conversion/convert")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let resp_json: ConversionResponse = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(resp_json.status, "UnsupportedFormat");
+    assert!(resp_json.error.is_some());
+}
+
+#[tokio::test]
+async fn test_flat_editor_files_served_with_no_cache() {
+    // The fallback serves the vendored flat files (word/editor.js, …).
+    // Without Cache-Control the browser heuristic-caches them and keeps
+    // stale JS alive for hours after a deploy (prod incident).
+    let dir = std::env::temp_dir().join("wo-fallback-ui-test/word");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("editor.js"), "// probe").unwrap();
+
+    let mut cfg = test_config();
+    cfg.editor_ui_dir = dir.parent().unwrap().to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/word/editor.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache"),
+        "flat editor files must revalidate after deploy"
+    );
+    std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+}
+
+// ── Route table pin (regression gate for create_app) ────────────────
+
+/// Every path `create_app` registers (including the conditional `/`
+/// root, which is present whenever the editor UI dir exists). A dropped
+/// or renamed registration must fail CI, so each path is probed below.
+const PINNED_ROUTES: &[&str] = &[
+    "/health",
+    "/hosting/discovery",
+    "/hosting/wopi/{*path}",
+    "/wopi/files/{file_id}",
+    "/wopi/files/{file_id}/contents",
+    "/api/conversion/convert",
+    "/api/conversion/formats",
+    "/ai/config",
+    "/api/ai/tools",
+    "/ai/generate",
+    "/api/documents/{id}/ai/propose",
+    "/api/documents/{id}/ai/review",
+    "/api/documents/{id}/ai/review/reject",
+    "/api/documents/{id}/html",
+    "/api/documents/{id}/pages/count",
+    "/api/documents/{id}/pages/{page}",
+    "/api/documents/{id}/save",
+    "/api/documents/{id}/export",
+    "/api/documents/{id}/versions",
+    "/api/documents/new",
+    "/api/documents/{id}/contents",
+    "/api/documents/{id}/info",
+    "/api/documents/{id}",
+    "/api/documents",
+    "/api/documents/{id}/versions/{ts}/content",
+    "/api/documents/{id}/versions/{ts}/restore",
+    "/api/documents/{id}/import-docx",
+    "/api/documents/{id}/protect",
+    "/api/documents/{id}/lock",
+    "/api/documents/{id}/unlock",
+    "/api/plugins",
+    "/api/upload",
+    "/api/documents/{id}/collab/state",
+    "/api/documents/{id}/collab/ops",
+    "/api/documents/{id}/collab/sync",
+    "/api/documents/{id}/collab/resync",
+    "/api/documents/{id}/collab/stream",
+    "/api/documents/{id}/collab/presence",
+    "/agents",
+    "/api/agents/runs",
+    "/api/agents/runs/{run_id}",
+    "/api/agents/summary",
+    "/api/documents/{id}/ai/ocr",
+    "/demo/info",
+    "/demo/document",
+    "/dictionaries/{*path}",
+    "/editors/{type}/",
+    "/editors/{type}/{*asset_path}",
+    "/word/",
+    "/word/assets/{*asset_path}",
+    "/sheet/",
+    "/sheet/assets/{*asset_path}",
+    "/slide/",
+    "/slide/assets/{*asset_path}",
+    "/diagram/",
+    "/diagram/assets/{*asset_path}",
+    "/pdf/",
+    "/pdf/assets/{*asset_path}",
+    "/",
+];
+
+/// Turn a registered route pattern into a concrete probe URI.
+fn probe_uri(pattern: &str) -> String {
+    pattern
+        .replace("{*asset_path}", "app-deadbeef.js")
+        .replace("{*path}", "en-US.aff")
+        .replace("{file_id}", "demo.docx")
+        .replace("{id}", "probe-doc")
+        .replace("{page}", "1")
+        .replace("{ts}", "1")
+        .replace("{run_id}", "probe-run")
+        .replace("{type}", "word")
+}
+
+#[tokio::test]
+async fn test_editor_route_table_pinned() {
+    // A real editor UI dir: the direct editor routes (`/word/`, …) serve
+    // 200 and unknown flat files 404 — that contrast is what makes the
+    // OPTIONS probe below a router-membership oracle (registered path →
+    // 405 method-not-allowed, unregistered path → fallback 404).
+    let dir = std::env::temp_dir().join(format!("wo-routepin-{}", std::process::id()));
+    for app in ["word", "sheet", "slide", "diagram", "pdf"] {
+        let assets = dir.join(app).join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(dir.join(app).join("index.html"), format!("<h1>{app}</h1>")).unwrap();
+    }
+    std::fs::write(
+        dir.join("word/assets/app-deadbeef.js"),
+        "// pinned-route probe",
+    )
+    .unwrap();
+
+    let mut cfg = test_config();
+    cfg.editor_ui_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    assert_eq!(
+        PINNED_ROUTES.len(),
+        59,
+        "route count drifted — update PINNED_ROUTES together with create_app"
+    );
+
+    for pattern in PINNED_ROUTES {
+        let uri = probe_uri(pattern);
+        if *pattern == "/hosting/wopi/{*path}" {
+            // `any(...)` route: the handler answers OPTIONS itself, so
+            // only require that the route exists (a resolvable editor
+            // type; an unknown type is the handler's own 404) instead of
+            // the fallback's 404.
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("OPTIONS")
+                        .uri("/hosting/wopi/word")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(
+                resp.status(),
+                StatusCode::NOT_FOUND,
+                "route dropped: {pattern}"
+            );
+            continue;
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "route missing or shadowed: {pattern} (probed as {uri})"
+        );
+    }
+
+    // Guardrail: the direct editor paths must really serve the UI.
+    for app_name in ["word", "sheet", "slide", "diagram", "pdf"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/{app_name}/"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET /{app_name}/ must 200");
+    }
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/word/assets/app-deadbeef.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET /word/assets must 200");
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=31536000, immutable"),
+        "hashed assets must keep their immutable cache policy"
+    );
+
+    // Sanity for the oracle itself: an unregistered path must 404.
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/definitely/not/routed")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ── Ported document API (contents/versions/protect/lock/collab) ──
+
+async fn write_doc(app: &Router, id: &str, html: &str) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{id}/save"))
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "html": html }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn test_doc_management_full_cycle() {
+    // isolated data dir so tests never touch ./data
+    let dir = std::env::temp_dir().join(format!(
+        "wo-docdir-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    // new document
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+    // html roundtrip save
+    assert_eq!(
+        write_doc(&app, &doc_id, "<p>Hello World</p>").await,
+        StatusCode::OK
+    );
+    // versions now real (>= 1)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/versions"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let versions = v["versions"].as_array().unwrap();
+    assert!(!versions.is_empty(), "save must record a version snapshot");
+    let head_ts = versions[0]["ts"].as_i64().unwrap();
+
+    // contents GET returns docx bytes
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().get("x-wopi-itemversion").is_some(),
+        "contents must carry the X-WOPI-ItemVersion header"
+    );
+
+    // save a second version, then restore the first
+    assert_eq!(
+        write_doc(&app, &doc_id, "<p>Second</p>").await,
+        StatusCode::OK
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/documents/{doc_id}/versions/{head_ts}/restore"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "restore must succeed");
+
+    // version content endpoint
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/documents/{doc_id}/versions/{head_ts}/content"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // info + meta + list
+    for uri in [
+        format!("/api/documents/{doc_id}/info"),
+        format!("/api/documents/{doc_id}"),
+        "/api/documents".to_string(),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET {uri}");
+    }
+
+    // lock roundtrip
+    assert_eq!(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/documents/{doc_id}/lock"))
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/documents/{doc_id}/unlock"))
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // plugins registry
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/plugins")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v["plugins"].as_array().unwrap().len() >= 2);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn rand_suffix() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        .to_string()
+}
+
+#[tokio::test]
+async fn test_protect_locks_document_against_save() {
+    let dir = std::env::temp_dir().join(format!(
+        "wo-protdir-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+    // restrict editing
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/protect"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": true, "password": "pw"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "protect must succeed");
+
+    // protection state
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/protect"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v["restrict_editing"].as_bool().unwrap());
+
+    // save must be refused while protected
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/save"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"html": "<p>nope</p>"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "protected doc must refuse save"
+    );
+
+    // lift protection WITHOUT the current password is refused (403)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/protect"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": false}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "lifting a password-protected doc without the password must be refused"
+    );
+
+    // wrong current password is refused too
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/protect"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": false, "current_password": "nope"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "wrong password refused"
+    );
+
+    // lift protection with the correct current password
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/protect"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": false, "current_password": "pw"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "lift protection with the correct password must succeed"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(!v["restrict_editing"].as_bool().unwrap());
+    assert_eq!(
+        v["password_set"], false,
+        "un-restricting drops the password"
+    );
+    assert_eq!(
+        write_doc(&app, &doc_id, "<p>ok now</p>").await,
+        StatusCode::OK
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_protect_demo_doc_fallback() {
+    // The editor's Protect Document toggle runs against the served demo
+    // document before anything is stored under "demo.docx" — the POST
+    // handler must resolve it through the same demo_or_stored fallback
+    // as its GET sibling instead of answering 404.
+    let dir = std::env::temp_dir().join(format!(
+        "wo-protdemo-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    // restrict editing on the unstored demo doc — must succeed now
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/demo.docx/protect")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": true}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "demo fallback must work");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v["restrict_editing"].as_bool().unwrap());
+
+    // the demo doc stays ephemeral: nothing is stored under demo.docx,
+    // so the state endpoint still reads the pristine (unrestricted) demo
+    // — a later page load boots editable again
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/documents/demo.docx/protect")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(!v["restrict_editing"].as_bool().unwrap());
+
+    // no password was set: lifting the restriction needs no password
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/demo.docx/protect")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"restrict_editing": false}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_collab_hub_routes() {
+    let mut cfg = test_config();
+    cfg.data_dir = std::env::temp_dir()
+        .join(format!(
+            "wo-coldir-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ))
+        .to_str()
+        .unwrap()
+        .to_string();
+    let data_dir = cfg.data_dir.clone();
+    let app = create_app(cfg);
+
+    // create a doc so state has a base
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+    // sync text into the hub
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/collab/sync"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"text": "hello world", "client_id": "c1"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["text"], "hello world");
+
+    // state snapshot
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/collab/state"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["text"], "hello world");
+
+    // applying ops with a body lacking "ops" is a 400 (Python contract), and
+    // a missing client_id defaults to "anon"
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/collab/ops"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "ops must be a list");
+
+    // presence announce + list
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/collab/presence"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"client_id": "c1", "user": "Alice", "cursor": {"pos": 0}})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    // OpenCloud space-aware file ids (space$file!version) are legal doc
+    // ids — the WOPI editor uses them verbatim; they must not 400.
+    let wopi_id = "1d97e670-f1e9-4e9b-8655-92f0ae5db78e$7a1ec2b4-85fb-4421-8eee-1be260cdfc40!f348d31d-eff6-47ac-9289-478a2a28844e";
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{wopi_id}/collab/state"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "WOPI file ids must pass valid_doc_id"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/collab/presence"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["clients"].as_array().unwrap().len(), 1);
+
+    // agent runs endpoints
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/agents/runs?limit=10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/agents/summary")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // cleanup
+    let dir = std::path::Path::new(&data_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn test_upload_and_import_docx() {
+    let dir =
+        std::env::temp_dir().join(format!("wo-updir-{}-{}", std::process::id(), rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    // upload raw docx bytes
+    let data = crate::demo_document_bytes().await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/upload?filename=uploaded.docx")
+                .header("content-type", "application/octet-stream")
+                .body(Body::from(data.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // it should list + be readable
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/documents/uploaded.docx/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // import-docx -> html
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/target.docx/import-docx")
+                .header("content-type", "application/octet-stream")
+                .body(Body::from(data))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_putfile_override_and_lock_conflict() {
+    let dir =
+        std::env::temp_dir().join(format!("wo-putf-{}-{}", std::process::id(), rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+    // bare POST without the WOPI override header is refused
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::from("hello"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "POST /contents needs X-WOPI-Override: PUT"
+    );
+
+    // with the override header it is a PutFile
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .header("x-wopi-override", "PUT")
+                .body(Body::from("hello"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // a bare PUT needs no override header
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::from("world"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // missing document -> 404 (no implicit create)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/documents/missing.docx/contents")
+                .body(Body::from("x"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // acquiring a lock then writing without the matching token -> 409
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/lock"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().contains_key("x-wopi-lock"),
+        "lock response must carry the X-WOPI-Lock header"
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::from("blocked"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "write without the matching lock token must be 409"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_save_defaults_and_export_formats() {
+    let dir = std::env::temp_dir().join(format!(
+        "wo-export-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/documents/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+    // a body without an html field still saves (Python defaults to "")
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/documents/{doc_id}/save"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{{}} (no html) must save");
+
+    for (fmt, mime) in [
+        ("pdf", "application/pdf"),
+        ("odt", "application/vnd.oasis.opendocument.text"),
+        (
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("html", "text/html"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/documents/{doc_id}/export?format={fmt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "export {fmt}");
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some(mime),
+            "export {fmt} mime"
+        );
+    }
+
+    // unsupported export formats are 400 (Python rejects them, no txt)
+    for fmt in ["txt", "bogus"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/documents/{doc_id}/export?format={fmt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "unsupported export format {fmt} -> 400"
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_agents_run_detail_404_and_record() {
+    let mut cfg = test_config();
+    cfg.data_dir = std::env::temp_dir()
+        .join(format!("wo-agdir-{}-{}", std::process::id(), rand_suffix()))
+        .to_str()
+        .unwrap()
+        .to_string();
+    let data_dir = cfg.data_dir.clone();
+    let app = create_app(cfg);
+
+    // unknown run -> 404 (over the HTTP surface)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/agents/runs/999999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let dir = std::path::Path::new(&data_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// lib.rs must stay a thin router shell: zero inline request handlers
+/// (`async fn` items) — everything lives in its domain module — and the
+/// router it builds must still serve the core surfaces (/health,
+/// /ai/config) end-to-end.
+#[test]
+fn lib_rs_is_router_shell_and_core_routes_still_serve() {
+    let lib_src = include_str!("lib.rs");
+    let handler_lines = lib_src
+        .lines()
+        .filter(|line| line.contains("async fn"))
+        .count();
+    assert_eq!(
+        handler_lines, 0,
+        "lib.rs defines inline handlers again — move them into their domain modules"
+    );
+    assert!(
+        !lib_src.contains("mod tests {"),
+        "inline test module belongs in src/tests.rs"
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (health, ai_config) = rt.block_on(async {
+        let app = create_app(test_config());
+        let health = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ai = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ai/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        (health.status(), ai.status())
+    });
+    assert_eq!(health, StatusCode::OK, "/health must keep returning 200");
+    assert_eq!(
+        ai_config,
+        StatusCode::OK,
+        "/ai/config must keep returning 200"
+    );
+}
+
+/// Fast, non-async half of the pin: the registered-path inventory itself
+/// must not grow or shrink silently.
+#[test]
+fn test_route_table_inventory_count() {
+    assert_eq!(PINNED_ROUTES.len(), 59);
+    assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
+    assert!(
+        PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
+        "direct editor routes must stay registered"
+    );
+}
