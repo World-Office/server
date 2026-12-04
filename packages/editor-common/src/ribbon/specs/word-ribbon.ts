@@ -1392,7 +1392,7 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
-          id: "comments",
+          id: "review-comments",
           label: "Comments",
           controls: [
             {
@@ -1406,7 +1406,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "delete-comment",
               type: "button",
               icon: "Trash2",
-              label: "Delete",
+              label: "Entfernen (Delete)",
               command: "deleteComment",
             },
             {
