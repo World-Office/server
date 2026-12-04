@@ -7,9 +7,17 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    response::Json,
+};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+
+use crate::AppError;
+use crate::AppState;
 
 /// JWT claims carried in access tokens issued by OCIS.
 ///
@@ -1040,4 +1048,95 @@ mod lock_tests {
             "no PutFile attempt may be made when the lock cannot be acquired"
         );
     }
+}
+
+// ── Browser-facing WOPI proxy routes ────────────────────────────────────
+
+// ── Query parameter types ───────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TokenQuery {
+    access_token: String,
+}
+
+/// GET /wopi/files/:file_id  →  proxy CheckFileInfo to OCIS
+pub(crate) async fn wopi_check_file_info(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let info = state
+        .wopi_client
+        .check_file_info(&file_id, &params.access_token)
+        .await?;
+    Ok(Json(info))
+}
+
+/// GET /wopi/files/:file_id/contents  →  proxy GetFile to OCIS
+pub(crate) async fn wopi_get_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+) -> Result<axum::body::Bytes, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let data = state
+        .wopi_client
+        .get_file(&file_id, &params.access_token)
+        .await?;
+    Ok(axum::body::Bytes::from(data))
+}
+
+/// POST /wopi/files/:file_id/contents  →  proxy PutFile to OCIS
+///
+/// Forwards WOPI headers (X-WOPI-Override, X-WOPI-Lock, If-Match) from the
+/// browser request to the upstream OCIS collaboration service. OpenCloud's
+/// collaboration server requires X-WOPI-Override: PUT to identify this as
+/// a WOPI PutFile operation rather than a plain POST.
+pub(crate) async fn wopi_put_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<(), AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    // Extract WOPI-relevant headers from the incoming browser request
+    let wopi_override = headers
+        .get("x-wopi-override")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let wopi_lock = headers
+        .get("x-wopi-lock")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let if_match = headers
+        .get("if-match")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    state
+        .wopi_client
+        .put_file(
+            &file_id,
+            &params.access_token,
+            body.to_vec(),
+            wopi_override,
+            wopi_lock,
+            if_match,
+        )
+        .await?;
+    Ok(())
 }

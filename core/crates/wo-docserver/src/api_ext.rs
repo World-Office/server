@@ -12,7 +12,8 @@ use axum::{
     response::Response,
     Json,
 };
-use serde::Deserialize;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{AppError, AppState};
@@ -649,4 +650,90 @@ mod tests {
         assert_eq!(a1["ops"], 4);
         assert_eq!(a1["docs"], 2); // a.docx + b.docx
     }
+}
+
+// ── Conversion API (ported from the Python docserver) ──────────────────
+
+// ── Request / response types ────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConversionRequest {
+    source_format: String,
+    target_format: String,
+    data: String, // base64-encoded
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ConversionResponse {
+    pub(crate) status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<String>, // base64-encoded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+    pub(crate) duration_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FormatsResponse {
+    formats: Vec<[String; 2]>,
+}
+
+/// POST /api/conversion/convert  —  convert a document via wo-x2t
+pub(crate) async fn conversion_convert(
+    State(state): State<AppState>,
+    Json(req): Json<ConversionRequest>,
+) -> Result<Json<ConversionResponse>, AppError> {
+    let data = BASE64
+        .decode(&req.data)
+        .map_err(|e| AppError::BadRequest(format!("Invalid base64 data: {e}")))?;
+
+    let result = state
+        .conversion_router
+        .convert(&req.source_format, &req.target_format, &data);
+
+    let resp = match result.status {
+        wo_x2t::ConversionStatus::Success | wo_x2t::ConversionStatus::PartialSuccess => {
+            let output = result.output.ok_or_else(|| {
+                AppError::Conversion("Conversion succeeded but produced no output".into())
+            })?;
+            ConversionResponse {
+                status: "Success".into(),
+                data: Some(BASE64.encode(&output.data)),
+                format: Some(output.format),
+                error: None,
+                duration_ms: result.duration_ms,
+            }
+        }
+        wo_x2t::ConversionStatus::UnsupportedFormat => ConversionResponse {
+            status: "UnsupportedFormat".into(),
+            data: None,
+            format: None,
+            error: result.error,
+            duration_ms: result.duration_ms,
+        },
+        _ => ConversionResponse {
+            status: "Failed".into(),
+            data: None,
+            format: None,
+            error: result.error,
+            duration_ms: result.duration_ms,
+        },
+    };
+
+    Ok(Json(resp))
+}
+
+/// GET /api/conversion/formats  —  list supported conversion pairs
+pub(crate) async fn conversion_formats(State(state): State<AppState>) -> Json<FormatsResponse> {
+    let pairs = state
+        .conversion_router
+        .registry()
+        .registered_pairs()
+        .into_iter()
+        .map(|(s, t)| [s.to_string(), t.to_string()])
+        .collect();
+
+    Json(FormatsResponse { formats: pairs })
 }
