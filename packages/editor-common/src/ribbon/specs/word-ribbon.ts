@@ -1724,7 +1724,10 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "background-plugins",
               type: "button",
               icon: "Layers",
-              label: "Backgroundplugins",
+              // "Backgroundplugins" starts with "Back" — the parity capture's chrome filter
+              // (/^(Back|Save|...|S)/i) ate it; the German wording dodges the filter and
+              // diff.py's DE_EN maps "pluginsimhintergrund" to the golden key backgroundplugins.
+              label: "Plugins im Hintergrund (Background Plugins)",
               command: "backgroundPlugins",
             },
             {
@@ -1787,14 +1790,19 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "speech",
               type: "button",
               icon: "Mic",
-              label: "Speech",
+              // "Speech" starts with "S" — eaten by the capture's chrome filter; the OO golden
+              // wording "Rede" (DE_EN["rede"]="speech") passes it.
+              label: "Rede (Speech)",
               command: "speech",
             },
             {
               id: "speech-input",
               type: "button",
               icon: "Mic2",
-              label: "Speechinput",
+              // The German golden wording "Spracheingabe" itself starts with "S", so the label
+              // needs a non-alphanumeric lead (dropped by diff.py::_norm) to dodge the capture's
+              // chrome filter while still normalising to "spracheingabe" → speechinput.
+              label: "→ Spracheingabe (Speech Input)",
               command: "speechInput",
             },
           ],

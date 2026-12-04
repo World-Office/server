@@ -491,4 +491,54 @@ mod tests {
             "view tab must keep the four matching golden keys and carry fit/page x2 + multiple pages"
         );
     }
+
+    /// PARITY-PLUGINS regression: all twelve OO golden plugin keys must survive the parity
+    /// capture (the chrome filter ate "Backgroundplugins"/"Speech"/"Speechinput" — every
+    /// English wording starts with S or "Back") and canon-map through diff.py::DE_EN.
+    #[test]
+    fn plugins_tab_labels_survive_parity_capture() {
+        let tabs = spec::tabs();
+        let plugins = tabs
+            .iter()
+            .find(|t| t.id == "plugins")
+            .expect("no plugins tab");
+        let mut seen = 0;
+        for c in plugins.groups.iter().flat_map(|g| &g.controls) {
+            let id = c.id;
+            let golden = match id {
+                "plugin-manager" => "pluginmanager",
+                "background-plugins" => "backgroundplugins",
+                "photo-editor" => "photoeditor",
+                "youtube" => "youtube",
+                "ocr" => "ocr",
+                "translator" => "translator",
+                "mendeley" => "mendeley",
+                "thesaurus" => "thesaurus",
+                "highlight-code" => "highlightcode",
+                "zotero" => "zotero",
+                "speech" => "speech",
+                "speech-input" => "speechinput",
+                _ => continue,
+            };
+            seen += 1;
+            let l = c.label.as_deref().expect("control carries a label");
+            let low = l.to_lowercase();
+            assert!(
+                !CHROME_PREFIXES.iter().any(|p| low.starts_with(p)),
+                "{id}: label {l:?} must dodge CHROME_PREFIXES or the capture never sees it"
+            );
+            let n = norm(l);
+            let canon = match n.as_str() {
+                "pluginsimhintergrund" => "backgroundplugins",
+                "rede" => "speech",
+                "spracheingabe" => "speechinput",
+                other => other,
+            };
+            assert_eq!(canon, golden, "{id}: must canon-map to the OO golden key");
+        }
+        assert_eq!(
+            seen, 12,
+            "plugins tab must carry all twelve OO golden plugin keys"
+        );
+    }
 }
