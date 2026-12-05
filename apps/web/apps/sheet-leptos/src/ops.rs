@@ -871,18 +871,112 @@ fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("row {} set to {height:.0} pt", r + 1)),
             )
         }
-        // Honest refusals — the page-setup dialogs are not wired (no print host in this app).
-        "setMargins" => Some(Err(
-            "no print/page-setup host — margins have nothing to apply to in this app yet".into(),
-        )),
-        "setOrientation" => Some(Err(
-            "no print/page-setup host — orientation has nothing to apply to in this app yet".into(),
-        )),
-        "setPageSize" => Some(Err(
-            "no print/page-setup host — page size has nothing to apply to in this app yet".into(),
-        )),
+        // Print/page-setup host: the three View-tab page-layout buttons apply the
+        // per-sheet print model that the xlsx serializer honours (pageSetup/pageMargins).
+        "setMargins" => Some(set_margins(cmd, ctx)),
+        "setOrientation" => Some(set_orientation(cmd, ctx)),
+        "setPageSize" => Some(set_page_size(cmd, ctx)),
         _ => None,
     }
+}
+
+/// The active sheet's print setup, or the engine default (A4 portrait, Normal
+/// margins) — a page-setup command that changes one field keeps the others.
+fn current_print(ctx: &AppCtx) -> wo_sheet::model::SheetPrint {
+    ctx.doc.with_untracked(|d| {
+        d.sheets
+            .get(d.active_sheet)
+            .and_then(|s| s.print)
+            .unwrap_or_default()
+    })
+}
+
+fn set_page_size(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "A4".into());
+    let paper = wo_sheet::model::PaperSize::parse(&v).ok_or_else(|| {
+        format!("\"{v}\" is not a page size — try A3, A4, A5, Letter, Legal or Tabloid")
+    })?;
+    let mut print = current_print(ctx);
+    print.paper = paper;
+    let sentence = print.describe();
+    ctx.apply_op(&SheetOp::SetPageSetup { print })
+        .map(|_| sentence)
+}
+
+fn set_orientation(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let mut print = current_print(ctx);
+    print.orientation = match cmd.get("value") {
+        Some(v) => wo_sheet::model::Orientation::parse(v)
+            .ok_or_else(|| format!("\"{v}\" is not an orientation — portrait or landscape"))?,
+        None => print.orientation.flip(), // the bare button toggles
+    };
+    let sentence = print.describe();
+    ctx.apply_op(&SheetOp::SetPageSetup { print })
+        .map(|_| sentence)
+}
+
+fn set_margins(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    use wo_sheet::model::SheetMargins;
+    let v = cmd
+        .get("value")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "normal".into());
+    let margins = match v.to_ascii_lowercase().as_str() {
+        "narrow" => SheetMargins::narrow(),
+        "normal" => SheetMargins::normal(),
+        "wide" => SheetMargins::wide(),
+        custom => {
+            // Custom inches list: "l,r,t,b" or "l,r,t,b,header,footer".
+            let bad = || {
+                format!(
+                    "\"{v}\" is not a margin preset (narrow/normal/wide) or an inch list \
+                     left,right,top,bottom[,header,footer]"
+                )
+            };
+            let mut nums = custom
+                .split(',')
+                .map(|p| p.trim().parse::<f64>().map_err(|_| bad()))
+                .collect::<Result<Vec<f64>, String>>()?;
+            if !(nums.len() == 4 || nums.len() == 6) {
+                return Err(bad());
+            }
+            if nums.iter().any(|n| !n.is_finite() || *n < 0.0) {
+                return Err(format!("\"{v}\" — margins must be non-negative inches"));
+            }
+            let [l, r, t, b] = [nums[0], nums[1], nums[2], nums[3]];
+            let (h, f) = if nums.len() == 6 {
+                (nums[4], nums[5])
+            } else {
+                (0.5, 0.5)
+            };
+            nums.clear();
+            SheetMargins {
+                left: l,
+                right: r,
+                top: t,
+                bottom: b,
+                header: h,
+                footer: f,
+            }
+        }
+    };
+    let mut print = current_print(ctx);
+    print.margins = margins;
+    let sentence = format!(
+        "L{:.2} R{:.2} T{:.2} B{:.2} in (header {:.2}, footer {:.2}) on {}",
+        margins.left,
+        margins.right,
+        margins.top,
+        margins.bottom,
+        margins.header,
+        margins.footer,
+        print.paper.label(),
+    );
+    ctx.apply_op(&SheetOp::SetPageSetup { print })
+        .map(|_| sentence)
 }
 
 fn set_zoom(ctx: &AppCtx, pct: u32) -> String {
@@ -1913,5 +2007,173 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(&path, &bytes).expect("fixture written");
         println!("wrote {} ({} B)", path.display(), bytes.len());
+    }
+
+    // ── print/page-setup host (cmd-page-size / cmd-margins / cmd-orientation) ──
+
+    /// `xl/worksheets/sheet1.xml` out of a serialized xlsx — the raw bytes the
+    /// round-trip assertions quote.
+    fn sheet1_xml(bytes: &[u8]) -> String {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive = zip::ZipArchive::new(cursor).expect("zip");
+        let mut part = archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .expect("sheet1.xml part");
+        let mut xml = String::new();
+        use std::io::Read;
+        part.read_to_string(&mut xml).expect("sheet1.xml is text");
+        xml
+    }
+
+    #[test]
+    fn page_setup_bare_clicks_apply_the_defaults() {
+        let ctx = ctx();
+        // Bare button clicks (what the sweep sends): A4 / toggle / Normal margins.
+        let d = ok("setPageSize", &ctx);
+        assert!(d.contains("A4 portrait (210×297 mm)"), "{d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .print
+                .expect("print set")
+                .paper,
+            wo_sheet::model::PaperSize::A4
+        );
+        let d = ok("setOrientation", &ctx);
+        assert!(d.contains("A4 landscape (297×210 mm)"), "{d}");
+        let d = ok("setMargins", &ctx);
+        assert!(d.contains("L0.70 R0.70 T0.75 B0.75"), "{d}");
+        // Orientation survives the margins change (each command edits one field).
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .print
+                .expect("print set")
+                .orientation,
+            wo_sheet::model::Orientation::Landscape
+        );
+    }
+
+    #[test]
+    fn page_setup_value_args_parse_and_bad_args_refuse() {
+        let ctx = ctx();
+        let d = bus()
+            .exec(&Command::new("setPageSize").arg("value", "Letter"), &ctx)
+            .expect("owned")
+            .expect("ok");
+        assert!(d.contains("Letter portrait (216×279 mm)"), "{d}");
+        let d = bus()
+            .exec(&Command::new("setPageSize").arg("value", "9"), &ctx)
+            .expect("owned")
+            .expect("ok");
+        assert!(d.contains("A4"), "{d}");
+        assert!(
+            match bus().exec(&Command::new("setPageSize").arg("value", "jumbo"), &ctx) {
+                Some(Err(r)) => r,
+                _ => panic!("must refuse"),
+            }
+            .contains("not a page size")
+        );
+        assert!(match bus().exec(
+            &Command::new("setOrientation").arg("value", "diagonal"),
+            &ctx
+        ) {
+            Some(Err(r)) => r,
+            _ => panic!("must refuse"),
+        }
+        .contains("not an orientation"));
+        assert!(
+            match bus().exec(&Command::new("setMargins").arg("value", "1,2"), &ctx) {
+                Some(Err(r)) => r,
+                _ => panic!("must refuse"),
+            }
+            .contains("not a margin preset")
+        );
+        assert!(
+            match bus().exec(&Command::new("setMargins").arg("value", "-1,0,1,1"), &ctx) {
+                Some(Err(r)) => r,
+                _ => panic!("must refuse"),
+            }
+            .contains("non-negative")
+        );
+        // Custom inch list with explicit header/footer distances.
+        let d = bus()
+            .exec(
+                &Command::new("setMargins").arg("value", "0.5,0.6,0.8,0.9,0.3,0.4"),
+                &ctx,
+            )
+            .expect("owned")
+            .expect("ok");
+        assert!(d.contains("L0.50 R0.60 T0.80 B0.90"), "{d}");
+        assert!(
+            (sheet(&ctx.doc.get_untracked())
+                .print
+                .expect("print set")
+                .margins
+                .header
+                - 0.3)
+                .abs()
+                < 1e-9,
+            "header distance taken from the 5th value"
+        );
+    }
+
+    #[test]
+    fn page_setup_round_trips_through_the_xlsx_pageSetup() {
+        let ctx = ctx();
+        bus()
+            .exec(&Command::new("setPageSize").arg("value", "A4"), &ctx)
+            .expect("owned")
+            .expect("ok");
+        bus()
+            .exec(
+                &Command::new("setOrientation").arg("value", "landscape"),
+                &ctx,
+            )
+            .expect("owned")
+            .expect("ok");
+        bus()
+            .exec(&Command::new("setMargins").arg("value", "wide"), &ctx)
+            .expect("owned")
+            .expect("ok");
+
+        // The serialized xlsx carries the real pageSetup/pageMargins elements.
+        let bytes = ctx.serialize().expect("serializes");
+        let xml = sheet1_xml(&bytes);
+        assert!(
+            xml.contains(r#"<pageSetup paperSize="9" orientation="landscape""#),
+            "pageSetup element: {xml}"
+        );
+        assert!(
+            xml.contains(
+                r#"<pageMargins left="1" right="1" top="1" bottom="1" header="0.5" footer="0.5"/>"#
+            ),
+            "pageMargins element: {xml}"
+        );
+
+        // …and the parser reads them back into the model.
+        let back = xlsx::parse_workbook(&bytes).expect("reparses");
+        let print = back.sheets[0].print.expect("print round-trips");
+        assert_eq!(print.paper, wo_sheet::model::PaperSize::A4);
+        assert_eq!(print.orientation, wo_sheet::model::Orientation::Landscape);
+        assert_eq!(print.margins, wo_sheet::model::SheetMargins::wide());
+
+        // A workbook never touched by page setup serializes WITHOUT the elements.
+        let plain = xlsx::serialize_workbook(&fixture_workbook()).expect("serializes");
+        let xml = sheet1_xml(&plain);
+        assert!(!xml.contains("<pageSetup"), "no pageSetup: {xml}");
+        assert!(!xml.contains("<pageMargins"), "no pageMargins: {xml}");
+
+        // Undo walks back through the xlsx snapshot: after one undo the setup is gone
+        // (the snapshot predates setMargins), after three it is entirely unset.
+        ok("undo", &ctx);
+        assert!(
+            sheet(&ctx.doc.get_untracked()).print.is_some(),
+            "one undo still has the earlier setup"
+        );
+        ok("undo", &ctx);
+        ok("undo", &ctx);
+        assert!(
+            sheet(&ctx.doc.get_untracked()).print.is_none(),
+            "all three undone — the sheet is back to no print setup"
+        );
     }
 }

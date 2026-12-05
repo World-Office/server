@@ -16,7 +16,8 @@
 use wo_formula::ast::CellValue;
 use wo_ooxml::model::{
     CellType as XlsxType, XlsxBook, XlsxCell, XlsxCellXf, XlsxCol, XlsxFont, XlsxMergeCell,
-    XlsxNumFmt, XlsxRow, XlsxSheet, XlsxStyles, XlsxWorkbook, XlsxWorkbookProperties,
+    XlsxNumFmt, XlsxPageMargins, XlsxPageSetup, XlsxRow, XlsxSheet, XlsxSheetProperties,
+    XlsxStyles, XlsxWorkbook, XlsxWorkbookProperties,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 use wo_sheet::model::{Cell, CellStyle, MergeRange, Sheet, Workbook};
@@ -235,6 +236,7 @@ pub fn book_to_workbook(book: XlsxBook) -> Result<Workbook, String> {
                 sheet.set_row_height(row.r.saturating_sub(1), ht as f32);
             }
         }
+        sheet.print = sheet_print(&xs.properties);
         wb.add_sheet(sheet);
     }
     if wb.sheets.is_empty() {
@@ -420,7 +422,7 @@ pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
                     ),
                 })
                 .collect(),
-            properties: Default::default(),
+            properties: sheet_properties(sheet),
         });
     }
     let xw = XlsxWorkbook {
@@ -441,6 +443,61 @@ pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
     OoxmlSerializer::new()
         .serialize_xlsx_book(&book)
         .map_err(|e| format!("xlsx serialize: {e}"))
+}
+
+/// The engine sheet's print/page-setup → the xlsx sheet properties' print model.
+/// `None` print serializes to NO page-setup elements at all (a sheet never touched
+/// by a page-setup command keeps the byte-exact output it always had).
+fn sheet_properties(sheet: &Sheet) -> XlsxSheetProperties {
+    let mut props = XlsxSheetProperties::default();
+    if let Some(p) = &sheet.print {
+        props.print.page_setup = Some(XlsxPageSetup {
+            paper_size: Some(p.paper.code()),
+            orientation: Some(p.orientation.label().to_string()),
+            ..Default::default()
+        });
+        props.print.page_margins = Some(XlsxPageMargins {
+            left: p.margins.left,
+            right: p.margins.right,
+            top: p.margins.top,
+            bottom: p.margins.bottom,
+            header: p.margins.header,
+            footer: p.margins.footer,
+        });
+    }
+    props
+}
+
+/// The xlsx sheet properties' print model → the engine sheet's print/page-setup.
+/// Either element present is enough to mark the setup as set (a pageMargins-only
+/// sheet keeps its margins; paper/orientation fall back to the A4-portrait default).
+fn sheet_print(props: &XlsxSheetProperties) -> Option<wo_sheet::model::SheetPrint> {
+    use wo_sheet::model::{Orientation, PaperSize, SheetMargins, SheetPrint};
+    let print = &props.print;
+    if print.page_setup.is_none() && print.page_margins.is_none() {
+        return None;
+    }
+    let ps = print.page_setup.clone().unwrap_or_default();
+    let pm = print.page_margins.clone().unwrap_or_default();
+    Some(SheetPrint {
+        paper: ps
+            .paper_size
+            .and_then(PaperSize::from_code)
+            .unwrap_or_default(),
+        orientation: ps
+            .orientation
+            .as_deref()
+            .and_then(Orientation::parse)
+            .unwrap_or_default(),
+        margins: SheetMargins {
+            left: pm.left,
+            right: pm.right,
+            top: pm.top,
+            bottom: pm.bottom,
+            header: pm.header,
+            footer: pm.footer,
+        },
+    })
 }
 
 /// Intern a shared string, returning its index.

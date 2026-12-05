@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use wo_formula::ast::CellValue;
 
 use super::model::{
-    Cell, CellStyle, EditRange, MergeRange, Range2d, Sheet, SheetOp, SortKey, SortOrder, Workbook,
+    Cell, CellStyle, EditRange, MergeRange, Range2d, Sheet, SheetOp, SheetPrint, SortKey, SortOrder,
+    Workbook,
 };
 use crate::conditional::apply_conditional_format;
 
@@ -474,6 +475,10 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
                 reason: "SetSheetVisibility must be applied to Workbook".to_string(),
             })
         }
+        SheetOp::SetPageSetup { print } => {
+            sheet.print = Some(*print);
+            Ok(())
+        }
     }
 }
 
@@ -538,6 +543,7 @@ fn op_touched_region(op: &SheetOp) -> Option<OpTouchedRegion> {
         SheetOp::AddSheet { .. } => None,
         SheetOp::RemoveSheet { .. } => None,
         SheetOp::SetSheetVisibility { .. } => None,
+        SheetOp::SetPageSetup { .. } => None,
     }
 }
 
@@ -979,6 +985,13 @@ pub fn invert_sheetop(op: &SheetOp, _sheet: &Sheet) -> SheetOp {
                 visible: !*visible,
             }
         }
+        SheetOp::SetPageSetup { .. } => {
+            // The inverse would restore the previous setup; the app's undo uses
+            // serialized snapshots, so the engine keeps a best-effort default.
+            SheetOp::SetPageSetup {
+                print: SheetPrint::default(),
+            }
+        }
     }
 }
 
@@ -1116,6 +1129,8 @@ fn parse_raw_value(raw: &str) -> (CellValue, Option<wo_formula::ast::Expr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Orientation, PaperSize, SheetMargins, SheetPrint};
+
 
     // Test 1: SetCell apply
     #[test]
@@ -2082,5 +2097,61 @@ mod tests {
         };
         let result = apply_to_sheet_protected_for_user(&mut sheet, &edit_ranges, &op, None, &[]);
         assert!(result.is_ok(), "protection disabled should allow all");
+    }
+
+    // ── print/page-setup model (SheetPrint) ─────────────────────────────────
+
+    #[test]
+    fn test_set_page_setup_applies_to_active_sheet() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        assert!(wb.sheets[0].print.is_none(), "fresh sheet has no print setup");
+
+        let print = SheetPrint {
+            paper: PaperSize::A4,
+            orientation: Orientation::Landscape,
+            margins: SheetMargins::narrow(),
+        };
+        apply_to_workbook(&mut wb, &SheetOp::SetPageSetup { print }).unwrap();
+        assert_eq!(wb.sheets[0].print, Some(print));
+        assert_eq!(wb.revision, 1, "the op bumps the revision like every op");
+
+        // A second sheet keeps its own (unset) setup — per-sheet model.
+        wb.add_sheet(Sheet::new("Sheet2"));
+        assert!(wb.sheets[1].print.is_none());
+    }
+
+    #[test]
+    fn test_sheet_print_model_helpers() {
+        // ECMA-376 paper codes both ways.
+        assert_eq!(PaperSize::A4.code(), 9);
+        assert_eq!(PaperSize::from_code(9), Some(PaperSize::A4));
+        assert_eq!(PaperSize::from_code(1), Some(PaperSize::Letter));
+        assert_eq!(PaperSize::from_code(42), None);
+        // Names and codes parse; junk does not.
+        assert_eq!(PaperSize::parse("a4"), Some(PaperSize::A4));
+        assert_eq!(PaperSize::parse("Letter"), Some(PaperSize::Letter));
+        assert_eq!(PaperSize::parse("9"), Some(PaperSize::A4));
+        assert_eq!(PaperSize::parse("jumbo"), None);
+        // Orientation parse + flip + labels.
+        assert_eq!(Orientation::parse("Landscape"), Some(Orientation::Landscape));
+        assert_eq!(Orientation::Portrait.flip(), Orientation::Landscape);
+        assert_eq!(Orientation::Landscape.label(), "landscape");
+        // Default = A4 portrait with Excel's Normal margins.
+        let d = SheetPrint::default();
+        assert_eq!(d.paper, PaperSize::A4);
+        assert_eq!(d.orientation, Orientation::Portrait);
+        assert_eq!(d.margins, SheetMargins::normal());
+        // describe() follows the orientation: portrait 210×297, landscape 297×210.
+        assert_eq!(d.describe(), "A4 portrait (210×297 mm)");
+        let land = SheetPrint {
+            orientation: Orientation::Landscape,
+            ..SheetPrint::default()
+        };
+        assert_eq!(land.describe(), "A4 landscape (297×210 mm)");
+        // serde round trip keeps the whole setup (the undo bytes are xlsx, but
+        // the model itself must serde cleanly).
+        let json = serde_json::to_string(&land).unwrap();
+        assert_eq!(serde_json::from_str::<SheetPrint>(&json).unwrap(), land);
     }
 }

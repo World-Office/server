@@ -344,6 +344,215 @@ impl Cell {
     }
 }
 
+/// Print paper size (ECMA-376 `paperSize` codes the page-setup host offers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSize {
+    /// US Letter (8.5×11 in), paperSize 1.
+    Letter,
+    /// US Legal (8.5×14 in), paperSize 5.
+    Legal,
+    /// Tabloid / 11×17 in, paperSize 3.
+    Tabloid,
+    /// A3 (297×420 mm), paperSize 8.
+    A3,
+    /// A4 (210×297 mm), paperSize 9 — the default.
+    #[default]
+    A4,
+    /// A5 (148×210 mm), paperSize 11.
+    A5,
+}
+
+impl PaperSize {
+    /// The ECMA-376 `paperSize` attribute code.
+    pub fn code(self) -> u32 {
+        match self {
+            PaperSize::Letter => 1,
+            PaperSize::Legal => 5,
+            PaperSize::Tabloid => 3,
+            PaperSize::A3 => 8,
+            PaperSize::A4 => 9,
+            PaperSize::A5 => 11,
+        }
+    }
+
+    /// The paper behind an ECMA-376 `paperSize` code (None = not modeled).
+    pub fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            1 => PaperSize::Letter,
+            5 => PaperSize::Legal,
+            3 => PaperSize::Tabloid,
+            8 => PaperSize::A3,
+            9 => PaperSize::A4,
+            11 => PaperSize::A5,
+            _ => return None,
+        })
+    }
+
+    /// The human name ("A4", "Letter", …).
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperSize::Letter => "Letter",
+            PaperSize::Legal => "Legal",
+            PaperSize::Tabloid => "Tabloid",
+            PaperSize::A3 => "A3",
+            PaperSize::A4 => "A4",
+            PaperSize::A5 => "A5",
+        }
+    }
+
+    /// Portrait sheet dimensions in millimetres (width, height); landscape swaps them.
+    pub fn dims_mm(self) -> (f64, f64) {
+        match self {
+            PaperSize::Letter => (215.9, 279.4),
+            PaperSize::Legal => (215.9, 355.6),
+            PaperSize::Tabloid => (279.4, 431.8),
+            PaperSize::A3 => (297.0, 420.0),
+            PaperSize::A4 => (210.0, 297.0),
+            PaperSize::A5 => (148.0, 210.0),
+        }
+    }
+
+    /// Parse a page-size name or ECMA code ("a4", "Letter", "9").
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Some(match t.to_ascii_lowercase().as_str() {
+            "letter" | "1" => PaperSize::Letter,
+            "legal" | "5" => PaperSize::Legal,
+            "tabloid" | "11x17" | "3" => PaperSize::Tabloid,
+            "a3" | "8" => PaperSize::A3,
+            "a4" | "9" => PaperSize::A4,
+            "a5" | "11" => PaperSize::A5,
+            _ => return None,
+        })
+    }
+}
+
+/// Print orientation (xlsx `<pageSetup orientation="…">`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Portrait — the default.
+    #[default]
+    Portrait,
+    /// Landscape.
+    Landscape,
+}
+
+impl Orientation {
+    /// The xlsx attribute value ("portrait" / "landscape").
+    pub fn label(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// Parse an orientation word ("portrait", "landscape").
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "portrait" | "p" => Orientation::Portrait,
+            "landscape" | "l" => Orientation::Landscape,
+            _ => return None,
+        })
+    }
+
+    /// The other orientation (the bare-button toggle).
+    pub fn flip(self) -> Self {
+        match self {
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        }
+    }
+}
+
+/// Page margins in inches (CT_PageMargins). The presets mirror Excel's
+/// Narrow / Normal / Wide margin sets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SheetMargins {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+    /// Header distance from the paper edge, inches.
+    pub header: f64,
+    /// Footer distance from the paper edge, inches.
+    pub footer: f64,
+}
+
+impl Default for SheetMargins {
+    fn default() -> Self {
+        Self::normal()
+    }
+}
+
+impl SheetMargins {
+    /// Excel "Narrow": 0.25" all around, 0.3" header/footer.
+    pub fn narrow() -> Self {
+        Self {
+            left: 0.25,
+            right: 0.25,
+            top: 0.25,
+            bottom: 0.25,
+            header: 0.3,
+            footer: 0.3,
+        }
+    }
+
+    /// Excel "Normal": 0.7" sides, 0.75" top/bottom, 0.3" header/footer.
+    pub fn normal() -> Self {
+        Self {
+            left: 0.7,
+            right: 0.7,
+            top: 0.75,
+            bottom: 0.75,
+            header: 0.3,
+            footer: 0.3,
+        }
+    }
+
+    /// Excel "Wide": 1" all around, 0.5" header/footer.
+    pub fn wide() -> Self {
+        Self {
+            left: 1.0,
+            right: 1.0,
+            top: 1.0,
+            bottom: 1.0,
+            header: 0.5,
+            footer: 0.5,
+        }
+    }
+}
+
+/// A sheet's print/page-setup model — what the xlsx `<pageSetup>` +
+/// `<pageMargins>` elements carry. `Sheet.print` is `None` until a page-setup
+/// command sets it; `None` serializes to no page-setup elements at all.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct SheetPrint {
+    pub paper: PaperSize,
+    pub orientation: Orientation,
+    pub margins: SheetMargins,
+}
+
+impl SheetPrint {
+    /// The printable description the status line reports: "A4 landscape" /
+    /// "A4 portrait" — dimensions follow the orientation.
+    pub fn describe(&self) -> String {
+        let (w, h) = self.paper.dims_mm();
+        let (w, h) = match self.orientation {
+            Orientation::Portrait => (w, h),
+            Orientation::Landscape => (h, w),
+        };
+        format!(
+            "{} {} ({:.0}×{:.0} mm)",
+            self.paper.label(),
+            self.orientation.label(),
+            w,
+            h
+        )
+    }
+}
+
 /// A worksheet within a workbook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
@@ -368,6 +577,10 @@ pub struct Sheet {
     /// Sheet protection settings.
     #[serde(default)]
     pub protection: SheetProtection,
+    /// Per-sheet print/page-setup (`<pageSetup>` + `<pageMargins>`); `None` = never set,
+    /// and serializes to no page-setup elements at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<SheetPrint>,
 }
 
 impl Default for Sheet {
@@ -382,6 +595,7 @@ impl Default for Sheet {
             frozen: None,
             visible: true,
             protection: SheetProtection::default(),
+            print: None,
         }
     }
 }
@@ -400,6 +614,7 @@ impl Sheet {
             frozen: None,
             visible: true,
             protection: SheetProtection::default(),
+            print: None,
         }
     }
 
@@ -678,6 +893,8 @@ pub enum SheetOp {
     RemoveSheet { name: String },
     /// Set sheet visibility
     SetSheetVisibility { name: String, visible: bool },
+    /// Set the sheet's print/page-setup (paper, orientation, margins).
+    SetPageSetup { print: SheetPrint },
 }
 
 /// The main workbook structure.
@@ -2394,6 +2611,7 @@ mod tests {
             frozen: None,
             visible: true,
             protection: SheetProtection::enabled(),
+            print: None,
         };
         workbook.add_sheet(sheet_with_protection);
         workbook.edit_ranges = vec![EditRange::new("Range", Range2d::new(0, 0, 5, 5))];

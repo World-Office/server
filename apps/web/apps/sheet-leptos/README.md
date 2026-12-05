@@ -15,7 +15,7 @@ honestly back it.
 
 ```sh
 trunk build --release                  # → dist/ (serve dist/ on any static server)
-cargo test                             # 27 host tests — xlsx adapter, raster, command bus, fixture
+cargo test                             # 30 host tests — xlsx adapter, raster, command bus, fixture
 WO_E2E_NODE_MODULES=/tmp/wo-pw/node_modules bash gate/smoke.sh   # build + serve + Playwright probe
 WO_WRITE_FIXTURE=1 cargo test write_fixture                      # regenerate tests/fixture/sample.xlsx
 ```
@@ -61,6 +61,7 @@ charts), and those commands refuse instead of faking.
 | Copy/cut/paste walk real cell blocks (session clipboard + `SheetOp::Paste`) | `ops::tests::copy_cut_paste_round_trip_*` |
 | Find/replace search and edit the active sheet and report match counts | `ops::tests::find_and_replace_*` |
 | Sheet add/remove/rename/duplicate/select on the tab strip | `ops::tests::sheet_verbs_*` |
+| Print/page-setup host: `cmd-page-size` / `cmd-orientation` / `cmd-margins` apply a per-sheet `SheetPrint` (ECMA paper code, orientation, inch margins) that the xlsx serializer honours as `<pageSetup>` + `<pageMargins>` — `setPageSize ok — A4 landscape` | `ops::tests::page_setup_*` (bare-click defaults, value args, xlsx round trip + undo), `wo-sheet::tests::test_set_page_setup_*`, `test_sheet_print_model_helpers` |
 | Undo/redo walk the REAL serialized states; a refused mutation leaves the doc untouched | `ops::tests::undo_*`, `a_refused_mutation_*` |
 | Zoom (combo + in/out) drives sheet px sizes and repaint | `ops::tests::zoom_*`, smoke.cjs |
 | The bar and the bus own EXACTLY the same commands (no void, no dead ownership) | `ops::tests::bus_and_bar_agree_exactly_*` (`CommandBus::audit` clean) |
