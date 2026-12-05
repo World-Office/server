@@ -1,11 +1,11 @@
 {
- "note": "dead-command register: re-baked 2026-12-04 on leptos-port @ b01872eb (wo-oosurface campaign COMPLETE: SEED + TABBAR + 10x PARITY-* + FULLFRAME + CONTEXT-SIDEBAR + WIRING-AI-ROUNDTRIP all merged). Measured by gate/gaps.sh on the live build: 214 controls, ok 157, err 19, DEAD 0, NO-DISPATCH 0. Plus gate/oosurface: 10/10 tabs PASS (min cov 93%), fullframe 95.6% (>=90), surfaces OK (11 ctx-menu items + 5 sidebar panels), ai-roundtrip ALL PASS (wired leg lands markdown, unwired leg honest).",
+ "note": "dead-command register: re-baked 2026-12-05 on leptos-port (wo-wasm-a Wave A complete: 16 functional gaps closed \u2014 document theme model, gridlines, macros record/playback, review ops [compare/combine/mail-merge/encrypt/chat], text-from-file, shape rendering + draw-select tool, review-panel Escape-to-close, macros empty-state made an honest sentence). Live sweep: 217 controls, ok 165, err 5 [remove-footer/update-toc/delete-comment/resolve-comment/macros \u2014 all state-dependent empty-doc refusals: the op fires and refuses on the pre-condition], other 47, DEAD 0, NO-DISPATCH 0. gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write.",
  "counts": {
-  "controls": 214,
+  "controls": 217,
   "DEAD": 0,
-  "err": 19,
-  "ok": 157,
-  "other": 38,
+  "err": 5,
+  "ok": 165,
+  "other": 47,
   "NO-DISPATCH": 0
  },
  "DEAD": {},

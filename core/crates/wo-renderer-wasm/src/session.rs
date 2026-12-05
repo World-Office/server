@@ -533,7 +533,7 @@ pub fn macro_playback(
             return Err("stop the recording before playing it back".to_string());
         }
         if m.steps.is_empty() {
-            return Err("no macro is recorded".to_string());
+            return Err("there is no macro recorded to replay".to_string());
         }
         m.runs += 1;
         Ok(m.steps.clone())
@@ -667,7 +667,7 @@ mod macro_tests {
         // pristine window: nothing recorded
         assert_eq!(
             macro_playback(1, "A4", "portrait", 72.0).unwrap_err(),
-            "no macro is recorded"
+            "there is no macro recorded to replay"
         );
 
         macro_record_start().expect("start");

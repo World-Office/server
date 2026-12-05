@@ -784,7 +784,7 @@ mod macro_tests {
         );
         assert_eq!(
             exec(&cmd("macros", None), &ui).expect("owned").unwrap_err(),
-            "no macro is recorded"
+            "there is no macro recorded to replay"
         );
         // the toggle opens the window; a direct start then refuses; playback refuses mid-window
         assert!(
