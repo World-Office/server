@@ -1,11 +1,11 @@
-//! OdfDocument -> DocxBody bridge for the engine's ODT open path (O2).
+//! OdfDocument <-> DocxBody bridge for the engine's ODT-standard paths.
 //!
 //! ODT is the standard document format (2026-12-06 directive); the engine's
 //! internal model stays [`DocxBody`] (the renderer rasterizes it). This module
-//! is the direct, order-preserving I/O boundary for the OPEN path:
-//! `ODT bytes -> OdfDocument (wo-odf) -> DocxBody`, without any lossy
-//! via-txt/html hop. Every `OdfTextContent` variant maps onto a `DocxBlock`:
+//! is the direct, order-preserving I/O boundary, both directions, without any
+//! lossy via-txt/html hop:
 //!
+//! OPEN (`odf_to_docx_body`): `ODT bytes -> OdfDocument (wo-odf) -> DocxBody`.
 //! - `OdfTextContent::Paragraph` -> `DocxBlock::Paragraph` (spans -> runs,
 //!   preserving bold/italic/underline/strike/font/color)
 //! - `OdfTextContent::Heading`   -> `DocxBlock::Paragraph` (HeadingN style)
@@ -14,14 +14,17 @@
 //! - `OdfTextContent::Table`     -> `DocxBlock::Table`
 //! - `OdfTextContent::Image`     -> `DocxBlock::Image` (inline, EMU sizes)
 //!
-//! The canonical bidirectional bridge (also `docx_body_to_odf`, for the
-//! export/conversion direction) lives in wo-x2t's `odf_bridge`; the renderer
-//! cannot depend on wo-x2t (its crate tree does not resolve in the editors'
-//! standalone trunk workspaces), so the open-path half is mirrored here and
-//! kept mapping-for-mapping identical to it.
+//! SAVE (`docx_body_to_odf`): `DocxBody -> OdfDocument` (then OdfSerializer
+//! emits the ODT bytes). Same variants, same order, same run props.
+//!
+//! The canonical bidirectional bridge lives in wo-x2t's `odf_bridge`; the
+//! renderer cannot depend on wo-x2t (its crate tree does not resolve in the
+//! editors' standalone trunk workspaces), so both halves are mirrored here
+//! and kept mapping-for-mapping identical to it.
 
 use wo_odf::model::{
-    OdfContent, OdfDocument, OdfListItem, OdfListType, OdfTextContent, TextSpan,
+    CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
+    OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
 };
 use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
@@ -221,6 +224,235 @@ fn parse_length_emu(value: Option<&str>) -> u32 {
         _ => number * EMU_PER_CM,
     };
     emu.max(0.0) as u32
+}
+
+// ── the SAVE half: DocxBody -> OdfDocument (the canonical ODT save) ─────────
+
+/// Convert the editor-model [`DocxBody`] into an [`OdfDocument`], preserving
+/// block order and run formatting. `meta` flows into the ODT meta.xml. This
+/// is the save-path half of the bridge (mirrors wo-x2t's canonical
+/// `docx_body_to_odf` mapping-for-mapping); the serializer turns the result
+/// into real ODT bytes.
+pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
+    let mut content: Vec<OdfTextContent> = Vec::new();
+    let mut image_counter = 0usize;
+
+    let mut blocks = body.blocks.iter().peekable();
+    while let Some(block) = blocks.next() {
+        match block {
+            DocxBlock::Paragraph(para) => {
+                if let Some(heading) = paragraph_heading(para) {
+                    content.push(OdfTextContent::Heading(heading));
+                    continue;
+                }
+                if let Some(num_id) = para.properties.num_id {
+                    // Group the consecutive run of numbered paragraphs with
+                    // the same num_id into one list (same convention as the
+                    // canonical wo-x2t bridge).
+                    let mut items = vec![list_item_from_paragraph(para)];
+                    while let Some(DocxBlock::Paragraph(p)) = blocks.peek() {
+                        if p.properties.num_id != Some(num_id) {
+                            break;
+                        }
+                        items.push(list_item_from_paragraph(p));
+                        blocks.next();
+                    }
+                    content.push(OdfTextContent::List(OdfList {
+                        list_style_name: None,
+                        items,
+                        list_type: OdfListType::Unordered,
+                        continue_numbering: false,
+                        start_value: para.properties.start_value,
+                    }));
+                    continue;
+                }
+                content.push(OdfTextContent::Paragraph(paragraph_to_odf(para)));
+            }
+            DocxBlock::Table(table) => {
+                content.push(OdfTextContent::Table(table_to_odf(table)));
+            }
+            DocxBlock::Image(image) => {
+                image_counter += 1;
+                content.push(OdfTextContent::Image(image_to_odf(image, image_counter)));
+            }
+        }
+    }
+
+    OdfDocument {
+        doc_type: OdfType::Text,
+        version: "1.2".to_string(),
+        metadata: meta,
+        content: OdfContent::Text {
+            content,
+            page_layouts: vec![],
+            sections: vec![],
+        },
+        manifest: vec![],
+        fonts: vec![],
+        styles: vec![],
+        automatic_cell_styles: vec![],
+    }
+}
+
+/// Heading mapping: "HeadingN" style (or an outline level) -> TextHeading.
+fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
+    let from_style = para
+        .style_id
+        .as_deref()
+        .and_then(|s| s.strip_prefix("Heading"))
+        .and_then(|n| n.parse::<u32>().ok());
+    let level = match from_style {
+        Some(l) => Some(l),
+        None => para.properties.outline_level.map(|l| l + 1),
+    }?;
+    if level == 0 {
+        return None;
+    }
+    Some(TextHeading {
+        text: runs_text(&para.runs),
+        level,
+        style_name: None,
+    })
+}
+
+/// Paragraph -> TextParagraph with full-fidelity spans.
+fn paragraph_to_odf(para: &DocxParagraph) -> TextParagraph {
+    TextParagraph {
+        text: runs_text(&para.runs),
+        style_name: para.style_id.clone(),
+        spans: runs_to_spans(&para.runs),
+    }
+}
+
+/// Numbered paragraph -> one OdfListItem (nesting level = w:ilvl).
+fn list_item_from_paragraph(para: &DocxParagraph) -> OdfListItem {
+    OdfListItem {
+        content: vec![OdfTextContent::Paragraph(paragraph_to_odf(para))],
+        nesting_level: u32::from(para.properties.ilvl.unwrap_or(0)),
+    }
+}
+
+/// DocxTable -> OdfTable (cells collapse to their text, the ODF cell model
+/// carries no span list).
+fn table_to_odf(table: &DocxTable) -> OdfTable {
+    let rows: Vec<TableRow> = table
+        .rows
+        .iter()
+        .map(|row| TableRow {
+            cells: row
+                .cells
+                .iter()
+                .map(|cell| TableCell {
+                    text: cell
+                        .paragraphs
+                        .iter()
+                        .map(|p| runs_text(&p.runs))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    row_span: cell.row_span,
+                    col_span: cell.column_span,
+                    cell_type: CellType::String,
+                    value: None,
+                })
+                .collect(),
+        })
+        .collect();
+    let num_columns = table.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    OdfTable {
+        name: None,
+        rows,
+        num_columns,
+    }
+}
+
+/// DocxImage -> OdfImage (bytes embedded, size converted EMU -> cm).
+fn image_to_odf(image: &DocxImage, index: usize) -> OdfImage {
+    let ext = sniff_image_ext(&image.bytes);
+    OdfImage {
+        href: format!("Pictures/image{}.{}", index, ext),
+        name: Some(format!("image{}", index)),
+        alt_text: None,
+        width: Some(format!("{:.2}cm", image.width_emu as f64 / EMU_PER_CM)),
+        height: Some(format!("{:.2}cm", image.height_emu as f64 / EMU_PER_CM)),
+        data: Some(image.bytes.clone()),
+        content_type: Some(
+            match ext {
+                "png" => "image/png",
+                "jpg" => "image/jpeg",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                "webp" => "image/webp",
+                _ => "image/png",
+            }
+            .to_string(),
+        ),
+    }
+}
+
+/// Sniff a common raster image type from its magic bytes (png fallback).
+fn sniff_image_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else if bytes.len() >= 2 && bytes[0] == b'B' && bytes[1] == b'M' {
+        "bmp"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "png"
+    }
+}
+
+/// Concatenated run text of a paragraph (the visible text), sanitized to
+/// XML 1.0-legal characters (Word's form-feed page break is illegal in
+/// content.xml and would make the whole ODT unparseable).
+fn runs_text(runs: &[DocxRun]) -> String {
+    let raw: String = runs.iter().map(|r| r.text.as_str()).collect();
+    sanitize_xml_text(&raw)
+}
+
+/// Replace characters illegal in XML 1.0 content: 0x0C (Word page break)
+/// becomes a space; other C0 controls except \t \n \r are dropped.
+fn sanitize_xml_text(text: &str) -> String {
+    if text
+        .chars()
+        .all(|c| c == '\t' || c == '\n' || c == '\r' || c >= ' ')
+    {
+        return text.to_string();
+    }
+    text.chars()
+        .filter_map(|c| match c {
+            '\x0C' => Some(' '),
+            '\t' | '\n' | '\r' => Some(c),
+            c if c >= ' ' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs -> full-fidelity spans: bold/italic/underline/strike/font/color
+/// travel intact (the same props an OdfParagraph span holds). `#RRGGBB`.
+fn runs_to_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
+    let mut spans = Vec::new();
+    for run in runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        spans.push(TextSpan {
+            text: sanitize_xml_text(&run.text),
+            style_name: None,
+            bold: run.bold,
+            italic: run.italic,
+            underline: run.underline.is_some(),
+            strike: run.strikethrough,
+            font: run.font.clone(),
+            color: run.color.as_deref().map(|c| format!("#{c}")),
+        });
+    }
+    spans
 }
 
 #[cfg(test)]
