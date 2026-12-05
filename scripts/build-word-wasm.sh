@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# build-word-wasm.sh — build the /word/ editor bundle: the Leptos wasm editor
+# (apps/web/apps/ribbon-leptos), trunk build --release.
+#
+# word/ used to be the React canvas editor (documenteditor-react, vite) — that
+# app is RETIRED and gone from the tree. The deployed word editor is now the
+# trunk-built wasm bundle: a flat dist of index.html + hashed js/wasm/css
+# (index.html keeps the data-trunk asset links, the rust link compiles to
+# <pkg>-<hash>.js + <pkg>-<hash>_bg.wasm).
+#
+# Usage: scripts/build-word-wasm.sh [<staging-dir>]
+#   <staging-dir>  output dir (default: apps/web/apps/ribbon-leptos/dist)
+# Needs trunk (cargo install trunk) and the wasm32-unknown-unknown target.
+# Fails loud if the build did not produce index.html + a *_bg.wasm.
+set -euo pipefail
+REPO="$(git rev-parse --show-toplevel)"
+APP="$REPO/apps/web/apps/ribbon-leptos"
+OUT="${1:-$APP/dist}"
+# normalize the staging dir: a trailing dot is noise in gate-style "$$." temp
+# names (checks against the same name sans dot must find the bundle).
+OUT="${OUT%.}"
+
+command -v trunk >/dev/null 2>&1 || { echo "build-word-wasm: trunk not on PATH (cargo install trunk)" >&2; exit 1; }
+[ -f "$APP/index.html" ] || { echo "build-word-wasm: no trunk index.html in $APP" >&2; exit 1; }
+[ -d "$APP/src" ] || { echo "build-word-wasm: $APP is not the ribbon-leptos crate" >&2; exit 1; }
+
+rm -rf "$OUT" && mkdir -p "$OUT"
+(cd "$APP" && trunk build --release --dist "$OUT") \
+  || { echo "build-word-wasm: trunk build FAILED" >&2; exit 1; }
+
+# a dist without the wasm bundle is not the word editor — refuse to stage it
+[ -f "$OUT/index.html" ] || { echo "build-word-wasm: no index.html in $OUT" >&2; exit 1; }
+ls "$OUT"/*_bg.wasm >/dev/null 2>&1 || { echo "build-word-wasm: no *_bg.wasm in $OUT" >&2; exit 1; }
+
+echo "build-word-wasm: staged wasm word/ in $OUT ($(ls "$OUT" | wc -l) files)"

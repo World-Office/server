@@ -12,7 +12,8 @@ name: build-docserver-image
 # still mounted the vanilla-era bundle ebae8fc3. That swap put the retired
 # editor back on prod for 8 days. Now the baked UI is whatever the canonical
 # compose file mounts (symlinks resolved), the container is recreated from the
-# canonical file only, and a non-React word/ fails the build.
+# canonical file only, and a non-wasm word/ fails the build (word/ is the
+# trunk-built Leptos wasm editor, scripts/build-word-wasm.sh).
 
 on:
   workflow_dispatch:
@@ -33,9 +34,16 @@ jobs:
           for d in word sheet slide diagram pdf; do
             [ -f "$SRC/$d/index.html" ] || { echo "staged UI incomplete: $SRC/$d"; exit 1; }
           done
-          # substance: never bake the retired vanilla editor again
-          grep -q 'id="root"' "$SRC/word/index.html" && ! grep -q 'id="toolbar"' "$SRC/word/index.html" \
-            || { echo "staged word/ is not the React editor: $SRC/word"; exit 1; }
+          # substance: word/ must be the Leptos WASM editor bundle (trunk build:
+          # data-trunk markers in index.html, or a *_bg.wasm beside it) and must
+          # NOT be the retired React editor (id="root") or the retired vanilla
+          # editor (id="toolbar") — a non-wasm word/ fails the build.
+          grep -q 'data-trunk' "$SRC/word/index.html" || ls "$SRC/word"/*_bg.wasm >/dev/null 2>&1 \
+            || { echo "staged word/ is not the wasm editor: $SRC/word"; exit 1; }
+          grep -q 'id="root"' "$SRC/word/index.html" \
+            && { echo "staged word/ is the retired React editor: $SRC/word"; exit 1; }
+          grep -q 'id="toolbar"' "$SRC/word/index.html" \
+            && { echo "staged word/ is the retired vanilla editor: $SRC/word"; exit 1; }
           mkdir -p frontend-dist && cp -a "$SRC/." frontend-dist/
           echo "frontend-dist from $SRC: $(ls frontend-dist | tr '\n' ' ')"
       - name: Build docserver image
@@ -59,11 +67,23 @@ jobs:
           print("demo docx entries:", len(z.namelist()), "bad:", bad)
           sys.exit(1 if bad else 0)
           PY
-      # WRONG APP fails the run; STALE only warns (an image rebuild for a
-      # docserver fix must not fail because the staged UI lags main).
-      - name: Verify public /word/ is the React editor (substance gate)
+      # WRONG APP fails the run (substance re-checked against the live serve —
+      # wasm markers required, retired React/vanilla markers rejected). The sha
+      # freshness check lives in deploy-freshness.cjs, which still asserts the
+      # retired React word/ (id="root") and needs a wasm-substance re-bake by
+      # its owner before it can run against this bundle.
+      - name: Verify public /word/ is the wasm editor (substance gate)
         run: |
+          rm -f /tmp/word-live.html
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            curl -fsS https://editor.cloud.graphwiz.ai/word/ -o /dev/null && break; sleep 3
+            curl -fsS https://editor.cloud.graphwiz.ai/word/ -o /tmp/word-live.html && break; sleep 3
           done
-          WO_FRESHNESS_ALLOW_STALE=1 node tests/parity/surfaces/deploy-freshness.cjs
+          [ -f /tmp/word-live.html ] || { echo "live /word/ unreachable"; exit 1; }
+          grep -q 'data-trunk' /tmp/word-live.html || grep -q '_bg.wasm' /tmp/word-live.html \
+            || { echo "live word/ is not the wasm editor"; exit 1; }
+          grep -q 'id="root"' /tmp/word-live.html \
+            && { echo "live word/ is the retired React editor"; exit 1; }
+          grep -q 'id="toolbar"' /tmp/word-live.html \
+            && { echo "live word/ is the retired vanilla editor"; exit 1; }
+          echo "live /word/ substance: wasm editor confirmed"
+          rm -f /tmp/word-live.html

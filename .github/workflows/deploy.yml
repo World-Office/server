@@ -78,9 +78,10 @@ jobs:
   # docker compose (opencloud-compose project, /home/weiss/opencloud-compose),
   # reachable only over the OpenVPN — GitHub runners can't SSH there, and the
   # /opt/worldoffice compose path this job once assumed never existed.
-  # Editor UI: the React editors were removed 2026-11-27 (ADR-F1, Leptos port
-  # pending), so this workflow no longer builds a frontend-dist and no longer
+  # Editor UI: this workflow no longer builds a frontend-dist and no longer
   # builds the docserver image (its Dockerfile COPYs frontend-dist/). The
   # docserver image is built on legion by build-docserver-image.yml, which
-  # takes the UI from the live editor-ui mount; existing installs keep serving
-  # the last staged bundle until a Leptos UI ships.
+  # takes the UI from the live editor-ui mount. word/ is the Leptos WASM
+  # editor, staged fresh from the tree by tests/parity/make-editor-ui.sh
+  # (build_word -> scripts/build-word-wasm.sh); sheet/slide/diagram/pdf still
+  # come from the suite artifact zip (React — no wasm port).
