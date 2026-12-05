@@ -29,6 +29,24 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 
 # a dist without the wasm bundle is not an editor — refuse to stage it
 [ -f "$OUT/index.html" ] || { echo "build-editor-wasm: no index.html in $OUT" >&2; exit 1; }
+
+# trunk emits ABSOLUTE asset links (href="/pkg-hash.js"). The docserver serves each
+# editor under a SUBPATH (/word/, /sheet/, ...) — absolute links 404 there and the
+# app renders empty (2026-12-05 prod incident: word/ deployed, zero assets loaded).
+# Rewrite them relative (./...) so the bundle serves from any mount prefix.
+/usr/bin/python3 - "$OUT/index.html" <<'PYREL'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+# trunk's dist asset links are absolute (/ops-*.css, /wo-*-*.js, /wo-*_bg.wasm, /pdfjs/).
+# Relative-ize: href="/foo" -> href="./foo" so the bundle serves from any mount prefix.
+s = re.sub(r'="/(ops-|wo-|pdfjs)([^"]*)"', r'="./\1\2"', s)
+open(p, 'w').write(s)
+PYREL
+grep -qE '(href|src)="/(ops|wo|pdfjs)' "$OUT/index.html" && {
+  echo "build-editor-wasm: $APP_NAME dist still has absolute asset links — the rewrite missed" >&2
+  exit 1
+}
 ls "$OUT"/*_bg.wasm >/dev/null 2>&1 || { echo "build-editor-wasm: no *_bg.wasm in $OUT" >&2; exit 1; }
 
 echo "build-editor-wasm: staged wasm $APP_NAME in $OUT ($(ls "$OUT" | wc -l) files)"
