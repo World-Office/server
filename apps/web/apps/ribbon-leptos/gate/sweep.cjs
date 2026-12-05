@@ -135,6 +135,17 @@ async function run() {
   for (const k of ['DEAD', 'err', 'ok', 'other', 'NO-DISPATCH'])
     log(`${counts[k] === rc[k] ? 'PASS' : 'FAIL'} ${k} ${counts[k]} === register ${rc[k]}`);
   for (const e of errors) log(`FAIL pageerror — ${e}`);
+  // uniform parity line (the same shape the 4 ports print via parity-common/sweep.cjs):
+  // gaps = DEAD + err that is NOT a registered HONEST state-empty refusal. The HONEST
+  // set (register.json) holds commands whose current answer is the EXPECTED refusal
+  // because the fixture doc lacks the pre-condition (remove-footer on a doc with no
+  // footer, macros with nothing recorded, ...) - they WORK, so they are not debt.
+  const honest = new Set(REGISTER.HONEST ?? []);
+  const honestErr = rows.filter((r) => r.cls === 'err' && honest.has(`${r.tab}:${r.id}`)).length;
+  log(`PARITY ribbon-leptos controls=${counts.controls} ok=${counts.ok} err=${counts.err} dead=${counts.DEAD} nodispatch=${counts['NO-DISPATCH']} gaps=${(counts.err - honestErr) + counts.DEAD}`);
+  for (const r of rows)
+    if (honest.has(`${r.tab}:${r.id}`) && r.cls === 'ok')
+      log(`FAIL ${r.tab}:${r.id} — registered HONEST (state-empty) but now answers ok — remove it from register.json HONEST`);
   log(failed ? `MODULE: ${failed} FAILED` : 'MODULE OK');
 }
 

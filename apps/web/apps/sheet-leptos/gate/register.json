@@ -1,0 +1,9 @@
+{
+ "note": "sheet-leptos parity register - empty baseline (2026-12-05). All gaps are measured live by gate/sweep.cjs; nothing pinned yet. HONEST gets a cmd only when its current err is the EXPECTED state-empty refusal (fixture lacks the pre-condition), not parity debt.",
+ "counts": {},
+ "DEAD": {},
+ "NO_DISPATCH": [],
+ "HONEST": [
+  "Sheets:cmd-sheet-del"
+ ]
+}

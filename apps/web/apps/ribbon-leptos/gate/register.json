@@ -1,5 +1,5 @@
 {
- "note": "dead-command register: re-baked 2026-12-05 on leptos-port (wo-wasm-a Wave A complete: 16 functional gaps closed \u2014 document theme model, gridlines, macros record/playback, review ops [compare/combine/mail-merge/encrypt/chat], text-from-file, shape rendering + draw-select tool, review-panel Escape-to-close, macros empty-state made an honest sentence). Live sweep: 217 controls, ok 165, err 5 [remove-footer/update-toc/delete-comment/resolve-comment/macros \u2014 all state-dependent empty-doc refusals: the op fires and refuses on the pre-condition], other 47, DEAD 0, NO-DISPATCH 0. gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write.",
+ "note": "dead-command register: re-baked 2026-12-05 on leptos-port (wo-wasm-a Wave A complete: 16 functional gaps closed \u2014 document theme model, gridlines, macros record/playback, review ops [compare/combine/mail-merge/encrypt/chat], text-from-file, shape rendering + draw-select tool, review-panel Escape-to-close, macros empty-state made an honest sentence). Live sweep: 217 controls, ok 165, err 5 [remove-footer/update-toc/delete-comment/resolve-comment/macros \u2014 all state-dependent empty-doc refusals: the op fires and refuses on the pre-condition], other 47, DEAD 0, NO-DISPATCH 0. gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write. 2026-12-05: HONEST set = the state-empty commands whose current err is the EXPECTED refusal (fixture doc lacks the pre-condition), not parity debt.",
  "counts": {
   "controls": 217,
   "DEAD": 0,
@@ -9,5 +9,12 @@
   "NO-DISPATCH": 0
  },
  "DEAD": {},
- "NO-DISPATCH": []
+ "NO-DISPATCH": [],
+ "HONEST": [
+  "Layout:remove-footer",
+  "References:update-toc",
+  "Collaboration:delete-comment",
+  "Collaboration:resolve-comment",
+  "View:macros"
+ ]
 }
