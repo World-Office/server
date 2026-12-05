@@ -158,6 +158,10 @@ campaign — every item is DONE and gate-measured; release work remains open.**
 
 ---
 
+## ODT standard / OOXML alternative (directive 2026-12-06)
+
+**Status: campaign `wo-odt-standard` running (director-driven, continuous).** The engine's I/O boundary inverts: ODT becomes the canonical open/save format, DOCX the alternative. The internal model stays `DocxBody` (the renderer rasterizes it); the new work is the `DocxBody<->OdfDocument` bridge in wo-x2t (which already depends on both crates), an `odt` arm in `create_document`, `Doc::to_odt()` as the default save, and the docserver/app defaulting to ODT. Done gate: `tests/parity/odt-standard-report.sh` (O1 bridge / O2 open-odt / O3 default-odt / O3a docx-alt / O4 no 5-app parity regression). After O1-O3 go green, the director finishes the roadmap remainder: export-to-file expansion, chart 3D, L4 fidelity for the non-docx editors, BEH-26/27/28/29, v1.0.0.
+
 ## Verification commands (how "done" is proven)
 
 ```sh
