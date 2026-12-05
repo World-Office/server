@@ -93,15 +93,32 @@ ODS writer) · `exportPdf` (shell conversion client → Blob download).
 `increaseDecimal` `decreaseDecimal` (all REAL: `SheetOp::SetStyle`, per-field merge,
 empty cells created on demand) · `clearFormatting` (real direct edit) ·
 `conditionalFormat` (REAL: the engine's `AboveAverage` rule over the selection) ·
-`removeConditionalFormat` (honest refusal — no removal op in wo-sheet).
+`removeConditionalFormat` (REAL: the exact inverse of the set op — it strips the rule's
+accent fill from every selected cell that still carries it, a direct model edit because
+`wo-sheet` bakes conditional styles into cells and ships no removal op; it refuses
+honestly when nothing in the selection carries the fill).
 
 **Data** (19) — `sort` `sortAscending` `sortDescending` `insertRow` `insertColumn`
 `deleteRow` `deleteColumn` (REAL engine ops) · `sum` `funcAverage` `funcCount` `funcMin`
 `funcMax` (REAL: the formula is stored as an engine cell raw, e.g. `=SUM(A1:B3)`, with
 the honest note that display shows formula text — wo-sheet has no recalc pass here) ·
-`funcIf` `funcVLookup` `filter` `insertCells` `deleteCells` `pivotTable`
-`dataValidation` (honest refusals: no function-arguments host / no autofilter model /
+`funcIf` `funcVLookup` (REAL via the FUNCTION-ARGUMENTS HOST — see below) ·
+`filter` `insertCells` `deleteCells` `pivotTable`
+`dataValidation` (honest refusals: no autofilter model /
 shift-cells is a Univer range op / no SheetOp to author pivots or validation rules).
+
+**The function-arguments host** (`funcIf` / `funcVLookup`, the React insert-function
+wizard's pattern): the click opens a small panel under the bar (`FuncPanel` in lib.rs)
+with one input per argument, pre-filled with sensible defaults (target = the active
+cell, table = the used block). Confirm builds the formula (`ops::build_if_formula` /
+`build_vlookup_formula` — argument validation happens at the host, never stored
+half-written), EVALUATES it — IF through `wo_formula::eval`'s function table, VLOOKUP
+through the app's own `eval_vlookup` (`wo-formula`'s evaluator has no lookup functions;
+the `functions/` module of that crate is dead code not included by its lib.rs) — then
+stores the formula in the target cell with the evaluated value on the status line. A
+formula the engine cannot evaluate (e.g. `#N/A`) is still stored, with the engine's
+error on the status — a spreadsheet stores what you typed. Escape / a grid click /
+Cancel close the host without storing.
 
 **Sheets** (5) — `insertSheet` `deleteSheet` `renameSheet` `duplicateSheet`
 `selectSheet` (REAL; the tab strip drives the same `select_sheet` path; rename/find
@@ -110,12 +127,30 @@ need a `value=` argument — the bar buttons say so honestly).
 **View** (9) — `zoom` `zoomIn` `zoomOut` `toggleGridlines` `colWidth` `rowHeight`
 (REAL) · `setMargins` `setOrientation` `setPageSize` (honest refusals — no print host).
 
-**Edit** (24: 7 real + 17 honest refusals) — `undo` `redo` `cut` `copy` `paste` `find` `replace` (ALL REAL —
+**Edit** (24: 11 real + 13 honest refusals) — `undo` `redo` `cut` `copy` `paste` `find` `replace` (ALL REAL —
 copy/paste through a session clipboard + `SheetOp::Paste`; find/replace take `value=`) ·
-`wrapText`, the 6 `insert*Chart`, the 3 `insert*Sparkline`, `bringForward`
+`wrapText` and the 3 `insert*Sparkline` are REAL too (see below) · the 6
+`insert*Chart`, `bringForward`
 `sendBackward` `bringToFront` `sendToBack` `alignObjects` `groupObjects`
-`ungroupObjects` (honest refusals: no wrap field in `CellStyle`, charts are a wo-chart
-host, sparklines have no model, arrange verbs target floating objects a grid has none).
+`ungroupObjects` (honest refusals: charts are a wo-chart
+host, arrange verbs target floating objects a grid has none).
+
+**Wrap text** (`wrapText`): a REAL render toggle. `CellStyle` has no wrap field (the
+engine model is out of this app's reach), so the wrapped cells live in
+`AppCtx::wrapped` — app render state keyed `(sheet, row, col)` — and the raster
+re-flows the wrapped values onto the lines that fit the cell width
+(`raster::wrap_text`, greedy, hard-splitting words that cannot fit). Lines past the
+cell height clip, exactly like a grid without row auto-fit. The caveat: the flag is
+render state, so it does not survive undo of other ops or an xlsx round-trip.
+
+**Sparklines** (`insertLineSparkline` / `insertColumnSparkline` /
+`insertWinLossSparkline`): a minimal real model. `wo-sheet` ships no sparkline model,
+so `AppCtx::sparks` carries them (`Spark { kind, sheet, at, src }`, one per cell —
+inserting over a cell replaces it). Source = the selection, or the used data block for
+a single-cell selection (the sort command's rule); no numeric values in the source is
+an honest refusal. The raster draws the chart INSIDE the target cell: a Bresenham
+polyline for line, scaled thin bars for column, green/red zero-tick bars for win/loss.
+Same caveat as wrap: the model is app-local, so sparklines are not serialized into xlsx.
 
 The React router's aliases fold onto the same handlers (`currencyFormat` →
 `numberFormatCurrency`, `percentFormat` → `numberFormatPercent`, `decimalFormat` →
@@ -126,9 +161,16 @@ canonical names keeps the bar/bus audit exact.
 
 - Number formats are stored and round-trip, but the RASTER shows raw values (no
   `0.00%` re-rendering — `wo-sheet`'s `format` module is not wired into the paint).
-- Formula cells display their formula text, not a recalculated result.
-- Charts, sparklines, pivot authoring, autofilter, data-validation authoring, print
-  page-setup, wrap text: honest refusals (see the command set above).
+- Formula cells display their formula text, not a recalculated result (the
+  function-arguments host is the one exception: it reports the evaluated value at
+  confirm time).
+- Charts, pivot authoring, autofilter, data-validation authoring, print
+  page-setup: honest refusals (see the command set above).
+- Wrap text + sparklines live in app render state (`AppCtx::wrapped` / `AppCtx::sparks`)
+  because `CellStyle` has no wrap field and there is no sparkline model in the engine —
+  the commands are REAL in the app (the raster renders both, with tests), but neither
+  survives an xlsx round-trip; wiring them into the engine model is the engine-side
+  follow-up (an engine task, outside this app's scope).
 - Column widths convert xlsx character-widths ↔ engine points at 1 char ≈ 7 pt.
 - Styles beyond `CellStyle`'s fields (borders, theme colors, rich values) are not
   preserved across open→save.

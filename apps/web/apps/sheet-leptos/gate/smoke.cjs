@@ -75,6 +75,93 @@ const ok = (m) => console.log('smoke ok: ' + m)
   if (!refused.includes('filter —')) fail(`filter must refuse honestly: "${refused}"`)
   ok('refusal: ' + refused.trim())
 
+  // ── the function-arguments host: IF() opened, filled, confirmed — stored AND evaluated ──
+  const census = () => page.evaluate(() => {
+    const c = document.querySelector('.page canvas')
+    if (!c) return -1
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+    let n = 0
+    for (let i = 0; i < d.length; i += 4) if (d[i] !== 255 || d[i + 1] !== 255 || d[i + 2] !== 255) n++
+    return n
+  })
+  await page.click('#cmd-func-if')
+  await page.waitForSelector('.funcpanel', { timeout: 10000 })
+  const fxTitle = await page.textContent('.fx-title')
+  if (!fxTitle.includes('IF() arguments')) fail(`the IF() host opened wrong: "${fxTitle}"`)
+  const fx = await page.$$('.fx-input')
+  if (fx.length !== 3) fail(`the IF() host has ${fx.length} fields, expected 3`)
+  await fx[0].fill('B2>10')   // B2 = 12 in the fixture → the TRUE branch
+  await fx[1].fill('1')
+  await fx[2].fill('0')
+  await page.click('#fx-confirm')
+  await page.waitForFunction(
+    () => document.querySelector('.statusbar')?.textContent?.includes('funcIf ok'),
+    null, { timeout: 10000 },
+  )
+  const inserted = await page.textContent('.statusbar')
+  if (!inserted.includes('IF() stored in A1')) fail(`IF() did not store: "${inserted}"`)
+  if (!inserted.includes('evaluates it to 1')) fail(`IF() did not evaluate: "${inserted}"`)
+  if (await page.$('.funcpanel')) fail('the host did not close after confirm')
+  ok('funcIf host: ' + inserted.trim())
+
+  // ── VLOOKUP through the same host: REAL evaluation over the fixture table ──
+  await page.click('#cmd-vlookup')
+  await page.waitForSelector('.funcpanel', { timeout: 10000 })
+  const vx = await page.$$('.fx-input')
+  if (vx.length !== 4) fail(`the VLOOKUP() host has ${vx.length} fields, expected 4`)
+  await vx[0].fill('Pads')    // A3 = Pads, B3 = 7 in the fixture
+  await vx[1].fill('A2:B6')
+  await vx[2].fill('2')
+  await vx[3].fill('EXACT')
+  await page.click('#fx-confirm')
+  await page.waitForFunction(
+    () => document.querySelector('.statusbar')?.textContent?.includes('funcVLookup ok'),
+    null, { timeout: 10000 },
+  )
+  const looked = await page.textContent('.statusbar')
+  if (!looked.includes('evaluates it to 7')) fail(`VLOOKUP() did not find Pads → 7: "${looked}"`)
+  ok('funcVLookup host: ' + looked.trim())
+
+  // ── sparkline: inserted into A1 over the used block, and the CELL really paints it ──
+  await page.click('.bar-tab:has-text("Edit")')
+  const inkBefore = await census()
+  await page.click('#cmd-spark-line')
+  await page.waitForFunction(
+    () => document.querySelector('.statusbar')?.textContent?.includes('sparkline inserted'),
+    null, { timeout: 10000 },
+  )
+  const spark = await page.textContent('.statusbar')
+  if (!spark.includes('Line sparkline inserted in A1 over A1:')) fail(`sparkline refused: "${spark}"`)
+  let inkAfter = inkBefore
+  for (let i = 0; i < 20 && inkAfter <= inkBefore; i++) {
+    await page.waitForTimeout(150)
+    inkAfter = await census()
+  }
+  if (inkAfter <= inkBefore) fail(`the sparkline did not paint (ink ${inkBefore} → ${inkAfter})`)
+  ok(`sparkline: ${spark.trim()} (ink ${inkBefore} → ${inkAfter})`)
+
+  // ── wrap text: a real render-state toggle, honestly reported ──
+  await page.click('#cmd-wrap')
+  await page.waitForFunction(
+    (prev) => document.querySelector('.statusbar')?.textContent !== prev,
+    spark, { timeout: 10000 },
+  )
+  const wrap = await page.textContent('.statusbar')
+  if (!wrap.includes('wrapText ok — wrap ON for A1')) fail(`wrap did not apply: "${wrap}"`)
+  ok('wrap: ' + wrap.trim())
+
+  // ── remove-conditional-format refuses honestly when nothing carries the fill ──
+  await page.click('.bar-tab:has-text("Home")')
+  await page.click('#cmd-cond-remove')
+  await page.waitForFunction(
+    (prev) => document.querySelector('.statusbar')?.textContent !== prev,
+    wrap, { timeout: 10000 },
+  )
+  const uncond = await page.textContent('.statusbar')
+  if (!uncond.includes('removeConditionalFormat — no conditional-format fill to remove'))
+    fail(`cond-remove must refuse honestly on a fill-less sheet: "${uncond}"`)
+  ok('cond-remove: ' + uncond.trim())
+
   if (errors.length) fail('page errors: ' + errors.join(' | '))
   ok('zero page errors')
 

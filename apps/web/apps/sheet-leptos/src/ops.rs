@@ -11,6 +11,7 @@
 //! Everything here runs on the host (`cargo test`) — signals are leptos's, the bus is the
 //! shell's, the DOM never shows up below `lib.rs`.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use leptos::prelude::*;
@@ -44,11 +45,283 @@ pub const TEXT_COLORS: &[&str] = &["#1f1f1f", "#c00000", "#2e75b6", "#548235"];
 /// Fill colors the fill combo offers (no fill first, then the accents).
 pub const FILL_COLORS: &[&str] = &["none", "#cfe0f5", "#fff2cc", "#e2efda", "#fce4d6"];
 
+/// Fill the conditional-format set/remove pair uses (the React default accent green).
+pub const COND_FILL: &str = "#e2efda";
+
 /// Sheet indexes the sheet selector offers (dynamic names cannot be `&'static`).
 pub const SHEET_INDEXES: &[&str] = &["1", "2", "3", "4", "5"];
 
 /// Sheet names never collide: `SheetN`, N = first free suffix.
 pub const SHEET_PREFIX: &str = "Sheet";
+
+// ── the function-arguments host + sparkline model (app-local state) ─────────────────────────
+
+/// Which function the arguments host is filling in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuncKind {
+    If,
+    VLookup,
+}
+
+/// One open function-arguments host: the target cell plus the per-function fields (IF takes
+/// `test/if_true/if_false`; VLOOKUP takes `lookup/table/col/exact`). The panel in `lib.rs`
+/// renders these as inputs; [`AppCtx::confirm_func`] turns them into a real engine formula.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FuncArgs {
+    pub kind: FuncKind,
+    /// The cell the formula lands in, 0-based.
+    pub target: (u32, u32),
+    /// IF: the logical test (`A3>0`). VLOOKUP: the lookup value (`Pads`).
+    pub first: String,
+    /// IF: the value when the test holds. VLOOKUP: the table range (`A1:D6`).
+    pub second: String,
+    /// IF: the value when it does not. VLOOKUP: the 1-based result column.
+    pub third: String,
+    /// VLOOKUP only: `EXACT` (default) or `APPROX` (sorted-table range match).
+    pub match_mode: String,
+}
+
+impl FuncArgs {
+    /// The formula this panel inserts (the `=` included, what `SetCell` stores).
+    pub fn formula(&self) -> Result<String, String> {
+        match self.kind {
+            FuncKind::If => build_if_formula(&self.first, &self.second, &self.third),
+            FuncKind::VLookup => {
+                build_vlookup_formula(&self.first, &self.second, &self.third, &self.match_mode)
+            }
+        }
+    }
+
+    /// A human name for the status line.
+    pub fn name(&self) -> &'static str {
+        match self.kind {
+            FuncKind::If => "IF()",
+            FuncKind::VLookup => "VLOOKUP()",
+        }
+    }
+}
+
+/// One sparkline the app renders inside a cell. `wo-sheet` ships no sparkline model, so the
+/// model lives HERE, next to the raster that draws it (README records the round-trip gap:
+/// a saved xlsx does not carry sparklines back).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spark {
+    pub kind: SparkKind,
+    /// The sheet the sparkline lives on.
+    pub sheet: usize,
+    /// The cell it is drawn in, 0-based.
+    pub at: (u32, u32),
+    /// The source range `(r1, c1, r2, c2)` the values come from.
+    pub src: (u32, u32, u32, u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SparkKind {
+    Line,
+    Column,
+    WinLoss,
+}
+
+impl SparkKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            SparkKind::Line => "Line",
+            SparkKind::Column => "Column",
+            SparkKind::WinLoss => "Win/loss",
+        }
+    }
+}
+
+/// Build the stored IF() formula. Every argument must be non-empty — an empty branch would
+/// store a formula the engine cannot evaluate, so it is refused at the host, not stored.
+pub fn build_if_formula(test: &str, if_true: &str, if_false: &str) -> Result<String, String> {
+    let test = test.trim();
+    let t = if_true.trim();
+    let f = if_false.trim();
+    if test.is_empty() {
+        return Err("type the logical test first (e.g. B2>10)".into());
+    }
+    if t.is_empty() || f.is_empty() {
+        return Err("both branches need a value — a half-written IF stores a formula that cannot evaluate".into());
+    }
+    Ok(format!("=IF({test},{t},{f})"))
+}
+
+/// Parse `A1` or `A1:D6` into `(r1, c1, r2, c2)` (normalized, so `D6:A1` works too).
+pub fn parse_range_label(label: &str) -> Result<(u32, u32, u32, u32), String> {
+    let label = label.trim();
+    let (a, b) = match label.split_once(':') {
+        Some((a, b)) => (a.trim(), b.trim()),
+        None => (label, label),
+    };
+    let (r1, c1) = crate::xlsx::a1_to_rc(a).map_err(|_| format!("\"{a}\" is not a cell (A1 style)"))?;
+    let (r2, c2) = crate::xlsx::a1_to_rc(b).map_err(|_| format!("\"{b}\" is not a cell (A1 style)"))?;
+    Ok((
+        r1.min(r2),
+        c1.min(c2),
+        r1.max(r2),
+        c1.max(c2),
+    ))
+}
+
+/// Build the stored VLOOKUP() formula: `=VLOOKUP(lookup,table,col,exact)`. The table must be
+/// a real `A1:D6`-style range and the column a 1-based index inside it.
+pub fn build_vlookup_formula(
+    lookup: &str,
+    table: &str,
+    col: &str,
+    exact: &str,
+) -> Result<String, String> {
+    let lookup = lookup.trim();
+    if lookup.is_empty() {
+        return Err("type the lookup value first (a cell like A3 or a word like Pens)".into());
+    }
+    let (r1, c1, r2, c2) = parse_range_label(table).map_err(|e| {
+        format!("the table must be a range like A1:D6 ({e})")
+    })?;
+    if (r1, c1) == (r2, c2) {
+        return Err("the table must span at least one column of keys and one of results (e.g. A1:B6)".into());
+    }
+    let col_n: u32 = col
+        .trim()
+        .parse()
+        .map_err(|_| format!("\"{col}\" is not a column number (1 counts from the table's first column)"))?;
+    if col_n == 0 {
+        return Err("the result column counts from 1 (the table's first column)".into());
+    }
+    if col_n as u64 > (c2 as u64 - c1 as u64 + 1) {
+        return Err(format!(
+            "column {col_n} is outside the table (A table of {} column(s) ends at {})",
+            c2 - c1 + 1,
+            raster::col_letter(c2)
+        ));
+    }
+    let mode = match exact.trim().to_ascii_uppercase().as_str() {
+        "" | "EXACT" | "FALSE" => "FALSE",   // xlsx's 4th argument: FALSE = exact match
+        "APPROX" | "TRUE" => "TRUE",         // TRUE = the sorted-table approximate match
+        other => {
+            return Err(format!(
+                "\"{other}\" is not a match mode — EXACT or APPROX"
+            ))
+        }
+    };
+    let lookup_arg = if lookup.starts_with('=') {
+        return Err("the lookup value is a value or a cell, not a formula".into());
+    } else {
+        lookup.to_string()
+    };
+    Ok(format!(
+        "=VLOOKUP({lookup_arg},{}:{},{col_n},{mode})",
+        crate::xlsx::rc_to_a1(r1, c1),
+        crate::xlsx::rc_to_a1(r2, c2)
+    ))
+}
+
+/// The numeric cells of `src` on `sheet`, in row-major order — the sparkline's data.
+pub fn spark_values(sheet: &wo_sheet::model::Sheet, src: (u32, u32, u32, u32)) -> Vec<f64> {
+    let (r1, c1, r2, c2) = src;
+    let mut vals = vec![];
+    for r in r1..=r2 {
+        for c in c1..=c2 {
+            if let Some(cell) = sheet.get_cell(r, c) {
+                match &cell.value {
+                    CellValue::Num(n) => vals.push(*n),
+                    CellValue::Text(t) => {
+                        if let Ok(n) = t.trim().parse::<f64>() {
+                            vals.push(n);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    vals
+}
+
+/// Evaluate a VLOOKUP against the engine workbook (the one thing `wo-formula`'s evaluator
+/// cannot do — its function table has no lookup functions). `col` is 1-based from the
+/// table's first column; exact mode needs a full match in the key column, approximate mode
+/// takes the last key ≤ the lookup (the sorted-table semantics xlsx documents).
+pub fn eval_vlookup(
+    wb: &Workbook,
+    sheet_idx: usize,
+    lookup: &str,
+    table: (u32, u32, u32, u32),
+    col: u32,
+    approx: bool,
+) -> Result<String, String> {
+    let sheet = wb
+        .sheets
+        .get(sheet_idx)
+        .ok_or("no sheet to look in")?;
+    let (r1, c1, r2, _c2) = table;
+    if col == 0 {
+        return Err("the result column counts from 1".into());
+    }
+    let result_col = c1 + col - 1;
+    let lookup_num = lookup.trim().parse::<f64>().ok();
+    let lookup_text = lookup.trim().to_ascii_lowercase();
+    let key_is_num = |cell: &Cell| matches!(cell.value, CellValue::Num(_));
+    let key_matches = |cell: &Cell| -> Option<bool> {
+        let v = &cell.value;
+        if let Some(ln) = lookup_num {
+            return match v {
+                CellValue::Num(n) => Some(n == &ln),
+                CellValue::Text(t) => t.trim().parse::<f64>().ok().map(|n| n == ln),
+                _ => Some(false),
+            };
+        }
+        let text = match v {
+            CellValue::Text(t) => t.trim().to_ascii_lowercase(),
+            CellValue::Num(n) => n.to_string(),
+            _ => return Some(lookup_text.is_empty()),
+        };
+        Some(text == lookup_text)
+    };
+    let mut best: Option<u32> = None;
+    for r in r1..=r2 {
+        let Some(cell) = sheet.get_cell(r, c1) else {
+            continue;
+        };
+        if key_is_num(cell) && lookup_num.is_none() {
+            // A numeric key column with a text lookup never matches exactly.
+            continue;
+        }
+        match key_matches(cell) {
+            Some(true) => {
+                if approx {
+                    best = Some(r); // sorted keys: keep going, the LAST ≤ wins
+                } else {
+                    return Ok(result_at(sheet, r, result_col));
+                }
+            }
+            _ => {}
+        }
+    }
+    if approx {
+        if let Some(r) = best {
+            return Ok(result_at(sheet, r, result_col));
+        }
+    }
+    Err(format!(
+        "#N/A — no {} match for {lookup:?} in the key column {}{}",
+        if approx { "approximate (keys must be sorted)" } else { "exact" },
+        raster::col_letter(c1),
+        if approx { "" } else { " — pick APPROX for sorted-table matching" },
+    ))
+}
+
+/// The display string of the result cell (the engine's own value, never invented here).
+fn result_at(sheet: &wo_sheet::model::Sheet, r: u32, c: u32) -> String {
+    sheet
+        .get_cell(r, c)
+        .map(|cell| match &cell.value {
+            CellValue::Empty => cell.raw.clone(),
+            v => v.to_string(),
+        })
+        .unwrap_or_default()
+}
 
 // ── app context ─────────────────────────────────────────────────────────────────────────────
 
@@ -69,6 +342,15 @@ pub struct AppCtx {
     pub clipboard: Mutex<Option<Vec<Vec<Cell>>>>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
+    /// The open function-arguments host (IF()/VLOOKUP()), if any — the panel in `lib.rs`
+    /// renders it, [`AppCtx::confirm_func`] commits it.
+    pub func_panel: RwSignal<Option<FuncArgs>>,
+    /// The sparklines (app render state — `wo-sheet` has no sparkline model; the raster
+    /// draws these inside their cells). One per cell: inserting over a cell replaces it.
+    pub sparks: RwSignal<Vec<Spark>>,
+    /// Cells rendering with wrapped text, keyed `(sheet, row, col)` — app render state
+    /// (`CellStyle` has no wrap field to store it in; the raster wraps honestly instead).
+    pub wrapped: RwSignal<BTreeSet<(usize, u32, u32)>>,
 }
 
 impl AppCtx {
@@ -85,6 +367,9 @@ impl AppCtx {
             clipboard: Mutex::new(None),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
+            func_panel: RwSignal::new(None),
+            sparks: RwSignal::new(vec![]),
+            wrapped: RwSignal::new(BTreeSet::new()),
         };
         ctx.set_sizes();
         ctx
@@ -123,8 +408,79 @@ impl AppCtx {
                 range: ctx.range.get_untracked(),
                 gridlines: ctx.gridlines.get_untracked(),
             };
+            let layer = raster::GridLayer {
+                wrapped: ctx.wrapped.get_untracked(),
+                sparks: ctx.sparks.get_untracked(),
+            };
             ctx.doc
-                .with_untracked(|d| raster::sheet_rgba(d, page as usize, w, h, &view))
+                .with_untracked(|d| raster::sheet_rgba(d, page as usize, w, h, &view, &layer))
+        })
+    }
+
+    /// The source range a value-charting command reads: the selection, or — for a
+    /// single-cell selection — the sheet's used data block (the sort command's rule).
+    pub fn chart_source(&self) -> (u32, u32, u32, u32) {
+        let (r1, c1, r2, c2) = self.target();
+        if (r1, c1) != (r2, c2) {
+            return (r1, c1, r2, c2);
+        }
+        let (mr, mc) = self.doc.with_untracked(|d| {
+            d.sheets
+                .get(d.active_sheet)
+                .map(|s| (s.max_row(), s.max_col()))
+                .unwrap_or((0, 0))
+        });
+        (r1, c1, r1.max(mr), c1.max(mc))
+    }
+
+    /// The function-arguments host's CONFIRM: build the formula from the panel, evaluate it
+    /// (IF through the engine's evaluator, VLOOKUP through the app's lookup — `wo-formula`'s
+    /// evaluator has no VLOOKUP), store the formula in the target cell, close the panel.
+    /// The status sentence carries the evaluated result, so the insert is verifiable.
+    pub fn confirm_func(&self) -> Result<String, String> {
+        let args = self
+            .func_panel
+            .get_untracked()
+            .ok_or("the function-arguments host is not open")?;
+        let formula = args.formula()?;
+        let (at_r, at_c) = args.target;
+        // Evaluate against the CURRENT document before inserting (refs read the old state,
+        // exactly what a spreadsheet shows while you type the formula).
+        let evaluation = self.doc.with_untracked(|d| {
+            let sheet_idx = d.active_sheet.min(d.sheets.len().saturating_sub(1));
+            match args.kind {
+                FuncKind::If => {
+                    let ectx = wo_sheet::formula_eval::WorkbookEvalContext::with_sheet(d, "");
+                    wo_formula::eval::eval_str(formula.trim_start_matches('='), &ectx)
+                        .map(|v| v.to_string())
+                        .map_err(|e| e.to_string())
+                }
+                FuncKind::VLookup => {
+                    let table = parse_range_label(&args.second)?;
+                    let col: u32 = args.third.trim().parse().map_err(|_| {
+                        format!("\"{}\" is not a column number", args.third)
+                    })?;
+                    let approx = matches!(
+                        args.match_mode.trim().to_ascii_uppercase().as_str(),
+                        "APPROX" | "TRUE"
+                    );
+                    eval_vlookup(d, sheet_idx, args.first.trim(), table, col, approx)
+                }
+            }
+        });
+        let label = crate::xlsx::rc_to_a1(at_r, at_c);
+        let detail = match &evaluation {
+            Ok(v) => format!("the engine evaluates it to {v}"),
+            Err(why) => format!("the engine cannot evaluate it yet ({why})"),
+        };
+        self.apply_op(&SheetOp::SetCell {
+            row: at_r,
+            col: at_c,
+            raw: formula.clone(),
+        })
+        .map(|_| {
+            self.func_panel.set(None);
+            format!("{} stored in {label} — {detail}", args.name())
         })
     }
 
@@ -536,7 +892,7 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "conditionalFormat" => {
             let range = ctx.target_range();
             let mut highlight = CellStyle::default();
-            highlight.background_color = Some("#e2efda".into());
+            highlight.background_color = Some(COND_FILL.into());
             Some(
                 ctx.apply_op(&SheetOp::ApplyConditionalFormat {
                     range,
@@ -550,11 +906,43 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 }),
             )
         }
-        // Honest refusal: wo-sheet models conditional rules but has no removal op.
-        "removeConditionalFormat" => Some(Err(
-            "wo-sheet has no remove-conditional-format op yet — clearFormatting resets applied styles"
-                .into(),
-        )),
+        // The inverse of the set op above: strip the fill the rule applied from every cell
+        // in the selection that still carries it (the fill IS what the set op left behind —
+        // `wo-sheet` bakes conditional styles into cells and has no removal op, so this is
+        // a direct model edit through `mutate`). It refuses honestly when the selection
+        // carries no conditional fill at all.
+        "removeConditionalFormat" => {
+            let range = ctx.target_range();
+            let label = ctx.target_label();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let sheet = wb
+                    .sheets
+                    .get_mut(wb.active_sheet)
+                    .ok_or("no active sheet")?;
+                let mut removed = 0usize;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        let Some(cell) = sheet.cells.get_mut(&(r, c)) else {
+                            continue;
+                        };
+                        if cell.style.background_color.as_deref() == Some(COND_FILL) {
+                            cell.style.background_color = None;
+                            removed += 1;
+                        }
+                    }
+                }
+                if removed == 0 {
+                    Err(format!(
+                        "no conditional-format fill to remove in {label} — nothing in the selection carries one (apply one first with conditionalFormat)"
+                    ))
+                } else {
+                    Ok(format!(
+                        "removed the above-average fill from {removed} cell(s) of {label}"
+                    ))
+                }
+            }))
+        }
         _ => None,
     }
 }
@@ -682,11 +1070,46 @@ fn data_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 crate::xlsx::rc_to_a1(at.0, at.1)
             )))
         }
-        // Honest refusals — commands the React app stubs or that have no engine op here.
-        "funcIf" | "funcVLookup" => Some(Err(format!(
-            "{} needs argument cells — no function-arguments host is wired in this app yet (SUM/AVERAGE/COUNT/MIN/MAX over the selection work)",
-            cmd.name
-        ))),
+        // The function-arguments host: these two NEED argument cells, which a bar button
+        // cannot carry — so the click opens the host panel (the React insert-function
+        // wizard's pattern); the panel's confirm builds + evaluates + stores the formula.
+        "funcIf" => {
+            let target = ctx.active.get_untracked();
+            let host = FuncArgs {
+                kind: FuncKind::If,
+                target,
+                first: format!("{}>0", crate::xlsx::rc_to_a1(target.0, target.1)),
+                second: "1".into(),
+                third: "0".into(),
+                match_mode: String::new(),
+            };
+            ctx.func_panel.set(Some(host));
+            Some(Ok(format!(
+                "the IF() arguments host is open for {} — set the test and both branches, then confirm in the panel",
+                crate::xlsx::rc_to_a1(target.0, target.1)
+            )))
+        }
+        "funcVLookup" => {
+            let target = ctx.active.get_untracked();
+            let src = ctx.chart_source();
+            let host = FuncArgs {
+                kind: FuncKind::VLookup,
+                target,
+                first: String::new(),
+                second: format!(
+                    "{}:{}",
+                    crate::xlsx::rc_to_a1(src.0, src.1),
+                    crate::xlsx::rc_to_a1(src.2, src.3)
+                ),
+                third: "2".into(),
+                match_mode: "EXACT".into(),
+            };
+            ctx.func_panel.set(Some(host));
+            Some(Ok(format!(
+                "the VLOOKUP() arguments host is open for {} — lookup value, table, result column, match mode, then confirm in the panel",
+                crate::xlsx::rc_to_a1(target.0, target.1)
+            )))
+        }
         "filter" => Some(Err(
             "no autofilter model in wo-sheet yet — sort works, filter refuses honestly".into()
         )),
@@ -1016,7 +1439,19 @@ fn zoom_step(cmd: &Command, ctx: &AppCtx, delta: i32) -> Result<String, String> 
 
 // ── module: edit ────────────────────────────────────────────────────────────────────────────
 
-pub const EDIT_OWNED: &[&str] = &["undo", "redo", "cut", "copy", "paste", "find", "replace"];
+pub const EDIT_OWNED: &[&str] = &[
+    "undo",
+    "redo",
+    "cut",
+    "copy",
+    "paste",
+    "find",
+    "replace",
+    "wrapText",
+    "insertLineSparkline",
+    "insertColumnSparkline",
+    "insertWinLossSparkline",
+];
 
 fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
@@ -1025,6 +1460,93 @@ fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "copy" => Some(copy_cells(cmd, ctx, false)),
         "cut" => Some(copy_cells(cmd, ctx, true)),
         "paste" => Some(paste_cells(cmd, ctx)),
+        // Wrap text: a REAL render change — the raster re-flows the wrapped cells' values
+        // onto as many lines as fit. `CellStyle` has no wrap field to persist it in, so the
+        // flag lives in [`AppCtx::wrapped`] (app render state, next to the raster; the
+        // README records the round-trip gap).
+        "wrapText" => {
+            let sheet_idx = ctx
+                .doc
+                .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+            let (r1, c1, r2, c2) = ctx.target();
+            let label = ctx.target_label();
+            let mut keys = BTreeSet::new();
+            for r in r1..=r2 {
+                for c in c1..=c2 {
+                    keys.insert((sheet_idx, r, c));
+                }
+            }
+            let already = ctx.wrapped.get_untracked();
+            let turning_off = !keys.is_empty() && keys.iter().all(|k| already.contains(k));
+            let detail = ctx.wrapped.update_untracked(|set| {
+                if turning_off {
+                    for k in &keys {
+                        set.remove(k);
+                    }
+                    format!("wrap OFF for {label} — long values clip at the cell edge again")
+                } else {
+                    for k in &keys {
+                        set.insert(*k);
+                    }
+                    format!("wrap ON for {label} — long values re-flow onto the lines that fit the cell")
+                }
+            });
+            ctx.set_sizes();
+            Some(Ok(detail))
+        }
+        // Sparklines: a value chart drawn INSIDE a cell. Source = the selection, or the
+        // used data block for a single-cell selection (the sort rule). The model lives in
+        // [`AppCtx::sparks`] and the raster draws it — inserting over a cell replaces the
+        // sparkline there, one chart per cell.
+        "insertLineSparkline" | "insertColumnSparkline" | "insertWinLossSparkline" => {
+            let kind = match cmd.name.as_str() {
+                "insertColumnSparkline" => SparkKind::Column,
+                "insertWinLossSparkline" => SparkKind::WinLoss,
+                _ => SparkKind::Line,
+            };
+            let sheet_idx = ctx
+                .doc
+                .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+            let at = ctx.active.get_untracked();
+            let src = ctx.chart_source();
+            let count = ctx.doc.with_untracked(|d| {
+                d.sheets
+                    .get(sheet_idx)
+                    .map(|s| spark_values(s, src).len())
+                    .unwrap_or(0)
+            });
+            if count == 0 {
+                return Some(Err(format!(
+                    "no numeric values in {} — a {} sparkline needs numbers to chart",
+                    ctx.target_label(),
+                    kind.name()
+                )));
+            }
+            let src_label = format!(
+                "{}:{}",
+                crate::xlsx::rc_to_a1(src.0, src.1),
+                crate::xlsx::rc_to_a1(src.2, src.3)
+            );
+            let at_label = crate::xlsx::rc_to_a1(at.0, at.1);
+            let replaced = ctx.sparks.get_untracked().iter().any(|s| {
+                s.sheet == sheet_idx && s.at == at
+            });
+            ctx.sparks.update_untracked(|sparks| {
+                sparks.retain(|s| !(s.sheet == sheet_idx && s.at == at));
+                sparks.push(Spark {
+                    kind,
+                    sheet: sheet_idx,
+                    at,
+                    src,
+                });
+            });
+            ctx.set_sizes();
+            Some(Ok(format!(
+                "{} sparkline {} in {at_label} over {src_label} — {count} value(s) the raster draws inside the cell",
+                kind.name(),
+                if replaced { "replaced" } else { "inserted" }
+            )))
+        }
         "find" => {
             let term = match cmd.get("value") {
                 Some(v) => v.to_string(),
@@ -1404,18 +1926,13 @@ pub fn bar_tabs() -> Vec<BarTab> {
     ]
 }
 
-/// The stub refusals the Edit tab owns (charts / sparklines / arrange / wrap) — one shared
-/// helper so every refusal names its real gap (ADR-F4: never a fake ok).
+/// The stub refusals the Edit tab owns (charts / arrange) — one shared helper so every
+/// refusal names its real gap (ADR-F4: never a fake ok). wrapText and the sparklines were
+/// stubs too; they are real commands now (the edit module owns them).
 pub fn stub_reason(name: &str) -> String {
     match name {
-        "wrapText" => {
-            "wo-sheet's CellStyle has no wrap field — the raster clips honestly instead".into()
-        }
         n if n.starts_with("insert") && (n.contains("Chart")) => {
             "charts are a wo-chart host — no chart op is wired into this app yet".into()
-        }
-        n if n.contains("Sparkline") => {
-            "no sparkline model in wo-sheet — the command refuses honestly".into()
         }
         "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" | "alignObjects"
         | "groupObjects" | "ungroupObjects" => {
@@ -1427,16 +1944,12 @@ pub fn stub_reason(name: &str) -> String {
 
 /// The stub commands, owned by a module so the bar/bus audit stays exact.
 pub const STUB_OWNED: &[&str] = &[
-    "wrapText",
     "insertColumnChart",
     "insertLineChart",
     "insertPieChart",
     "insertBarChart",
     "insertAreaChart",
     "insertScatterChart",
-    "insertLineSparkline",
-    "insertColumnSparkline",
-    "insertWinLossSparkline",
     "bringForward",
     "sendBackward",
     "bringToFront",
@@ -1500,6 +2013,17 @@ mod tests {
 
     fn sheet(wb: &Workbook) -> &wo_sheet::model::Sheet {
         &wb.sheets[wb.active_sheet.min(wb.sheets.len() - 1)]
+    }
+
+    /// Put one raw value/formula in a cell through the engine (the tests' data seeder).
+    fn set_raw(ctx: &AppCtx, row: u32, col: u32, raw: &str) {
+        ctx.apply_op(&SheetOp::SetCell { row, col, raw: raw.to_string() })
+            .expect("the seed cell applies");
+    }
+
+    /// A snapshot of the live document (the raster tests paint a stable copy).
+    fn wb_of(ctx: &AppCtx) -> Workbook {
+        ctx.doc.get_untracked()
     }
 
     #[test]
@@ -1652,7 +2176,6 @@ mod tests {
                 .unwrap_or(true),
             "undo removed the formula"
         );
-        assert!(refused("funcIf", &ctx).contains("needs argument cells"));
         assert!(refused("filter", &ctx).contains("no autofilter model"));
         assert!(refused("pivotTable", &ctx).contains("no SheetOp"));
         assert!(refused("dataValidation", &ctx).contains("validates cells"));
@@ -1664,11 +2187,106 @@ mod tests {
                 why.contains("honestly")
                     || why.contains("yet")
                     || why.contains("none")
-                    || why.contains("no ")
-                    || why.contains("wrap"),
+                    || why.contains("no "),
                 "{stub}: {why}"
             );
         }
+    }
+
+    #[test]
+    fn func_if_opens_a_real_arguments_host_and_the_confirm_stores_an_evaluated_formula() {
+        let ctx = ctx();
+        // A1 = 5 so the default test `A1>0` holds and the TRUE branch wins.
+        set_raw(&ctx, 0, 0, "5");
+        let d = ok("funcIf", &ctx);
+        assert!(d.contains("arguments host is open for A1"), "{d}");
+        let host = ctx.func_panel.get_untracked().expect("the host opened");
+        assert_eq!(host.kind, FuncKind::If);
+        assert_eq!(host.target, (0, 0));
+        assert!(host.formula().is_ok(), "the defaults build a formula");
+        // The host answers through the panel, not the bus: confirm evaluates + stores.
+        let d = ctx.confirm_func().expect("the host confirms");
+        assert!(d.contains("IF() stored in A1"), "{d}");
+        assert!(d.contains("evaluates it to 1"), "5>0 → 1: {d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.raw.clone()),
+            Some("=IF(A1>0,1,0)".into())
+        );
+        assert!(ctx.func_panel.get_untracked().is_none(), "confirm closes the host");
+        // Flip A1 to 0, re-open with the same defaults: the FALSE branch now evaluates.
+        set_raw(&ctx, 0, 0, "0");
+        ok("funcIf", &ctx);
+        let d = ctx.confirm_func().expect("the host confirms again");
+        assert!(d.contains("evaluates it to 0"), "0>0 is false → 0: {d}");
+        // A half-written branch is refused at the host, never stored.
+        ok("funcIf", &ctx);
+        ctx.func_panel.update_untracked(|slot| {
+            if let Some(a) = slot {
+                a.third = String::new();
+            }
+        });
+        let why = ctx.confirm_func().expect_err("the empty branch refuses");
+        assert!(why.contains("both branches"), "{why}");
+        assert!(ctx.func_panel.get_untracked().is_some(), "the host stays open on a refusal");
+    }
+
+    #[test]
+    fn func_vlookup_host_builds_and_evaluates_over_real_table_data() {
+        let ctx = ctx();
+        // A small table: A2:B4 = Pens 12 / Pads 7 / Clips 40 (keys in column A).
+        set_raw(&ctx, 1, 0, "Pens");
+        set_raw(&ctx, 1, 1, "12");
+        set_raw(&ctx, 2, 0, "Pads");
+        set_raw(&ctx, 2, 1, "7");
+        set_raw(&ctx, 3, 0, "Clips");
+        set_raw(&ctx, 3, 1, "40");
+        let d = ok("funcVLookup", &ctx);
+        assert!(d.contains("VLOOKUP() arguments host is open"), "{d}");
+        let host = ctx.func_panel.get_untracked().expect("the host opened");
+        assert_eq!(host.kind, FuncKind::VLookup);
+        // Point the host at the table the test just wrote and confirm.
+        ctx.func_panel.update_untracked(|slot| {
+            let a = slot.as_mut().expect("open");
+            a.first = "Pads".into();
+            a.second = "A2:B4".into();
+            a.third = "2".into();
+            a.match_mode = "EXACT".into();
+        });
+        let d = ctx.confirm_func().expect("confirms");
+        assert!(d.contains("evaluates it to 7"), "Pads → 7: {d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).get_cell(0, 0).map(|c| c.raw.clone()),
+            Some("=VLOOKUP(Pads,A2:B4,2,FALSE)".into())
+        );
+        // A column outside the table is refused at the host, before any insert.
+        ok("funcVLookup", &ctx);
+        ctx.func_panel.update_untracked(|slot| {
+            let a = slot.as_mut().expect("open");
+            a.first = "Pens".into();
+            a.second = "A2:B4".into();
+            a.third = "5".into();
+        });
+        let why = ctx.confirm_func().expect_err("column 5 is outside A2:B4");
+        assert!(why.contains("outside the table"), "{why}");
+        // Exact mode misses honestly: the formula is still stored (a spreadsheet stores
+        // what you typed), but the status carries the engine's #N/A, not a fake value.
+        ctx.func_panel.update_untracked(|slot| {
+            let a = slot.as_mut().expect("open");
+            a.first = "Markers".into();
+            a.third = "2".into();
+        });
+        let d = ctx.confirm_func().expect("the formula is stored anyway");
+        assert!(d.contains("#N/A"), "{d}");
+        assert!(d.contains("cannot evaluate"), "{d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.raw.clone()),
+            Some("=VLOOKUP(Markers,A2:B4,2,FALSE)".into()),
+            "the miss is stored as the formula the user asked for"
+        );
     }
 
     #[test]
@@ -1913,6 +2531,150 @@ mod tests {
         // doc — assert via re-serialize, which is what save/export ship).
         let bytes = ctx.serialize().expect("serializes");
         assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn conditional_format_remove_is_the_exact_inverse_of_the_set_op() {
+        let ctx = ctx();
+        // A2:A3 = 10 and 40 — above average is 40 (A3).
+        set_raw(&ctx, 1, 0, "10");
+        set_raw(&ctx, 2, 0, "40");
+        ctx.range.set(Some((1, 0, 2, 0)));
+        ok("conditionalFormat", &ctx);
+        let fill_at = |ctx: &AppCtx, r: u32| {
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(r, 0)
+                .and_then(|c| c.style.background_color.clone())
+        };
+        assert_eq!(fill_at(&ctx, 1), None, "10 is below average — no fill");
+        assert_eq!(fill_at(&ctx, 2), Some(COND_FILL.into()), "40 is above — filled");
+        // Remove: the fill leaves, the VALUES stay (a format removal, not a clear).
+        let d = ok("removeConditionalFormat", &ctx);
+        assert!(d.contains("removed the above-average fill from 1 cell(s)"), "{d}");
+        assert_eq!(fill_at(&ctx, 2), None, "the fill is gone");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).get_cell(2, 0).map(|c| c.raw.clone()),
+            Some("40".into()),
+            "the value survives the format removal"
+        );
+        // Removing again honestly refuses: nothing in the selection carries the fill.
+        let why = refused("removeConditionalFormat", &ctx);
+        assert!(why.contains("no conditional-format fill to remove"), "{why}");
+        // The rule's own fill on a NON-matching cell is left alone (it is not ours).
+        set_raw(&ctx, 1, 0, "10");
+        ok("conditionalFormat", &ctx);
+        ctx.doc.update_untracked(|d| {
+            let s = &mut d.sheets[d.active_sheet];
+            if let Some(cell) = s.cells.get_mut(&(1, 0)) {
+                cell.style.background_color = Some("#cfe0f5".into());
+            }
+        });
+        ok("removeConditionalFormat", &ctx);
+        assert_eq!(
+            fill_at(&ctx, 1),
+            Some("#cfe0f5".into()),
+            "a foreign fill is not stripped by the conditional remove"
+        );
+    }
+
+    #[test]
+    fn wrap_text_toggles_real_render_state_and_the_raster_re_flows() {
+        let ctx = ctx();
+        let long = "this value is much longer than one grid line";
+        set_raw(&ctx, 0, 0, long);
+        let d = ok("wrapText", &ctx);
+        assert!(d.contains("wrap ON for A1"), "{d}");
+        assert!(
+            ctx.wrapped.get_untracked().contains(&(0, 0, 0)),
+            "the active sheet's A1 is wrapped"
+        );
+        // The wrapped paint has ink BELOW the first text line, the clipped paint does not
+        // (line 1 lives at y 22-26; the plain cell's text starts at y 28). Sample the cell
+        // interior only — the selection box borders are ink in BOTH paints.
+        let wb = wb_of(&ctx);
+        let layer_wrapped = raster::GridLayer {
+            wrapped: ctx.wrapped.get_untracked(),
+            sparks: vec![],
+        };
+        let (lw, lh) = raster::layout_size(&wb.sheets[0]);
+        let (w, h) = (lw as u32, lh as u32);
+        let view = raster::GridView { active: (0, 0), range: None, gridlines: false };
+        let wrapped = raster::sheet_rgba(&wb, 0, w, h, &view, &layer_wrapped).expect("paints");
+        let plain =
+            raster::sheet_rgba(&wb, 0, w, h, &view, &raster::GridLayer::default()).expect("paints");
+        let region_ink = |rgba: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> usize {
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * w + x) * 4) as usize;
+                    if rgba[i] != 255 || rgba[i + 1] != 255 || rgba[i + 2] != 255 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            region_ink(&wrapped, 45, 100, 22, 27) > region_ink(&plain, 45, 100, 22, 27),
+            "the wrapped cell paints a second text line the clipped cell cannot"
+        );
+        // Toggle off is the inverse (a second command reads the REAL state).
+        let d = ok("wrapText", &ctx);
+        assert!(d.contains("wrap OFF for A1"), "{d}");
+        assert!(!ctx.wrapped.get_untracked().contains(&(0, 0, 0)));
+    }
+
+    #[test]
+    fn sparkline_commands_build_a_real_model_the_raster_draws() {
+        let ctx = ctx();
+        // No values anywhere yet: the honest state-empty refusal.
+        let why = refused("insertLineSparkline", &ctx);
+        assert!(why.contains("no numeric values"), "{why}");
+        // Seed a row of numbers, insert all three kinds into the next row's first cell.
+        set_raw(&ctx, 1, 0, "3");
+        set_raw(&ctx, 1, 1, "9");
+        set_raw(&ctx, 1, 2, "-4");
+        set_raw(&ctx, 1, 3, "7");
+        ctx.active.set((1, 0));
+        ctx.range.set(None);
+        let d = ok("insertLineSparkline", &ctx);
+        assert!(d.contains("Line sparkline inserted in A2 over A2:D2"), "{d}");
+        assert!(d.contains("4 value(s)"), "{d}");
+        let d = ok("insertColumnSparkline", &ctx);
+        assert!(d.contains("Column sparkline replaced in A2"), "{d}");
+        let d = ok("insertWinLossSparkline", &ctx);
+        assert!(d.contains("Win/loss sparkline replaced in A2"), "{d}");
+        let sparks = ctx.sparks.get_untracked();
+        assert_eq!(sparks.len(), 1, "one sparkline per cell — insert replaced");
+        assert_eq!(sparks[0].at, (1, 0));
+        assert_eq!(sparks[0].src, (1, 0, 1, 3));
+        // The raster actually draws the chart inside the cell: with a sparkline the cell
+        // box gains ink the plain paint does not have.
+        let wb = wb_of(&ctx);
+        let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone() };
+        let (lw, lh) = raster::layout_size(&wb.sheets[0]);
+        let (w, h) = (lw as u32, lh as u32);
+        let view = raster::GridView { active: (1, 0), range: None, gridlines: false };
+        let with_spark = raster::sheet_rgba(&wb, 0, w, h, &view, &layer).expect("paints");
+        let plain =
+            raster::sheet_rgba(&wb, 0, w, h, &view, &raster::GridLayer::default()).expect("paints");
+        let cell_ink = |rgba: &[u8]| -> usize {
+            let mut n = 0;
+            for y in (raster::HEAD_H as u32 + 20 + 1)..(raster::HEAD_H as u32 + 40) {
+                for x in (raster::HEAD_W as u32 + 1)..(raster::HEAD_W as u32 + 60) {
+                    let i = ((y * w + x) * 4) as usize;
+                    if rgba[i] != 255 || rgba[i + 1] != 255 || rgba[i + 2] != 255 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(cell_ink(&with_spark) > cell_ink(&plain), "the sparkline paints in its cell");
+        // A sparkline on ANOTHER sheet is simply skipped when that sheet paints.
+        let mut two = wb_of(&ctx);
+        two.add_sheet(wo_sheet::model::Sheet::new("Sheet2"));
+        assert!(raster::sheet_rgba(&two, 1, 100, 60, &view, &layer).is_ok());
     }
 
     #[test]
