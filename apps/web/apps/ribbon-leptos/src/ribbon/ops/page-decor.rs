@@ -31,13 +31,8 @@ pub const OWNED: &[&str] = &[
 /// with the command name and must not claim ` ok ` (asserted below — ADR-F4). These two are
 /// the model gaps the engine cannot hold yet; the reasons are the register's own texts, so
 /// the sweep's family classification keeps reading them.
-const HONEST_ERRS: &[(&str, &str)] = &[
-    (
-        "documentColors",
-        "the engine has no theme model (document colors come from the theme)",
-    ),
-    ("openTheme", "the engine has no theme model"),
-];
+const HONEST_ERRS: &[(&str, &str)] = &[];
+
 
 /// The gap for `command`, if it is ours and still open.
 pub fn honest_err(command: &str) -> Option<&'static str> {
@@ -110,6 +105,24 @@ fn run_break(ui: &Ui, command: &'static str) -> Result<String, String> {
     }
 }
 
+/// Apply a gallery theme by name through the engine's `open-theme` op (the engine's own
+/// refusal, e.g. an unknown scheme name, comes back verbatim).
+fn apply_theme(ui: &Ui, name: &str) -> Result<String, String> {
+    let layout = ui.doc().structure_value("open-theme", name.trim())?;
+    ui.refresh(&layout);
+    close_panel();
+    crate::editor::focus_input();
+    Ok(format!("theme `{name}` applied"))
+}
+
+/// Set scheme colors through the engine's `set-document-colors` op (the panel's swatch pick or
+/// a direct value). The engine renames the scheme Custom on any pick, like Word.
+fn apply_theme_colors(ui: &Ui, value: &str) -> Result<String, String> {
+    let layout = ui.doc().structure_value("set-document-colors", value.trim())?;
+    ui.refresh(&layout);
+    Ok(format!("document colors set ({value})"))
+}
+
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
@@ -122,6 +135,13 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         // The bare ribbon buttons open the panel in their mode; a valued dispatch runs the op.
         ("pageColor", None) => open_panel("color", "pageColor ok (pick a page color)"),
         ("openBreaksPanel", None) => open_panel("breaks", "openBreaksPanel ok (pick a break)"),
+        // The theme ops: the engine's crate::theme is the model — the bare buttons open the
+        // panel's theme mode, a valued dispatch lands the theme / colors (same engine call the
+        // panel's pickers make).
+        ("documentColors", None) => open_panel("theme", "documentColors ok (pick a scheme or color)"),
+        ("openTheme", None) => open_panel("theme", "openTheme ok (pick a theme)"),
+        ("openTheme", Some(name)) => apply_theme(ui, name),
+        ("documentColors", Some(color)) => apply_theme_colors(ui, color),
         // A picked swatch reports the engine's honest refusal — and the panel STAYS open:
         // the day the model gains a page background, the same click lands the color.
         ("pageColor", Some(color)) => apply(ui, "pageColor", color),
@@ -195,22 +215,38 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     STATE.with(|s| *s.borrow_mut() = Some((open, mode)));
 
     let status = ui.status;
-    // A swatch pick reports the engine's honest refusal (the panel stays for the model to land).
-    let pick = move |color: &'static str| {
+    // A swatch pick dispatches the op for the panel's current mode (pageColor or
+    // set-document-colors); the engine's honest refusal is reported verbatim.
+    let pick = move |command: &'static str, color: &'static str| {
         status.set(
             match exec(
                 &Cmd {
                     id: "",
-                    command: "pageColor",
+                    command,
                     value: Some(color.into()),
                 },
                 &ui,
             ) {
                 Some(Ok(text)) => text,
-                Some(Err(e)) => format!("pageColor failed — {e}"),
-                None => "pageColor (not available — internal)".into(),
+                Some(Err(e)) => format!("{command} failed — {e}"),
+                None => format!("{command} (not available — internal)"),
             },
         );
+    };
+    // A theme gallery pick applies the gallery scheme through the engine's open-theme op.
+    let pick_theme = move |name: &'static str| {
+        status.set(match exec(
+            &Cmd { id: "", command: "openTheme", value: Some(name.into()) },
+            &ui,
+        ) {
+            Some(Ok(text)) => {
+                close_panel();
+                crate::editor::focus_input();
+                text
+            }
+            Some(Err(e)) => format!("openTheme failed — {e}"),
+            None => "openTheme (not available — internal)".into(),
+        });
     };
     // A break button is the Insert tab's own control, dispatched from the panel.
     let run = move |command: &'static str| {
@@ -283,11 +319,23 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                             <button class="pd-sw" id=*id data-color=*hex
                                 title=format!("#{}", hex)
                                 style=format!("background:#{}", hex)
-                                on:click=move |_| pick(hex)></button>
+                                on:click=move |_| pick("pageColor", hex)></button>
                         }).collect::<Vec<_>>()}
                     </div>
                     <p class="pd-note">
                         "A page color is <w:background> in document.xml — the engine's model does not keep one yet, so a pick reports the honest gap."
+                    </p>
+                }.into_any(),
+                "theme" => view! {
+                    <div class="pd-swatches">
+                        <button class="pd-btn" id="th-Office" on:click=move |_| pick_theme("Office")>{"Office"}</button>
+                        <button class="pd-btn" id="th-Grayscale" on:click=move |_| pick_theme("Grayscale")>{"Grayscale"}</button>
+                        <button class="pd-btn" id="th-Blueprint" on:click=move |_| pick_theme("Blueprint")>{"Blueprint"}</button>
+                        <button class="pd-btn" id="th-Forest" on:click=move |_| pick_theme("Forest")>{"Forest"}</button>
+                        <button class="pd-btn" id="th-Sunset" on:click=move |_| pick_theme("Sunset")>{"Sunset"}</button>
+                    </div>
+                    <p class="pd-note">
+                        "A gallery theme applies the whole scheme (open-theme)."
                     </p>
                 }.into_any(),
                 _ => view! {
@@ -349,16 +397,15 @@ mod tests {
             exec(&cmd("openBreaksPanel", None), &ui()),
             Some(Err("the page-decor panel is not mounted".into()))
         );
-        // The model gaps, with the texts the UNAVAILABLE register carried.
+        // The theme ops are REAL now (the engine's crate::theme model): the bare buttons open
+        // the panel's theme mode — which, like every panel op, is not mounted in a host test.
         assert_eq!(
             exec(&cmd("documentColors", None), &ui()),
-            Some(Err(
-                "the engine has no theme model (document colors come from the theme)".into()
-            ))
+            Some(Err("the page-decor panel is not mounted".into()))
         );
         assert_eq!(
             exec(&cmd("openTheme", None), &ui()),
-            Some(Err("the engine has no theme model".into()))
+            Some(Err("the page-decor panel is not mounted".into()))
         );
         // A picked swatch: the engine's own honest refusal, byte for byte.
         assert_eq!(
