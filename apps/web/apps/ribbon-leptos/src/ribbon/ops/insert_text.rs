@@ -1,8 +1,9 @@
 //! Insert-tab text insertions. Date & Time and Symbol are REAL: the panel writes the current
 //! date (3 formats) or a picked symbol into the document through the engine's `insert_text`
-//! (plain text at the caret — the engine has no fields). The rest of the Insert tab's text
-//! objects — drop cap, text box, WordArt, text from file, equation, field, page number — are
-//! OWNED with an honest `Err` that names the gap, never a fake success.
+//! (plain text at the caret — the engine has no fields). Text-from-file reuses this very path
+//! (`ribbon::ops::file` calls [`insert`]). The remaining Insert tab text objects — drop cap,
+//! text box, WordArt, equation, field, page number — have honest `Err`s that name the gap,
+//! never a fake success.
 //!
 //! The ribbon button only opens the panel (`exec`); the panel's buttons insert. Both go through
 //! [`Ui::refresh`] → the new layout is painted, the overlay synced and the keyboard focus put
@@ -185,10 +186,20 @@ fn today() -> DateParts {
 }
 
 /// Insert `text` at the caret through the engine, paint the new layout, focus the editor.
-fn insert(ui: &Ui, text: &str) -> Result<(), String> {
+/// Shared by the panel's date/symbol buttons and by `textFromFile` (`ribbon::ops::file`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn insert(ui: &Ui, text: &str) -> Result<(), String> {
     let layout = ui.doc().insert_text(text)?;
     // refresh = re-raster + overlay + ribbon toggles + `editor::focus_input()`.
     ui.refresh(&layout);
+    Ok(())
+}
+
+/// Host twin of [`insert`]: the same engine call, no view (there is no DOM under `cargo test`
+/// — `ui.refresh` would panic in `editor::focus_input`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn insert(ui: &Ui, text: &str) -> Result<(), String> {
+    ui.doc().insert_text(text)?;
     Ok(())
 }
 
