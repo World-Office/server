@@ -27,8 +27,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// The 12 `a:clrScheme` slots, in scheme order — the order bare colors fill.
 pub const SLOTS: [&str; 12] = [
-    "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
-    "accent6", "hlink", "folHlink",
+    "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+    "hlink", "folHlink",
 ];
 
 /// The built-in schemes — the ribbon's Theme gallery picks one by name (case-insensitive).
@@ -78,7 +78,10 @@ pub fn gallery_theme(name: &str) -> Option<DocumentTheme> {
 
 /// The canonical spelling of a gallery name, from its lowercase form.
 fn gallery_display_name(lower: &str) -> Option<&'static str> {
-    GALLERY.iter().copied().find(|g| g.to_ascii_lowercase() == lower)
+    GALLERY
+        .iter()
+        .copied()
+        .find(|g| g.to_ascii_lowercase() == lower)
 }
 
 /// The per-document themes, keyed by doc handle like every store in `lib.rs`.
@@ -116,8 +119,12 @@ pub fn theme_json(handle: u32) -> serde_json::Value {
 
 /// `open-theme` — apply the gallery scheme `name` to the document.
 pub fn open_theme(handle: u32, name: &str) -> Result<(), String> {
-    let theme = gallery_theme(name)
-        .ok_or_else(|| format!("unknown theme `{name}` — the gallery is {}", GALLERY.join(", ")))?;
+    let theme = gallery_theme(name).ok_or_else(|| {
+        format!(
+            "unknown theme `{name}` — the gallery is {}",
+            GALLERY.join(", ")
+        )
+    })?;
     store().lock().unwrap().insert(handle, theme);
     Ok(())
 }
@@ -225,8 +232,8 @@ pub fn theme_xml(t: &DocumentTheme) -> String {
 pub fn inject_theme_part(handle: u32, package: Vec<u8>) -> Result<Vec<u8>, String> {
     let theme = current(handle).ok_or("no theme to inject")?;
     let xml = theme_xml(&theme);
-    let mut in_zip = zip::ZipArchive::new(Cursor::new(&package[..]))
-        .map_err(|e| format!("theme zip: {e}"))?;
+    let mut in_zip =
+        zip::ZipArchive::new(Cursor::new(&package[..])).map_err(|e| format!("theme zip: {e}"))?;
     let mut buf = Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(&mut buf);
     let opts = zip::write::SimpleFileOptions::default()
@@ -234,7 +241,9 @@ pub fn inject_theme_part(handle: u32, package: Vec<u8>) -> Result<Vec<u8>, Strin
     let mut rels: Option<String> = None;
     let mut ctypes: Option<String> = None;
     for i in 0..in_zip.len() {
-        let mut f = in_zip.by_index(i).map_err(|e| format!("theme zip entry: {e}"))?;
+        let mut f = in_zip
+            .by_index(i)
+            .map_err(|e| format!("theme zip entry: {e}"))?;
         match f.name() {
             // The part itself is re-added below; a stale one (or its absence) is the same.
             "word/theme/theme1.xml" => {}
@@ -334,6 +343,126 @@ mod tests {
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The theme part round-trips through a package the way a save does: `serialize_document`
+    /// of a document themed through the REAL ribbon op path (`apply_structure_op_with_value`
+    /// → `set-document-colors` / `open-theme`) replaces the package's theme part, and the
+    /// layout + dump carry what was set. This is the whole flow the ribbon's Colors / Theme
+    /// controls ride.
+    #[test]
+    fn a_themed_document_lays_out_dumps_and_saves_the_theme() {
+        // A minimal-but-real docx: one paragraph, the serializer's own parts.
+        let doc = wo_ooxml::model::OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Docx,
+            version: String::new(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(wo_ooxml::model::DocxBody {
+                blocks: vec![wo_ooxml::model::DocxBlock::Paragraph(
+                    wo_ooxml::model::DocxParagraph {
+                        runs: vec![wo_ooxml::model::DocxRun {
+                            text: "hello".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                )],
+                ..Default::default()
+            }),
+            xlsx_workbook: None,
+        };
+        let bytes = wo_ooxml::serializer::OoxmlSerializer::new()
+            .serialize(&doc)
+            .expect("serialize");
+        let h = crate::create_document(&bytes, "docx").expect("create");
+
+        // Unthemed: the layout's theme is null and a save does not add a theme part.
+        let before =
+            crate::layout_document_and_return_json(h, "A4", "portrait", 72.0).expect("layout");
+        let before: serde_json::Value = serde_json::from_str(&before).expect("json");
+        assert!(before[0]["theme"].is_null(), "{before}");
+
+        // The ribbon op path: apply a gallery scheme, then pick a color — each call returns
+        // the re-laid-out JSON, whose pages now carry the theme.
+        let layout = crate::apply_structure_op_with_value(
+            h,
+            "open-theme",
+            "Blueprint",
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("open-theme");
+        let pages: serde_json::Value = serde_json::from_str(&layout).expect("json");
+        assert_eq!(pages[0]["theme"]["name"], "Blueprint");
+        assert_eq!(pages[0]["theme"]["colors"]["accent2"], "#3F7FBF");
+
+        let layout = crate::apply_structure_op_with_value(
+            h,
+            "set-document-colors",
+            "accent1=#112233",
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("set-document-colors");
+        let pages: serde_json::Value = serde_json::from_str(&layout).expect("json");
+        assert_eq!(pages[0]["theme"]["name"], "Custom");
+        assert_eq!(pages[0]["theme"]["colors"]["accent1"], "#112233");
+        assert_ne!(layout, before, "the layout result changes with the theme");
+
+        // The dump carries the same thing (the ribbon's panel reads the dump).
+        let dump: serde_json::Value =
+            serde_json::from_str(&crate::dump_model(h).expect("dump")).expect("json");
+        assert_eq!(dump["theme"]["name"], "Custom");
+        assert_eq!(dump["theme"]["colors"]["accent1"], "#112233");
+
+        // The save: the package's theme part is what the ops set, with the rels and the
+        // content type consistent.
+        let package = crate::serialize_document(h).expect("serialize");
+        let mut zip = zip::ZipArchive::new(Cursor::new(&package[..])).expect("zip");
+        let xml: String = zip
+            .by_name("word/theme/theme1.xml")
+            .expect("theme part saved")
+            .bytes()
+            .map(|b| b.unwrap() as char)
+            .collect();
+        assert!(xml.contains("name=\"Custom\""), "{xml}");
+        assert!(xml.contains("val=\"112233\""), "{xml}");
+        assert!(
+            xml.contains("val=\"1E2A3C\""),
+            "Blueprint's dk2 rides along"
+        );
+        let ctypes: String = zip
+            .by_name("[Content_Types].xml")
+            .expect("content types")
+            .bytes()
+            .map(|b| b.unwrap() as char)
+            .collect();
+        assert!(ctypes.contains("application/vnd.openxmlformats-officedocument.theme+xml"));
+
+        // Re-parsed, the document still edits (the themed package is a working docx).
+        let h2 = crate::create_document(&package, "docx").expect("re-open");
+        crate::apply_structure_op_with_value(h2, "open-theme", "Sunset", "A4", "portrait", 72.0)
+            .expect("edit a re-opened themed document");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&crate::dump_model(h2).expect("dump"))
+                .expect("json")["theme"]["name"],
+            "Sunset"
+        );
+        // Release drops the theme with its document — each document's own.
+        crate::release_document(h2).expect("release");
+        assert!(theme_json(h2).is_null(), "release drops the theme");
+        assert!(
+            !theme_json(h).is_null(),
+            "another document's release is no concern of ours"
+        );
+        release(h);
+    }
+
     #[test]
     fn the_gallery_carries_the_named_schemes() {
         for name in GALLERY {
@@ -341,7 +470,9 @@ mod tests {
             assert_eq!(t.name, name);
             for (slot, color) in SLOTS.iter().zip(t.colors.iter()) {
                 assert_eq!(color.len(), 7, "{name} {slot}: {color}");
-                assert!(color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+                assert!(
+                    color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+                );
             }
         }
         assert!(gallery_theme("nope").is_none());
@@ -360,7 +491,10 @@ mod tests {
         assert_eq!(t["name"], "Forest");
         assert_eq!(t["colors"]["dk1"], "#142013");
         assert_eq!(t["colors"]["accent1"], "#3D6B35");
-        assert_ne!(t["colors"]["accent1"], "#4472C4", "the scheme is not Office's");
+        assert_ne!(
+            t["colors"]["accent1"], "#4472C4",
+            "the scheme is not Office's"
+        );
         release(h);
         assert!(theme_json(h).is_null(), "release drops the theme");
     }
@@ -370,10 +504,16 @@ mod tests {
         let h = handle();
         set_document_colors(h, "accent1=#112233, hlink=#00FF00").expect("pairs");
         let t = theme_json(h);
-        assert_eq!(t["name"], "Custom", "a picked scheme is Custom, like Word's");
+        assert_eq!(
+            t["name"], "Custom",
+            "a picked scheme is Custom, like Word's"
+        );
         assert_eq!(t["colors"]["accent1"], "#112233");
         assert_eq!(t["colors"]["hlink"], "#00FF00");
-        assert_eq!(t["colors"]["dk1"], "#000000", "untouched slots keep the base scheme");
+        assert_eq!(
+            t["colors"]["dk1"], "#000000",
+            "untouched slots keep the base scheme"
+        );
         // Bare colors fill SLOTS in order; aliases and #RGB land too.
         set_document_colors(h, "text1=#ABC background1=#edc accent2=FF0").expect("bare + aliases");
         let t = theme_json(h);
@@ -425,14 +565,19 @@ mod tests {
             .collect::<String>();
         assert!(xml.contains("name=\"Custom\""), "{xml}");
         assert!(xml.contains("val=\"112233\""), "{xml}");
-        assert!(xml.contains("val=\"10151D\""), "the base scheme's dk1 rides along");
+        assert!(
+            xml.contains("val=\"10151D\""),
+            "the base scheme's dk1 rides along"
+        );
         let rels = zip
             .by_name("word/_rels/document.xml.rels")
             .expect("rels")
             .bytes()
             .map(|b| b.unwrap() as char)
             .collect::<String>();
-        assert!(rels.contains("Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\""));
+        assert!(rels.contains(
+            "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\""
+        ));
         assert!(rels.contains("Target=\"theme/theme1.xml\""));
         let ctypes = zip
             .by_name("[Content_Types].xml")

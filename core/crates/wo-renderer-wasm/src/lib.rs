@@ -1494,6 +1494,9 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                 "marginPx": (page.layout.margin_px * 100.0).round() / 100.0,
                 "paragraphs": paras,
                 "selection_rects": selection_rects,
+                // The document theme (crate::theme) — what the `set-document-colors` /
+                // `open-theme` ops set, or `null` when the document was never themed.
+                "theme": theme::theme_json(doc_handle),
             })
         })
         .collect();
@@ -1646,6 +1649,8 @@ pub fn release_document(doc_handle: u32) -> Result<(), String> {
         .remove(&doc_handle);
 
     props::cleanup(doc_handle);
+
+    theme::release(doc_handle);
 
     Ok(())
 }
@@ -3359,9 +3364,17 @@ pub fn serialize_document(doc_handle: u32) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Serialization failed: {}", e))?;
     drop(model_store);
 
-    match original {
-        Some(original) => merge_document_xml(&original, &minimal).or(Ok(minimal)),
-        None => Ok(minimal),
+    let bytes = match original {
+        Some(original) => merge_document_xml(&original, &minimal).unwrap_or(minimal),
+        None => minimal,
+    };
+    // A document the theme ops touched saves its theme: the package's stale
+    // word/theme/theme1.xml is replaced by the one the ops set (crate::theme). An untouched
+    // document keeps whatever theme part its package carried, byte-for-byte.
+    if theme::has(doc_handle) {
+        theme::inject_theme_part(doc_handle, bytes)
+    } else {
+        Ok(bytes)
     }
 }
 
@@ -4470,7 +4483,13 @@ pub(crate) fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: b
 #[wasm_bindgen]
 pub fn dump_model(doc_handle: u32) -> Result<String, String> {
     let body = extract_body(doc_handle)?;
-    serde_json::to_string(&body).map_err(|e| e.to_string())
+    let mut v = serde_json::to_value(&body).map_err(|e| e.to_string())?;
+    // The document theme (crate::theme) rides the dump as an additive `theme` key — the
+    // body's own keys are untouched, so existing readers keep working.
+    if let serde_json::Value::Object(map) = &mut v {
+        map.insert("theme".into(), theme::theme_json(doc_handle));
+    }
+    serde_json::to_string(&v).map_err(|e| e.to_string())
 }
 
 /// The document's bookmarks as JSON — `[{"id":"1","name":"bm1"}, …]` in document order.

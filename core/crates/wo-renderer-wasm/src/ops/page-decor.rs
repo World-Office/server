@@ -1,5 +1,7 @@
 //! Page Decor — engine ops of the page_decor family (`crate::ops`): `insert-content-control`,
-//! plus the two honest stubs `set-page-color` and `set-document-colors`.
+//! the theme ops `set-document-colors` / `open-theme` (the ribbon's Colors / Theme picks,
+//! landing on the document theme model in `crate::theme`), plus the honest stub
+//! `set-page-color`.
 //!
 //! A content control is what OOXML makes of it: a block-level `w:sdt` wrapping the caret's
 //! block — or the whole span of blocks a selection covers — recorded as a
@@ -10,30 +12,36 @@
 //! label). An INLINE sdt over run ranges (`SdtMarker` on runs) is a different wrap model —
 //! a control around a table (or inside a cell) is refused honestly until that exists.
 //!
-//! `set-page-color` and `set-document-colors` have nothing to land in yet: a page background
-//! is `<w:background>` in document.xml and document colors come from the theme
-//! (word/theme/theme1.xml — an unmanaged part), and the model has no field for either, so
-//! both answer the honest gap (the host's swatch picker reports it). They stay registered
-//! here so the family's engine surface stays complete and the reasons live with the ops.
+//! The theme ops edit `crate::theme` — a per-document color scheme the body model has no
+//! field for (the theme is an unmanaged part): `set-document-colors` picks scheme colors
+//! (the scheme is renamed `Custom`, like Word's), `open-theme` applies a gallery scheme.
+//! The layout, the model dump and a save all honor what they set; `crate::theme`'s own tests
+//! hold the model's contract, this file's hold the ops'.
+//!
+//! `set-page-color` has nothing to land in yet: a page background is `<w:background>` in
+//! document.xml and the model has no field for it, so it answers the honest gap (the host's
+//! swatch picker reports it). It stays registered here so the family's engine surface stays
+//! complete and the reason lives with the op.
 //!
 //! Add op NAMES here (and nowhere else). Never edit `lib.rs` — call its `pub(crate)` helpers
 //! (`flat_paragraphs`, …) through `OpCtx`; `lib.rs` stores the body, clears a consumed
 //! selection and re-lays out after you return. Contract: an honest `Err` text does NOT start
 //! with the op name; unit tests live in `page_decor_tests` (inline — this family's file).
 use super::OpCtx;
-use crate::{flat_paragraphs, BlockPath};
+use crate::{flat_paragraphs, theme, BlockPath};
 use wo_ooxml::model::{DocxBody, DocxSdtWrap};
 
 /// The op names this family answers through [`super::dispatch`].
 pub const OPS: &[&str] = &[
     "set-page-color",
     "set-document-colors",
+    "open-theme",
     "insert-content-control",
 ];
 
 /// Ops the family does not implement (the model has no place for what they edit — see the
 /// module docs). The `stubs_answer_honestly` test in `ops::tests` asserts they refuse.
-pub const STUBS: &[&str] = &["set-page-color", "set-document-colors"];
+pub const STUBS: &[&str] = &["set-page-color"];
 
 /// Apply one op of the family. `value` is the host's string (trimmed by the host, never null).
 pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
@@ -42,9 +50,8 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         "set-page-color" => Err(
             "the engine has no page background — a page color is <w:background> in document.xml, which the model does not keep yet".into(),
         ),
-        "set-document-colors" => Err(
-            "the engine has no theme model (document colors come from the theme)".into(),
-        ),
+        "set-document-colors" => theme::set_document_colors(ctx.doc_handle, value.trim()),
+        "open-theme" => theme::open_theme(ctx.doc_handle, value.trim()),
         _ => Err(format!("unknown op for the page_decor family: `{op}`")),
     }
 }
@@ -285,8 +292,9 @@ mod page_decor_tests {
         assert_eq!(body.blocks.len(), 2, "the wrapper adds no block of its own");
     }
 
-    /// The stubs refuse, honestly: no page background and no theme model yet — and never an
-    /// op-name-first text (the host prefixes `<command> failed — `).
+    /// The stub refuses, honestly: no page background yet — and never an op-name-first text
+    /// (the host prefixes `<command> failed — `). The theme ops are real now; their contract
+    /// is the two tests below.
     #[test]
     fn the_model_gaps_refuse_honestly() {
         let mut ctx = ctx_with(1, 0, None);
@@ -297,5 +305,46 @@ mod page_decor_tests {
         }
         let err = apply("unknown-op", "", &mut ctx).expect_err("unknown op");
         assert!(!err.starts_with("unknown-op"), "{err}");
+    }
+
+    /// The theme ops land: a gallery scheme applies (`open-theme`), a picked color lands on
+    /// it (`set-document-colors`, renamed `Custom` like Word's) — the document theme carries
+    /// exactly what the ops set.
+    #[test]
+    fn the_theme_ops_land_on_the_document_theme() {
+        let mut ctx = ctx_with(1, 0, None);
+        apply("open-theme", "Forest", &mut ctx).expect("theme");
+        let t = theme::theme_json(ctx.doc_handle);
+        assert_eq!(t["name"], "Forest");
+        assert_eq!(t["colors"]["accent1"], "#3D6B35");
+        apply("set-document-colors", "accent1=#112233", &mut ctx).expect("color");
+        let t = theme::theme_json(ctx.doc_handle);
+        assert_eq!(
+            t["name"], "Custom",
+            "a picked scheme is Custom, like Word's"
+        );
+        assert_eq!(t["colors"]["accent1"], "#112233");
+        assert_eq!(
+            t["colors"]["dk1"], "#142013",
+            "the applied scheme's other slots stay"
+        );
+        theme::release(ctx.doc_handle);
+    }
+
+    /// Bad values refuse honestly — never op-name-first, and nothing is set.
+    #[test]
+    fn the_theme_ops_refuse_bad_values_honestly() {
+        let mut ctx = ctx_with(1, 0, None);
+        let err = apply("open-theme", "Nope", &mut ctx).expect_err("unknown theme");
+        assert!(!err.starts_with("open-theme"), "{err}");
+        let err = apply("set-document-colors", "accent9=#112233", &mut ctx).expect_err("slot");
+        assert!(!err.starts_with("set-document-colors"), "{err}");
+        let err = apply("set-document-colors", "accent1=zzz", &mut ctx).expect_err("color");
+        assert!(!err.starts_with("set-document-colors"), "{err}");
+        assert!(
+            theme::theme_json(ctx.doc_handle).is_null(),
+            "nothing was set"
+        );
+        theme::release(ctx.doc_handle);
     }
 }
