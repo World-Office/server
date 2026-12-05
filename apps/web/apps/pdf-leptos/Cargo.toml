@@ -1,0 +1,55 @@
+[package]
+name = "wo-pdf-leptos"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "World-Office PDF editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the wo-pdf engine, rendered by vendored pdf.js."
+
+# Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos,
+# apps/web/apps/visio-leptos and core/crates/wo-editor-shell). NOT a workspace member: own
+# Cargo.lock, own wasm-bindgen version (trunk auto-matches its CLI to it), never built by
+# `cargo build --workspace`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Leptos 0.8 (csr = client-side rendering), the exact stack the word app, the shell and the
+# visio reference port ship on.
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+serde_json = "1"
+web-sys = { version = "0.3", features = [
+  # shell canvas (CanvasPageView + thumbnails): raster upload, click coordinates, wheel
+  "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "MouseEvent", "WheelEvent",
+  "Element", "HtmlElement", "DomRect", "Window", "Document",
+  # boot (?doc= / ?doc_id=): read the query string, fetch the document as bytes
+  "Location", "Request", "RequestInit", "Response", "Headers",
+  # export: hand the converted bytes to a download (Blob -> object URL -> anchor click)
+  "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
+  # the search box: an <input>'s value + Enter key
+  "HtmlInputElement", "KeyboardEvent",
+] }
+
+# The generic editor substrate: docclient (the ONE /api/documents client), conversion
+# (/api/conversion/convert), canvas (CanvasPageView), command_bus, app_frame (command bar,
+# status line, file-menu verbs, boot). Root-workspace crate; path dep from the app side.
+wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
+
+# The pdf ENGINE: PDF parse (+ per-page text + /Annots extraction) — core/crates/wo-pdf.
+# Pure Rust, so the SAME parse runs on the host (cargo test) and inside the wasm module.
+# The page RASTER in the browser is pdf.js's job (vendored under pdfjs/, see README);
+# wo-pdf-render is the pdfium host backend and is deliberately NOT a dependency here.
+wo-pdf = { path = "../../../../core/crates/wo-pdf" }
+
+# Engine-first wasm release profile — the workspace's settings under which every wasm bundle
+# in this repo ships (opt-level "z" blows stack frames past the browser's 1 MB wasm stack).
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# panic = "abort" is NOT set: unwinding must stay available.

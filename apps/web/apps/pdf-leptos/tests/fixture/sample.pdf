@@ -1,0 +1,60 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R /Annots [5 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Text /Rect [440 640 560 700] /Contents (This annotation was parsed from the fixture by wo-pdf) /T (wo-pdf-leptos) /M (D:20261205) >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Length 273 >>
+stream
+q 0.29 0.53 0.83 rg 72 420 220 120 re f Q
+BT
+/F1 12 Tf 0 0 0 rg
+/F1 24 Tf 1 0 0 1 72 720 Tm (World-Office PDF fixture) Tj
+/F1 12 Tf 1 0 0 1 72 690 Tm (page 1 of 2 - this text is searchable) Tj
+/F1 12 Tf 1 0 0 1 72 660 Tm (The pdf editor renders this page with pdf.js) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Length 249 >>
+stream
+q 0.29 0.53 0.83 rg 72 420 220 120 re f Q
+BT
+/F1 12 Tf 0 0 0 rg
+/F1 24 Tf 1 0 0 1 72 720 Tm (Page two) Tj
+/F1 12 Tf 1 0 0 1 72 690 Tm (page 2 of 2 - the second searchable page) Tj
+/F1 12 Tf 1 0 0 1 72 660 Tm (Use View > Next Page to come here) Tj
+ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000269 00000 n 
+0000000395 00000 n 
+0000000569 00000 n 
+0000000666 00000 n 
+0000000990 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info << /Title (World-Office pdf fixture) /Producer (wo-pdf-leptos) >> >>
+startxref
+1290
+%%EOF
