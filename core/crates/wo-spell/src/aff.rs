@@ -794,10 +794,9 @@ REP f ph"#;
     fn test_parse_real_en_us_aff() {
         // Load the actual en-US.aff file (repo-relative, was a machine-pinned
         // frontend-dist path that only existed on one dev box)
-        let aff_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../apps/web/apps/documenteditor-react/public/dictionaries/en-US.aff"
-        );
+        // The en-US.aff test fixture lives in the spell crate itself — it used to be
+        // pinned to a frontend app path (documenteditor-react), which no longer exists.
+        let aff_path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/en-US.aff");
         let content = std::fs::read_to_string(aff_path).expect("Failed to read en-US.aff");
         let result = parse_aff(&content);
 

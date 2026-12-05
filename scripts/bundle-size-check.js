@@ -2,7 +2,7 @@
 /**
  * Bundle size checker for World Office web editors.
  *
- * Reads dist output directories for editor-shell and workspace editor apps,
+ * Reads dist output directories for the editor apps and workspace editor apps,
  * reports total sizes for each entry chunk, and warns if any entry chunk
  * exceeds 10 MB.
  *
@@ -23,13 +23,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, "..")
 const APPS_WEB = path.join(ROOT, "apps/web/apps")
 
+// The editor apps in THIS repo. The React suite (documenteditor-react,
+// spreadsheeteditor-react, presentationeditor-react, pdfeditor-react,
+// visioeditor-react, editor-shell) was retired 2026-12-05 in favour of the
+// Leptos wasm editors; ribbon-leptos (the word editor, trunk build) is the
+// editor app remaining here. Missing dists report "skipped", not a failure.
 const EDITOR_APPS = [
-  "documenteditor-react",
-  "spreadsheeteditor-react",
-  "presentationeditor-react",
-  "pdfeditor-react",
-  "visioeditor-react",
-  "editor-shell",
+  "ribbon-leptos",
 ]
 
 const ENTRY_PATTERNS = ["index.html", "assets/index-*.js", "assets/index-*.mjs"]
