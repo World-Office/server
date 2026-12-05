@@ -432,6 +432,225 @@ fn parse_color(color: &str) -> Result<Color, String> {
     }
 }
 
+// ── shape rasterization ──────────────────────────────────────────────────────────────────
+//
+// The layout engine paints a page's images with [`Canvas::draw_image`], which sniffs PNG /
+// JPEG bytes. A floating shape is not an image — so the layout engine rasterizes each
+// `DocxShape` to a small PNG here (host and wasm, the same code path) and lands it among the
+// page's images: the shape APPEARS on the page, behind the text, with its fill, outline,
+// selection ring and — where the rasterizer's font library has faces — its text.
+
+use wo_ooxml::model::DocxShape;
+
+/// Parse a bare `RRGGBB` hex colour (the model's `DocxShape::fill` / `line` form, no `#`).
+fn hex_color(hex: &str) -> Option<Color> {
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(Color::new(
+        byte(0)? as f32 / 255.0,
+        byte(2)? as f32 / 255.0,
+        byte(4)? as f32 / 255.0,
+        1.0,
+    ))
+}
+
+/// CRC-32 (IEEE, polynomial 0xEDB88320) of `data`, big-endian — a PNG chunk's checksum.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// One PNG chunk: length (big-endian), type, data, CRC-32 over type + data.
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let mut body = Vec::with_capacity(4 + data.len());
+    body.extend_from_slice(kind);
+    body.extend_from_slice(data);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+}
+
+/// Encode 8-bit RGBA pixel data as a PNG — no dependency, no compression: the IDAT is a zlib
+/// stream (0x78 0x01) of STORED deflate blocks over the unfiltered scanlines (one 0 filter
+/// byte per row), each block at most 65 535 bytes, closed by the stream's Adler-32. Every
+/// PNG decoder — including the `image` crate the tests decode with — accepts stored blocks.
+pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    assert_eq!(
+        rgba.len(),
+        (width as usize) * (height as usize) * 4,
+        "encode_png: the buffer is width×height RGBA8"
+    );
+    // The unfiltered scanlines: every row leads with filter type 0 (None).
+    let mut raw = Vec::with_capacity((width as usize + 1) * (height as usize));
+    let stride = (width as usize) * 4;
+    for y in 0..height as usize {
+        raw.push(0u8);
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+    // zlib stream header (deflate, 32 KiB window, fastest), then the stored blocks.
+    let mut idat = vec![0x78u8, 0x01u8];
+    let mut blocks = raw.as_slice();
+    while !blocks.is_empty() {
+        let (chunk, rest) = blocks.split_at(blocks.len().min(65_535));
+        let last = rest.is_empty();
+        idat.push(if last { 1 } else { 0 });
+        idat.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+        idat.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
+        idat.extend_from_slice(chunk);
+        blocks = rest;
+    }
+    idat.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit depth, RGBA, deflate, adaptive, no interlace
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &idat);
+    png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Adler-32 of `data` (the zlib stream's trailing checksum).
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + byte as u32) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    (b << 16) | a
+}
+
+/// The shape's default fill / outline — Word's accent blue, when the shape carries no colour.
+const SHAPE_DEFAULT_FILL: &str = "2E74B5";
+const SHAPE_DEFAULT_LINE: &str = "1F4E79";
+/// The selection ring a selected shape rasterizes with — the same accent the caret paints.
+const SHAPE_RING: &str = "2F6FED";
+
+/// Rasterize one `DocxShape` to a PNG of `width_px` × `height_px`: the geometry (rect and
+/// roundRect as a fill with an outline of fill bands — a stroked axis-aligned rect path
+/// floods the whole bounding box; ellipse, diamond and triangle as stroked polygon paths;
+/// `line` as a stroked horizontal rule), the selection ring when `selected`, and the shape's
+/// text centred where the rasterizer's font library has faces (an empty library draws no
+/// glyphs — the geometry still paints). The rasterizer's own `FontLibrary::new()` has system
+/// faces on the host; wasm engines load Liberation into the LAYOUT engine's library, which
+/// is not clonable — so shape text is best-effort by design, the geometry never is.
+pub fn rasterize_shape_png(shape: &DocxShape, width_px: u32, height_px: u32) -> Vec<u8> {
+    let w = width_px.max(2).min(4096);
+    let h = height_px.max(2).min(4096);
+    let mut canvas = Canvas::new(w, h);
+    canvas.set_font_library(FontLibrary::new());
+    let fill = shape
+        .fill
+        .as_deref()
+        .and_then(hex_color)
+        .unwrap_or_else(|| hex_color(SHAPE_DEFAULT_FILL).expect("constant hex"));
+    let line = shape
+        .line
+        .as_deref()
+        .and_then(hex_color)
+        .unwrap_or_else(|| hex_color(SHAPE_DEFAULT_LINE).expect("constant hex"));
+
+    // The geometry lives inside a 2-px outline: fill bands for the boxed kinds (a stroked
+    // rect path floods its bounding box), stroked paths for the round ones.
+    let band = 2.0f32;
+    let (fx, fy) = (band, band);
+    let (fw, fh) = (w as f32 - 2.0 * band, h as f32 - 2.0 * band);
+    use wo_renderer::color::Paint;
+    match shape.shape_type.as_str() {
+        "ellipse" | "oval" | "circle" => {
+            canvas.set_fill(Paint::Color(fill));
+            canvas.begin_path();
+            canvas.ellipse(w as f32 / 2.0, h as f32 / 2.0, fw / 2.0, fh / 2.0);
+            canvas.fill();
+            canvas.set_stroke(Paint::Color(line));
+            canvas.stroke();
+        }
+        "diamond" | "triangle" | "isocelesTriangle" => {
+            let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+            let points: [(f32, f32); 3] = if shape.shape_type == "diamond" {
+                [(cx, fy), (fx + fw, cy), (cx, fy + fh)]
+            } else {
+                [(cx, fy), (fx + fw, fy + fh), (fx, fy + fh)]
+            };
+            canvas.set_fill(Paint::Color(fill));
+            canvas.begin_path();
+            let (first, rest) = points.split_first().expect("three points");
+            canvas.move_to(first.0, first.1);
+            for (x, y) in rest {
+                canvas.line_to(*x, *y);
+            }
+            canvas.close_path();
+            canvas.fill();
+            canvas.set_stroke(Paint::Color(line));
+            canvas.stroke();
+        }
+        "line" => {
+            canvas.set_stroke(Paint::Color(line));
+            canvas.begin_path();
+            canvas.move_to(fx, h as f32 / 2.0);
+            canvas.line_to(fx + fw, h as f32 / 2.0);
+            canvas.stroke();
+        }
+        // rect, roundRect, text-box shapes and anything boxed: an outline block with the
+        // fill inset inside it (a rounded rect's corners paint square — the geometry the
+        // hit-test reasons about is the box anyway).
+        _ => {
+            canvas.set_fill(Paint::Color(line));
+            canvas.fill_rect(fx, fy, fw, fh);
+            canvas.set_fill(Paint::Color(fill));
+            canvas.fill_rect(fx + band, fy + band, fw - 2.0 * band, fh - 2.0 * band);
+        }
+    }
+
+    // The selection ring: a 2-px band just inside every edge, the overlay's highlight as far
+    // as a rasterized shape can carry one.
+    if shape.selected {
+        canvas.set_fill(Paint::Color(hex_color(SHAPE_RING).expect("constant hex")));
+        let edge = 2.0;
+        let (rx, ry) = (0.0, 0.0);
+        let (rw, rh) = (w as f32, h as f32);
+        canvas.fill_rect(rx, ry, rw, edge);
+        canvas.fill_rect(rx, ry + rh - edge, rw, edge);
+        canvas.fill_rect(rx, ry, edge, rh);
+        canvas.fill_rect(rx + rw - edge, ry, edge, rh);
+    }
+
+    // The shape's text (its text-box paragraphs joined), drawn when faces exist.
+    let text: String = shape
+        .text
+        .iter()
+        .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !text.is_empty() {
+        let size = (h as f32 * 0.25).clamp(8.0, 16.0);
+        canvas.draw_text(
+            &text,
+            6.0,
+            (h as f32 / 2.0 + size * 0.35) as f64,
+            size as f64,
+            "sans-serif",
+            line,
+        );
+    }
+
+    encode_png(&canvas.to_rgba_bytes(), w, h)
+}
+
 /// Public accessor for lib.rs to get the CANVAS_STORE reference.
 pub fn get_canvas_store() -> &'static Mutex<HashMap<u32, Canvas>> {
     CANVAS_STORE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -465,6 +684,105 @@ mod tests {
         let handle = create_canvas(100, 100);
         let result = render_rect(handle, 10.0, 10.0, 50.0, 50.0, "#FF0000");
         assert!(result.is_ok());
+    }
+
+    /// The PNG encoder writes a decodable image: the `image` crate reads the exact width,
+    /// height and pixel colours back out of the bytes.
+    #[test]
+    fn encode_png_round_trips_through_the_image_decoder() {
+        let (w, h) = (3u32, 2u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[0xFF, 0x00, 0x00, 0xFF]);
+        }
+        let png = encode_png(&rgba, w, h);
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let decoded = image::load_from_memory(&png).expect("a valid PNG");
+        assert_eq!((decoded.width(), decoded.height()), (w, h));
+        let rgba = decoded.to_rgba8();
+        assert_eq!(rgba.get_pixel(1, 1).0, [0xFF, 0x00, 0x00, 0xFF]);
+    }
+
+    /// A rect shape rasterizes to its box: the fill inside, the outline band at the inset,
+    /// the page-white margin outside — decodable, the right size, the right pixels.
+    #[test]
+    fn a_rect_shape_rasterizes_with_its_fill_and_outline() {
+        let shape = DocxShape {
+            shape_type: "rect".into(),
+            width_emu: 40 * 9525,
+            height_emu: 30 * 9525,
+            fill: Some("FF0000".into()),
+            line: Some("0000FF".into()),
+            ..Default::default()
+        };
+        let png = rasterize_shape_png(&shape, 40, 30);
+        let decoded = image::load_from_memory(&png).expect("a valid PNG");
+        assert_eq!((decoded.width(), decoded.height()), (40, 30));
+        let px = decoded.to_rgba8();
+        assert_eq!(px.get_pixel(20, 15).0[..3], [0xFF, 0x00, 0x00], "the fill");
+        assert_eq!(
+            px.get_pixel(3, 3).0[..3],
+            [0x00, 0x00, 0xFF],
+            "the outline band"
+        );
+        assert_eq!(px.get_pixel(0, 0).0, [255, 255, 255, 255], "the margin");
+    }
+
+    /// An ellipse fills its inscribed oval: the centre is the fill, the bounding box's corner
+    /// stays page-white (a rect's corner would be fill).
+    #[test]
+    fn an_ellipse_rasterizes_inside_its_box() {
+        let shape = DocxShape {
+            shape_type: "ellipse".into(),
+            width_emu: 60 * 9525,
+            height_emu: 40 * 9525,
+            fill: Some("00AA00".into()),
+            ..Default::default()
+        };
+        let decoded =
+            image::load_from_memory(&rasterize_shape_png(&shape, 60, 40)).expect("a valid PNG");
+        let px = decoded.to_rgba8();
+        assert_eq!(
+            px.get_pixel(30, 20).0[..3],
+            [0x00, 0xAA, 0x00],
+            "the centre"
+        );
+        assert_eq!(
+            px.get_pixel(0, 0).0[..3],
+            [255, 255, 255],
+            "the corner stays outside the oval"
+        );
+    }
+
+    /// A selected shape rasterizes with the selection ring: the very edge pixels carry the
+    /// ring colour, not the fill.
+    #[test]
+    fn a_selected_shape_carries_the_selection_ring() {
+        let shape = DocxShape {
+            shape_type: "rect".into(),
+            width_emu: 30 * 9525,
+            height_emu: 20 * 9525,
+            fill: Some("FF0000".into()),
+            selected: true,
+            ..Default::default()
+        };
+        let decoded =
+            image::load_from_memory(&rasterize_shape_png(&shape, 30, 20)).expect("a valid PNG");
+        let px = decoded.to_rgba8();
+        let ring = px.get_pixel(0, 10).0;
+        assert_ne!(
+            &ring[..3],
+            [0xFF, 0x00, 0x00],
+            "the edge is the ring, not the fill"
+        );
+        let unselected = DocxShape {
+            selected: false,
+            ..shape.clone()
+        };
+        let plain = image::load_from_memory(&rasterize_shape_png(&unselected, 30, 20))
+            .expect("a valid PNG")
+            .to_rgba8();
+        assert_ne!(px.get_pixel(0, 10).0, plain.get_pixel(0, 10).0);
     }
 
     #[test]

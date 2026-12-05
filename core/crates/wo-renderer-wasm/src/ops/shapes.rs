@@ -1,5 +1,5 @@
-//! Shapes — engine ops of the shapes family (`crate::ops`): pictures, equations, and the
-//! floating objects the model keeps but the renderer never lays out.
+//! Shapes — engine ops of the shapes family (`crate::ops`): pictures, equations, text
+//! objects, and the floating shape tree the layout engine positions and paints.
 //!
 //! What the MODEL can represent, laid out as far as the renderer draws it:
 //! * `insert-image` — a `DocxBlock::Image` (`DocxImage`: bytes + extent in EMU + wrap mode),
@@ -17,9 +17,19 @@
 //! * `insert-text-box` — the text as a bordered paragraph after the caret paragraph (the
 //!   model's `w:pBdr`, drawn as a box on all four sides): visible, editable, round-tripped.
 //! * `insert-text-art` — the text as 36-pt bold coloured type after the caret paragraph.
-//! * `insert-shape` — an honest `Err` ([`STUBS`]): a shape is a floating `wps` drawing; the
-//!   model keeps a `<w:drawing>` only as verbatim XML on a run and has no shape primitive to
-//!   build one, so an insertion would be invisible — refused, not faked.
+//! * `insert-shape` — a real floating shape on the tree (`DocxBody::shapes`): `value` is
+//!   `[kind] [WxH] [RRGGBB]` — the preset geometry (`rect`, `roundRect`, `ellipse`,
+//!   `diamond`, `triangle`, `line`), a pixel size, a fill colour; a bare value inserts the
+//!   default 120×80 accent-blue rect. The shape lands SELECTED (the Draw panel's op target),
+//!   stacked below the tree's current bottom, and the layout engine positions it at its
+//!   float's side and offsets (`layout::shape_rect`), rasterizes it onto the page among the
+//!   images the painter draws behind the text, and wraps body text around its rect.
+//! * `draw-select` — the Draw tab's selection tool, an engine hit-test: `value` is the
+//!   click position as `x,y` in page pixels; the topmost shape under the point
+//!   (`layout::hit_test_shape` — the same placement rule the layout painted) becomes the
+//!   selection, a miss clears it. The ribbon's click → `x,y` plumbing is the Draw panel's
+//!   (the clipboard family owns the control until it rewires); the tool itself lives here,
+//!   with the engine.
 //!
 //! The layout now draws a run's inline picture (`DocxRun.image_rid`, see
 //! `layout::place_inline_images`), so a LOADED inline picture is no longer invisible.
@@ -60,6 +70,7 @@ pub const OPS: &[&str] = &[
     "insert-text-box",
     "insert-text-art",
     "insert-equation",
+    "draw-select",
     "bring-forward",
     "send-backward",
     "align-shapes",
@@ -70,12 +81,10 @@ pub const OPS: &[&str] = &[
     "set-wrap",
 ];
 
-/// The ops that answer an honest `Err` (the renderer lays out no floating drawing) — `ops::mod`'s
-/// `stubs_answer_honestly` test covers exactly these; the family's own tests cover the rest.
-///
-/// Only `insert-shape` stays a stub: everything else in the family is implemented (the Draw +
-/// Layout shape controls act on the shape tree, their contract is this file's own tests).
-pub const STUBS: &[&str] = &["insert-shape"];
+/// The ops that answer an honest `Err` — none: the family is fully implemented (every op
+/// mutates the document the way its name says), so `ops::mod`'s `stubs_answer_honestly`
+/// exempts the family wholesale and the family's own tests hold the contract.
+pub const STUBS: &[&str] = &[];
 
 /// EMU per CSS pixel at 96 dpi (914 400 EMU per inch ÷ 96) — the layout engine's scale for a
 /// `DocxImage` extent (`layout.rs`: EMU ÷ 12700 × 4/3).
@@ -86,10 +95,8 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     match op {
         "insert-image" => insert_image(value.trim(), ctx),
         "insert-equation" => insert_equation(value.trim(), ctx),
-        "insert-shape" => Err(
-            "the renderer lays out no shapes — a shape is a floating drawing the model keeps as raw XML and never draws"
-                .into(),
-        ),
+        "insert-shape" => insert_shape(value.trim(), ctx),
+        "draw-select" => draw_select(value.trim(), ctx),
         "insert-text-box" => insert_text_box(value.trim(), ctx),
         "insert-text-art" => insert_text_art(value.trim(), ctx),
         "bring-forward" => bring_forward(value.trim(), ctx),
@@ -327,6 +334,124 @@ fn float_offsets(shape: &DocxShape) -> (u32, u32) {
         .as_ref()
         .map(|f| (f.offset_x, f.offset_y))
         .unwrap_or((0, 0))
+}
+
+/// The preset geometry a shape value names, normalized from the gallery's common spellings.
+fn shape_kind(word: &str) -> Result<&'static str, String> {
+    Ok(match word.to_ascii_lowercase().as_str() {
+        "rect" | "rectangle" | "square" => "rect",
+        "roundrect" | "rounded" | "rounded-rect" | "rounded-rectangle" => "roundRect",
+        "ellipse" | "oval" | "circle" => "ellipse",
+        "diamond" => "diamond",
+        "triangle" => "triangle",
+        "line" => "line",
+        other => {
+            return Err(format!(
+                "insert a shape the gallery draws — rect, roundRect, ellipse, diamond, triangle or line; not `{other}`"
+            ))
+        }
+    })
+}
+
+/// `insert-shape [kind] [WxH] [RRGGBB]`: a REAL floating shape on the tree — the preset
+/// geometry (default `rect`), a pixel extent (default 120×80, EMU at 9525 per px), a fill
+/// (default the accent blue; the outline stays the family default). The shape lands
+/// SELECTED — the Draw panel's next op targets it — at the left margin, stacked below the
+/// tree's current bottom so repeated inserts build a page of shapes; `layout_document`
+/// positions it (`shape_rect`), rasterizes it onto the page and wraps the body text around
+/// it. A bare value inserts the default rect — a ribbon click means "a shape, now".
+fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let mut words = value.split_whitespace();
+    let kind = shape_kind(words.next().unwrap_or("rect"))?;
+    let (mut width_px, mut height_px) = (120u32, 80u32);
+    let mut fill = String::from("2E74B5");
+    if let Some(size) = words.next() {
+        let (w, h) = size
+            .split_once('x')
+            .ok_or_else(|| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
+        width_px = w
+            .parse::<u32>()
+            .map_err(|_| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
+        height_px = h
+            .parse::<u32>()
+            .map_err(|_| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
+        if width_px == 0 || height_px == 0 {
+            return Err(format!(
+                "shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"
+            ));
+        }
+    }
+    if let Some(colour) = words.next() {
+        if colour.len() != 6 || !colour.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "shape fill is a 6-digit hex colour (RRGGBB), e.g. 2E74B5; not `{colour}`"
+            ));
+        }
+        fill = colour.to_ascii_uppercase();
+    }
+    // Below the tree's current bottom (the insert-smart-art stack), so inserts never overlap.
+    let top = ctx
+        .body
+        .shapes
+        .iter()
+        .map(|s| {
+            let (_, y) = float_offsets(s);
+            y.saturating_add(s.height_emu)
+        })
+        .fold(0u32, u32::max)
+        .saturating_add(300_000); // one small gap (≈ 0.3 cm) between stacked shapes
+                                  // The new shape takes the selection: it is the Draw panel's one op target (Word selects
+                                  // what it just inserted, never what it inserted before).
+    for shape in &mut ctx.body.shapes {
+        shape.selected = false;
+    }
+    ctx.body.shapes.push(DocxShape {
+        shape_type: kind.into(),
+        width_emu: width_px * EMU_PER_PX,
+        height_emu: height_px * EMU_PER_PX,
+        float: Some(DocxShapeFloat {
+            align: "left".into(),
+            offset_x: 0,
+            offset_y: top,
+        }),
+        fill: Some(fill),
+        selected: true,
+        wrap_mode: "square".into(),
+        ..Default::default()
+    });
+    Ok(())
+}
+
+/// `draw-select x,y` — the Draw tab's selection tool, as an engine hit-test: the topmost
+/// shape under the page point becomes the selection (its `selected` flag, the Draw panel's
+/// op target and the raster's highlight ring); a miss clears the selection, like Word's
+/// click on empty canvas. The rects come from [`crate::layout::hit_test_shape`] — the same
+/// placement rule the layout painted, so a click can never select a rect the page does not
+/// show.
+fn draw_select(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let (x, y) = value.split_once(',').ok_or_else(|| {
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
+    })?;
+    let x = x.trim().parse::<f32>().map_err(|_| {
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
+    })?;
+    let y = y.trim().parse::<f32>().map_err(|_| {
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
+    })?;
+    let hit = crate::layout::hit_test_shape(&ctx.body.shapes, x, y);
+    for shape in &mut ctx.body.shapes {
+        shape.selected = false;
+    }
+    if let Some(i) = hit {
+        ctx.body.shapes[i].selected = true;
+    }
+    Ok(())
 }
 
 /// `align-shapes <edge>`: set the selected shapes' position to a common edge or centre.
@@ -1026,16 +1151,126 @@ mod shapes_tests {
         );
     }
 
-    /// A shape is still refused honestly (the model has no shape primitive): never the op
-    /// name first, never a change to the body.
+    /// `insert-shape` is real: the value's kind / size / fill land as a SELECTED shape on
+    /// the tree, stacked below the tree's bottom — the layout then positions it
+    /// (`layout::shape_rect`) and rasterizes it onto the page (the layout's own tests).
     #[test]
-    fn a_shape_is_refused_honestly() {
+    fn an_inserted_shape_lands_selected_in_the_tree() {
         let mut c = ctx();
-        let e = apply("insert-shape", "rectangle", &mut c).expect_err("refused");
-        assert!(!e.starts_with("insert-shape"), "{e}");
-        assert!(e.starts_with("the renderer lays out no shapes"), "{e}");
-        assert!(e.contains("raw XML"), "{e}");
+        apply("insert-shape", "", &mut c).expect("a bare click inserts the default shape");
+        assert_eq!(c.body.shapes.len(), 1, "one shape on the tree");
+        let s = &c.body.shapes[0];
+        assert_eq!(s.shape_type, "rect", "the default kind");
+        assert_eq!(s.width_emu, 120 * EMU_PER_PX, "the default width (120 px)");
+        assert_eq!(s.height_emu, 80 * EMU_PER_PX, "the default height (80 px)");
+        assert_eq!(s.fill.as_deref(), Some("2E74B5"), "the accent fill");
+        assert!(s.selected, "the Draw panel's op target");
+        assert_eq!(s.wrap_mode, "square");
+        let (x, y) = float_offsets(s);
+        assert_eq!((x, y), (0, 300_000), "first insert: below the (empty) tree");
+        // A second insert stacks BELOW the first — inserts never overlap.
+        apply("insert-shape", "", &mut c).expect("insert");
+        assert_eq!(c.body.shapes.len(), 2);
+        assert!(
+            !c.body.shapes[0].selected,
+            "the new shape takes the selection"
+        );
+        assert!(c.body.shapes[1].selected);
+        assert_eq!(
+            float_offsets(&c.body.shapes[1]).1,
+            300_000 + 80 * EMU_PER_PX + 300_000,
+            "below the first shape's bottom"
+        );
+        // The body the caret edits is untouched: shapes are floating, not flow.
         assert_eq!(c.body.blocks.len(), 2);
+    }
+
+    /// The value grammar: `[kind] [WxH] [RRGGBB]` — every piece optional except the shape
+    /// itself, every mis-value refused honestly (never the op name first, never a change).
+    #[test]
+    fn the_insert_shape_value_grammar() {
+        let mut c = ctx();
+        apply("insert-shape", "  ellipse 200x100 8FAADC ", &mut c).expect("insert");
+        let s = &c.body.shapes[0];
+        assert_eq!(s.shape_type, "ellipse");
+        assert_eq!(s.width_emu, 200 * EMU_PER_PX);
+        assert_eq!(s.height_emu, 100 * EMU_PER_PX);
+        assert_eq!(s.fill.as_deref(), Some("8FAADC"));
+        // Common gallery spellings normalize to the preset geometry.
+        apply("insert-shape", "rectangle", &mut c).expect("insert");
+        assert_eq!(c.body.shapes[1].shape_type, "rect");
+        apply("insert-shape", "Oval", &mut c).expect("insert");
+        assert_eq!(c.body.shapes[2].shape_type, "ellipse");
+        apply("insert-shape", "rounded", &mut c).expect("insert");
+        assert_eq!(c.body.shapes[3].shape_type, "roundRect");
+        // Bad values are refused honestly and change nothing.
+        for bad in ["star", "20x30", "rect big", "rect 200x100 zzzzzz"] {
+            let e = apply("insert-shape", bad, &mut c)
+                .expect_err("a value the grammar does not name is refused");
+            assert!(!e.starts_with("insert-shape"), "{bad}: {e}");
+        }
+        assert_eq!(c.body.shapes.len(), 4, "the refusals changed nothing");
+    }
+
+    /// `draw-select x,y` is the Draw tab's selection tool: the topmost shape under the page
+    /// point becomes the selection, a miss clears it — the rects are the layout's own
+    /// (`layout::shape_rect` over `default_page_layout`), so a click selects what the page
+    /// painted.
+    #[test]
+    fn draw_select_selects_the_shape_at_the_click() {
+        let mut c = ctx();
+        apply("insert-shape", "rect 100x50", &mut c).expect("insert");
+        apply("insert-shape", "ellipse 100x50", &mut c).expect("insert");
+        // The second shape stacked below the first: two non-overlapping rects to click.
+        let pl = crate::layout::default_page_layout();
+        let (x0, y0, w0, h0) = crate::layout::shape_rect(&c.body.shapes[0], &pl, pl.content_y);
+        let (x1, y1, w1, h1) = crate::layout::shape_rect(&c.body.shapes[1], &pl, pl.content_y);
+        assert!(
+            y0 + h0 <= y1,
+            "the second shape sits below the first (no overlap)"
+        );
+        // A click inside the first shape selects it and only it.
+        apply(
+            "draw-select",
+            &format!("{},{}", x0 + w0 / 2.0, y0 + h0 / 2.0),
+            &mut c,
+        )
+        .expect("select");
+        assert!(c.body.shapes[0].selected && !c.body.shapes[1].selected);
+        // A click inside the second shape moves the selection.
+        apply(
+            "draw-select",
+            &format!("{},{}", x1 + w1 / 2.0, y1 + h1 / 2.0),
+            &mut c,
+        )
+        .expect("select");
+        assert!(!c.body.shapes[0].selected && c.body.shapes[1].selected);
+        // A click on empty canvas clears the selection (Word's click-away).
+        apply(
+            "draw-select",
+            &format!("{},{}", pl.content_x + 5.0, pl.content_y + 5.0),
+            &mut c,
+        )
+        .expect("miss");
+        assert!(
+            c.body.shapes.iter().all(|s| !s.selected),
+            "a miss deselects"
+        );
+        let _ = (h1,);
+    }
+
+    /// The tool's edges: an empty tree answers `Ok` (a click on empty canvas — nothing to
+    /// select, nothing to lie about), a malformed position is refused honestly, an unknown
+    /// op stays refused by name.
+    #[test]
+    fn draw_select_on_an_empty_tree() {
+        let mut c = ctx();
+        apply("draw-select", "100,100", &mut c).expect("a miss on an empty tree");
+        assert!(c.body.shapes.is_empty());
+        let e = apply("draw-select", "somewhere", &mut c).expect_err("refused");
+        assert!(!e.starts_with("draw-select"), "{e}");
+        let e = apply("draw-select", "12.5,", &mut c).expect_err("refused");
+        assert!(!e.starts_with("draw-select"), "{e}");
         let e = apply("insert-unknown", "", &mut c).expect_err("refused");
         assert_eq!(e, "unknown op for the shapes family: `insert-unknown`");
     }
