@@ -24,7 +24,26 @@ impl OoxmlSerializer {
         if let Some(ref prot) = settings.protection {
             xml.push_str("\n  <w:documentProtection w:edit=\"");
             xml.push_str(prot.as_str());
-            xml.push_str("\"/>");
+            xml.push('"');
+            // The password form (the way Word's Restrict Editing with a
+            // password writes it): the crypt attribute set + hash + salt, the
+            // same element the docserver writes — a hash written here
+            // verifies there and vice versa.
+            if let (Some(ref hash), Some(ref salt)) =
+                (&settings.protection_hash, &settings.protection_salt)
+            {
+                xml.push_str(&format!(
+                    r#" w:enforcement="1" w:cryptProviderType="rsaFull""#
+                ));
+                xml.push_str(
+                    r#" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny""#,
+                );
+                xml.push_str(&format!(
+                    r#" w:cryptAlgorithmSid="14" w:cryptSpinCount="100000""#
+                ));
+                xml.push_str(&format!(r#" w:hash="{hash}" w:salt="{salt}""#));
+            }
+            xml.push_str("/>");
         }
 
         xml.push_str("\n</w:settings>");

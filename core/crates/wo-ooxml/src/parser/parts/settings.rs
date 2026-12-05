@@ -49,11 +49,17 @@ impl OoxmlParser {
                     if child.has_tag_name("documentProtection")
                         && child.tag_name().namespace() == Some(w_ns)
                     {
-                        if let Some(edit) = child.attribute((w_ns, "edit")) {
-                            settings.protection = DocxProtection::from_local_name(edit);
-                        } else if let Some(edit) = child.attribute("edit") {
-                            settings.protection = DocxProtection::from_local_name(edit);
+                        let attr_of = |name: &str| -> Option<String> {
+                            child
+                                .attribute((w_ns, name))
+                                .or_else(|| child.attribute(name))
+                                .map(str::to_string)
+                        };
+                        if let Some(edit) = attr_of("edit") {
+                            settings.protection = DocxProtection::from_local_name(&edit);
                         }
+                        settings.protection_salt = attr_of("salt");
+                        settings.protection_hash = attr_of("hash");
                     }
                 }
 
