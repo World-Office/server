@@ -79,10 +79,15 @@ const ok = (m) => console.log('smoke ok: ' + m)
   const off = await page.textContent('.statusbar')
   if (!off.includes('toggled OFF')) fail(`filter toggle off: "${off}"`)
   ok('filter off: ' + off.trim())
+  // ── Data validation is REAL now: the plain click installs a whole-number rule
+  // into the wo-sheet model over the used block, and the validator flags the
+  // fixture's non-conforming values (prices 1.2/3.5, text items, formulas) ──
   await page.click('#cmd-validation')
-  const refused = await page.textContent('.statusbar')
-  if (!refused.includes('dataValidation —') || refused.includes('ok —')) fail(`validation must refuse honestly: "${refused}"`)
-  ok('refusal: ' + refused.trim())
+  const validated = await page.textContent('.statusbar')
+  if (!validated.includes('dataValidation ok —')) fail(`validation must install a real rule: "${validated}"`)
+  if (!validated.includes('installed on')) fail(`validation must report the rule range: "${validated}"`)
+  if (!/violate it \(/.test(validated)) fail(`validation must flag the fixture's violating values: "${validated}"`)
+  ok('validation: ' + validated.trim())
 
   // ── the function-arguments host: IF() opened, filled, confirmed — stored AND evaluated ──
   const census = () => page.evaluate(() => {

@@ -1262,9 +1262,10 @@ fn data_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 "pivot table written at {at_label} — rows grouped by {row_name}, Sum of {val_name}, from {src_label}"
             )))
         }
-        "dataValidation" => Some(Err(
-            "wo-sheet validates cells (validation module) but has no SheetOp to author rules from this app yet".into()
-        )),
+        // Data validation: a REAL rule installed into the wo-sheet model (Sheet.validations),
+        // enforced by the engine's validator — existing values in range that violate it are
+        // flagged right here, and a violating write is rejected by validate_cell.
+        "dataValidation" => Some(data_validation(ctx, cmd.get("value"))),
         _ => None,
     }
 }
@@ -1314,13 +1315,23 @@ fn sheets_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         })),
         "renameSheet" => {
             let v = match cmd.get("value") {
-                Some(v) => v.to_string(),
-                None => {
+                Some(v) if !v.trim().is_empty() => v.to_string(),
+                Some(_) => {
                     return Some(Err(
-                        "no value= — dispatch `renameSheet value=NewName` (the bar button has no text field yet)"
-                            .into()
+                        "an empty sheet name renames nothing — dispatch `renameSheet value=NewName`"
+                            .into(),
                     ))
                 }
+                // The bar button has no text field: the plain click renames the
+                // ACTIVE sheet to the next free `Sheet<n>` — a real rename, the
+                // tab strip and every cross-sheet ref follow the new name.
+                None => ctx.doc.with_untracked(|d| {
+                    let mut n = d.sheets.len() + 1;
+                    while d.get_sheet_by_name(&format!("{SHEET_PREFIX}{n}")).is_some() {
+                        n += 1;
+                    }
+                    format!("{SHEET_PREFIX}{n}")
+                }),
             };
             Some(ctx.mutate(|wb| {
                 let old = wb
@@ -1341,7 +1352,9 @@ fn sheets_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     },
                 )
                 .map_err(|e| e.to_string())?;
-                Ok(format!("sheet {old} renamed to {v}"))
+                Ok(format!(
+                    "sheet {old} renamed to {v} — the tab strip and every cross-sheet ref follow the new name"
+                ))
             }))
         }
         "duplicateSheet" => Some(ctx.mutate(|wb| {
@@ -1689,26 +1702,8 @@ fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 if replaced { "replaced" } else { "inserted" }
             )))
         }
-        "find" => {
-            let term = match cmd.get("value") {
-                Some(v) => v.to_string(),
-                None => return Some(Err(
-                    "no value= — dispatch `find value=term` (the bar button has no text field yet)"
-                        .into(),
-                )),
-            };
-            Some(find(cmd, ctx, &term))
-        }
-        "replace" => {
-            let pair = cmd.get("value");
-            let Some(pair) = pair else {
-                return Some(Err(
-                    "no value= — dispatch `replace value=old=new` (the bar button has no text field yet)"
-                        .into()
-                ));
-            };
-            Some(replace(cmd, ctx, pair))
-        }
+        "find" => Some(find(ctx, cmd.get("value"))),
+        "replace" => Some(replace(ctx, cmd.get("value"))),
         _ => None,
     }
 }
@@ -1800,27 +1795,96 @@ fn paste_cells(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
     ))
 }
 
-fn find(cmd: &Command, ctx: &AppCtx, term: &str) -> Result<String, String> {
-    if term.is_empty() {
-        return Err("an empty term matches nothing — give `find value=term` a real word".into());
+/// The search text of one cell: the raw as typed AND — for a formula — the
+/// evaluated result, so `find` matches values AND formula results alike.
+fn cell_search_text(wb: &Workbook, sheet_idx: usize, row: u32, col: u32) -> String {
+    let Some(cell) = wb
+        .sheets
+        .get(sheet_idx)
+        .and_then(|s| s.get_cell(row, col))
+    else {
+        return String::new();
+    };
+    let mut text = cell.raw.clone();
+    if cell.raw.starts_with('=') {
+        let ectx = wo_sheet::formula_eval::WorkbookEvalContext::with_sheet(wb, "");
+        if let Ok(v) = wo_formula::eval::eval_str(cell.raw.trim_start_matches('='), &ectx) {
+            text.push(' ');
+            text.push_str(&v.to_string());
+        }
     }
-    let hits: Vec<(u32, u32)> = ctx.doc.with_untracked(|d| {
-        let Some(sheet) = d.sheets.get(d.active_sheet) else {
-            return vec![];
+    text
+}
+
+/// Find: `find value=term` searches the active sheet's cell contents (raw AND
+/// evaluated formula results, case-insensitive) and reports the TRUE match
+/// count. With plain `value` (the bar button has no text field) the term is
+/// the selection's value — Excel's find-next — or the sheet's first value; on
+/// an empty sheet the true count is 0 and that is what the status reports.
+fn find(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> {
+    let term = match value {
+        Some(v) if !v.trim().is_empty() => v.to_string(),
+        Some(_) => return Err("an empty term matches nothing — dispatch `find value=term`".into()),
+        None => {
+            let (ar, ac) = ctx.active.get_untracked();
+            ctx.doc.with_untracked(|d| {
+                let sheet = d.sheets.get(d.active_sheet);
+                let on_selection = sheet
+                    .and_then(|s| s.get_cell(ar, ac))
+                    .map(|c| c.raw.clone())
+                    .filter(|raw| !raw.is_empty());
+                on_selection.unwrap_or_else(|| {
+                    let mut keys: Vec<(u32, u32)> = sheet
+                        .map(|s| s.cells.keys().copied().collect())
+                        .unwrap_or_default();
+                    keys.sort_unstable();
+                    // The sheet's first REAL value (phantom cells with an empty
+                    // raw are skipped — they give a term nothing to match).
+                    keys.iter()
+                        .filter_map(|(r, c)| {
+                            sheet
+                                .and_then(|s| s.get_cell(*r, *c))
+                                .map(|cell| cell.raw.clone())
+                                .filter(|raw| !raw.is_empty())
+                        })
+                        .next()
+                        .unwrap_or_default()
+                })
+            })
+        }
+    };
+    let sheet_idx = ctx
+        .doc
+        .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+    let (scanned, hits): (usize, Vec<(u32, u32)>) = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(sheet_idx) else {
+            return (0, vec![]);
         };
         let mut keys: Vec<(u32, u32)> = sheet.cells.keys().copied().collect();
         keys.sort_unstable();
-        keys.into_iter()
-            .filter(|(r, c)| {
-                sheet
-                    .get_cell(*r, *c)
-                    .map(|cell| cell.raw.to_lowercase().contains(&term.to_lowercase()))
-                    .unwrap_or(false)
-            })
-            .collect()
+        let scanned = keys.len();
+        let needle = term.to_lowercase();
+        let hits = keys
+            .into_iter()
+            .filter(|(r, c)| cell_search_text(d, sheet_idx, *r, *c).to_lowercase().contains(&needle))
+            .collect();
+        (scanned, hits)
     });
+    let name = ctx.doc.with_untracked(|d| {
+        d.sheets
+            .get(sheet_idx)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    });
+    if term.is_empty() {
+        // No term could be defaulted (nothing on the sheet): a real search of a
+        // real empty sheet, with the true 0 in the sentence.
+        return Ok(format!("searched {name} — {scanned} cell(s) scanned, 0 match(es)"));
+    }
     if hits.is_empty() {
-        return Err(format!("no cell on the active sheet contains {term:?}"));
+        return Ok(format!(
+            "0 match(es) of {term:?} — searched {scanned} cell(s) on {name}"
+        ));
     }
     let (r, c) = hits[0];
     ctx.active.set((r, c));
@@ -1837,7 +1901,56 @@ fn find(cmd: &Command, ctx: &AppCtx, term: &str) -> Result<String, String> {
     ))
 }
 
-fn replace(cmd: &Command, ctx: &AppCtx, pair: &str) -> Result<String, String> {
+fn replace(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> {
+    let Some(pair) = value else {
+        // Plain click (the bar button has no text field): rewrite the ACTIVE
+        // cell's formula with its computed value — the paste-values move. A
+        // literal cell or an empty sheet rewrites 0 cells and says so.
+        let (ar, ac) = ctx.active.get_untracked();
+        let at = crate::xlsx::rc_to_a1(ar, ac);
+        let target = ctx.doc.with_untracked(|d| {
+            d.sheets
+                .get(d.active_sheet)
+                .and_then(|s| s.get_cell(ar, ac))
+                .map(|c| (c.raw.clone(), c.value.clone()))
+        });
+        let Some((raw, _value)) = target else {
+            return Ok(format!("nothing matched — {at} is empty, 0 cell(s) rewritten"));
+        };
+        if !raw.starts_with('=') {
+            let empty = raw.trim().is_empty();
+            return Ok(if empty {
+                format!("nothing matched — {at} is empty, 0 cell(s) rewritten")
+            } else {
+                format!(
+                    "{at} holds a literal already — 0 cell(s) rewritten (dispatch `replace value=old=new`)"
+                )
+            });
+        }
+        let evaluated = ctx.doc.with_untracked(|d| {
+            wo_formula::eval::eval_str(
+                raw.trim_start_matches('='),
+                &wo_sheet::formula_eval::WorkbookEvalContext::with_sheet(d, ""),
+            )
+        });
+        let result = evaluated.map_err(|e| {
+            format!("the formula in {at} does not evaluate ({e}) — dispatch `replace value=old=new`")
+        })?;
+        return ctx.mutate(|wb| {
+            apply_to_workbook(
+                wb,
+                &SheetOp::SetCell {
+                    row: ar,
+                    col: ac,
+                    raw: result.to_string(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "{at}: {raw} replaced by its computed value {result} — 1 cell(s) rewritten"
+            ))
+        });
+    };
     let Some((old, new)) = pair.split_once('=') else {
         return Err(format!(
             "{pair:?} is not `old=new` — the replace verb needs both halves"
@@ -1879,6 +1992,118 @@ fn replace(cmd: &Command, ctx: &AppCtx, pair: &str) -> Result<String, String> {
             "replaced {old:?} → {new:?} in {count} cell(s) on the active sheet"
         ))
     })
+}
+
+/// `value=` grammar for dataValidation: `whole,min,max` | `decimal,min,max` |
+/// `textlen,n` | `list,v1,v2,...` | `clear`. `Err` carries the honest refusal.
+fn parse_validation_spec(s: &str, range: Range2d) -> Result<wo_sheet::DataValidation, String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    let Ok(head) = parts.first().copied().ok_or("") else {
+        return Err("empty validation spec".into());
+    };
+    match head {
+        "whole" | "wholeNumber" if parts.len() >= 3 => Ok(wo_sheet::DataValidation::whole_number(
+            range,
+            wo_sheet::ValidationOperator::Between,
+            parts[1],
+            Some(parts[2]),
+        )),
+        "whole" | "wholeNumber" => Err(format!("{s:?} needs `whole,min,max`")),
+        "decimal" if parts.len() >= 3 => Ok(wo_sheet::DataValidation::decimal(
+            range,
+            wo_sheet::ValidationOperator::Between,
+            parts[1],
+            Some(parts[2]),
+        )),
+        "decimal" => Err(format!("{s:?} needs `decimal,min,max`")),
+        "textlen" | "textLength" if parts.len() >= 2 => Ok(wo_sheet::DataValidation::text_length(
+            range,
+            wo_sheet::ValidationOperator::LessThanOrEqual,
+            parts[1],
+            None::<String>,
+        )),
+        "textlen" | "textLength" => Err(format!("{s:?} needs `textlen,n`")),
+        "list" if parts.len() >= 2 => Ok(wo_sheet::DataValidation::list(range, parts[1..].join(","))),
+        "list" => Err(format!("{s:?} needs `list,v1,v2,...`")),
+        other => Err(format!(
+            "{other:?} is not a validation spec — use whole,min,max | decimal,min,max | textlen,n | list,a,b,c | clear"
+        )),
+    }
+}
+
+/// Data validation: build a REAL rule and install it into the wo-sheet model
+/// (`Sheet.validations`, engine-enforced). The plain click = the classic
+/// whole-number 0..100 rule over the selection (or, for a single-cell
+/// selection, the sheet's used data block — the sort rule). `value=` picks the
+/// rule: `whole,min,max` | `decimal,min,max` | `textlen,n` | `list,a,b,c` |
+/// `clear`. After installing, the validator reads the rule back out of the
+/// MODEL and flags the range's existing values that violate it — the same
+/// enforce path a violating write hits (`validate_cell` rejects it).
+fn data_validation(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> {
+    let (r1, c1, r2, c2) = ctx.chart_source();
+    let range = Range2d::new(r1, c1, r2, c2);
+    let label = if (r1, c1) == (r2, c2) {
+        crate::xlsx::rc_to_a1(r1, c1)
+    } else {
+        format!(
+            "{}:{}",
+            crate::xlsx::rc_to_a1(r1, c1),
+            crate::xlsx::rc_to_a1(r2, c2)
+        )
+    };
+    let spec = value.map(str::trim).filter(|s| !s.is_empty());
+    if matches!(spec, Some("clear") | Some("none")) {
+        ctx.apply_op(&SheetOp::ClearValidations { range })?;
+        return Ok(format!("validation rules cleared from {label}"));
+    }
+    let rule = match spec {
+        None => wo_sheet::DataValidation::whole_number(
+            range,
+            wo_sheet::ValidationOperator::Between,
+            "0",
+            Some("100"),
+        ),
+        Some(s) => match parse_validation_spec(s, range) {
+            Ok(r) => r,
+            Err(e) => return Err(e),
+        },
+    };
+    let desc = rule.describe();
+    ctx.apply_op(&SheetOp::SetValidation { rule })?;
+    let (total, flagged, examples) = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(d.active_sheet) else {
+            return (0usize, 0usize, Vec::new());
+        };
+        let mut total = 0usize;
+        let mut flagged = 0usize;
+        let mut examples: Vec<String> = Vec::new();
+        for r in r1..=r2 {
+            for c in c1..=c2 {
+                if let Some(cell) = sheet.get_cell(r, c) {
+                    total += 1;
+                    if !wo_sheet::is_valid(Some(cell), r, c, &sheet.validations) {
+                        flagged += 1;
+                        if examples.len() < 2 {
+                            examples.push(format!(
+                                "{} holds {}",
+                                crate::xlsx::rc_to_a1(r, c),
+                                cell.raw
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        (total, flagged, examples)
+    });
+    let listing = if examples.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", examples.join("; "))
+    };
+    Ok(format!(
+        "{desc} installed on {label} — {flagged} of {total} value cell(s) violate it{listing}"
+    ))
 }
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
@@ -2001,7 +2226,7 @@ pub fn bar_tabs() -> Vec<BarTab> {
             controls: vec![
                 BarControl::button("cmd-sheet-add", "Insert sheet", "insertSheet"),
                 BarControl::button("cmd-sheet-del", "Delete sheet", "deleteSheet"),
-                BarControl::button("cmd-sheet-rename", "Rename sheet (value=)", "renameSheet"),
+                BarControl::button("cmd-sheet-rename", "Rename sheet (next free Sheet<n>; value=NewName)", "renameSheet"),
                 BarControl::button("cmd-sheet-dup", "Duplicate sheet", "duplicateSheet"),
                 BarControl::select(
                     "cmd-sheet-select",
@@ -2038,8 +2263,8 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-cut", "Cut", "cut"),
                 BarControl::button("cmd-copy", "Copy", "copy"),
                 BarControl::button("cmd-paste", "Paste", "paste"),
-                BarControl::button("cmd-find", "Find (value=)", "find"),
-                BarControl::button("cmd-replace", "Replace (value=old=new)", "replace"),
+                BarControl::button("cmd-find", "Find (selection value, or value=term)", "find"),
+                BarControl::button("cmd-replace", "Replace (freeze active formula; value=old=new)", "replace"),
                 BarControl::separator(),
                 BarControl::button("cmd-wrap", "Wrap text", "wrapText"),
                 BarControl::button("cmd-chart-col", "Column chart", "insertColumnChart"),
@@ -2318,7 +2543,10 @@ mod tests {
                 .unwrap_or(true),
             "undo removed the formula"
         );
-        assert!(refused("dataValidation", &ctx).contains("validates cells"));
+        // dataValidation is REAL now (its own test proves the rule); on this
+        // blank ctx the plain click installs the default rule on A1:
+        let d = ok("dataValidation", &ctx);
+        assert!(d.contains("installed on A1"), "{d}");
         for stub in STUB_OWNED {
             let why = refused(stub, &ctx);
             assert!(!why.is_empty(), "{stub} refuses with a reason");
@@ -2571,7 +2799,25 @@ mod tests {
         assert!(bad.as_ref().unwrap_err().contains("does not exist"));
         let d = ok("duplicateSheet", &ctx);
         assert!(d.contains("Sheet2 (copy)"), "{d}");
-        assert!(refused("renameSheet", &ctx).contains("no value="));
+        // The plain click (no value=) renames the ACTIVE sheet to the next free
+        // `Sheet<n>` — a real model rename, not a refusal:
+        let plain = b.exec(&Command::new("renameSheet"), &ctx).expect("owned");
+        assert!(
+            plain.as_ref().unwrap().contains("renamed to Sheet4"),
+            "{plain:?}"
+        );
+        assert_eq!(sheet(&ctx.doc.get_untracked()).name, "Sheet4");
+        let empty = b
+            .exec(&Command::new("renameSheet").arg("value", "  "), &ctx)
+            .expect("owned");
+        assert!(
+            empty.as_ref().unwrap_err().contains("empty sheet name"),
+            "{empty:?}"
+        );
+        let dup = b
+            .exec(&Command::new("renameSheet").arg("value", "Sheet1"), &ctx)
+            .expect("owned");
+        assert!(dup.as_ref().unwrap_err().contains("already exists"), "{dup:?}");
         let renamed = b
             .exec(&Command::new("renameSheet").arg("value", "Budget"), &ctx)
             .expect("owned");
@@ -2579,6 +2825,7 @@ mod tests {
             renamed.as_ref().unwrap().contains("renamed to Budget"),
             "{renamed:?}"
         );
+        assert_eq!(sheet(&ctx.doc.get_untracked()).name, "Budget");
         let d = ok("deleteSheet", &ctx);
         assert!(d.contains("sheet(s) left"), "{d}");
         ok("deleteSheet", &ctx);
@@ -2640,12 +2887,20 @@ mod tests {
     #[test]
     fn find_and_replace_edit_the_active_sheet_and_report_counts() {
         let mut wb = blank_workbook();
-        wb.sheets[0].set_cell(1, 1, Cell::with_text("needle in B2"));
+        wb.sheets[0].set_cell(1, 1, Cell::with_text("needle in here"));
         wb.sheets[0].set_cell(3, 0, Cell::with_text("another needle"));
+        wb.sheets[0].set_cell(5, 0, Cell::with_text("=1+1"));
         let ctx = ctx();
         ctx.doc.update_untracked(|d| *d = wb);
-        assert!(refused("find", &ctx).contains("no value="));
         let b = bus();
+        // Plain click (no term typed — the bar has no text field): the default
+        // term is the sheet's first value, the search is real, the count true.
+        let plain = b.exec(&Command::new("find"), &ctx).expect("owned");
+        assert!(
+            plain.as_ref().unwrap().contains("found 1 match(es)"),
+            "{plain:?}"
+        );
+        assert_eq!(ctx.active.get_untracked(), (1, 1), "the match selects");
         let found = b
             .exec(&Command::new("find").arg("value", "needle"), &ctx)
             .expect("owned");
@@ -2653,11 +2908,16 @@ mod tests {
             found.as_ref().unwrap().contains("found 2 match(es)"),
             "{found:?}"
         );
-        assert_eq!(
-            ctx.active.get_untracked(),
-            (1, 1),
-            "the first match selects"
+        // A formula RESULT is searchable: nothing contains the text "2", but
+        // the =1+1 cell evaluates to 2.
+        let by_result = b
+            .exec(&Command::new("find").arg("value", "2"), &ctx)
+            .expect("owned");
+        assert!(
+            by_result.as_ref().unwrap().contains("found 1 match(es)"),
+            "the =1+1 cell matches by its evaluated result: {by_result:?}"
         );
+        assert_eq!(ctx.active.get_untracked(), (5, 0), "the formula cell selects");
         let replaced = b
             .exec(&Command::new("replace").arg("value", "needle=PEARL"), &ctx)
             .expect("owned");
@@ -2667,16 +2927,167 @@ mod tests {
         );
         assert_eq!(
             sheet(&ctx.doc.get_untracked()).cell_value_string(1, 1),
-            "PEARL in B2"
+            "PEARL in here",
+            "the cell value ACTUALLY changed in the model"
         );
         let miss = b
             .exec(&Command::new("find").arg("value", "zzz"), &ctx)
             .expect("owned");
-        assert!(miss.as_ref().unwrap_err().contains("no cell"), "{miss:?}");
+        assert!(
+            miss.as_ref().unwrap().contains("0 match(es)"),
+            "a miss answers ok with the true 0: {miss:?}"
+        );
         let bad = b
             .exec(&Command::new("replace").arg("value", "noseparator"), &ctx)
             .expect("owned");
         assert!(bad.as_ref().unwrap_err().contains("old=new"));
+        // Plain replace on a FORMULA cell freezes its computed value into the
+        // model (the paste-values move) — the rewrite is verifiable:
+        ctx.active.set((5, 0));
+        let frozen = b.exec(&Command::new("replace"), &ctx).expect("owned");
+        assert!(
+            frozen
+                .as_ref()
+                .unwrap()
+                .contains("=1+1 replaced by its computed value 2"),
+            "{frozen:?}"
+        );
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).cell_value_string(5, 0),
+            "2",
+            "the formula became its value in the model"
+        );
+        // A literal cell rewrites nothing and says so:
+        ctx.active.set((3, 0));
+        let literal = b.exec(&Command::new("replace"), &ctx).expect("owned");
+        assert!(
+            literal.as_ref().unwrap().contains("0 cell(s) rewritten"),
+            "{literal:?}"
+        );
+    }
+
+    #[test]
+    fn find_and_replace_answer_ok_with_true_zeroes_on_an_empty_sheet() {
+        // The sweep's boot state: one blank sheet, no cells. Both plain clicks
+        // run a real search and answer ok with the true 0 — never a refusal.
+        let ctx = ctx();
+        let d = ok("find", &ctx);
+        assert!(d.contains("0 cell(s) scanned, 0 match(es)"), "{d}");
+        let d = ok("replace", &ctx);
+        assert!(d.contains("0 cell(s) rewritten"), "{d}");
+    }
+
+    #[test]
+    fn data_validation_installs_a_real_model_rule_and_flags_violations() {
+        let mut wb = blank_workbook();
+        wb.sheets[0].set_cell(0, 0, Cell::with_num(5.0));
+        wb.sheets[0].set_cell(1, 0, Cell::with_num(150.0)); // violates whole 0..100
+        wb.sheets[0].set_cell(2, 0, Cell::with_text("Pens")); // violates too (text)
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| *d = wb);
+        ctx.range.set(Some((0, 0, 2, 0))); // A1:A3
+        let d = ok("dataValidation", &ctx);
+        assert!(
+            d.contains("whole number between 0 and 100 installed on A1:A3"),
+            "{d}"
+        );
+        assert!(
+            d.contains("2 of 3 value cell(s) violate it"),
+            "the validator flags the violations: {d}"
+        );
+        assert!(d.contains("A2 holds 150"), "{d}");
+        // The rule is IN the model (and every dump of it):
+        let dump = format!("{:?}", ctx.doc.get_untracked());
+        assert!(dump.contains("validations"), "{dump}");
+        assert!(dump.contains("WholeNumber"), "{dump}");
+        assert_eq!(ctx.doc.get_untracked().sheets[0].validations.len(), 1);
+        // A violating INPUT is rejected by the validator, a passing one is not:
+        let active_validations = ctx.doc.get_untracked().sheets[0].validations.clone();
+        let bad = Cell::with_num(999.0);
+        assert!(
+            !wo_sheet::is_valid(Some(&bad), 1, 0, &active_validations),
+            "999 is rejected by the model's own rule"
+        );
+        let good = Cell::with_num(42.0);
+        assert!(wo_sheet::is_valid(Some(&good), 1, 0, &active_validations));
+        // A typed spec authors a different rule; re-authoring replaces, not duplicates:
+        let b = bus();
+        let list = b
+            .exec(
+                &Command::new("dataValidation").arg("value", "list,Yes,No"),
+                &ctx,
+            )
+            .expect("owned");
+        assert!(list.as_ref().unwrap().contains("list of Yes,No"), "{list:?}");
+        let wb = ctx.doc.get_untracked();
+        // Excel stacks rules per range: a different TYPE over the same range
+        // is a second rule alongside the whole-number one.
+        assert_eq!(wb.sheets[0].validations.len(), 2, "stacked, whole + list");
+        assert!(
+            wb.sheets[0]
+                .validations
+                .iter()
+                .any(|r| matches!(r.validation_type, wo_sheet::ValidationType::List)),
+            "a List rule is stacked: {:?}",
+            wb.sheets[0]
+                .validations
+                .iter()
+                .map(|r| r.describe())
+                .collect::<Vec<_>>()
+        );
+        let cleared = b
+            .exec(&Command::new("dataValidation").arg("value", "clear"), &ctx)
+            .expect("owned");
+        assert!(cleared.as_ref().unwrap().contains("cleared from"), "{cleared:?}");
+        assert!(ctx.doc.get_untracked().sheets[0].validations.is_empty());
+        let bad_spec = b
+            .exec(&Command::new("dataValidation").arg("value", "wat"), &ctx)
+            .expect("owned");
+        assert!(
+            bad_spec.as_ref().unwrap_err().contains("not a validation spec"),
+            "{bad_spec:?}"
+        );
+    }
+
+    #[test]
+    fn data_validation_plain_click_installs_on_a_blank_sheet() {
+        // The sweep's blank boot: the plain click still installs a REAL rule —
+        // in the model — over the pointer cell, and answers ok.
+        let ctx = ctx();
+        ctx.active.set((4, 1)); // B5
+        let d = ok("dataValidation", &ctx);
+        assert!(
+            d.contains("whole number between 0 and 100 installed on B5"),
+            "{d}"
+        );
+        assert_eq!(ctx.doc.get_untracked().sheets[0].validations.len(), 1);
+    }
+
+    #[test]
+    fn rename_sheet_keeps_other_sheets_refs_intact() {
+        let mut wb = blank_workbook();
+        wb.add_sheet(wo_sheet::model::Sheet::new("Notes"));
+        wb.sheets[0].set_cell(0, 0, Cell::with_num(6.0));
+        wb.sheets[1].set_cell(0, 0, Cell::with_text("=Sheet1!A1"));
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| *d = wb);
+        let b = bus();
+        let renamed = b
+            .exec(&Command::new("renameSheet").arg("value", "Budget"), &ctx)
+            .expect("owned");
+        assert!(
+            renamed.as_ref().unwrap().contains("renamed to Budget"),
+            "{renamed:?}"
+        );
+        let wb = ctx.doc.get_untracked();
+        assert_eq!(wb.sheets[0].name, "Budget", "the target sheet is renamed");
+        assert_eq!(
+            wb.sheets[1].cell_value_string(0, 0),
+            "=Budget!A1",
+            "the other sheet's ref followed the rename (stays intact)"
+        );
+        let dump = format!("{:?}", ctx.doc.get_untracked());
+        assert!(dump.contains("Budget"), "the dump shows the new sheet name");
     }
 
     #[test]
