@@ -1,5 +1,9 @@
 //! View ops (`ribbon::ops`): zoomIn, zoomOut, zoomTo100, fitToWidth, fitToPage and
-//! toggleDarkDocument — plus honest `Err`s for gridlines and macros. Multiple pages, the ruler,
+//! toggleDarkDocument — plus an honest `Err` for gridlines. The macro controls (`macros`,
+//! `recordMacro`, `pauseMacroRecording`) drive the ENGINE's session macro recorder
+//! (`wo_renderer_wasm::session`): recordMacro opens/closes the capture window, pauseMacroRecording
+//! flips its paused flag, and `macros` replays the recorded engine ops and lands the layout.
+//! Multiple pages, the ruler,
 //! the navigation pane and the interface theme live in their own modules (`multipage`, `ruler`,
 //! `navigation`, `theme`), each owning its files.
 //!
@@ -55,10 +59,9 @@ const DARK_CLASS: &str = "dark-document";
 const FIT_WIDTH_TEXT: &str = "fit to width";
 const FIT_PAGE_TEXT: &str = "fit to page";
 
-/// The honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
-/// the command name themselves).
+/// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with
+/// the command name itself).
 const ERR_GRIDLINES: &str = "gridlines are not rendered yet";
-const ERR_MACROS: &str = "macros are not available in the editor";
 const ERR_NO_PANEL: &str = "the view panel is not mounted";
 
 thread_local! {
@@ -67,7 +70,7 @@ thread_local! {
     static ZOOM: Cell<Option<RwSignal<f64>>> = const { Cell::new(None) };
 }
 
-pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
+pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
         return None;
     }
@@ -79,7 +82,9 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         "fitToPage" => fit(Fit::Page),
         "toggleDarkDocument" => toggle_dark_document(cmd.value.as_deref()),
         "toggleGridlines" => Err(ERR_GRIDLINES.into()),
-        "macros" | "recordMacro" | "pauseMacroRecording" => Err(ERR_MACROS.into()),
+        "macros" => play(ui),
+        "recordMacro" => toggle_recording(),
+        "pauseMacroRecording" => pause_recording(cmd.value.as_deref()),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Err(format!(
@@ -155,6 +160,80 @@ fn toggle_dark_document(value: Option<&str>) -> Result<String, String> {
     } else {
         "dark document off".into()
     })
+}
+
+// ── the macros (the engine's session recorder, `wo_renderer_wasm::session`) ───────────────────
+
+/// The recorder's state blob (`{recording, paused, steps, runs, ops}`), or the default
+/// (nothing recording) if the engine's JSON ever failed to parse.
+fn macro_state() -> serde_json::Value {
+    serde_json::from_str(&wo_renderer_wasm::session::macro_status()).unwrap_or_default()
+}
+
+/// recordMacro: open/close the capture window, Word-style. The first click starts the
+/// engine's recorder, the next click stops it — the engine's "already recording" refusal is
+/// for direct `macroRecordStart` calls, which the toggle never issues.
+fn toggle_recording() -> Result<String, String> {
+    if macro_state()
+        .get("recording")
+        .and_then(|r| r.as_bool())
+        .unwrap_or(false)
+    {
+        wo_renderer_wasm::session::macro_record_stop()
+    } else {
+        wo_renderer_wasm::session::macro_record_start()
+    }
+}
+
+/// pauseMacroRecording: set the capture window's paused flag. The checkbox sends the new
+/// state ("true"/"false"); without a value the flag toggles. Engine refusals (nothing is
+/// recording) pass verbatim.
+fn pause_recording(value: Option<&str>) -> Result<String, String> {
+    let paused = match value {
+        Some(v) => v == "true",
+        None => !macro_state()
+            .get("paused")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false),
+    };
+    wo_renderer_wasm::session::macro_pause_recording(paused)
+}
+
+/// macros: replay the recorded engine ops against the live document and land the replay's
+/// last layout. The engine's summary carries `{applied, failed, errors, layout}`; the status
+/// reports what really landed, the refusals (window still open, nothing recorded) verbatim.
+fn play(ui: &Ui) -> Result<String, String> {
+    let setup = ui.doc().page_setup();
+    let summary = wo_renderer_wasm::session::macro_playback(
+        ui.doc,
+        setup.size,
+        setup.orientation,
+        setup.margin_pt,
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&summary)
+        .map_err(|e| format!("the macro summary is not JSON: {e}"))?;
+    let applied = v.get("applied").and_then(|a| a.as_u64()).unwrap_or(0);
+    let failed = v.get("failed").and_then(|f| f.as_u64()).unwrap_or(0);
+    land(ui, v.get("layout").and_then(|l| l.as_str()).unwrap_or(""));
+    Ok(format!(
+        "macro played ({applied}/{} ops applied)",
+        applied + failed
+    ))
+}
+
+/// Land the replayed layout: repaint the pages and put the keyboard back. Browser only:
+/// under `cargo test` there is no view to repaint (js-sys panics off-wasm), so the host twin
+/// is a no-op — the engine call and its summary are identical, and those are what the host
+/// tests exercise (the comments module's pattern).
+#[cfg(target_arch = "wasm32")]
+fn land(ui: &Ui, layout: &str) {
+    ui.refresh(layout);
+}
+
+/// Host twin of [`land`]: no view to repaint, no input to focus.
+#[cfg(not(target_arch = "wasm32"))]
+fn land(ui: &Ui, layout: &str) {
+    let _ = (ui, layout);
 }
 
 // ── pure geometry (host-tested) ───────────────────────────────────────────────────────────────
@@ -481,5 +560,133 @@ mod tests {
         for c in ["bold", "fontSize", "undo", "cut", "selectAll"] {
             assert!(!owns(c), "{c} belongs to another module");
         }
+    }
+}
+
+/// The macro controls drive the engine's session recorder end to end, on the real engine
+/// (host round trips like `structure.rs`'s: model + layout truth, no DOM to repaint).
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+    use crate::editor::PageView;
+    use crate::ribbon::control::Pressed;
+    use crate::ribbon::engine::Doc;
+
+    fn ui(d: &Doc) -> Ui {
+        Ui {
+            doc: d.handle(),
+            view: PageView::new(),
+            pressed: Pressed::default(),
+            status: RwSignal::new(String::new()),
+        }
+    }
+
+    fn cmd(command: &'static str, value: Option<&str>) -> Cmd {
+        Cmd {
+            id: command,
+            command,
+            value: value.map(str::to_string),
+        }
+    }
+
+    /// Top-level body blocks (paragraphs + tables) — the model truth a replay must move.
+    fn blocks(d: &Doc) -> usize {
+        serde_json::from_str::<serde_json::Value>(&d.model().expect("model"))
+            .expect("model JSON")
+            .get("blocks")
+            .and_then(|b| b.as_array())
+            .map(|a| a.len())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn record_playback_and_pause_drive_the_engine_recorder() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        d.layout().expect("layout");
+        d.insert_text("alpha").expect("type");
+        let ui = ui(&d);
+        let before = blocks(&d);
+
+        // click 1: the capture window opens
+        assert_eq!(
+            exec(&cmd("recordMacro", None), &ui)
+                .expect("owned")
+                .expect("start"),
+            "recording macro"
+        );
+        // the editor's dispatch feeds the recorder while the window is open
+        wo_renderer_wasm::session::macro_record_op("insert-table", "").expect("capture");
+        // pause through the control, feed, resume: the paused step must NOT replay
+        assert_eq!(
+            exec(&cmd("pauseMacroRecording", None), &ui)
+                .expect("owned")
+                .expect("pause"),
+            "macro recording paused"
+        );
+        wo_renderer_wasm::session::macro_record_op("horizontal-rule", "").expect("dropped");
+        assert_eq!(
+            exec(&cmd("pauseMacroRecording", Some("false")), &ui)
+                .expect("owned")
+                .expect("resume"),
+            "macro recording resumed"
+        );
+        // click 2 on the SAME control stops the window: one op captured, one dropped
+        assert_eq!(
+            exec(&cmd("recordMacro", None), &ui)
+                .expect("owned")
+                .expect("stop"),
+            "macro recorded (1 ops)"
+        );
+
+        // playback mutates the document: the table lands, the dropped rule does not
+        assert_eq!(
+            exec(&cmd("macros", None), &ui)
+                .expect("owned")
+                .expect("playback"),
+            "macro played (1/1 ops applied)"
+        );
+        assert_eq!(
+            blocks(&d),
+            before + 1,
+            "insert-table replayed, the paused rule did not"
+        );
+        // the macro persists: the same sequence replays again
+        assert_eq!(
+            exec(&cmd("macros", None), &ui)
+                .expect("owned")
+                .expect("replay"),
+            "macro played (1/1 ops applied)"
+        );
+        assert_eq!(blocks(&d), before + 2, "the same macro replays");
+    }
+
+    #[test]
+    fn refusals_pass_through_verbatim_outside_a_capture_window() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        let ui = ui(&d);
+        assert_eq!(
+            exec(&cmd("pauseMacroRecording", None), &ui)
+                .expect("owned")
+                .unwrap_err(),
+            "no macro is recording"
+        );
+        assert_eq!(
+            exec(&cmd("macros", None), &ui).expect("owned").unwrap_err(),
+            "no macro is recorded"
+        );
+        // the toggle opens the window; a direct start then refuses; playback refuses mid-window
+        assert!(
+            exec(&cmd("recordMacro", None), &ui).expect("owned").is_ok(),
+            "the window opens"
+        );
+        assert_eq!(
+            wo_renderer_wasm::session::macro_record_start().unwrap_err(),
+            "a macro is already recording"
+        );
+        assert_eq!(
+            exec(&cmd("macros", None), &ui).expect("owned").unwrap_err(),
+            "stop the recording before playing it back"
+        );
+        wo_renderer_wasm::session::macro_record_stop().expect("stop");
     }
 }
