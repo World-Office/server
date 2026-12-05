@@ -8,8 +8,8 @@
 use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
-    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, FieldMarker, HeaderFooter, RevisionKind,
-    RevisionMarker, VerticalAlignment,
+    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, DocxShape, FieldMarker, HeaderFooter,
+    RevisionKind, RevisionMarker, VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -1218,15 +1218,15 @@ impl LayoutEngine {
         let mut active_floats: Vec<LaidOutFloat> = Vec::new();
 
         // Shape tree pre-pass: every `DocxShape` is anchored (wp:anchor) — place it at its
-        // requested margin at the current flow position and register it in the SAME side-track
-        // the floated images use, so the body text wraps around its rect too. Its rect is
-        // recorded per page (with Z-order = its index in `body.shapes`) so the painter can
-        // draw the tree; shapes are floating, so they never advance the cursor.
+        // float's side and offsets over the content box (`shape_rect`, the placement rule the
+        // draw-select hit-test shares), register it in the SAME side-track the floated images
+        // use so the body text wraps around its rect too, and rasterize it to a PNG among the
+        // page's images: the shape APPEARS on the page, painted behind the text (the painter
+        // draws the images first), z-ordered by the tree. Shapes are floating, so they never
+        // advance the cursor.
         {
-            let emu_to_px = PT_TO_PX / 12700.0;
             for (zi, shape) in body.shapes.iter().enumerate() {
-                let sh_w_px = shape.width_emu as f32 * emu_to_px;
-                let sh_h_px = shape.height_emu as f32 * emu_to_px;
+                let (sh_x, sh_y, sh_w_px, sh_h_px) = shape_rect(shape, &pl, pl.content_y);
                 if sh_w_px <= 0.0 || sh_h_px <= 0.0 {
                     continue;
                 }
@@ -1235,26 +1235,41 @@ impl LayoutEngine {
                     .as_ref()
                     .map(|f| f.align.as_str())
                     .unwrap_or("left");
-                let x = if align == "right" {
-                    pl.content_x + pl.content_width - sh_w_px
-                } else {
-                    pl.content_x
-                };
                 // Wrap resolve (SHAPES-MODEL x SHAPES-HOST-WRAP): the floated images' single
                 // side-track became `active_floats` — the shape registers there too, so the
                 // body text wraps around its rect like around a `square`-wrap float.
                 active_floats.push(LaidOutFloat {
                     align: align.to_string(),
-                    x,
-                    y: cursor_y,
+                    x: sh_x,
+                    y: sh_y,
                     width: sh_w_px,
                     height: sh_h_px,
                     wrap_mode: "square".to_string(),
                 });
+                // The raster (geometry + selection ring + text, `canvas_bridge`): a real PNG
+                // at the shape's rect among the images the painter draws behind the text. A
+                // shape without one would be an invisible selection target — never painted.
+                let raster = crate::canvas_bridge::rasterize_shape_png(
+                    shape,
+                    sh_w_px.round() as u32,
+                    sh_h_px.round() as u32,
+                );
+                if !raster.is_empty() {
+                    page.images.push(LaidOutImage {
+                        bytes: raster,
+                        x: sh_x,
+                        y: sh_y,
+                        width: sh_w_px,
+                        height: sh_h_px,
+                        width_emu: shape.width_emu,
+                        height_emu: shape.height_emu,
+                        float: None,
+                    });
+                }
                 page_shapes.push(LaidOutShape {
                     shape_type: shape.shape_type.clone(),
-                    x,
-                    y: cursor_y,
+                    x: sh_x,
+                    y: sh_y,
                     width: sh_w_px,
                     height: sh_h_px,
                     z: zi as u32,
@@ -2719,6 +2734,86 @@ impl LayoutEngine {
             (w, h)
         }
     }
+}
+
+// ── Shape placement ──────────────────────────────────────────────────
+//
+// THE placement rule for a floating `DocxShape`, shared by exactly two callers: the layout
+// pre-pass (which positions the tree per page) and the `draw-select` op (whose hit-test must
+// click on the same rects the layout drew). One function, so a click can never land on a
+// rect the page did not paint.
+
+/// The page geometry an op reasons about when no live layout exists: an A4 portrait page at
+/// Word's default 72-pt (one inch) margin — the same numbers `layout_document` builds for
+/// `("A4", "portrait", 72.0)`, the ribbon document's default.
+pub(crate) fn default_page_layout() -> PageLayout {
+    let (page_w_pt, page_h_pt) = PAGE_SIZES_PT
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case("A4"))
+        .map(|(_, w, h)| (*w, *h))
+        .unwrap_or((595.0, 842.0));
+    let margin_px = 72.0 * PT_TO_PX;
+    PageLayout {
+        width_px: (page_w_pt * PT_TO_PX).round() as u32,
+        height_px: (page_h_pt * PT_TO_PX).round() as u32,
+        margin_px,
+        content_x: margin_px,
+        content_y: margin_px,
+        content_width: ((page_w_pt - 2.0 * 72.0) * PT_TO_PX).max(100.0),
+        content_height: ((page_h_pt - 2.0 * 72.0) * PT_TO_PX).max(100.0),
+    }
+}
+
+/// A shape's page rect `(x, y, width, height)` in px: the width and height from the EMU
+/// extent (÷ 9525 px per EMU-inch at 96 dpi — [`PT_TO_PX`] over 12700), the side from the
+/// float's `align` (left at the content box's left edge plus its `offset_x`; right-aligned
+/// to the content box's right edge; centred on it), the top at `base_y` (the anchor's flow
+/// position — the content box's top for the pre-pass) plus its `offset_y`, kept inside the
+/// content box. A zero extent rectifies to a zero rect at the content origin (the caller
+/// skips it — never paints a lie).
+pub(crate) fn shape_rect(
+    shape: &DocxShape,
+    pl: &PageLayout,
+    base_y: f32,
+) -> (f32, f32, f32, f32) {
+    let emu_to_px = PT_TO_PX / 12700.0;
+    let w = shape.width_emu as f32 * emu_to_px;
+    let h = shape.height_emu as f32 * emu_to_px;
+    if w <= 0.0 || h <= 0.0 {
+        return (pl.content_x, base_y, 0.0, 0.0);
+    }
+    let (align, off_x, off_y) = shape
+        .float
+        .as_ref()
+        .map(|f| (f.align.as_str(), f.offset_x, f.offset_y))
+        .unwrap_or(("left", 0, 0));
+    let x = match align {
+        "right" => pl.content_x + pl.content_width - w,
+        "center" | "centre" => pl.content_x + (pl.content_width - w) / 2.0,
+        _ => pl.content_x + off_x as f32 * emu_to_px,
+    };
+    let y = (base_y + off_y as f32 * emu_to_px)
+        .min(pl.content_y + pl.content_height - h)
+        .max(pl.content_y);
+    (x, y, w, h)
+}
+
+/// The `draw-select` hit-test: which shape of the tree lies under the page point `(x, y)`.
+/// Rects come from [`shape_rect`] over [`default_page_layout`] — the same placement the
+/// pre-pass paints — and the tree is walked BACK to front: a later entry draws in front of
+/// an earlier one, so the topmost shape under the point wins. `None` is a miss (the op
+/// clears the selection).
+pub(crate) fn hit_test_shape(shapes: &[DocxShape], x: f32, y: f32) -> Option<usize> {
+    let pl = default_page_layout();
+    shapes
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, s)| {
+            let (sx, sy, sw, sh) = shape_rect(s, &pl, pl.content_y);
+            sw > 0.0 && x >= sx && x < sx + sw && y >= sy && y < sy + sh
+        })
+        .map(|(i, _)| i)
 }
 
 // ── Color parsing ────────────────────────────────────────────────────
@@ -4617,6 +4712,148 @@ mod tests {
 
         // Wrapping still lays out the paragraph (text flows beside the shape).
         assert!(!page.paragraphs.is_empty(), "text wraps beside the shape");
+    }
+
+    /// `shape_rect` is THE placement rule — the layout pre-pass and the `draw-select`
+    /// hit-test both derive a shape's page rect through it: the side from the float's
+    /// `align`, the offsets EMU → px over the content box, kept inside the page.
+    #[test]
+    fn shape_rect_places_a_shape_at_its_float_side_and_offsets() {
+        use wo_ooxml::model::{DocxShape, DocxShapeFloat};
+        let pl = default_page_layout();
+        let at = |align: &str, off_x: u32, off_y: u32| {
+            let (x, y, w, h) = shape_rect(
+                &DocxShape {
+                    shape_type: "rect".into(),
+                    width_emu: 9525 * 100,
+                    height_emu: 9525 * 50,
+                    float: Some(DocxShapeFloat {
+                        align: align.into(),
+                        offset_x: off_x,
+                        offset_y: off_y,
+                    }),
+                    ..Default::default()
+                },
+                &pl,
+                pl.content_y,
+            );
+            (x, y, w, h)
+        };
+        // A left float sits at the content box's left edge plus its offset (EMU ÷ 9525 = px).
+        let (x, y, w, h) = at("left", 9525 * 30, 9525 * 20);
+        assert!((x - (pl.content_x + 30.0)).abs() < 0.01, "{x}");
+        assert!((y - (pl.content_y + 20.0)).abs() < 0.01, "{y}");
+        assert!((w - 100.0).abs() < 0.01 && (h - 50.0).abs() < 0.01);
+        // A right float's right edge is the content box's right edge (the offset rides along
+        // as the margin choice, never a second displacement).
+        let (x, _, w, _) = at("right", 9525 * 500, 0);
+        assert!(
+            (x + w - (pl.content_x + pl.content_width)).abs() < 0.01,
+            "right-aligned to the content box"
+        );
+        // A centred float shares the content box's centre.
+        let (x, _, w, _) = at("center", 0, 0);
+        assert!(
+            (x + w / 2.0 - (pl.content_x + pl.content_width / 2.0)).abs() < 0.01,
+            "centred on the content box"
+        );
+    }
+
+    /// End to end: a shape in the tree lays out ON the page — a positioned rect in the
+    /// engine's per-page shape list AND a raster among the page's images (the painter draws
+    /// the images first, so the shape appears behind the text).
+    #[test]
+    fn an_inserted_shape_lays_out_positioned_and_rasterized() {
+        use wo_ooxml::model::{DocxShape, DocxShapeFloat};
+        let mut engine = LayoutEngine::new();
+        let mut body = DocxBody::new();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Body text the shape floats over.".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.shapes.push(DocxShape {
+            shape_type: "rect".into(),
+            width_emu: 9525 * 120,
+            height_emu: 9525 * 80,
+            float: Some(DocxShapeFloat {
+                align: "left".into(),
+                offset_x: 9525 * 10,
+                offset_y: 9525 * 5,
+            }),
+            fill: Some("2E74B5".into()),
+            selected: true,
+            wrap_mode: "square".into(),
+            ..Default::default()
+        });
+
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(pages.len(), 1);
+        // The positioned rect: at its float side and offsets, selected.
+        let laid = engine.shapes(0);
+        assert_eq!(laid.len(), 1, "the shape is laid out once");
+        let s = &laid[0];
+        assert!(
+            (s.x - (pages[0].layout.content_x + 10.0)).abs() < 0.01,
+            "x at the offset ({})",
+            s.x
+        );
+        assert!(
+            (s.y - (pages[0].layout.content_y + 5.0)).abs() < 0.01,
+            "y at the offset ({})",
+            s.y
+        );
+        assert!((s.width - 120.0).abs() < 0.01 && (s.height - 80.0).abs() < 0.01);
+        assert!(s.selected);
+        // The raster: a real PNG among the page's images, at the same rect.
+        let img = pages[0]
+            .images
+            .iter()
+            .find(|i| i.width_emu == 9525 * 120)
+            .expect("the shape rasterized onto the page");
+        assert_eq!(&img.bytes[..4], &[0x89, b'P', b'N', b'G'], "a PNG");
+        assert!((img.x - s.x).abs() < 0.01 && (img.y - s.y).abs() < 0.01);
+        assert!((img.width - 120.0).abs() < 0.01 && (img.height - 80.0).abs() < 0.01);
+    }
+
+    /// The `draw-select` hit-test: the point inside the TOPMOST shape wins (a later tree
+    /// entry draws in front of an earlier one), a point under no rect misses.
+    #[test]
+    fn hit_test_shape_returns_the_topmost_shape_under_the_point() {
+        use wo_ooxml::model::{DocxShape, DocxShapeFloat};
+        let shape = |off_x: u32| DocxShape {
+            shape_type: "rect".into(),
+            width_emu: 9525 * 100,
+            height_emu: 9525 * 50,
+            float: Some(DocxShapeFloat {
+                align: "left".into(),
+                offset_x: off_x,
+                offset_y: 0,
+            }),
+            ..Default::default()
+        };
+        // Two overlapping shapes: [0] at the left edge, [1] 30 px further right — both own
+        // the point 60 px in, so the LATER one (in front) wins.
+        let shapes = vec![shape(0), shape(9525 * 30)];
+        let pl = default_page_layout();
+        let inside = (pl.content_x + 60.0, pl.content_y + 25.0);
+        assert_eq!(
+            hit_test_shape(&shapes, inside.0, inside.1),
+            Some(1),
+            "the topmost (last) shape under the point"
+        );
+        // A point only the FIRST shape owns (past the second's right edge).
+        let only_first = pl.content_x + 10.0;
+        assert_eq!(hit_test_shape(&shapes, only_first, pl.content_y + 10.0), Some(0));
+        // A point under no rect misses.
+        assert_eq!(hit_test_shape(&shapes, 0.0, 0.0), None, "the page margin");
+        assert_eq!(
+            hit_test_shape(&shapes, pl.content_x + 300.0, pl.content_y + 25.0),
+            None,
+            "past both shapes"
+        );
     }
 
     /// End to end: a floated `DocxImage` enters the line breaker's wrap set, so the paragraph
