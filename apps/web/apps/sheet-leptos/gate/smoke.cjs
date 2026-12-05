@@ -68,11 +68,20 @@ const ok = (m) => console.log('smoke ok: ' + m)
   )
   ok('zoom: ' + (await page.textContent('.statusbar')).trim())
 
-  // ── an honest refusal is a status change, never a fake ok ──
+  // ── Data ops are real now: filter installs an autofilter (toggle), and an
+  // honest refusal is still a status change, never a fake ok ──
   await page.click('.bar-tab:has-text("Data")')
   await page.click('#cmd-filter')
+  const filtered = await page.textContent('.statusbar')
+  if (!filtered.includes('autofilter on over')) fail(`filter must install the autofilter: "${filtered}"`)
+  ok('filter: ' + filtered.trim())
+  await page.click('#cmd-filter')
+  const off = await page.textContent('.statusbar')
+  if (!off.includes('toggled OFF')) fail(`filter toggle off: "${off}"`)
+  ok('filter off: ' + off.trim())
+  await page.click('#cmd-validation')
   const refused = await page.textContent('.statusbar')
-  if (!refused.includes('filter —')) fail(`filter must refuse honestly: "${refused}"`)
+  if (!refused.includes('dataValidation —') || refused.includes('ok —')) fail(`validation must refuse honestly: "${refused}"`)
   ok('refusal: ' + refused.trim())
 
   // ── the function-arguments host: IF() opened, filled, confirmed — stored AND evaluated ──
