@@ -70,9 +70,9 @@ for app in ribbon-leptos sheet-leptos presentation-leptos visio-leptos pdf-lepto
 done
 
 # print the per-app PARITY lines + the gap detail, then the total
-grep -E "^PARITY|^GAPS|^PAGEERRORS" "$REPORT" | sed 's/^/  /'
+grep -E "^PARITY|^GAPS|^PAGEERRORS" "$REPORT"   # column 0: the task accepts parse these lines
 TOTAL=$(grep -E "^PARITY " "$REPORT" | awk -F'gaps=' '{split($2,a," "); t+=a[1]} END{print t+0}')
-echo "  TOTAL gaps=$TOTAL across 5 editors (0 = full parity)"
+echo "TOTAL gaps=$TOTAL across 5 editors (0 = full parity)"
 rm -f "$REPORT"
 [ "$TOTAL" -eq 0 ] || exit 1
 echo "parity-report: FULL PARITY — all 5 editors report zero gaps"
