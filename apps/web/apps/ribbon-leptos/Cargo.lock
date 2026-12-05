@@ -2691,6 +2691,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-editor-shell"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "wo-fonts"
 version = "0.1.0"
 dependencies = [
@@ -2764,6 +2778,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wo-editor-shell",
  "wo-renderer-wasm",
 ]
 
