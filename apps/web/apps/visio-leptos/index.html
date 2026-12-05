@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>World-Office — Diagram (Visio) editor, Rust/Leptos</title>
+  <style>
+    html,body{margin:0;height:100%;background:#ececec;font:13px/1.2 "Segoe UI",Arial,sans-serif;user-select:none}
+    /* The shell emits .appframe-commandbar / .bar-tabs / .bar-tab / .bar-controls /
+       .bar-button / .bar-checkbox / .bar-select / .bar-separator / .statusbar — this app
+       styles them; the shell stays style-agnostic. */
+    .app{display:flex;flex-direction:column;height:100%}
+    .appframe-commandbar{background:#f4f4f4;border-bottom:1px solid #d1d1d1}
+    .bar-tabs{display:flex;gap:2px;padding:4px 8px 0}
+    .bar-tab{border:1px solid transparent;border-bottom:0;background:transparent;padding:4px 12px;cursor:pointer;font:inherit;color:#333}
+    .bar-tab.selected{background:#fff;border-color:#d1d1d1}
+    .bar-controls{display:flex;align-items:center;gap:4px;min-height:34px;padding:2px 10px;background:#fff}
+    .bar-button,.bar-checkbox{border:1px solid #c5c5c5;background:#fff;padding:4px 8px;cursor:pointer;font:inherit;color:#333}
+    .bar-button:hover,.bar-checkbox:hover{background:#e9e9e9}
+    .bar-checkbox[aria-pressed="true"]{background:#cfe0f5;border-color:#9bc0e6}
+    .bar-select{font:inherit;padding:4px 6px}
+    .bar-separator{width:1px;height:20px;background:#e1e1e1;margin:0 4px}
+    .statusbar{border-top:1px solid #d1d1d1;background:#f7f7f7;padding:4px 10px;color:#333;min-height:16px}
+    /* Document area (shell .pages/.page/.sel/.caret + this app's markers) */
+    .workspace{position:relative;flex:1;min-height:0;display:flex}
+    .pages{flex:1;overflow:auto;background:#e6e6e6;padding:24px;display:flex;flex-direction:column;align-items:safe center;gap:24px}
+    .page{position:relative;flex:none;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);cursor:crosshair}
+    .page canvas{display:block}
+    .sel{position:absolute;background:rgba(0,120,215,.3);pointer-events:none}
+    .caret{position:absolute;width:2px;height:18px;background:#333;pointer-events:none}
+    /* A selected shape's outline overlay (Marker class from ops::sync_selection_overlay). */
+    .shape-sel{position:absolute;border:2px solid #4472c4;background:transparent;pointer-events:none;box-sizing:border-box}
+    /* The minimap: fixed thumbnail of page 1, painted through the same raster seam. */
+    .minimap{position:absolute;right:12px;bottom:12px;z-index:50;border:1px solid #d0d0d0;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+    .minimap canvas{display:block}
+  </style>
+  <link data-trunk rel="rust" data-bin-pkg="wo-visio-leptos">
+</head>
+<body></body>
+</html>
