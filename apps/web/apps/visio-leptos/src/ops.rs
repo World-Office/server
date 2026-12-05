@@ -52,6 +52,7 @@ pub struct AppCtx {
     pub zoom: RwSignal<u32>,
     pub snap: RwSignal<bool>,
     pub minimap: RwSignal<bool>,
+    pub dark: RwSignal<bool>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
 }
@@ -67,6 +68,7 @@ impl AppCtx {
             zoom: RwSignal::new(100),
             snap: RwSignal::new(false),
             minimap: RwSignal::new(false),
+            dark: RwSignal::new(false),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
         };
@@ -618,9 +620,11 @@ pub const VIEW_OWNED: &[&str] = &[
     "toggleMinimap",
     "toggleSnapToGrid",
     "toggleThemeVisio",
-    "toggleWordWrap",
-    "toggleEditorMode",
 ];
+
+/// Body class of the dark theme (styles in `index.html`): the paper the user sees inverts,
+/// the engine's pixels are untouched (word's dark-document idiom).
+pub const DARK_CLASS: &str = "dark-canvas";
 
 fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
@@ -645,21 +649,56 @@ fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
             "on — inserts and nudges land on the 0.25 in grid",
             "off",
         )),
-        // Honest refusals — the React app's Monaco-hosted toggles have no host here (ADR-F4:
-        // an unimplemented command answers honestly, never a fake ok).
-        "toggleThemeVisio" => Some(Err(
-            "the interface theme is not implemented in this app yet — the canvas paints light only"
-                .into(),
-        )),
-        "toggleWordWrap" => Some(Err(
-            "this app has no code editor to wrap — word wrap is a Monaco toggle in the React app"
-                .into(),
-        )),
-        "toggleEditorMode" => Some(Err(
-            "this app has no code-editor mode — the canvas IS the editor here".into(),
-        )),
+        // Interface theme — the React toolbar's themeMode (a light/dark flip), wired to a
+        // real dark-canvas class like word's dark document (the React store never rendered
+        // it; here the class really inverts the canvases).
+        "toggleThemeVisio" => Some(toggle_theme(cmd, ctx)),
         _ => None,
     }
+}
+
+/// Interface theme on/off. The command flips the `dark` signal AND the `dark-canvas` body
+/// class; success is only reported once the state really flipped. A `value=true|false`
+/// argument sets the state explicitly; without one the class toggles.
+fn toggle_theme(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let on = match cmd.get("value") {
+        Some(v) => matches!(v, "true" | "on" | "dark"),
+        None => !ctx.dark.get_untracked(),
+    };
+    apply_dark_class(on)?;
+    ctx.dark.set(on);
+    Ok(if on {
+        "dark theme on — the page canvases render inverted".into()
+    } else {
+        "dark theme off — light canvases".into()
+    })
+}
+
+/// Add/remove `dark-canvas` on the body. Wasm-only: the host tests have no DOM, and the
+/// `dark` signal IS the state there (same split as `viewport_px`).
+fn apply_dark_class(on: bool) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let body = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.body())
+            .ok_or("no document body to hang the theme on")?;
+        let list = body.class_list();
+        let changed = if on {
+            list.add_1(DARK_CLASS)
+        } else {
+            list.remove_1(DARK_CLASS)
+        };
+        changed.map_err(|e| format!("the browser refused the theme class: {e:?}"))?;
+        if list.contains(DARK_CLASS) != on {
+            return Err("the theme class did not change".into());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = on;
+    }
+    Ok(())
 }
 
 fn set_zoom(ctx: &AppCtx, pct: u32) -> String {
@@ -761,14 +800,119 @@ fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "undo" => Some(undo(cmd, ctx)),
         "redo" => Some(redo(cmd, ctx)),
         // Honest refusals: clipboard/find hosts are not wired in this app yet (the React
-        // app's cut/copy/paste/find/replace/format are Monaco code-editor commands anyway).
+        // app's cut/copy/paste/find/format are Monaco code-editor commands anyway).
         "cut" => Some(Err("no clipboard host yet — select the shape and use deleteShape".into())),
         "copy" => Some(Err("no clipboard host yet — use duplicateShape to copy a selected shape".into())),
         "paste" => Some(Err("no clipboard host yet — nothing was ever copied in this session".into())),
         "find" => Some(Err("no text find host — shape labels are edited through the engine model, not a find bar (yet)".into())),
-        "replace" => Some(Err("no text replace host — the find bar is not implemented (yet)".into())),
+        // The text-replace host: shape text lives in the wo-visio model, so a model-level
+        // replace is real. The bar button carries no find-bar value: value-less it re-labels
+        // the current selection (or every shape, when nothing is selected) from the model's
+        // own names; `find=` + optional `with=` turn it into a real find & replace over the
+        // shape labels (undoable, like every mutation).
+        "replace" => Some(replace(cmd, ctx)),
         "formatDocument" => Some(Err("no document-wide format op — shapes carry their own fill/stroke".into())),
         _ => None,
+    }
+}
+
+/// The replace scope: `(page, shape index)` pairs for the selected shapes — or every shape
+/// on every page when the selection is empty (a replace-all needs no pre-selection).
+fn replace_scope(doc: &VisioDocument, sel: &[String]) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    for (pi, p) in doc.pages.iter().enumerate() {
+        for (si, s) in p.shapes.iter().enumerate() {
+            if sel.is_empty() || sel.iter().any(|id| id == &s.id) {
+                out.push((pi, si));
+            }
+        }
+    }
+    out
+}
+
+/// Human sentence for what the replace ran over.
+fn scope_sentence(sel: &[String]) -> &'static str {
+    if sel.is_empty() {
+        "the whole document (nothing selected)"
+    } else {
+        "the selection"
+    }
+}
+
+/// `replace` — value-less: re-label the scope's shapes from the model's own names (`text`
+/// becomes the name the engine serializes). Real model change, so the canvas labels repaint
+/// and undo reaches the previous state.
+fn replace_labels(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    ctx.mutate(|doc| {
+        let sel = ctx.selection.get_untracked();
+        let scope = replace_scope(doc, &sel);
+        let mut relabelled: Vec<String> = vec![];
+        for (pi, si) in &scope {
+            let s = &mut doc.pages[*pi].shapes[*si];
+            let Some(name) = s.name.clone() else {
+                continue; // unnamed shapes have nothing to relabel from
+            };
+            if s.text.as_deref() == Some(name.as_str()) {
+                continue; // already carries the model name
+            }
+            s.text = Some(name.clone());
+            relabelled.push(format!("{} (#{})", name, s.id));
+        }
+        if relabelled.is_empty() {
+            Ok(format!(
+                "labels already carry the model names — 0 relabelled in {what}",
+                what = scope_sentence(&sel)
+            ))
+        } else {
+            Ok(format!(
+                "relabelled {n} shape(s) from their model names in {what}: {list}",
+                n = relabelled.len(),
+                what = scope_sentence(&sel),
+                list = relabelled
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        }
+    })
+}
+
+/// `replace find=a with=b` — a real find & replace over the scope's shape labels, counting
+/// occurrences and shapes the way a find bar would.
+fn replace_text(_cmd: &Command, ctx: &AppCtx, find: &str, with: &str) -> Result<String, String> {
+    if find.is_empty() {
+        return Err("find= is empty — nothing to replace".into());
+    }
+    ctx.mutate(|doc| {
+        let sel = ctx.selection.get_untracked();
+        let scope = replace_scope(doc, &sel);
+        let mut shapes = 0usize;
+        let mut hits = 0usize;
+        for (pi, si) in &scope {
+            let s = &mut doc.pages[*pi].shapes[*si];
+            if let Some(t) = s.text.as_deref() {
+                let n = t.matches(find).count();
+                if n > 0 {
+                    s.text = Some(t.replace(find, with));
+                    shapes += 1;
+                    hits += n;
+                }
+            }
+        }
+        Ok(format!(
+            "{hits} occurrence(s) of {find:?} → {with:?} in {shapes} shape(s) — {what}",
+            what = scope_sentence(&sel)
+        ))
+    })
+}
+
+fn replace(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    match cmd.get("find") {
+        Some(f) => replace_text(cmd, ctx, f, cmd.get("with").unwrap_or("")),
+        None => replace_labels(cmd, ctx),
     }
 }
 
@@ -880,8 +1024,10 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::checkbox("cmd-snap", "Snap to Grid", "toggleSnapToGrid"),
                 BarControl::separator(),
                 BarControl::button("cmd-theme", "Interface Theme", "toggleThemeVisio"),
-                BarControl::button("cmd-word-wrap", "Toggle Word Wrap", "toggleWordWrap"),
-                BarControl::button("cmd-editor-mode", "Toggle Mode", "toggleEditorMode"),
+                // toggleWordWrap / toggleEditorMode are NOT in this bar: the React app's
+                // wordWrap is a dead store-only toggle (never read, Monaco not mounted) and
+                // its editor mode reveals the flowchart editor surface this port doesn't
+                // ship — a button for a nonexistent mode would only ever refuse.
             ],
         },
         BarTab {
@@ -892,7 +1038,11 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-copy", "Copy", "copy"),
                 BarControl::button("cmd-paste", "Paste", "paste"),
                 BarControl::button("cmd-find", "Find", "find"),
-                BarControl::button("cmd-replace", "Replace", "replace"),
+                BarControl::button(
+                    "cmd-replace",
+                    "Replace (relabels the selection from model names; find=… with=… swaps text)",
+                    "replace",
+                ),
                 BarControl::button("cmd-format", "Format document", "formatDocument"),
             ],
         },
@@ -928,6 +1078,25 @@ mod tests {
         }
     }
 
+    /// The same walk, for a command that carries arguments (`replace find=… with=…`).
+    fn ok_cmd(cmd: &Command, ctx: &AppCtx) -> String {
+        let bus = build_bus().expect("bus builds");
+        match bus.exec(cmd, ctx) {
+            Some(Ok(detail)) => detail,
+            Some(Err(reason)) => panic!("{} refused: {reason}", cmd.name),
+            None => panic!("{} not owned by any module", cmd.name),
+        }
+    }
+
+    fn refused_cmd(cmd: &Command, ctx: &AppCtx) -> String {
+        let bus = build_bus().expect("bus builds");
+        match bus.exec(cmd, ctx) {
+            Some(Err(reason)) => reason,
+            Some(Ok(_)) => panic!("{} must refuse, not fake success", cmd.name),
+            None => panic!("{} not owned by any module", cmd.name),
+        }
+    }
+
     fn shapes(ctx: &AppCtx) -> usize {
         ctx.doc
             .with_untracked(|d| d.pages.iter().map(|p| p.shapes.len()).sum())
@@ -949,7 +1118,7 @@ mod tests {
             audit.unowned_dispatched,
             audit.owned_undispatched
         );
-        assert_eq!(dispatched.len(), 32, "the bar ships 32 commands");
+        assert_eq!(dispatched.len(), 30, "the bar ships 30 commands");
     }
 
     #[test]
@@ -1132,20 +1301,108 @@ mod tests {
         assert!(d2.contains("minimap hidden"));
         assert!(ok("toggleSnapToGrid", &ctx).contains("on"));
         assert!(ok("toggleSnapToGrid", &ctx).contains("off"));
-        for honest in [
-            "toggleThemeVisio",
-            "toggleWordWrap",
-            "toggleEditorMode",
-            "cut",
-            "copy",
-            "paste",
-            "find",
-            "replace",
-            "formatDocument",
-        ] {
+        // The interface theme flips a real state signal (word's dark-document idiom).
+        assert!(!ctx.dark.get_untracked(), "starts light");
+        let d1 = ok("toggleThemeVisio", &ctx);
+        assert!(d1.contains("dark theme on"), "{d1}");
+        assert!(ctx.dark.get_untracked());
+        let d2 = ok("toggleThemeVisio", &ctx);
+        assert!(d2.contains("dark theme off"), "{d2}");
+        assert!(!ctx.dark.get_untracked());
+        let d3 = ok_cmd(&Command::new("toggleThemeVisio").arg("value", "true"), &ctx);
+        assert!(d3.contains("dark theme on"), "{d3}");
+        assert!(ctx.dark.get_untracked(), "value=true forces dark");
+        for honest in ["cut", "copy", "paste", "find", "formatDocument"] {
             let r = refused(honest, &ctx);
             assert!(!r.is_empty(), "{honest} must explain itself");
         }
+    }
+
+    #[test]
+    fn replace_valueless_relabels_the_selection_from_the_model_names() {
+        let ctx = ctx();
+        // An empty document: the replace runs, finds nothing to relabel, answers honestly.
+        let d = ok("replace", &ctx);
+        assert!(d.contains("0 relabelled"), "{d}");
+        // Insert shapes: labels are the kind ("Rectangle"), names the model truth
+        // ("Rectangle.1"). With nothing selected the scope is the whole document.
+        ok("insertRectangle", &ctx);
+        ok("insertProcess", &ctx);
+        ok("clearSelection", &ctx);
+        let d = ok("replace", &ctx);
+        assert!(d.contains("relabelled 2 shape(s)"), "{d}");
+        assert!(d.contains("the whole document (nothing selected)"), "{d}");
+        ctx.doc.with_untracked(|doc| {
+            assert_eq!(doc.pages[0].shapes[0].text.as_deref(), Some("Rectangle.1"));
+            assert_eq!(doc.pages[0].shapes[1].text.as_deref(), Some("Process.1"));
+        });
+        // A selection narrows the scope: relabel only the selected shape.
+        ok("undo", &ctx); // back to the kind labels
+        ctx.selection.set(vec!["1".into()]);
+        let d = ok("replace", &ctx);
+        assert!(d.contains("relabelled 1 shape(s)"), "{d}");
+        assert!(d.contains("the selection"), "{d}");
+        ctx.doc.with_untracked(|doc| {
+            assert_eq!(doc.pages[0].shapes[0].text.as_deref(), Some("Rectangle.1"));
+            assert_eq!(
+                doc.pages[0].shapes[1].text.as_deref(),
+                Some("Process"),
+                "the unselected shape keeps its label"
+            );
+        });
+        // Already carries the model names — 0, never a fake count.
+        let d = ok("replace", &ctx);
+        assert!(d.contains("0 relabelled"), "{d}");
+        // The label mutation is undoable like every mutation: undoing past the no-op
+        // replace's snapshot restores the original kind label.
+        ok("undo", &ctx); // the no-op replace's own (identical) snapshot
+        ok("undo", &ctx); // the selection relabel
+        ctx.doc.with_untracked(|doc| {
+            assert_eq!(doc.pages[0].shapes[0].text.as_deref(), Some("Rectangle"));
+        });
+    }
+
+    #[test]
+    fn replace_find_with_swaps_label_text_and_counts_occurrences() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx);
+        ok("insertProcess", &ctx);
+        // A selection scopes the swap: shape "2" only, `with=` missing deletes the text.
+        ctx.selection.set(vec!["2".into()]);
+        let d = ok_cmd(
+            &Command::new("replace")
+                .arg("find", "Process")
+                .arg("with", "Node"),
+            &ctx,
+        );
+        assert!(d.contains("1 occurrence(s) of \"Process\""), "{d}");
+        assert!(d.contains("in 1 shape(s)"), "{d}");
+        ctx.doc.with_untracked(|doc| {
+            assert_eq!(doc.pages[0].shapes[1].text.as_deref(), Some("Node"));
+            assert_eq!(
+                doc.pages[0].shapes[0].text.as_deref(),
+                Some("Rectangle"),
+                "the shape outside the selection is untouched"
+            );
+        });
+        // Nothing matching in the selection: a real run with a zero count.
+        let d = ok_cmd(&Command::new("replace").arg("find", "zzz"), &ctx);
+        assert!(d.contains("0 occurrence(s)"), "{d}");
+        // Nothing selected: the swap covers the whole document.
+        ctx.selection.set(vec![]);
+        let d = ok_cmd(
+            &Command::new("replace")
+                .arg("find", "ect")
+                .arg("with", "ECT"),
+            &ctx,
+        );
+        assert!(d.contains("1 occurrence(s)"), "{d}");
+        assert!(d.contains("the whole document (nothing selected)"), "{d}");
+        ctx.doc
+            .with_untracked(|doc| assert_eq!(doc.pages[0].shapes[0].text.as_deref(), Some("RECTangle")));
+        // An empty find= refuses honestly.
+        let r = refused_cmd(&Command::new("replace").arg("find", ""), &ctx);
+        assert!(r.contains("find= is empty"), "{r}");
     }
 
     #[test]
