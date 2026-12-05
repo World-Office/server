@@ -107,7 +107,7 @@ pub async fn document_html(
             serde_json::json!({ "html": "", "name": id, "blank": true }),
         ));
     }
-    let html_bytes = convert(&state, "docx", "html", &data)?;
+    let html_bytes = convert(&state, crate::docx_util::doc_format_of(&data), "html", &data)?;
     let html = String::from_utf8(html_bytes)
         .map_err(|e| AppError::Conversion(format!("html not utf-8: {e}")))?;
     Ok(Json(serde_json::json!({ "html": html, "name": id })))
@@ -135,7 +135,10 @@ pub async fn save_document(
 
     let clean = sanitize_editor_html(&payload.html);
     let router = wo_x2t::ConversionRouter::new();
-    let out = convert_result(&router, "html", "docx", clean.as_bytes())?;
+    // ODT is the canonical save format (2026-12-06 directive): the editor's
+    // HTML is converted to ODT and that is what the store keeps. DOCX stays
+    // available through /export?format=docx (the alternative).
+    let out = convert_result(&router, "html", "odt", clean.as_bytes())?;
 
     // protection gate: a restricted document refuses writes
     if let Some(existing) = state.store.get_content(&id).await? {
@@ -190,7 +193,9 @@ pub async fn export_document(
         return Err(AppError::NotFound("not found".into()));
     };
 
-    let out = convert(&state, "docx", format, &data)?;
+    // Stored ODT (canonical saves) converts from odt; legacy stored DOCX
+    // from docx. Export still offers DOCX as the alternative format.
+    let out = convert(&state, crate::docx_util::doc_format_of(&data), format, &data)?;
     let base = id.rsplit_once('.').map(|(b, _)| b).unwrap_or(&id);
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -365,9 +370,16 @@ pub async fn document_contents(
         return Err(AppError::NotFound("not found".into()));
     };
     let mut headers = HeaderMap::new();
+    // The canonical save stores ODT (the standard format); legacy stored
+    // documents are DOCX. Serve the package's real mime, sniffed from the
+    // bytes — not from the id.
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(crate::store::content_type_of(&id)),
+        HeaderValue::from_static(if crate::docx_util::is_odt_bytes(&data) {
+            "application/vnd.oasis.opendocument.text"
+        } else {
+            crate::store::content_type_of(&id)
+        }),
     );
     let meta = state.store.get(&id).await?;
     if let Some(m) = meta {
@@ -562,7 +574,7 @@ pub async fn version_content(
     let Some(raw) = state.store.get_version(&id, ts).await? else {
         return Err(AppError::NotFound("version not found".into()));
     };
-    let html_bytes = convert(&state, "docx", "html", &raw)?;
+    let html_bytes = convert(&state, crate::docx_util::doc_format_of(&raw), "html", &raw)?;
     let html = String::from_utf8(html_bytes).unwrap_or_default();
     let text = strip_html_to_text(&html);
     Ok(Json(
@@ -856,6 +868,8 @@ pub async fn plugins() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
 
     #[test]
     fn test_valid_doc_id() {
@@ -891,5 +905,150 @@ mod tests {
         assert!(html.contains("<h1>"), "heading missing");
         assert!(html.contains("<table"), "table missing");
         assert!(html.contains("data:image/png;base64,"), "banner missing");
+    }
+
+    /// App over an isolated temp data dir (same shape as render.rs's tests).
+    async fn save_test_app() -> (axum::Router, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "wo-docsave-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::DocServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            jwt_secret: "test-secret".into(),
+            wopi_host_url: "http://localhost:9999".into(),
+            public_url: "http://localhost:9999".into(),
+            editor_ui_dir: "./nonexistent-ui".into(),
+            data_dir: dir.to_str().unwrap().to_string(),
+            wopi_token_mode: "jwt".into(),
+            wopi_insecure: false,
+        };
+        (crate::create_app(cfg), dir)
+    }
+
+    async fn post_json(
+        app: &axum::Router,
+        uri: &str,
+        body: String,
+    ) -> axum::http::Response<Body> {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn get_resp(app: &axum::Router, uri: &str) -> axum::http::Response<Body> {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_canonical_save_stores_odt_and_contents_serves_it_back() {
+        let (app, _dir) = save_test_app().await;
+
+        // fresh document (POST /new)
+        let resp = post_json(&app, "/api/documents/new", "{}".to_string()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+        // the CANONICAL save: html in, ODT stored
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/save"),
+            serde_json::json!({ "html": "<p>ODT is the standard</p>" }).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // contents serve the stored ODT back, with the ODT mime
+        let resp = get_resp(&app, &format!("/api/documents/{doc_id}/contents")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap(),
+            "application/vnd.oasis.opendocument.text",
+            "the canonical save's contents default to the ODT mime"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert!(
+            crate::docx_util::is_odt_bytes(&bytes),
+            "the canonical save stores ODT bytes"
+        );
+
+        // the html preview routes by the sniffed source format (odt -> html)
+        let resp = get_resp(&app, &format!("/api/documents/{doc_id}/html")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let html = v["html"].as_str().unwrap();
+        assert!(
+            html.contains("ODT is the standard"),
+            "the ODT-stored document still previews as html: {html}"
+        );
+
+        // DOCX stays the alternative export
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/export?format=docx"),
+            "{}".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert!(
+            !crate::docx_util::is_odt_bytes(&bytes) && bytes.starts_with(b"PK"),
+            "the DOCX alternative export still yields a DOCX package"
+        );
+        // ...and the ODT export, of course
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/export?format=odt"),
+            "{}".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert!(crate::docx_util::is_odt_bytes(&bytes));
+    }
+
+    #[test]
+    fn test_odt_sniffing_distinguishes_the_formats() {
+        let odt = wo_x2t::ConversionRouter::new()
+            .convert("html", "odt", "<p>sniff</p>".as_bytes());
+        let odt_bytes = odt.output.expect("html->odt").data;
+        assert!(crate::docx_util::is_odt_bytes(&odt_bytes));
+        assert!(!crate::docx_util::is_odt_bytes(&crate::docx_util::blank_docx()));
+        assert_eq!(crate::docx_util::doc_format_of(&odt_bytes), "odt");
+        assert_eq!(
+            crate::docx_util::doc_format_of(&crate::docx_util::blank_docx()),
+            "docx"
+        );
+        assert!(!crate::docx_util::is_odt_bytes(b"<p>not even a zip</p>"));
     }
 }

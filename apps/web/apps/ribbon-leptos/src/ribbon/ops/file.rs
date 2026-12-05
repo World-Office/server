@@ -1,10 +1,11 @@
-//! File (`ribbon::ops`): openFile, saveFile, textFromFile.
+//! File (`ribbon::ops`): openFile, saveFile, saveFileDocx, textFromFile.
 //!
-//! layer-3a File menu (Open / Save docx through `Doc::open` / `Doc::to_docx`)
-//! plus textFromFile: a hidden `<input type="file" accept=".txt">` picker whose picked file is
-//! read as text (FileReader) and inserted at the caret through the insert-text path. Headless
-//! callers (tests, the port sweep) bypass the dialog: queue the file text with [`inject_text`]
-//! or set `window.__WO_TEXT_FROM_FILE__` (string or `() => text`) — both are drained one-shot.
+//! layer-3a File menu (Open / Save through `Doc::open` / the engine's ODT +
+//! DOCX serializers) plus textFromFile: a hidden `<input type="file" accept=".txt">`
+//! picker whose picked file is read as text (FileReader) and inserted at the caret
+//! through the insert-text path. Headless callers (tests, the port sweep) bypass the
+//! dialog: queue the file text with [`inject_text`] or set `window.__WO_TEXT_FROM_FILE__`
+//! (string or `() => text`) — both are drained one-shot.
 //! engine helpers `dump_model` and `serialize_document` are already wired in `engine.rs`.
 use super::Ui;
 use super::docclient;
@@ -15,14 +16,18 @@ use std::cell::RefCell;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &["openFile", "saveFile", "textFromFile"];
+/// `saveFile` is the CANONICAL save (ODT — the standard format);
+/// `saveFileDocx` is the DOCX alternative export.
+pub const OWNED: &[&str] = &["openFile", "saveFile", "saveFileDocx", "textFromFile"];
 
 /// Execute a file command. `openFile` creates a fresh docserver document
 /// (`docclient::new_document`), boots its bytes via `Doc::open` and remembers the id in the
 /// session store — falling back to the embedded BLANK_DOCX when no docserver answers
-/// (standalone). `saveFile` writes the current model to DOCX bytes via `Doc::to_docx` and,
-/// when a docserver session is known, PUTs them with `docclient::save_contents` (standalone:
-/// local only). `textFromFile` inserts the picked text file at the caret — a hidden browser
+/// (standalone). `saveFile` writes the current model to ODT bytes (the canonical save
+/// format) via the engine's `serialize_document_to_odt` and, when a docserver session is
+/// known, PUTs them with `docclient::save_contents` (standalone: local only).
+/// `saveFileDocx` is the same flow over `Doc::to_docx` — the DOCX alternative export.
+/// `textFromFile` inserts the picked text file at the caret — a hidden browser
 /// `<input type="file">`, or the injected-text seam under headless tests.
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
@@ -31,8 +36,21 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     Some(match cmd.command {
         "openFile" => open_file(ui),
         "saveFile" => {
-            // Serialize the current document to DOCX bytes via the engine (sync, as before) —
-            // the docserver PUT, when there is a session, rides on exactly these bytes.
+            // ODT is the standard document format: the canonical save
+            // serializes the current model through the engine's ODT save path
+            // (`DocxBody -> OdfDocument -> ODT`), and the docserver PUT, when
+            // there is a session, rides on exactly these bytes.
+            match doc_to_odt(ui) {
+                Ok(bytes) if bytes.is_empty() => {
+                    Err("serialization produced no bytes".to_string())
+                }
+                Ok(bytes) => save_file(ui, &bytes),
+                Err(e) => Err(format!("serialize failed — {}", e)),
+            }
+        }
+        "saveFileDocx" => {
+            // DOCX stays available as the ALTERNATIVE export (Download-As);
+            // to_docx itself is unchanged.
             match ui.doc().to_docx() {
                 Ok(bytes) if bytes.is_empty() => {
                     Err("serialization produced no bytes".to_string())
@@ -47,6 +65,44 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             cmd.command
         )),
     })
+}
+
+/// The current document as ODT bytes — the canonical save format. The engine's
+/// `serialize_document_to_odt` bridges the edited `DocxBody` to an
+/// `OdfDocument` and emits a real ODT package (mimetype, content.xml,
+/// meta.xml, manifest); `Doc::to_docx` stays the untouched DOCX alternative.
+fn doc_to_odt(ui: &Ui) -> Result<Vec<u8>, String> {
+    wo_renderer_wasm::serialize_document_to_odt(ui.doc().handle())
+}
+
+/// True when the bytes are an ODF package (a ZIP whose spec-mandated first
+/// entry `mimetype` carries an opendocument.text type — mirrors wo-odf's
+/// `is_odf_file`, without a wo-odf dependency here). The OPEN path sniffs so
+/// an ODT-saved document re-opens as ODT.
+fn is_odt_bytes(data: &[u8]) -> bool {
+    data.len() > 38
+        && data[0] == 0x50
+        && data[1] == 0x4B
+        && data[..data.len().min(300)]
+            .windows(8)
+            .any(|w| w == b"mimetype")
+        && data[..data.len().min(300)]
+            .windows(12)
+            .any(|w| w == b"opendocument")
+}
+
+/// Open document bytes through the right engine arm: ODT (the standard
+/// format, sniffed from the package) or DOCX (the alternative). Like
+/// `open_document`'s `Doc::open` flow, this is a throwaway VALIDATION open —
+/// the engine model is released before returning (the app edits ONE document
+/// per session; openFile just proves the bytes parse and records the id).
+fn open_doc_bytes(bytes: &[u8]) -> Result<(), String> {
+    if is_odt_bytes(bytes) {
+        let handle = wo_renderer_wasm::create_document(bytes, "odt")?;
+        let _ = wo_renderer_wasm::release_document(handle);
+        return Ok(());
+    }
+    crate::ribbon::engine::Doc::open(bytes).map(|_| ())
 }
 
 // ── the docserver session: which docserver document this editor edits ───────────────────────
@@ -186,8 +242,10 @@ async fn open_document() -> Result<String, String> {
     let base = docclient::base_url();
     if let Ok(id) = create_doc(&base).await {
         if let Ok(bytes) = fetch_doc_bytes(&base, &id).await {
-            return match crate::ribbon::engine::Doc::open(&bytes) {
-                Ok(_d) => {
+            // Sniffed open: the canonical save stores ODT, legacy/alternative
+            // documents are DOCX — each re-opens through its own engine arm.
+            return match open_doc_bytes(&bytes) {
+                Ok(()) => {
                     set_doc_session(&id);
                     Ok(format!("openFile ok (docserver {id})"))
                 }
@@ -198,8 +256,8 @@ async fn open_document() -> Result<String, String> {
     // Standalone: no docserver answered — the old local open, old status. Any stale session
     // dies with it: saves must not PUT to a document this editor no longer shows.
     clear_doc_session();
-    match crate::ribbon::engine::Doc::open(crate::BLANK_DOCX) {
-        Ok(_d) => Ok("openFile ok".to_string()),
+    match open_doc_bytes(crate::BLANK_DOCX) {
+        Ok(()) => Ok("openFile ok".to_string()),
         Err(e) => Err(format!("open failed — {e}")),
     }
 }
@@ -660,6 +718,122 @@ mod tests {
         let (id, bytes) = seen.borrow().clone().expect("the PUT happened");
         assert_eq!(id, "boot-doc-7", "the PUT goes to the session document");
         assert!(!bytes.is_empty(), "the PUT carries the serialized bytes");
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn save_file_puts_odt_bytes_the_canonical_format() {
+        // The CANONICAL save is ODT (the standard format): with a session, the
+        // PUT carries an ODF package — sniffed the same way wo-odf re-opens it
+        // (ZIP whose first entry is the mimetype with an opendocument type).
+        set_doc_session("odt-save-doc");
+        let seen = Rc::new(RefCell::new(None::<Vec<u8>>));
+        let seen2 = seen.clone();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("saveFile must not create a document")),
+            load_contents: Box::new(|_| panic!("saveFile must not load")),
+            save_contents: Box::new(move |_id, bytes| {
+                *seen2.borrow_mut() = Some(bytes.to_vec());
+                Ok(())
+            }),
+        });
+        let ui = ui();
+        let cmd = Cmd {
+            id: "save-file",
+            command: "saveFile",
+            value: None,
+        };
+        let result = exec(&cmd, &ui).expect("owned");
+        assert_eq!(result.unwrap(), "saveFile ok (saved to docserver)");
+        let bytes = seen.borrow().clone().expect("the PUT happened");
+        assert!(is_odt_bytes(&bytes), "saveFile PUTs ODT bytes");
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn save_file_docx_is_the_untouched_alternative_export() {
+        // Download-As / export still offers DOCX: the same flow over to_docx,
+        // whose bytes are a DOCX package (no ODF mimetype entry).
+        set_doc_session("docx-alt-doc");
+        let seen = Rc::new(RefCell::new(None::<Vec<u8>>));
+        let seen2 = seen.clone();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("saveFileDocx must not create a document")),
+            load_contents: Box::new(|_| panic!("saveFileDocx must not load")),
+            save_contents: Box::new(move |_id, bytes| {
+                *seen2.borrow_mut() = Some(bytes.to_vec());
+                Ok(())
+            }),
+        });
+        let ui = ui();
+        let cmd = Cmd {
+            id: "save-docx",
+            command: "saveFileDocx",
+            value: None,
+        };
+        let result = exec(&cmd, &ui).expect("owned");
+        assert_eq!(result.unwrap(), "saveFile ok (saved to docserver)");
+        let bytes = seen.borrow().clone().expect("the PUT happened");
+        assert!(!bytes.is_empty() && !is_odt_bytes(&bytes), "DOCX alternative bytes");
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn the_odt_sniff_tells_the_formats_apart() {
+        // ODF spec: mimetype is the FIRST entry, uncompressed — so an ODT
+        // package shows both markers in its first bytes; a DOCX (which starts
+        // with [Content_Types].xml) shows neither.
+        let odt = wo_renderer_wasm::serialize_document_to_odt(
+            crate::ribbon::engine::Doc::open(crate::BLANK_DOCX)
+                .expect("open")
+                .handle(),
+        )
+        .expect("to_odt");
+        assert!(is_odt_bytes(&odt), "the ODT package sniffs as ODT");
+        assert!(!is_odt_bytes(crate::BLANK_DOCX), "the DOCX blank is not ODT");
+        assert!(!is_odt_bytes(b"<p>not a zip at all</p>"));
+    }
+
+    #[test]
+    fn open_file_boots_odt_bytes_through_the_odt_arm() {
+        // An ODT-saved docserver document re-opens: the sniffed open routes
+        // ODT bytes through the engine's odt arm (create_document "odt").
+        clear_doc_session();
+        let odt = wo_renderer_wasm::serialize_document_to_odt(
+            crate::ribbon::engine::Doc::open(crate::BLANK_DOCX)
+                .expect("open")
+                .handle(),
+        )
+        .expect("to_odt");
+        let created = Rc::new(RefCell::new(false));
+        let created2 = created.clone();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(move || {
+                *created2.borrow_mut() = true;
+                Ok("doc-odt-9".to_string())
+            }),
+            load_contents: Box::new(move |id| {
+                assert_eq!(id, "doc-odt-9");
+                Ok(odt.clone())
+            }),
+            save_contents: Box::new(|_, _| panic!("openFile must not PUT")),
+        });
+        let ui = ui();
+        let cmd = Cmd {
+            id: "open-odt",
+            command: "openFile",
+            value: None,
+        };
+        let result = exec(&cmd, &ui).expect("owned");
+        assert_eq!(
+            result.unwrap(),
+            "openFile ok (docserver doc-odt-9)",
+            "ODT bytes open through the odt arm, not a parse failure"
+        );
+        assert_eq!(doc_session().as_deref(), Some("doc-odt-9"));
         drop_the_client_standin();
         clear_doc_session();
     }

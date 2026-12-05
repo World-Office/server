@@ -3450,6 +3450,50 @@ pub fn serialize_document(doc_handle: u32) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Serialize the document back to ODT bytes — the CANONICAL save format.
+///
+/// ODT is the standard document format (2026-12-06 directive): the edited
+/// `DocxBody` is bridged to an [`wo_odf::OdfDocument`] through this crate's
+/// [`odt_bridge::docx_body_to_odf`] (the save half of the ODT bridge) and
+/// emitted by wo-odf's [`wo_odf::OdfSerializer`] as a real ODT package
+/// (mimetype + content.xml + meta.xml + manifest). [`serialize_document`]
+/// (DOCX) stays UNCHANGED as the alternative export.
+#[wasm_bindgen]
+pub fn serialize_document_to_odt(doc_handle: u32) -> Result<Vec<u8>, String> {
+    // Clone the edited body + its metadata under one short lock (everywhere
+    // else in this file takes the same care against parallel callers).
+    let (body, meta) = {
+        let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let model_store = model_store.lock().unwrap();
+        let doc = model_store
+            .get(&doc_handle)
+            .ok_or_else(|| format!("Document handle {} not found", doc_handle))?;
+        let meta = odt_metadata_of(&doc.core_properties);
+        (doc.docx_body.clone().unwrap_or_default(), meta)
+    };
+    let odf = odt_bridge::docx_body_to_odf(&body, meta);
+    wo_odf::OdfSerializer::new()
+        .serialize(&odf)
+        .map_err(|e| format!("ODT serialization failed: {}", e))
+}
+
+/// The engine's core properties as ODF Dublin-core metadata (title, creator,
+/// subject, …) so an ODT save carries the document's meta.xml.
+fn odt_metadata_of(cp: &CoreProperties) -> wo_odf::model::OdfMetadata {
+    wo_odf::model::OdfMetadata {
+        title: cp.title.clone(),
+        creator: cp.creator.clone(),
+        subject: cp.subject.clone(),
+        description: cp.description.clone(),
+        keywords: cp.keywords.clone(),
+        language: cp.language.clone(),
+        date: cp.created.clone(),
+        modified: cp.modified.clone(),
+        generator: None,
+        category: cp.category.clone(),
+    }
+}
+
 /// Replace `word/document.xml` in `original` with the one from `edited`,
 /// keeping every other original part (bytes untouched, order preserved).
 fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> {
@@ -6105,6 +6149,8 @@ mod navigation_tests;
 mod props_tests;
 #[cfg(test)]
 mod odt_open_tests;
+#[cfg(test)]
+mod odt_save_tests;
 #[cfg(test)]
 mod selection_rects_tests;
 #[cfg(test)]

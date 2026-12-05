@@ -258,8 +258,11 @@ async fn seed_collab(state: &AppState, doc_id: &str) {
     let Ok(Some(data)) = state.store.get_content(doc_id).await else {
         return;
     };
-    // docx -> html -> plain text (cheap tag/wsp strip)
-    let res = state.conversion_router.convert("docx", "html", &data);
+    // docx -> html -> plain text (cheap tag/wsp strip); ODT-saved documents
+    // (the canonical save format) convert from odt instead.
+    let res = state
+        .conversion_router
+        .convert(crate::docx_util::doc_format_of(&data), "html", &data);
     let Ok(html) = (match res.status {
         wo_x2t::ConversionStatus::Success | wo_x2t::ConversionStatus::PartialSuccess => res
             .output
