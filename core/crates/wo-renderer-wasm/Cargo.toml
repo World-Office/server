@@ -18,6 +18,10 @@ wo-renderer = { path = "../wo-renderer" }
 wo-common = { path = "../wo-common" }
 wo-ooxml = { path = "../wo-ooxml" }
 wo-ooxml-ops = { path = "../wo-ooxml-ops" }
+# ODT is the standard format: the odt arm parses ODT -> OdfDocument (wo-odf)
+# -> DocxBody via the DocxBody<->OdfDocument bridge in wo-x2t's odf_bridge.
+wo-odf = { path = "../wo-odf" }
+wo-x2t = { path = "../wo-x2t" }
 wo-spell = { path = "../wo-spell" }
 console_error_panic_hook = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
