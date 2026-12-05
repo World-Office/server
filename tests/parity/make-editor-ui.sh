@@ -11,20 +11,20 @@
 # There is NO automated deploy (see .github/workflows/deploy.yml NOTE):
 # production is VPN-only, GitHub runners cannot reach it.
 #
-# word/  = the React canvas editor (documenteditor-react), vite build from
-#          the tree (see build-word() below). The vanilla wysiwyg app
-#          (python-lineage, contenteditable) was RETIRED as the deployed
-#          editor on 2026-11-16 and moved to branch
-#          legacy/wysiwyg-python-editor (with its 159-test gate suite).
-# sheet|slide|diagram|pdf = vite builds from the latest green Deploy run
-#          (`gh api repos/:owner/:repo/actions/runs/<id>/artifacts`,
-#           artifact name "frontend-dist")
+# word/  = the Leptos WASM editor (wo-ribbon-leptos), trunk build --release
+#          from the tree (build_word() -> scripts/build-word-wasm.sh). The
+#          React canvas editor is RETIRED — the app is gone from the tree;
+#          the wasm editor replaced it as the deployed word editor.
+#          sheet/slide/diagram/pdf still come from the suite artifact zip
+#          (no wasm port — React remains their editor).
 #
 # Every dir gets build-info.json {sha} — deploy-freshness.cjs gates on it.
 #
 # Usage: tests/parity/make-editor-ui.sh <sha7> <artifact-zip|artifact-id>
-#   <artifact-zip>  already-downloaded frontend-dist zip (default: fetch by id)
+#   <artifact-zip>  already-downloaded frontend-dist zip (sheet/slide/diagram/pdf)
 # Output: ~/editor-ui-<sha>/ on legion, plus flip instructions.
+# (word/ is built locally — needs trunk + the wasm32 target, see
+#  scripts/build-word-wasm.sh.)
 set -euo pipefail
 SHA="${1:?usage: make-editor-ui.sh <sha7> [artifact-zip|artifact-id]}"
 ZIP="${2:-}"
@@ -45,20 +45,17 @@ else
 fi
 build_word() {
   local OUT="$1"
-  (cd "$REPO/apps/web/apps/documenteditor-react" && pnpm install --frozen-lockfile >/dev/null 2>&1; pnpm build >/dev/null) \
-    || { echo "word react build failed" >&2; exit 1; }
-  mkdir -p "$OUT/word" && rm -rf "$OUT/word"/*
-  cp -r "$REPO/apps/web/apps/documenteditor-react/dist/." "$OUT/word/"
+  bash "$REPO/scripts/build-word-wasm.sh" "$OUT/word" \
+    || { echo "word wasm build failed" >&2; exit 1; }
 }
-# guard: refuse to ship a zip-stale word/ when --build-word was requested —
-# the artifact's word/ is CI-built and can lag HEAD by a full day.
-if [[ " $* " == *" --build-word "* ]]; then build_word "$STAGE"; fi
-# (default, no --build-word: word/ comes from the artifact zip — CI builds it)
+# word/ = ALWAYS built fresh from the tree as the wasm editor (needs trunk);
+# the artifact zip's word/, if any, is the retired React build — never ship it.
+build_word "$STAGE"
 for d in sheet slide diagram pdf; do
   [ -d "$STAGE/$d" ] || { echo "missing $d in artifact" >&2; exit 1; }
 done
-# word/ comes from build_word (--build-word) or the artifact zip — nothing
-# to copy from the tree since the wysiwyg retirement.
+# word/ comes from build_word (always, fresh wasm from the tree) — nothing
+# else to copy for it; the zip is only sheet/slide/diagram/pdf now.
 mkdir -p "$STAGE/word"
 printf '{"sha":"%s","builtAt":"%s"}\n' "$SHA" "$(date -u +%F)" > "$STAGE/build-info.json"
 for d in word sheet slide diagram pdf; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
