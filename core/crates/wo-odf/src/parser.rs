@@ -298,7 +298,7 @@ impl OdfParser {
         styles: &[OdfStyle],
     ) -> Result<OdfContent> {
         match doc_type {
-            OdfType::Text => self.parse_text_content(doc, archive),
+            OdfType::Text => self.parse_text_content(doc, archive, styles),
             OdfType::Spreadsheet => self.parse_spreadsheet_content(doc, archive, styles),
             OdfType::Presentation => self.parse_presentation_content(doc, archive, styles),
             _ => Ok(OdfContent::Generic),
@@ -308,7 +308,8 @@ impl OdfParser {
     fn parse_text_content(
         &self,
         doc: &XmlDoc,
-        _archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+        archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+        styles: &[OdfStyle],
     ) -> Result<OdfContent> {
         let mut content = Vec::new();
         let mut sections = Vec::new();
@@ -319,7 +320,7 @@ impl OdfParser {
                 let style_name = node
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(node);
+                let spans = Self::collect_spans(node, styles);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
@@ -342,13 +343,13 @@ impl OdfParser {
             } else if node.has_tag_name((TABLE_NS, "table")) {
                 content.push(OdfTextContent::Table(self.parse_table(node)));
             } else if node.has_tag_name((TEXT_NS, "list")) {
-                content.push(OdfTextContent::List(self.parse_list(node)));
+                content.push(OdfTextContent::List(self.parse_list(node, styles)));
             } else if node.has_tag_name((DRAW_NS, "image")) {
-                if let Some(img) = self.parse_image(node) {
+                if let Some(img) = self.parse_image(node, archive) {
                     content.push(OdfTextContent::Image(img));
                 }
             } else if node.has_tag_name((TEXT_NS, "section")) {
-                sections.push(self.parse_section(node));
+                sections.push(self.parse_section(node, styles));
             }
         }
 
@@ -371,7 +372,7 @@ impl OdfParser {
         parts.join("").trim().to_string()
     }
 
-    fn collect_spans(node: roxmltree::Node) -> Vec<TextSpan> {
+    fn collect_spans(node: roxmltree::Node, styles: &[OdfStyle]) -> Vec<TextSpan> {
         let mut spans = Vec::new();
         for child in node.children() {
             if child.has_tag_name((TEXT_NS, "span")) {
@@ -379,19 +380,40 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
+                // Resolve the span's direct formatting from the referenced
+                // (automatic or named) style's text-properties.
+                let resolve =
+                    |key: &str| -> Option<String> {
+                        style_name.as_deref().and_then(|sn| {
+                            Self::resolve_style_property(styles, sn, key)
+                        })
+                    };
+                let bold = resolve("text-properties:font-weight")
+                    .is_some_and(|v| v == "bold" || v == "700" || v == "900");
+                let italic = resolve("text-properties:font-style")
+                    .is_some_and(|v| v == "italic" || v == "oblique");
+                let underline = resolve("text-properties:text-underline-style")
+                    .is_some_and(|v| v != "none");
+                let strike = resolve("text-properties:text-line-through-style")
+                    .is_some_and(|v| v != "none");
+                let font = resolve("text-properties:font-name");
+                let color = resolve("text-properties:color");
                 spans.push(TextSpan {
                     text,
                     style_name,
-                    bold: false,
-                    italic: false,
-                    underline: false,
+                    bold,
+                    italic,
+                    underline,
+                    strike,
+                    font,
+                    color,
                 });
             }
         }
         spans
     }
 
-    fn parse_list(&self, list_node: roxmltree::Node) -> OdfList {
+    fn parse_list(&self, list_node: roxmltree::Node, styles: &[OdfStyle]) -> OdfList {
         let list_style_name = list_node
             .attribute((TEXT_NS, "style-name"))
             .map(|s| s.to_string());
@@ -429,14 +451,14 @@ impl OdfParser {
                     let style_name = child
                         .attribute((TEXT_NS, "style-name"))
                         .map(|s| s.to_string());
-                    let spans = Self::collect_spans(child);
+                    let spans = Self::collect_spans(child, styles);
                     item_content.push(OdfTextContent::Paragraph(TextParagraph {
                         text,
                         style_name,
                         spans,
                     }));
                 } else if child.has_tag_name((TEXT_NS, "list")) {
-                    item_content.push(OdfTextContent::List(self.parse_list(child)));
+                    item_content.push(OdfTextContent::List(self.parse_list(child, styles)));
                 }
             }
 
@@ -455,7 +477,11 @@ impl OdfParser {
         }
     }
 
-    fn parse_image(&self, image_node: roxmltree::Node) -> Option<OdfImage> {
+    fn parse_image(
+        &self,
+        image_node: roxmltree::Node,
+        archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    ) -> Option<OdfImage> {
         let href = image_node
             .attribute((XLINK_NS, "href"))
             .map(|s| s.to_string())?;
@@ -479,18 +505,43 @@ impl OdfParser {
             }
         }
 
+        // Read the embedded bytes from the ZIP when the target is a package
+        // path (Pictures/...), so a parse → serialize cycle keeps the image.
+        let mut data = None;
+        let mut content_type = None;
+        let zip_path = href.trim_start_matches('/');
+        if !zip_path.is_empty() {
+            if let Ok(mut file) = archive.by_name(zip_path) {
+                let mut buf = Vec::new();
+                if std::io::Read::read_to_end(&mut file, &mut buf).is_ok() && !buf.is_empty() {
+                    data = Some(buf);
+                }
+            }
+            let ext = zip_path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            content_type = match ext.as_str() {
+                "png" => Some("image/png".to_string()),
+                "jpg" | "jpeg" => Some("image/jpeg".to_string()),
+                "gif" => Some("image/gif".to_string()),
+                "bmp" => Some("image/bmp".to_string()),
+                "webp" => Some("image/webp".to_string()),
+                "svg" => Some("image/svg+xml".to_string()),
+                "tif" | "tiff" => Some("image/tiff".to_string()),
+                _ => None,
+            };
+        }
+
         Some(OdfImage {
             href,
             name,
             alt_text,
             width,
             height,
-            data: None,
-            content_type: None,
+            data,
+            content_type,
         })
     }
 
-    fn parse_section(&self, section_node: roxmltree::Node) -> OdfSection {
+    fn parse_section(&self, section_node: roxmltree::Node, styles: &[OdfStyle]) -> OdfSection {
         let name = section_node
             .attribute((TEXT_NS, "name"))
             .map(|s| s.to_string());
@@ -509,7 +560,7 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(child);
+                let spans = Self::collect_spans(child, styles);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
