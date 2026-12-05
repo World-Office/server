@@ -9,10 +9,12 @@
 //! styled fills/colors honored), the active cell + selected range boxed in blue. Pure host
 //! code with zero DOM — every claim here is unit-tested on the host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wo_formula::ast::CellValue;
 use wo_sheet::model::Workbook;
+
+use crate::ops::SparkKind;
 
 /// Layout constants (canvas px at zoom 100%); zoom scales the whole sheet uniformly.
 pub const COL_W: f64 = 64.0;
@@ -29,6 +31,17 @@ pub struct GridView {
     pub range: Option<(u32, u32, u32, u32)>,
     /// Are the hairline gridlines painted?
     pub gridlines: bool,
+}
+
+/// The app's render layer: wrapped cells + sparklines. `wo-sheet` has no field for either
+/// (no wrap on `CellStyle`, no sparkline model), so the app carries them and hands them to
+/// the raster here — one borrow per paint, no state of the raster's own.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct GridLayer {
+    /// Cells `(sheet, row, col)` whose values re-flow onto the lines that fit.
+    pub wrapped: BTreeSet<(usize, u32, u32)>,
+    /// The sparklines to draw inside their cells.
+    pub sparks: Vec<crate::ops::Spark>,
 }
 
 /// Visible sheet extent: the used block plus a margin of empty grid, capped so a huge
@@ -258,7 +271,167 @@ pub fn chars_that_fit(px_w: f64, scale: i64) -> usize {
     ((px_w as i64 / unit).max(0)) as usize
 }
 
-/// Rasterize sheet `page` of `wb` into exactly `w×h` RGBA bytes — the [`PagePixels`] shape.
+/// Greedy word-wrap: split `text` into lines of at most `width` characters, breaking at
+/// spaces when one exists, else mid-word (a URL has no mercy). The value always paints,
+/// wrapped or hard-split — never silently dropped.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let mut word = word;
+        // A word longer than the line fills whole lines by itself.
+        while word.chars().count() > width {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            let cut_at = word
+                .char_indices()
+                .nth(width)
+                .map(|(i, _)| i)
+                .unwrap_or(word.len());
+            lines.push(word[..cut_at].to_string());
+            word = &word[cut_at..];
+        }
+        if cur.is_empty() {
+            cur = word.to_string();
+        } else if cur.chars().count() + 1 + word.chars().count() <= width {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        }
+    }
+    lines.push(cur);
+    lines
+}
+
+/// An integer line from `(x0,y0)` to `(x1,y1)` — Bresenham, the raster's only curve.
+fn line_seg(buf: &mut [u8], w: u32, h: u32, x0: i64, y0: i64, x1: i64, y1: i64, c: (u8, u8, u8)) {
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let (mut x, mut y) = (x0, y0);
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        put(buf, w, h, x, y, c);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// Map `value` within `[min,max]` to a pixel in `[lo,hi]` (reversed so max plots at `lo`).
+fn plot_y(value: f64, min: f64, max: f64, lo: i64, hi: i64) -> i64 {
+    if max <= min {
+        return (lo + hi) / 2;
+    }
+    let k = (value - min) / (max - min);
+    (hi as f64 - k * (hi - lo) as f64).round() as i64
+}
+
+/// A line sparkline: one polyline through the values, edge-to-edge across the cell.
+fn draw_spark_line(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    let n = values.len();
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let span = (x1 - x0).max(1);
+    let mut prev: Option<(i64, i64)> = None;
+    for (i, v) in values.iter().enumerate() {
+        let px = x0 + if n == 1 {
+            span / 2
+        } else {
+            (span as f64 * i as f64 / (n - 1) as f64).round() as i64
+        };
+        let py = plot_y(*v, min, max, y0, y1).clamp(y0, y1);
+        if let Some((qx, qy)) = prev {
+            line_seg(buf, w, h, qx, qy, px, py, c);
+        }
+        prev = Some((px, py));
+    }
+}
+
+/// A column sparkline: one thin bar per value, height scaled to the value range.
+fn draw_spark_columns(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    let n = values.len() as i64;
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min).min(0.0);
+    let slot = ((x1 - x0 + 1) as f64 / n as f64).max(1.0);
+    let bar = (slot as i64).max(1).min(4);
+    let span = (y1 - y0).max(1);
+    for (i, v) in values.iter().enumerate() {
+        let bx = x0 + (slot * i as f64).round() as i64;
+        let hh = if max > min {
+            (((v - min) / (max - min)) * span as f64).round() as i64
+        } else {
+            span
+        };
+        let hh = hh.max(1);
+        fill_rect(buf, w, h, bx, y1 - hh + 1, bx + bar - 1, y1, c);
+    }
+}
+
+/// A win/loss sparkline: full-height bars, green above zero, red below, a mid-tick at zero.
+fn draw_spark_winloss(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    up: (u8, u8, u8),
+    down: (u8, u8, u8),
+) {
+    let n = values.len() as i64;
+    let slot = ((x1 - x0 + 1) as f64 / n as f64).max(1.0);
+    let bar = (slot as i64).max(1).min(4);
+    let mid = (y0 + y1) / 2;
+    for (i, v) in values.iter().enumerate() {
+        let bx = x0 + (slot * i as f64).round() as i64;
+        if *v > 0.0 {
+            fill_rect(buf, w, h, bx, y0, bx + bar - 1, mid, up);
+        } else if *v < 0.0 {
+            fill_rect(buf, w, h, bx, mid, bx + bar - 1, y1, down);
+        } else {
+            h_line(buf, w, h, mid, bx, bx + bar - 1, up);
+        }
+    }
+}
+
+/// Rasterize sheet `page` of `wb` into exactly `w×h` RGBA bytes — the [`PagePixels`]' shape.
 /// The scale is DERIVED from `w` (canvas px per layout px), so the same function paints the
 /// main canvas at any zoom and any thumbnail: change the target size, get that size.
 pub fn sheet_rgba(
@@ -267,6 +440,7 @@ pub fn sheet_rgba(
     w: u32,
     h: u32,
     view: &GridView,
+    layer: &GridLayer,
 ) -> Result<Vec<u8>, String> {
     if w == 0 || h == 0 {
         return Err(format!(
@@ -422,8 +596,31 @@ pub fn sheet_rgba(
         if max_chars == 0 {
             continue;
         }
-        let text: String = cell.raw.chars().take(max_chars).collect();
+        let wrapped = layer.wrapped.contains(&(page, r, c));
         let ty = (y0 + y1) / 2 - (5 * scale) / 2;
+        if wrapped {
+            // Wrap: re-flow the value onto the lines that fit the cell's width, then draw
+            // them from the top down (lines past the cell's height clip honestly — the
+            // cell is only so tall, exactly like a real grid without row auto-fit).
+            let lines = wrap_text(&cell.raw, max_chars);
+            for (i, line) in lines.iter().enumerate() {
+                let ly = y0 + pad + (i as i64) * (6 * scale);
+                if ly + 5 * scale > y1 {
+                    break;
+                }
+                let lx = match cell.style.horizontal_align.as_deref() {
+                    Some("center") => (x0 + x1) / 2 - (4 * scale * line.chars().count() as i64 - scale) / 2,
+                    Some("right") => x1 - pad - (4 * scale * line.chars().count() as i64 - scale),
+                    _ => x0 + pad,
+                };
+                draw_text_at(&mut buf, w, h, line, lx, ly, scale, ink);
+                if cell.style.bold.unwrap_or(false) {
+                    draw_text_at(&mut buf, w, h, line, lx + 1, ly, scale, ink);
+                }
+            }
+            continue;
+        }
+        let text: String = cell.raw.chars().take(max_chars).collect();
         let tw = 4 * scale * text.chars().count() as i64 - scale;
         let tx = match cell.style.horizontal_align.as_deref() {
             Some("center") => (x0 + x1) / 2 - tw / 2,
@@ -434,6 +631,38 @@ pub fn sheet_rgba(
         if cell.style.bold.unwrap_or(false) {
             // Bold = a 1-device-px double strike — honest emphasis at pixel-font sizes.
             draw_text_at(&mut buf, w, h, &text, tx + 1, ty, scale, ink);
+        }
+    }
+
+    // Sparklines: the app's value charts, drawn INSIDE their target cell (over the cell's
+    // own text — the chart is the point of the cell), before the selection boxes.
+    let spark_c = parse_color("#2e75b6").expect("spark line color parses");
+    let up_c = parse_color("#548235").expect("spark up color parses");
+    let down_c = parse_color("#c00000").expect("spark down color parses");
+    for spark in &layer.sparks {
+        if spark.sheet != page {
+            continue;
+        }
+        let values = crate::ops::spark_values(sheet, spark.src);
+        if values.is_empty() {
+            continue;
+        }
+        let (r, c) = spark.at;
+        let x0 = head_w + (c as f64 * COL_W * sx).round() as i64 + 1;
+        let y0 = head_h + (r as f64 * ROW_H * sy).round() as i64 + 1;
+        let x1 = head_w + ((c + 1) as f64 * COL_W * sx).round() as i64 - 2;
+        let y1 = head_h + ((r + 1) as f64 * ROW_H * sy).round() as i64 - 2;
+        if x1 <= x0 || y1 <= y0 {
+            continue; // a thumbnail too small to chart still paints the rest honestly
+        }
+        match spark.kind {
+            SparkKind::Line => draw_spark_line(&mut buf, w, h, x0, y0, x1, y1, &values, spark_c),
+            SparkKind::Column => {
+                draw_spark_columns(&mut buf, w, h, x0, y0, x1, y1, &values, spark_c)
+            }
+            SparkKind::WinLoss => {
+                draw_spark_winloss(&mut buf, w, h, x0, y0, x1, y1, &values, up_c, down_c)
+            }
         }
     }
 
@@ -525,7 +754,7 @@ mod tests {
         };
         let (lw, lh) = layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
-        let rgba = sheet_rgba(&wb, 0, w, h, &view).expect("paints");
+        let rgba = sheet_rgba(&wb, 0, w, h, &view, &GridLayer::default()).expect("paints");
         assert_eq!(rgba.len(), (w * h * 4) as usize);
         // Header band pixels are NOT white.
         let px = |x: u32, y: u32| -> [u8; 3] {
@@ -579,13 +808,13 @@ mod tests {
             range: None,
             gridlines: true,
         };
-        let a = sheet_rgba(&wb, 0, w, h, &no_grid).expect("paints");
-        let b = sheet_rgba(&wb, 0, w, h, &with_grid).expect("paints");
+        let a = sheet_rgba(&wb, 0, w, h, &no_grid, &GridLayer::default()).expect("paints");
+        let b = sheet_rgba(&wb, 0, w, h, &with_grid, &GridLayer::default()).expect("paints");
         assert_ne!(a, b, "gridlines change the raster");
-        assert!(sheet_rgba(&wb, 9, w, h, &no_grid)
+        assert!(sheet_rgba(&wb, 9, w, h, &no_grid, &GridLayer::default())
             .expect_err("no sheet 10")
             .contains("no sheet"));
-        assert!(sheet_rgba(&wb, 0, 0, 10, &no_grid)
+        assert!(sheet_rgba(&wb, 0, 0, 10, &no_grid, &GridLayer::default())
             .expect_err("no pixels")
             .contains("no pixels"));
     }
@@ -599,7 +828,7 @@ mod tests {
             range: None,
             gridlines: true,
         };
-        let rgba = sheet_rgba(&wb, 0, 320, 160, &view).expect("paints");
+        let rgba = sheet_rgba(&wb, 0, 320, 160, &view, &GridLayer::default()).expect("paints");
         assert_eq!(rgba.len(), 320 * 160 * 4);
         let non_white = rgba.chunks_exact(4).filter(|p| p[0] != 255).count();
         assert!(non_white > 50, "a thumbnail is not blank ({non_white})");

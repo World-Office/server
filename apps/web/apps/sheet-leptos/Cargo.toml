@@ -30,6 +30,8 @@ web-sys = { version = "0.3", features = [
   "Location", "Request", "RequestInit", "Response", "Headers",
   # export: hand the converted bytes to a download (Blob -> object URL -> anchor click)
   "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
+  # the function-arguments host: Escape closes the panel (window keydown listener)
+  "KeyboardEvent", "HtmlInputElement",
 ] }
 
 # The generic editor substrate: docclient (the ONE /api/documents client), conversion

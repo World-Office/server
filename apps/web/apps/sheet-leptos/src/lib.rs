@@ -178,6 +178,8 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
 
     let ctx_click = ctx.clone();
     let on_click = Callback::new(move |(page, x, y): (usize, f32, f32)| {
+        // A grid click is also "dismiss" for the function-arguments host.
+        ctx_click.func_panel.set(None);
         let hit = ctx_click.doc.with_untracked(|d| {
             d.sheets.get(page).map(|sheet| {
                 raster::cell_at(
@@ -325,10 +327,13 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
 
     let tabs = ops::bar_tabs();
     let ctx_tabs = ctx.clone();
+    let ctx_panel = ctx.clone();
+    install_escape_close(ctx.clone());
 
     view! {
         <div class="app">
             <CommandBar tabs=tabs on_command=on_command />
+            <FuncPanel ctx=ctx_panel />
             <div class="workspace">
                 <CanvasPageView
                     pages=ctx.pages
@@ -340,6 +345,123 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
             <SheetTabs ctx=ctx_tabs />
             <wo_editor_shell::app_frame::StatusBar status=status />
         </div>
+    }
+}
+
+/// Escape closes the function-arguments host — a window listener installed once at mount
+/// (the app lives for the page's lifetime, so `forget` is the right kind of forever).
+fn install_escape_close(ctx: Arc<AppCtx>) {
+    let callback = move |e: web_sys::Event| {
+        if let Ok(key) = e.dyn_into::<web_sys::KeyboardEvent>() {
+            if key.key() == "Escape" {
+                ctx.func_panel.set(None);
+            }
+        }
+    };
+    let closure = wasm_bindgen::closure::Closure::wrap(Box::new(callback) as Box<dyn Fn(web_sys::Event)>);
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref());
+    }
+    closure.forget();
+}
+
+/// The function-arguments host (the React insert-function wizard's pattern): one small
+/// panel under the command bar with an input per argument of the open function, a Confirm
+/// that builds + evaluates + stores the formula through [`ops::AppCtx::confirm_func`], and
+/// Cancel. Escape or a grid click dismisses it.
+#[component]
+fn FuncPanel(ctx: Arc<AppCtx>) -> impl IntoView {
+    let ctx_input = ctx.clone();
+    let field_input = move |field: &'static str| {
+        let ctx = ctx_input.clone();
+        move |ev: web_sys::Event| {
+            let v = event_target_value(&ev);
+            ctx.func_panel.update_untracked(|slot| {
+                let Some(a) = slot else { return };
+                match field {
+                    "first" => a.first = v,
+                    "second" => a.second = v,
+                    "third" => a.third = v,
+                    _ => a.match_mode = v,
+                }
+            });
+        }
+    };
+    let ctx_confirm = ctx.clone();
+    let ctx_cancel = ctx.clone();
+    let on_confirm = move |_| {
+        let prefix = match ctx_confirm
+            .func_panel
+            .get_untracked()
+            .map(|a| a.kind)
+        {
+            Some(ops::FuncKind::VLookup) => "funcVLookup",
+            _ => "funcIf",
+        };
+        match ctx_confirm.confirm_func() {
+            Ok(detail) => ctx_confirm.status.set(format!("{prefix} ok — {detail}")),
+            Err(reason) => ctx_confirm.status.set(format!("{prefix} — {reason}")),
+        }
+    };
+    let on_cancel = move |_| {
+        ctx_cancel.func_panel.set(None);
+        ctx_cancel
+            .status
+            .set("the function-arguments host closed without storing a formula".into());
+    };
+    // The panel's SHAPE re-renders only when the function kind flips; the field values are
+    // read once at open, so typing never tears the panel down under the user's cursor.
+    let ctx_kind = ctx.clone();
+    let kind = Memo::new(move |_| ctx_kind.func_panel.with(|s| s.as_ref().map(|a| a.kind)));
+    let panel_ctx = ctx.clone();
+    move || {
+        let kind = kind.get()?;
+        let args = panel_ctx.func_panel.get_untracked()?;
+        // The buttons own these handlers for one render only — clone per render so the
+        // panel can re-render when the function kind flips.
+        let on_confirm = on_confirm.clone();
+        let on_cancel = on_cancel.clone();
+        let (fields, title) = match kind {
+            ops::FuncKind::If => (
+                vec![
+                    ("Logical test", "e.g. B2>10", args.first.clone(), "first"),
+                    ("If TRUE", "value or cell", args.second.clone(), "second"),
+                    ("If FALSE", "value or cell", args.third.clone(), "third"),
+                ],
+                "IF() arguments",
+            ),
+            ops::FuncKind::VLookup => (
+                vec![
+                    ("Lookup value", "a cell (A3) or a word (Pens)", args.first.clone(), "first"),
+                    ("Table", "range like A1:D6", args.second.clone(), "second"),
+                    ("Result column", "1-based from the table's left", args.third.clone(), "third"),
+                    ("Match", "EXACT or APPROX (sorted)", args.match_mode.clone(), "mode"),
+                ],
+                "VLOOKUP() arguments",
+            ),
+        };
+        let rows = fields
+            .into_iter()
+            .map(|(label, hint, value, field)| {
+                let on_input = field_input(field);
+                view! {
+                    <label class="fx-row">
+                        <span class="fx-label">{label}</span>
+                        <input class="fx-input" placeholder=hint value=value on:input=on_input />
+                    </label>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <div class="funcpanel">
+                <div class="fx-title">{title} <span class="fx-target">"→ " {crate::xlsx::rc_to_a1(args.target.0, args.target.1)}</span></div>
+                {rows}
+                <div class="fx-actions">
+                    <button id="fx-confirm" class="bar-button" on:click=on_confirm>Insert formula</button>
+                    <button id="fx-cancel" class="bar-button" on:click=on_cancel>Cancel</button>
+                </div>
+            </div>
+        })
     }
 }
 
