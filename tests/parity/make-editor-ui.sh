@@ -15,16 +15,17 @@
 #          from the tree (build_word() -> scripts/build-word-wasm.sh). The
 #          React canvas editor is RETIRED — the app is gone from the tree;
 #          the wasm editor replaced it as the deployed word editor.
-#          sheet/slide/diagram/pdf still come from the suite artifact zip
-#          (no wasm port — React remains their editor).
+#          sheet/slide/diagram/pdf = the Leptos WASM ports (sheet-leptos,
+#          presentation-leptos, visio-leptos, pdf-leptos), trunk build --release
+#          from the tree (build_suite() -> scripts/build-editor-wasm.sh). The
+#          React suite is retired — 2026-12-05, all five editors are wasm.
 #
 # Every dir gets build-info.json {sha} — deploy-freshness.cjs gates on it.
 #
-# Usage: tests/parity/make-editor-ui.sh <sha7> <artifact-zip|artifact-id>
-#   <artifact-zip>  already-downloaded frontend-dist zip (sheet/slide/diagram/pdf)
+# Usage: tests/parity/make-editor-ui.sh <sha7>
+#   ALL five editors are built locally from the tree — needs trunk + the
+#   wasm32-unknown-unknown target (see scripts/build-editor-wasm.sh).
 # Output: ~/editor-ui-<sha>/ on legion, plus flip instructions.
-# (word/ is built locally — needs trunk + the wasm32 target, see
-#  scripts/build-word-wasm.sh.)
 set -euo pipefail
 SHA="${1:?usage: make-editor-ui.sh <sha7> [artifact-zip|artifact-id]}"
 ZIP="${2:-}"
@@ -32,31 +33,21 @@ REPO="$(git rev-parse --show-toplevel)"
 STAGE="/tmp/editor-ui-$SHA"
 
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
-  /usr/bin/python3 - "$ZIP" "$STAGE" <<'EOF'
-import sys, zipfile, json, pathlib
-zip_path, stage = sys.argv[1], sys.argv[2]
-zipfile.ZipFile(zip_path).extractall(stage)
-EOF
-else
-  echo "usage: make-editor-ui.sh <sha7> <frontend-dist.zip>" >&2
-  echo "  fetch: cd $REPO/server && gh api repos/:owner/:repo/actions/runs/<deploy-run-id>/artifacts" >&2
-  exit 1
-fi
-build_word() {
-  local OUT="$1"
-  bash "$REPO/scripts/build-word-wasm.sh" "$OUT/word" \
-    || { echo "word wasm build failed" >&2; exit 1; }
+# A legacy artifact zip is accepted but IGNORED: every editor is built fresh
+# from the tree below, so a stale (or React) bundle in a zip can never ship.
+if [ -n "$ZIP" ]; then echo "note: artifact zip given but ignored — all five editors build from the tree"; fi
+# Every editor is ALWAYS built fresh from the tree as the wasm app (trunk).
+# app dir -> editor-ui subdir; the retired React suite never ships.
+build_editor() {
+  local app="$1" dir="$2"
+  bash "$REPO/scripts/build-editor-wasm.sh" "$app" "$STAGE/$dir" \
+    || { echo "$dir wasm build failed" >&2; exit 1; }
 }
-# word/ = ALWAYS built fresh from the tree as the wasm editor (needs trunk);
-# the artifact zip's word/, if any, is the retired React build — never ship it.
-build_word "$STAGE"
-for d in sheet slide diagram pdf; do
-  [ -d "$STAGE/$d" ] || { echo "missing $d in artifact" >&2; exit 1; }
-done
-# word/ comes from build_word (always, fresh wasm from the tree) — nothing
-# else to copy for it; the zip is only sheet/slide/diagram/pdf now.
-mkdir -p "$STAGE/word"
+build_editor ribbon-leptos        word
+build_editor sheet-leptos         sheet
+build_editor presentation-leptos  slide
+build_editor visio-leptos         diagram
+build_editor pdf-leptos           pdf
 printf '{"sha":"%s","builtAt":"%s"}\n' "$SHA" "$(date -u +%F)" > "$STAGE/build-info.json"
 for d in word sheet slide diagram pdf; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
 
