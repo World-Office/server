@@ -274,8 +274,9 @@ thread_local! {
 }
 
 thread_local! {
-    /// `?doc=<url>`: the document fetched before the app mounts, and the status-line note
-    /// for when that fetch failed and the blank document was opened instead.
+    /// The document fetched before the app mounts — the `?doc=<url>` raw bytes or the
+    /// `?doc_id=<id>` docserver document — plus the status-line note for when that fetch
+    /// failed and the blank document was opened instead.
     static BOOT: std::cell::RefCell<BootDoc> = BootDoc::new().into();
 }
 
@@ -356,11 +357,18 @@ pub fn start() {
             &wasm_bindgen::closure::Closure::<dyn Fn(bool)>::new(woSetEditMode).into_js_value(),
         );
     }
-    // `?doc=<url>`: fetch that document BEFORE mounting (the app opens one document, once).
+    // The document to boot: `?doc=<url>` raw bytes first (the static-serve gates' contract,
+    // unchanged), else `?doc_id=<id>` — the DOCserver document, fetched via the docclient.
     // A failed fetch is not fatal — the app mounts with the blank document and says so.
-    let doc_url = web_sys::window()
-        .and_then(|w| w.location().search().ok())
-        .and_then(|q| param(&q, "doc"));
+    let search = web_sys::window()
+        .and_then(|w| w.location().search().ok());
+    let doc_url = search.as_deref().and_then(|q| param(q, "doc"));
+    // `?doc` wins when both are present (back-compat: raw bytes beat the docserver id).
+    let doc_id = if doc_url.is_some() {
+        None
+    } else {
+        search.as_deref().and_then(|q| param(q, "doc_id"))
+    };
     let mount = || leptos::mount::mount_to_body(App);
     match doc_url {
         Some(u) => wasm_bindgen_futures::spawn_local(async move {
@@ -377,6 +385,31 @@ pub fn start() {
             BOOT.with(|b| *b.borrow_mut() = boot);
             mount();
         }),
-        None => mount(),
+        None => match doc_id {
+            Some(id) => wasm_bindgen_futures::spawn_local(async move {
+                // `?doc_id=<id>`: the wasm editor as a real docserver client — the document's
+                // bytes come from GET /api/documents/{id}/contents (docclient), and the id is
+                // remembered so saveFile PUTs back to the same document. Same BootDoc path and
+                // the same non-fatal note as `?doc`: a failed load mounts the blank document
+                // and says so — the editor never dies on a missing backend.
+                let base = ribbon::ops::docclient::base_url();
+                let boot = match ribbon::ops::docclient::load_contents(&base, &id).await {
+                    Ok(bytes) => {
+                        ribbon::ops::file::set_doc_session(&id);
+                        BootDoc {
+                            bytes: Some(bytes),
+                            note: None,
+                        }
+                    }
+                    Err(e) => BootDoc {
+                        bytes: None,
+                        note: Some(format!("doc load failed — {e}")),
+                    },
+                };
+                BOOT.with(|b| *b.borrow_mut() = boot);
+                mount();
+            }),
+            None => mount(),
+        },
     }
 }
