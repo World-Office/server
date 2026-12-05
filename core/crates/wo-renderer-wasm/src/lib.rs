@@ -10,6 +10,7 @@
 pub mod canvas_bridge;
 pub mod events;
 pub mod layout;
+pub mod odt_bridge;
 pub mod ops;
 pub mod props;
 pub mod session;
@@ -28,8 +29,9 @@ use wasm_bindgen::prelude::*;
 use wo_common::op::EditableModel;
 use wo_common::path::{Path, Range};
 use wo_ooxml::model::{
-    BookmarkMarker, DocxBlock, DocxBody, DocxBookmark, DocxParagraph, DocxParagraphProperties,
-    DocxRun, DocxTable, OoxmlDocument, PptxPresentation, Relationship, XlsxWorkbook,
+    BookmarkMarker, CoreProperties, DocxBlock, DocxBody, DocxBookmark, DocxParagraph,
+    DocxParagraphProperties, DocxRun, DocxTable, OoxmlDocument, OoxmlFormat, PptxPresentation,
+    Relationship, XlsxWorkbook,
 };
 use wo_ooxml::parser::OoxmlParser;
 use wo_ooxml::serializer::OoxmlSerializer;
@@ -1273,11 +1275,18 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
     if doc_bytes.is_empty() {
         return Err("Document bytes are empty".to_string());
     }
-    if format != "docx" {
-        return Err(format!(
-            "Unsupported format: '{}'. Only 'docx' is supported.",
-            format
-        ));
+    match format {
+        // ODT is the STANDARD format: parse ODT bytes -> OdfDocument -> DocxBody
+        // (the same model the docx arm produces) so the renderer rasterizes it
+        // identically. DOCX stays available as the alternative.
+        "odt" => return create_odt_model(doc_bytes),
+        "docx" => {}
+        other => {
+            return Err(format!(
+                "Unsupported format: '{}'. Only 'docx' and 'odt' are supported.",
+                other
+            ))
+        }
     }
 
     // Parse the DOCX
@@ -1297,6 +1306,69 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut model_store = model_store.lock().unwrap();
     model_store.insert(handle, ooxml);
+
+    Ok(handle)
+}
+
+/// Create a document model from ODT bytes (ODT is the standard format).
+///
+/// Parses the ODT with wo-odf's [`wo_odf::OdfParser`] and bridges the
+/// [`wo_odf::OdfDocument`] into the engine's [`DocxBody`] model via this
+/// crate's [`odt_bridge::odf_to_docx_body`], then stores it exactly like the
+/// docx arm does — so every layout, editing and save path treats an
+/// ODT-opened document identically to a DOCX one.
+///
+/// DOC_STORE keeps the model serialized as a DOCX package (the engine's
+/// internal container format): the save/rel-id paths (`serialize_document`'s
+/// part merge, `next_rel_id`) read those bytes back as a DOCX ZIP, and DOCX
+/// remains the alternative export.
+fn create_odt_model(bytes: &[u8]) -> Result<u32, String> {
+    let odf = wo_odf::OdfParser::new()
+        .parse(bytes)
+        .map_err(|e| format!("Failed to parse ODT: {}", e))?;
+    let body = odt_bridge::odf_to_docx_body(&odf);
+
+    let meta = &odf.metadata;
+    let doc = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: Some("word/document.xml".to_string()),
+        shared_strings: Vec::new(),
+        part_count: 1,
+        core_properties: CoreProperties {
+            title: meta.title.clone(),
+            creator: meta.creator.clone(),
+            subject: meta.subject.clone(),
+            description: meta.description.clone(),
+            keywords: meta.keywords.clone(),
+            language: meta.language.clone(),
+            last_modified_by: None,
+            created: meta.date.clone(),
+            modified: meta.modified.clone(),
+            category: meta.category.clone(),
+            revision: None,
+        },
+        relationships: Vec::new(),
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+
+    let handle = next_doc_handle();
+
+    // Store the model's DOCX package as the raw bytes so the DOCX-ZIP-reading
+    // paths keep working for ODT-opened documents too.
+    let package = OoxmlSerializer::new()
+        .serialize(&doc)
+        .map_err(|e| format!("DOCX serialization failed: {}", e))?;
+    let raw_store = DOC_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut raw_store = raw_store.lock().unwrap();
+    raw_store.insert(handle, package);
+
+    // Store the parsed model for editing (the same store the docx arm uses).
+    let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut model_store = model_store.lock().unwrap();
+    model_store.insert(handle, doc);
 
     Ok(handle)
 }
@@ -4620,10 +4692,11 @@ pub fn create_model(bytes: &[u8], fmt: &str) -> Result<u32, String> {
         }
         "pdf" => create_pdf_model(bytes),
         "docx" => create_docx_model(bytes),
+        "odt" => create_odt_model(bytes),
         "pptx" => create_pptx_model(bytes),
         "xlsx" => create_xlsx_model(bytes),
         other => Err(format!(
-            "Unsupported format: '{}'. Supported: 'stub', 'pdf', 'docx', 'pptx', 'xlsx'.",
+            "Unsupported format: '{}'. Supported: 'stub', 'pdf', 'docx', 'odt', 'pptx', 'xlsx'.",
             other
         )),
     }
@@ -6030,6 +6103,8 @@ mod links_tests;
 mod navigation_tests;
 #[cfg(test)]
 mod props_tests;
+#[cfg(test)]
+mod odt_open_tests;
 #[cfg(test)]
 mod selection_rects_tests;
 #[cfg(test)]

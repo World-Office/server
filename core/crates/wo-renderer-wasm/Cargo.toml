@@ -18,6 +18,12 @@ wo-renderer = { path = "../wo-renderer" }
 wo-common = { path = "../wo-common" }
 wo-ooxml = { path = "../wo-ooxml" }
 wo-ooxml-ops = { path = "../wo-ooxml-ops" }
+# ODT is the standard format: the odt arm parses ODT -> OdfDocument (wo-odf)
+# -> DocxBody via the direct model bridge in src/odt_bridge.rs.
+# NOTE: the renderer cannot depend on wo-x2t (whose crate tree does not
+# resolve inside the editors' standalone trunk workspaces), so the open-path
+# half of wo-x2t's odf_bridge is mirrored in this crate.
+wo-odf = { path = "../wo-odf" }
 wo-spell = { path = "../wo-spell" }
 console_error_panic_hook = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
