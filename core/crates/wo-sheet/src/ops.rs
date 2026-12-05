@@ -834,6 +834,20 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             sheet.print = Some(*print);
             Ok(())
         }
+        SheetOp::SetValidation { rule } => {
+            // Same type over the same range = a re-author, not a duplicate.
+            sheet.validations.retain(|r| {
+                r.range != rule.range || r.validation_type != rule.validation_type
+            });
+            sheet.validations.push(rule.clone());
+            Ok(())
+        }
+        SheetOp::ClearValidations { range } => {
+            sheet
+                .validations
+                .retain(|r| !r.range.overlaps(range));
+            Ok(())
+        }
     }
 }
 
@@ -910,6 +924,8 @@ fn op_touched_region(op: &SheetOp) -> Option<OpTouchedRegion> {
         SheetOp::DeleteCells { range, .. } => Some(OpTouchedRegion::Range(range.clone())),
         SheetOp::SetAutoFilter { .. } => None,
         SheetOp::ClearAutoFilter => None,
+        SheetOp::SetValidation { .. } => None,
+        SheetOp::ClearValidations { .. } => None,
         SheetOp::ApplyPivot { source, config, at } => Some(OpTouchedRegion::Pivot {
             source: source.clone(),
             config: config.clone(),
@@ -1160,6 +1176,10 @@ pub fn apply_to_workbook(wb: &mut Workbook, op: &SheetOp) -> SheetOpResult {
 
             if let Some(sheet) = wb.sheets.iter_mut().find(|s| s.name == *old_name) {
                 sheet.name = new_name.clone();
+                // Excel semantics: a rename rewrites every formula that references
+                // the old name, so other sheets' refs stay intact (=Sheet1!A1 →
+                // =Budget!A1) instead of dangling on a sheet that no longer exists.
+                rewrite_sheet_refs(wb, old_name, new_name);
                 wb.revision += 1;
                 Ok(())
             } else {
@@ -1217,6 +1237,72 @@ pub fn apply_to_workbook(wb: &mut Workbook, op: &SheetOp) -> SheetOpResult {
                     index: wb.active_sheet,
                     max: 0,
                 })
+            }
+        }
+    }
+}
+
+/// Rewrite every formula reference from `old` to `new` across the workbook's
+/// cells (`=Sheet1!A1` → `=Budget!A1`, `'Old Name'!A1:B2` → `'New Name'!A1:B2`).
+/// Best-effort, like Excel: the bare form only fires when `old` is a whole
+/// token (it must be followed by `!` and preceded by nothing that extends a
+/// longer name), so renaming `Sheet1` never touches `Sheet10!`, and a quoted
+/// reference is matched exactly. A rewritten cell is re-parsed so its stored
+/// formula AST carries the new name too.
+fn rewrite_sheet_refs(wb: &mut Workbook, old: &str, new: &str) {
+    let quoted_old = format!("'{old}'!");
+    let bare_old = format!("{old}!");
+    let ref_new = if new.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && new.chars().all(|c| c.is_alphanumeric() || c == '_')
+    {
+        format!("{new}!")
+    } else {
+        format!("'{new}'!")
+    };
+    for sheet in &mut wb.sheets {
+        let keys: Vec<(u32, u32)> = sheet.cells.keys().copied().collect();
+        for key in keys {
+            let Some(cell) = sheet.cells.get_mut(&key) else {
+                continue;
+            };
+            if !cell.raw.contains(old) {
+                continue;
+            }
+            let raw = cell.raw.clone();
+            let mut out = String::with_capacity(raw.len());
+            let mut prev: Option<char> = None;
+            let mut i = 0usize;
+            let mut changed = false;
+            while i < raw.len() {
+                if raw[i..].starts_with(&quoted_old) {
+                    // A simple new name loses the quotes, exactly like Excel.
+                    out.push_str(&ref_new);
+                    i += quoted_old.len();
+                    changed = true;
+                    prev = Some('!');
+                    continue;
+                }
+                let prev_extendable = match prev {
+                    Some(c) => c.is_alphanumeric() || c == '_' || c == '\'',
+                    None => false,
+                };
+                if raw[i..].starts_with(&bare_old) && !prev_extendable {
+                    out.push_str(&ref_new);
+                    i += bare_old.len();
+                    changed = true;
+                    prev = Some('!');
+                    continue;
+                }
+                let ch = raw[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                prev = Some(ch);
+                i += ch.len_utf8();
+            }
+            if changed {
+                let (value, formula) = parse_raw_value(&out);
+                cell.raw = out;
+                cell.value = value;
+                cell.formula = formula;
             }
         }
     }
@@ -1403,6 +1489,22 @@ pub fn invert_sheetop(op: &SheetOp, _sheet: &Sheet) -> SheetOp {
                     range: Range2d::new(0, 0, 0, 0),
                     filters: BTreeMap::new(),
                 },
+            }
+        }
+        SheetOp::SetValidation { rule } => SheetOp::ClearValidations {
+            range: rule.range.clone(),
+        },
+        SheetOp::ClearValidations { range } => {
+            // The removed rules aren't recorded in the op; the placeholder rule
+            // covers nothing the app relies on (byte-snapshot undo in the app
+            // restores the real rules).
+            SheetOp::SetValidation {
+                rule: super::validation::DataValidation::whole_number(
+                    range.clone(),
+                    super::validation::ValidationOperator::Between,
+                    "0",
+                    Some("0"),
+                ),
             }
         }
         SheetOp::ApplyPivot { source, config, at } => {
@@ -2787,6 +2889,132 @@ mod tests {
             filter: AutoFilter::over(Range2d::new(5, 0, 2, 2)),
         };
         assert!(apply_to_workbook(&mut wb, &op).is_err());
+    }
+
+    // ── data validation (SetValidation stores a real rule; validate_cell enforces it) ──
+
+    #[test]
+    fn test_set_validation_stores_the_rule_and_clear_validations_removes_it() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let rule = crate::validation::DataValidation::whole_number(
+            Range2d::new(0, 0, 4, 1),
+            crate::validation::ValidationOperator::Between,
+            "0",
+            Some("100"),
+        );
+        let describe = rule.describe();
+        assert_eq!(describe, "whole number between 0 and 100");
+        apply_to_workbook(&mut wb, &SheetOp::SetValidation { rule }).unwrap();
+        assert_eq!(wb.sheets[0].validations.len(), 1, "the rule is in the model");
+        // Re-applying the same type over the same range replaces, not duplicates.
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::SetValidation {
+                rule: crate::validation::DataValidation::whole_number(
+                    Range2d::new(0, 0, 4, 1),
+                    crate::validation::ValidationOperator::Between,
+                    "1",
+                    Some("9"),
+                ),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[0].validations.len(), 1);
+        // A violating input is rejected BY THE MODEL'S OWN rules.
+        let bad = Cell::with_num(150.0);
+        assert!(
+            !crate::validation::is_valid(Some(&bad), 2, 0, &wb.sheets[0].validations),
+            "150 violates whole-number 1..9"
+        );
+        let good = Cell::with_num(5.0);
+        assert!(crate::validation::is_valid(Some(&good), 2, 0, &wb.sheets[0].validations));
+        // Clear drops every rule overlapping the range.
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::ClearValidations {
+                range: Range2d::new(0, 0, 1, 0),
+            },
+        )
+        .unwrap();
+        assert!(wb.sheets[0].validations.is_empty());
+    }
+
+    #[test]
+    fn test_set_validation_is_empty_serialization_stable() {
+        // A sheet without rules must serialize exactly as before the field existed.
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let plain = serde_json::to_string(&wb.sheets[0]).unwrap();
+        assert!(!plain.contains("validations"), "{plain}");
+        wb.sheets[0]
+            .validations
+            .push(crate::validation::DataValidation::list(
+                Range2d::new(0, 0, 0, 0),
+                "Yes,No",
+            ));
+        let with_rules = serde_json::to_string(&wb.sheets[0]).unwrap();
+        assert!(with_rules.contains("validations"), "{with_rules}");
+        assert!(!with_rules.contains("whole_number"), "{with_rules}");
+        assert!(with_rules.contains("\"list\""), "{with_rules}");
+    }
+
+    // ── rename rewrites cross-sheet refs (Excel semantics) ────────────────────
+
+    #[test]
+    fn test_rename_sheet_rewrites_other_sheets_refs_and_keeps_them_evaluating() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        wb.add_sheet(Sheet::new("Sheet2"));
+        wb.sheets[0].set_cell(0, 0, Cell::with_num(6.0));
+        // Sheet2 references Sheet1 — bare and quoted and range forms.
+        wb.sheets[1].set_cell(0, 0, Cell::with_text("=Sheet1!A1"));
+        wb.sheets[1].set_cell(1, 0, Cell::with_text("='Sheet1'!A1"));
+        wb.sheets[1].set_cell(2, 0, Cell::with_text("=SUM(Sheet1!A1:A2)"));
+        wb.sheets[1].set_cell(3, 0, Cell::with_text("=Sheet10!A1"));
+        wb.sheets[1].set_cell(4, 0, Cell::with_text("='MySheet1'!A1"));
+
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::RenameSheet {
+                old_name: "Sheet1".into(),
+                new_name: "Budget".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[0].name, "Budget");
+        let raws: Vec<String> = (0..5)
+            .map(|r| wb.sheets[1].cell_value_string(r, 0))
+            .collect();
+        assert_eq!(raws[0], "=Budget!A1", "bare ref rewritten");
+        assert_eq!(raws[1], "=Budget!A1", "quoted ref rewritten");
+        assert_eq!(raws[2], "=SUM(Budget!A1:A2)", "range ref rewritten");
+        assert_eq!(raws[3], "=Sheet10!A1", "a longer name is NOT rewritten");
+        assert_eq!(raws[4], "='MySheet1'!A1", "a quoted superstring is NOT rewritten");
+        // The rewritten cell's stored AST carries the new name, so the formula
+        // still evaluates against the renamed sheet (the engine's sheet-aware
+        // evaluator resolves `Budget!A1` through the model).
+        let ectx = crate::formula_eval::WorkbookEvalContext::with_sheet(&wb, "Sheet2");
+        let expr = crate::formula_eval::parse_reference_string("Budget!A1").unwrap();
+        let v = crate::formula_eval::eval_with_context(&expr, &ectx).unwrap();
+        assert_eq!(v, wo_formula::ast::CellValue::Num(6.0), "the rewritten ref still resolves");
+    }
+
+    #[test]
+    fn test_rename_to_a_spaced_name_requotes_the_refs() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Data"));
+        wb.add_sheet(Sheet::new("Calc"));
+        wb.sheets[1].set_cell(0, 0, Cell::with_text("=Data!A1"));
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::RenameSheet {
+                old_name: "Data".into(),
+                new_name: "My Data".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[1].cell_value_string(0, 0), "='My Data'!A1");
     }
 
     // ── pivot (ApplyPivot writes the computed grid) ──────────────────────────

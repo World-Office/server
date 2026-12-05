@@ -42,6 +42,14 @@ impl Range2d {
     pub fn contains(&self, row: u32, col: u32) -> bool {
         row >= self.start_row && row <= self.end_row && col >= self.start_col && col <= self.end_col
     }
+
+    /// True when the two ranges share at least one cell.
+    pub fn overlaps(&self, other: &Range2d) -> bool {
+        self.start_row <= other.end_row
+            && other.start_row <= self.end_row
+            && self.start_col <= other.end_col
+            && other.start_col <= self.end_col
+    }
 }
 
 /// Helper function to encode bytes as lowercase hex string.
@@ -586,6 +594,10 @@ pub struct Sheet {
     /// The sheet's autofilter (Data → Filter), if one is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofilter: Option<AutoFilter>,
+    /// Data-validation rules (`<dataValidation>`, Data → Validation). Empty = none, and
+    /// serializes to nothing at all, so documents that predate rules keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validations: Vec<crate::validation::DataValidation>,
 }
 
 impl Default for Sheet {
@@ -602,6 +614,7 @@ impl Default for Sheet {
             protection: SheetProtection::default(),
             print: None,
             autofilter: None,
+            validations: Vec::new(),
         }
     }
 }
@@ -622,6 +635,7 @@ impl Sheet {
             protection: SheetProtection::default(),
             print: None,
             autofilter: None,
+            validations: Vec::new(),
         }
     }
 
@@ -999,6 +1013,11 @@ pub enum SheetOp {
     SetSheetVisibility { name: String, visible: bool },
     /// Set the sheet's print/page-setup (paper, orientation, margins).
     SetPageSetup { print: SheetPrint },
+    /// Attach a data-validation rule to a range (Data → Validation). Re-applying a
+    /// rule of the same type over the same range replaces it.
+    SetValidation { rule: crate::validation::DataValidation },
+    /// Remove every validation rule that overlaps a range (Data → Validation clear).
+    ClearValidations { range: Range2d },
 }
 
 /// The main workbook structure.
@@ -2717,6 +2736,7 @@ mod tests {
             autofilter: None,
             protection: SheetProtection::enabled(),
             print: None,
+            validations: Vec::new(),
         };
         workbook.add_sheet(sheet_with_protection);
         workbook.edit_ranges = vec![EditRange::new("Range", Range2d::new(0, 0, 5, 5))];

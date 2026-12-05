@@ -308,6 +308,32 @@ impl DataValidation {
             ..Self::new(r, ValidationType::Custom)
         }
     }
+
+    /// One-line human description for status lines and model dumps:
+    /// "whole number between 0 and 100", "list of Yes,No", "text length ≤ 10".
+    pub fn describe(&self) -> String {
+        let kind = match self.validation_type {
+            ValidationType::WholeNumber => "whole number",
+            ValidationType::Decimal => "decimal",
+            ValidationType::List => return format!("list of {}", self.formula1),
+            ValidationType::Date => "date",
+            ValidationType::Time => "time",
+            ValidationType::TextLength => "text length",
+            ValidationType::Custom => return format!("custom formula {}", self.formula1),
+        };
+        let f1 = self.formula1.as_str();
+        let f2 = self.formula2.as_deref().unwrap_or("?");
+        match self.operator {
+            ValidationOperator::Between => format!("{kind} between {f1} and {f2}"),
+            ValidationOperator::NotBetween => format!("{kind} outside {f1}..{f2}"),
+            ValidationOperator::EqualTo => format!("{kind} = {f1}"),
+            ValidationOperator::NotEqualTo => format!("{kind} ≠ {f1}"),
+            ValidationOperator::GreaterThan => format!("{kind} > {f1}"),
+            ValidationOperator::LessThan => format!("{kind} < {f1}"),
+            ValidationOperator::GreaterThanOrEqual => format!("{kind} ≥ {f1}"),
+            ValidationOperator::LessThanOrEqual => format!("{kind} ≤ {f1}"),
+        }
+    }
 }
 
 // ============================================================================
