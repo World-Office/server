@@ -1138,6 +1138,17 @@ pub struct DocxSettings {
     /// the serializer emits it unchanged, preserving any foreign settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_xml: Option<String>,
+    /// `w:documentProtection/@w:salt` — the PBKDF2 salt of the protection
+    /// password (hex), when the protection carries one (CT_DocProtect
+    /// password form, the way Word's Restrict Editing with a password writes
+    /// it). Parsed and re-emitted so a re-open prompts; the password itself
+    /// is never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_salt: Option<String>,
+    /// `w:documentProtection/@w:hash` — PBKDF2-HMAC-SHA512 of the password
+    /// (hex, 32-byte key), paired with [`DocxSettings::protection_salt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_hash: Option<String>,
 }
 
 /// Document protection mode (CT_DocProtect, ECMA-376 §17.15.1.30).

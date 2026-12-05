@@ -7,6 +7,7 @@
 pub mod detector;
 pub mod model;
 pub mod parser;
+pub mod protection;
 pub mod roundtrip;
 pub mod serializer;
 
@@ -36,6 +37,10 @@ pub use model::{
     XLSX_RICH_VALUE_CONTENT_TYPE,
 };
 pub use parser::OoxmlParser;
+pub use protection::{
+    hash_protection_password, protect_settings, unprotect_settings, verify_protection_password,
+    PROTECTION_DKLEN, PROTECTION_ITERATIONS, PROTECTION_SALT_LEN,
+};
 pub use roundtrip::OoxmlRoundtrip;
 pub use serializer::OoxmlSerializer;
 
