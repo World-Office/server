@@ -12,6 +12,8 @@ use wo_common::op::{EditableModel, ModelOp};
 use wo_common::path::{Path, Range};
 use wo_formula::ast::{CellValue, Expr};
 
+use crate::pivot::PivotTableConfig;
+
 /// A 2D range for spreadsheet operations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Range2d {
@@ -581,6 +583,9 @@ pub struct Sheet {
     /// and serializes to no page-setup elements at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print: Option<SheetPrint>,
+    /// The sheet's autofilter (Data → Filter), if one is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofilter: Option<AutoFilter>,
 }
 
 impl Default for Sheet {
@@ -596,6 +601,7 @@ impl Default for Sheet {
             visible: true,
             protection: SheetProtection::default(),
             print: None,
+            autofilter: None,
         }
     }
 }
@@ -615,6 +621,7 @@ impl Sheet {
             visible: true,
             protection: SheetProtection::default(),
             print: None,
+            autofilter: None,
         }
     }
 
@@ -841,6 +848,83 @@ pub enum DatePeriod {
     NextYear,
 }
 
+/// Direction a cell insert/delete shifts the surrounding cells (Excel's
+/// "Insert cells"/"Delete cells" dialog). Insert shifts Down/Right; delete
+/// shifts Up/Left — the opposite pairs close the gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftDirection {
+    Down,
+    Right,
+    Up,
+    Left,
+}
+
+impl ShiftDirection {
+    /// The direction that closes the gap the opposite shift opened.
+    pub fn inverse(self) -> Self {
+        match self {
+            ShiftDirection::Down => ShiftDirection::Up,
+            ShiftDirection::Right => ShiftDirection::Left,
+            ShiftDirection::Up => ShiftDirection::Down,
+            ShiftDirection::Left => ShiftDirection::Right,
+        }
+    }
+}
+
+/// Per-column criteria of an autofilter: which rows stay visible.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutoFilterCriteria {
+    /// Keep only rows whose cell equals one of these raw values.
+    Values { values: Vec<String> },
+    /// Keep only rows whose cell is non-empty.
+    NonEmpty,
+}
+
+/// An autofilter over a data range whose first row is the header row
+/// (the model behind Data → Filter; `SheetOp::SetAutoFilter` installs it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoFilter {
+    /// The full data range the filter covers (first row = header row).
+    pub range: Range2d,
+    /// Active criteria keyed by RELATIVE column index (0 = first column of the range).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<u32, AutoFilterCriteria>,
+}
+
+impl AutoFilter {
+    /// An autofilter over `range` with no per-column criteria yet (dropdowns only).
+    pub fn over(range: Range2d) -> Self {
+        Self {
+            range,
+            filters: BTreeMap::new(),
+        }
+    }
+
+    /// Does row `row` (absolute) pass every active column criterion?
+    /// `sheet` supplies the cell values; rows above the range never pass.
+    pub fn row_passes(&self, sheet: &Sheet, row: u32) -> bool {
+        if row < self.range.start_row || row > self.range.end_row {
+            return false;
+        }
+        self.filters.iter().all(|(rel, criteria)| {
+            let col = self.range.start_col + rel;
+            let raw = sheet
+                .cells
+                .get(&(row, col))
+                .map(|c| c.raw.as_str())
+                .unwrap_or("");
+            match criteria {
+                AutoFilterCriteria::Values { values } => {
+                    values.iter().any(|v| v.eq_ignore_ascii_case(raw))
+                }
+                AutoFilterCriteria::NonEmpty => !raw.trim().is_empty(),
+            }
+        })
+    }
+}
+
 /// Operations that can be performed on a spreadsheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -891,6 +975,26 @@ pub enum SheetOp {
     AddSheet { name: String },
     /// Remove a sheet
     RemoveSheet { name: String },
+    /// Insert cells in a range, shifting surrounding cells (Data/Insert → Insert cells)
+    InsertCells {
+        range: Range2d,
+        shift: ShiftDirection,
+    },
+    /// Delete cells in a range, shifting surrounding cells into the gap
+    DeleteCells {
+        range: Range2d,
+        shift: ShiftDirection,
+    },
+    /// Install an autofilter over a range (Data → Filter)
+    SetAutoFilter { filter: AutoFilter },
+    /// Remove the sheet's autofilter (Data → Filter toggle off)
+    ClearAutoFilter,
+    /// Compute a pivot table from a source range and write the result grid at `at`
+    ApplyPivot {
+        source: Range2d,
+        config: PivotTableConfig,
+        at: (u32, u32),
+    },
     /// Set sheet visibility
     SetSheetVisibility { name: String, visible: bool },
     /// Set the sheet's print/page-setup (paper, orientation, margins).
@@ -2610,6 +2714,7 @@ mod tests {
             merges: Vec::new(),
             frozen: None,
             visible: true,
+            autofilter: None,
             protection: SheetProtection::enabled(),
             print: None,
         };

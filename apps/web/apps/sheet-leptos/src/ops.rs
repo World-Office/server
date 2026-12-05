@@ -21,8 +21,10 @@ use wo_editor_shell::command_bus::{Command, CommandBus, OpModule};
 use wo_formula::ast::CellValue;
 use wo_sheet::apply_to_workbook;
 use wo_sheet::model::{
-    Cell, CellStyle, MergeRange, Range2d, SheetOp, SortKey, SortOrder, Workbook,
+    AutoFilter, Cell, CellStyle, MergeRange, Range2d, SheetOp, ShiftDirection, SortKey, SortOrder,
+    Workbook,
 };
+use wo_sheet::{AggFunc, PivotField, PivotTableConfig, PivotValueField};
 
 use crate::raster;
 use crate::xlsx;
@@ -1110,16 +1112,156 @@ fn data_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 crate::xlsx::rc_to_a1(target.0, target.1)
             )))
         }
-        "filter" => Some(Err(
-            "no autofilter model in wo-sheet yet — sort works, filter refuses honestly".into()
-        )),
-        "insertCells" | "deleteCells" => Some(Err(format!(
-            "{} is a shift-cells range op — wo-sheet's model inserts whole rows/columns (use insertRow/insertColumn)",
-            cmd.name
-        ))),
-        "pivotTable" => Some(Err(
-            "the pivot model lives in wo-sheet but has no SheetOp to apply one from here yet".into()
-        )),
+        // Data → Filter: install an autofilter over the selection (the used block
+        // around a single cell), or remove it when one is already on (the toggle).
+        "filter" => {
+            let has = ctx.doc.with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .map(|s| s.autofilter.is_some())
+                    .unwrap_or(false)
+            });
+            if has {
+                Some(ctx.apply_op(&SheetOp::ClearAutoFilter).map(|_| {
+                    "filter toggled OFF — the autofilter was removed from this sheet".into()
+                }))
+            } else {
+                let (r1, c1, r2, c2) = ctx.target();
+                let (r1, c1, r2, c2) = if (r1, c1) == (r2, c2) {
+                    let (mr, mc) = ctx.doc.with_untracked(|d| {
+                        d.sheets
+                            .get(d.active_sheet)
+                            .map(|s| (s.max_row(), s.max_col()))
+                            .unwrap_or((0, 0))
+                    });
+                    (r1, c1, r1.max(mr), c1.max(mc))
+                } else {
+                    (r1, c1, r2, c2)
+                };
+                let range = Range2d::new(r1, c1, r2, c2);
+                let label = if (r1, c1) == (r2, c2) {
+                    crate::xlsx::rc_to_a1(r1, c1)
+                } else {
+                    format!(
+                        "{}:{}",
+                        crate::xlsx::rc_to_a1(r1, c1),
+                        crate::xlsx::rc_to_a1(r2, c2)
+                    )
+                };
+                Some(
+                    ctx.apply_op(&SheetOp::SetAutoFilter {
+                        filter: AutoFilter::over(range),
+                    })
+                    .map(|_| format!(
+                        "autofilter on over {label} — dropdowns on the header row (click again to toggle off)"
+                    )),
+                )
+            }
+        }
+        // Insert/delete cells: the shift-cells range op (a selection-sized hole
+        // that slides the neighbors aside), distinct from whole rows/columns.
+        "insertCells" | "deleteCells" => {
+            let inserting = cmd.name == "insertCells";
+            let want = cmd
+                .get("shift")
+                .and_then(|v| match v {
+                    "down" | "right" | "up" | "left" => Some(v),
+                    _ => None,
+                })
+                .unwrap_or(if inserting { "down" } else { "up" });
+            let shift = match want {
+                "right" => ShiftDirection::Right,
+                "left" => ShiftDirection::Left,
+                "up" => ShiftDirection::Up,
+                _ => ShiftDirection::Down,
+            };
+            let op = if inserting {
+                SheetOp::InsertCells {
+                    range: ctx.target_range(),
+                    shift,
+                }
+            } else {
+                SheetOp::DeleteCells {
+                    range: ctx.target_range(),
+                    shift,
+                }
+            };
+            let label = ctx.target_label();
+            let verb = if inserting { "inserted" } else { "deleted" };
+            let whence = match shift {
+                ShiftDirection::Down => "cells below slid down",
+                ShiftDirection::Right => "cells right slid right",
+                ShiftDirection::Up => "cells below slid up to close the gap",
+                ShiftDirection::Left => "cells right slid left to close the gap",
+            };
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "{verb} cells at {label}, shift {want} — {whence}"
+            )))
+        }
+        // Pivot table: group the selection by its first column, SUM its last
+        // column, and write the cross-tab below the data.
+        "pivotTable" => {
+            let (r1, c1, r2, c2) = ctx.target();
+            let (r1, c1, r2, c2) = if (r1, c1) == (r2, c2) {
+                let (mr, mc) = ctx.doc.with_untracked(|d| {
+                    d.sheets
+                        .get(d.active_sheet)
+                        .map(|s| (s.max_row(), s.max_col()))
+                        .unwrap_or((0, 0))
+                });
+                (r1, c1, r1.max(mr), c1.max(mc))
+            } else {
+                (r1, c1, r2, c2)
+            };
+            if r2 <= r1 || c2 < c1 {
+                return Some(Err(format!(
+                    "pivot needs a data block with a header row and rows to group (selection {} is too small)",
+                    ctx.target_label()
+                )));
+            }
+            let row_name = ctx
+                .doc
+                .with_untracked(|d| {
+                    d.sheets.get(d.active_sheet).and_then(|s| {
+                        s.get_cell(r1, c1).map(|c| c.raw.clone()).or_else(|| {
+                            Some(format!("Column {}", raster::col_letter(c1)))
+                        })
+                    })
+                })
+                .unwrap_or_else(|| format!("Column {}", raster::col_letter(c1)));
+            let val_name = ctx
+                .doc
+                .with_untracked(|d| {
+                    d.sheets.get(d.active_sheet).and_then(|s| {
+                        s.get_cell(r1, c2).map(|c| c.raw.clone()).or_else(|| {
+                            Some(format!("Column {}", raster::col_letter(c2)))
+                        })
+                    })
+                })
+                .unwrap_or_else(|| format!("Column {}", raster::col_letter(c2)));
+            let at = (r2 + 2, c1);
+            let op = SheetOp::ApplyPivot {
+                source: Range2d::new(r1, c1, r2, c2),
+                config: PivotTableConfig::new(
+                    vec![PivotField::new(row_name.clone(), 0)],
+                    vec![],
+                    vec![PivotValueField::new(
+                        PivotField::new(val_name.clone(), (c2 - c1) as usize),
+                        AggFunc::Sum,
+                    )],
+                ),
+                at,
+            };
+            let at_label = crate::xlsx::rc_to_a1(at.0, at.1);
+            let src_label = format!(
+                "{}:{}",
+                crate::xlsx::rc_to_a1(r1, c1),
+                crate::xlsx::rc_to_a1(r2, c2)
+            );
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "pivot table written at {at_label} — rows grouped by {row_name}, Sum of {val_name}, from {src_label}"
+            )))
+        }
         "dataValidation" => Some(Err(
             "wo-sheet validates cells (validation module) but has no SheetOp to author rules from this app yet".into()
         )),
@@ -2176,10 +2318,7 @@ mod tests {
                 .unwrap_or(true),
             "undo removed the formula"
         );
-        assert!(refused("filter", &ctx).contains("no autofilter model"));
-        assert!(refused("pivotTable", &ctx).contains("no SheetOp"));
         assert!(refused("dataValidation", &ctx).contains("validates cells"));
-        assert!(refused("insertCells", &ctx).contains("whole rows"));
         for stub in STUB_OWNED {
             let why = refused(stub, &ctx);
             assert!(!why.is_empty(), "{stub} refuses with a reason");
@@ -2287,6 +2426,126 @@ mod tests {
             Some("=VLOOKUP(Markers,A2:B4,2,FALSE)".into()),
             "the miss is stored as the formula the user asked for"
         );
+    }
+
+    #[test]
+    fn filter_toggles_a_real_autofilter_on_and_off() {
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| {
+            let mut s = wo_sheet::model::Sheet::new("Sheet1");
+            s.set_cell(0, 0, Cell::with_text("Region"));
+            s.set_cell(0, 1, Cell::with_text("Sales"));
+            s.set_cell(1, 0, Cell::with_text("East"));
+            s.set_cell(1, 1, Cell::with_num(10.0));
+            d.sheets[0] = s;
+        });
+        assert!(
+            !sheet(&ctx.doc.get_untracked())
+                .autofilter
+                .is_some(),
+            "no filter at boot"
+        );
+        let d = ok("filter", &ctx);
+        assert!(d.contains("autofilter on over A1:B2"), "{d}");
+        let wb = ctx.doc.get_untracked();
+        let af = sheet(&wb).autofilter.clone().expect("filter installed");
+        assert_eq!(af.range, wo_sheet::model::Range2d::new(0, 0, 1, 1));
+        assert!(af.filters.is_empty(), "dropdowns only, no criteria yet");
+        // the toggle removes it again
+        let d = ok("filter", &ctx);
+        assert!(d.contains("toggled OFF"), "{d}");
+        assert!(
+            sheet(&ctx.doc.get_untracked()).autofilter.is_none(),
+            "filter gone after the second toggle"
+        );
+    }
+
+    #[test]
+    fn insert_delete_cells_shift_a_range_of_cells() {
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| {
+            let mut s = wo_sheet::model::Sheet::new("Sheet1");
+            s.set_cell(0, 0, Cell::with_text("h"));
+            s.set_cell(1, 0, Cell::with_text("a"));
+            s.set_cell(2, 0, Cell::with_text("b"));
+            d.sheets[0] = s;
+        });
+        // insert one cell at A1: everything in column A slides down
+        let d = ok("insertCells", &ctx);
+        assert!(
+            d.contains("inserted cells at A1, shift down — cells below slid down"),
+            "{d}"
+        );
+        let wb = ctx.doc.get_untracked();
+        let s = sheet(&wb);
+        assert!(s.get_cell(0, 0).map(|c| c.raw.is_empty()).unwrap_or(true));
+        assert_eq!(s.get_cell(1, 0).unwrap().raw, "h");
+        assert_eq!(s.get_cell(2, 0).unwrap().raw, "a");
+        assert_eq!(s.get_cell(3, 0).unwrap().raw, "b");
+        // delete it back: the gap closes upward
+        let d = ok("deleteCells", &ctx);
+        assert!(
+            d.contains("deleted cells at A1, shift up — cells below slid up"),
+            "{d}"
+        );
+        let wb = ctx.doc.get_untracked();
+        let s = sheet(&wb);
+        assert_eq!(s.get_cell(0, 0).unwrap().raw, "h");
+        assert_eq!(s.get_cell(1, 0).unwrap().raw, "a");
+        assert_eq!(s.get_cell(2, 0).unwrap().raw, "b");
+        assert!(s.get_cell(3, 0).is_none(), "the tail is empty again");
+        // shift= argument flows through (right)
+        let b = bus();
+        let res = b
+            .exec(&Command::new("insertCells").arg("shift", "right"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("shift right"));
+        // an unknown shift= falls back to the direction default instead of faking
+        let res = b
+            .exec(&Command::new("deleteCells").arg("shift", "diagonal"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("shift up"));
+    }
+
+    #[test]
+    fn pivot_table_writes_a_summarized_crosstab_below_the_data() {
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| {
+            let mut s = wo_sheet::model::Sheet::new("Sheet1");
+            s.set_cell(0, 0, Cell::with_text("Region"));
+            s.set_cell(0, 1, Cell::with_text("Sales"));
+            s.set_cell(1, 0, Cell::with_text("East"));
+            s.set_cell(1, 1, Cell::with_num(10.0));
+            s.set_cell(2, 0, Cell::with_text("West"));
+            s.set_cell(2, 1, Cell::with_num(20.0));
+            s.set_cell(3, 0, Cell::with_text("East"));
+            s.set_cell(3, 1, Cell::with_num(5.0));
+            d.sheets[0] = s;
+        });
+        ctx.range.set(Some((0, 0, 3, 1)));
+        let d = ok("pivotTable", &ctx);
+        assert!(
+            d.contains("pivot table written at A6 — rows grouped by Region, Sum of Sales, from A1:B4"),
+            "{d}"
+        );
+        let wb = ctx.doc.get_untracked();
+        let s = sheet(&wb);
+        assert_eq!(s.get_cell(5, 0).unwrap().raw, "Region");        assert_eq!(s.get_cell(5, 1).unwrap().raw, "Sum of Sales");
+        assert_eq!(s.get_cell(6, 0).unwrap().raw, "East");
+        assert_eq!(s.get_cell(6, 1).unwrap().value, CellValue::Num(15.0));
+        assert_eq!(s.get_cell(7, 0).unwrap().raw, "West");
+        assert_eq!(s.get_cell(7, 1).unwrap().value, CellValue::Num(20.0));
+        assert_eq!(s.get_cell(8, 0).unwrap().raw, "Grand Total");
+        assert_eq!(s.get_cell(8, 1).unwrap().value, CellValue::Num(35.0));
+        // a selection without data rows refuses honestly (fresh sheet with only
+        // a single header row — the used block has nothing to group)
+        let ctx2 = AppCtx::new(RwSignal::new(String::new()));
+        ctx2.doc.update_untracked(|d| {
+            let mut s = wo_sheet::model::Sheet::new("Sheet1");
+            s.set_cell(0, 0, Cell::with_text("H"));
+            d.sheets[0] = s;
+        });
+        assert!(refused("pivotTable", &ctx2).contains("too small"));
     }
 
     #[test]

@@ -12,7 +12,9 @@ pub mod ops;
 pub mod pivot;
 pub mod validation;
 
-pub use pivot::{AggFunc, FieldGrouping, GroupPeriod, GroupRange, PivotField, PivotValueField};
+pub use pivot::{
+    AggFunc, FieldGrouping, GroupPeriod, GroupRange, PivotField, PivotTableConfig, PivotValueField,
+};
 
 pub use conditional::{ConditionalResult, apply_conditional_format};
 pub use export::{export_ods, from_ods};
