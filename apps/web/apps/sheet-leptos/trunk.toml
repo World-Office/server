@@ -1,0 +1,6 @@
+# Trunk config for the sheet app. Lowercase ON PURPOSE — this is the file the SHEET-LEPTOS
+# acceptance gate checks (`[ -f apps/web/apps/sheet-leptos/trunk.toml ]`), and trunk 0.22
+# reads trunk.toml / Trunk.toml / trunk.yaml / trunk.json alike.
+[build]
+target = "index.html"
+dist = "dist"

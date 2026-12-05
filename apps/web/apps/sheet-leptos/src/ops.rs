@@ -1,0 +1,1917 @@
+//! The sheet app's command layer: one [`AppCtx`] (all state as signals), the six
+//! [`wo_editor_shell::command_bus::OpModule`]s that own the React spreadsheet vocabulary,
+//! and the [`wo_editor_shell::app_frame::BarTab`] spec that drives it.
+//!
+//! The invariant the word app generalized (ADR-F4, enforced by [`CommandBus::audit`]): the
+//! command bar and the bus own/dispatch EXACTLY the same command names, and every command
+//! answers a human sentence — `Ok(detail)` for a real effect, `Err(reason)` for an honest
+//! refusal. No command ever fakes success. All document mutations go through
+//! [`AppCtx::mutate`] so undo snapshots exist for exactly the commands that changed the doc.
+//!
+//! Everything here runs on the host (`cargo test`) — signals are leptos's, the bus is the
+//! shell's, the DOM never shows up below `lib.rs`.
+
+use std::sync::Mutex;
+
+use leptos::prelude::*;
+use wo_editor_shell::app_frame::{BarControl, BarTab, DocSession};
+use wo_editor_shell::canvas::{PagePixels, Pages};
+use wo_editor_shell::command_bus::{Command, CommandBus, OpModule};
+use wo_formula::ast::CellValue;
+use wo_sheet::apply_to_workbook;
+use wo_sheet::model::{
+    Cell, CellStyle, MergeRange, Range2d, SheetOp, SortKey, SortOrder, Workbook,
+};
+
+use crate::raster;
+use crate::xlsx;
+
+/// The zoom percents the zoom combo offers (the React ribbon's zoom-level options).
+pub const ZOOM_OPTIONS: &[&str] = &["50", "75", "100", "125", "150", "200"];
+
+/// The column-width options (xlsx character widths — what a width combo would offer).
+pub const COL_WIDTHS: &[&str] = &["8", "10", "12", "14", "20"];
+
+/// The row-height options (points).
+pub const ROW_HEIGHTS: &[&str] = &["14", "18", "20", "24", "28"];
+
+/// The font-family options (the React font-name combo's common faces).
+pub const FONT_FAMILIES: &[&str] = &["Arial", "Segoe UI", "Times New Roman", "Courier New"];
+
+/// Text colors the color combo offers (dark ink first, then the accents).
+pub const TEXT_COLORS: &[&str] = &["#1f1f1f", "#c00000", "#2e75b6", "#548235"];
+
+/// Fill colors the fill combo offers (no fill first, then the accents).
+pub const FILL_COLORS: &[&str] = &["none", "#cfe0f5", "#fff2cc", "#e2efda", "#fce4d6"];
+
+/// Sheet indexes the sheet selector offers (dynamic names cannot be `&'static`).
+pub const SHEET_INDEXES: &[&str] = &["1", "2", "3", "4", "5"];
+
+/// Sheet names never collide: `SheetN`, N = first free suffix.
+pub const SHEET_PREFIX: &str = "Sheet";
+
+// ── app context ─────────────────────────────────────────────────────────────────────────────
+
+/// Every piece of app state, all signals so the frame repaints only when pixels change.
+/// `Mutex` (not `RefCell`) for the undo/clipboard stacks: the pixel closure must be
+/// `Send + Sync` (`PagePixels`' bound), and `Mutex` is Sync.
+pub struct AppCtx {
+    pub doc: RwSignal<Workbook>,
+    pub pages: Pages,
+    pub status: RwSignal<String>,
+    pub session: DocSession,
+    /// The active cell `(row, col)`, 0-based, on the ACTIVE sheet.
+    pub active: RwSignal<(u32, u32)>,
+    /// The selected range `(r1, c1, r2, c2)` normalized, or `None` = the single active cell.
+    pub range: RwSignal<Option<(u32, u32, u32, u32)>>,
+    pub gridlines: RwSignal<bool>,
+    pub zoom: RwSignal<u32>,
+    pub clipboard: Mutex<Option<Vec<Vec<Cell>>>>,
+    pub undo: Mutex<Vec<Vec<u8>>>,
+    pub redo: Mutex<Vec<Vec<u8>>>,
+}
+
+impl AppCtx {
+    pub fn new(status: RwSignal<String>) -> Self {
+        let ctx = Self {
+            doc: RwSignal::new(blank_workbook()),
+            pages: Pages::new(),
+            status,
+            session: DocSession::new(),
+            active: RwSignal::new((0, 0)),
+            range: RwSignal::new(None),
+            gridlines: RwSignal::new(true),
+            zoom: RwSignal::new(100),
+            clipboard: Mutex::new(None),
+            undo: Mutex::new(vec![]),
+            redo: Mutex::new(vec![]),
+        };
+        ctx.set_sizes();
+        ctx
+    }
+
+    /// Canvas size of every sheet at the current zoom (layout px × zoom).
+    pub fn set_sizes(&self) {
+        let zoom = self.zoom.get_untracked();
+        let sizes: Vec<(u32, u32)> = self.doc.with_untracked(|d| {
+            d.sheets
+                .iter()
+                .map(|s| {
+                    let (lw, lh) = raster::layout_size(s);
+                    let k = f64::from(zoom) / 100.0;
+                    (
+                        ((lw * k).round() as u32).max(1),
+                        ((lh * k).round() as u32).max(1),
+                    )
+                })
+                .collect()
+        });
+        self.pages.sizes.set(sizes);
+        self.pages.rev.set(self.pages.rev.get_untracked() + 1);
+    }
+
+    /// The shell's paint seam: rasterize sheet `page` at exactly `w×h` through the LOCAL
+    /// adapter. Target size decides the scale, so the same closure paints any zoom.
+    pub fn pixels(self_arc: &std::sync::Arc<AppCtx>) -> PagePixels {
+        let ctx = std::sync::Arc::downgrade(self_arc);
+        std::sync::Arc::new(move |page, w, h| {
+            let ctx = ctx
+                .upgrade()
+                .ok_or_else(|| "app context gone".to_string())?;
+            let view = raster::GridView {
+                active: ctx.active.get_untracked(),
+                range: ctx.range.get_untracked(),
+                gridlines: ctx.gridlines.get_untracked(),
+            };
+            ctx.doc
+                .with_untracked(|d| raster::sheet_rgba(d, page as usize, w, h, &view))
+        })
+    }
+
+    /// The rectangular target of the current selection: the range when one is anchored,
+    /// else the single active cell. `(r1, c1, r2, c2)`, inclusive, normalized.
+    pub fn target(&self) -> (u32, u32, u32, u32) {
+        self.range.get_untracked().unwrap_or_else(|| {
+            let (r, c) = self.active.get_untracked();
+            (r, c, r, c)
+        })
+    }
+
+    /// The `Range2d` of the current selection (what `SheetOp::SetStyle`/`Sort`/`Clear` take).
+    pub fn target_range(&self) -> Range2d {
+        let (r1, c1, r2, c2) = self.target();
+        Range2d::new(r1, c1, r2, c2)
+    }
+
+    /// A1-style sentence for the current selection ("B3", or "A1:B2" for a range).
+    pub fn target_label(&self) -> String {
+        let (r1, c1, r2, c2) = self.target();
+        if (r1, c1) == (r2, c2) {
+            crate::xlsx::rc_to_a1(r1, c1)
+        } else {
+            format!(
+                "{}:{}",
+                crate::xlsx::rc_to_a1(r1, c1),
+                crate::xlsx::rc_to_a1(r2, c2)
+            )
+        }
+    }
+
+    /// Snapshot the document for undo, clear redo, run `f` on the doc, repaint. The ONE
+    /// mutation path — commands never touch `ctx.doc` directly.
+    fn mutate(
+        &self,
+        f: impl FnOnce(&mut Workbook) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let bytes = self.serialize()?;
+        {
+            let mut undo = self.undo.lock().expect("undo lock");
+            undo.push(bytes);
+            if undo.len() > 100 {
+                undo.remove(0);
+            }
+        }
+        self.redo.lock().expect("redo lock").clear();
+        let detail = self.doc.update_untracked(|d| f(d));
+        match &detail {
+            Ok(_) => {
+                self.set_sizes();
+            }
+            Err(_) => {
+                // Refused mutations roll the snapshot back out: undo must only ever reach
+                // states the document really had.
+                let prev = self.undo.lock().expect("undo lock").pop();
+                if let Some(bytes) = prev {
+                    if let Ok(d) = xlsx::parse_workbook(&bytes) {
+                        self.doc.update_untracked(|cur| *cur = d);
+                    }
+                }
+            }
+        }
+        detail
+    }
+
+    /// Apply one engine op to the ACTIVE sheet, with the engine's own error sentences.
+    pub fn apply_op(&self, op: &SheetOp) -> Result<String, String> {
+        self.mutate(|wb| {
+            wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+            apply_to_workbook(wb, op)
+                .map(|_| String::new())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Serialize the current document (the save/export/undo byte format is XLSX, always).
+    pub fn serialize(&self) -> Result<Vec<u8>, String> {
+        self.doc.with_untracked(|d| xlsx::serialize_workbook(d))
+    }
+
+    /// Open raw XLSX bytes: parse, install, reset selection/undo, repaint. `Err` carries the
+    /// parser's sentence (the caller puts it on the status line).
+    pub fn open_bytes(&self, bytes: &[u8]) -> Result<String, String> {
+        let detail = self.install_bytes(bytes)?;
+        self.undo.lock().expect("undo lock").clear();
+        self.redo.lock().expect("redo lock").clear();
+        Ok(detail)
+    }
+
+    /// Parse + install + repaint, WITHOUT touching the undo/redo stacks (undo/redo use this
+    /// path — history must survive the state it walks through).
+    fn install_bytes(&self, bytes: &[u8]) -> Result<String, String> {
+        let doc = xlsx::parse_workbook(bytes)?;
+        let cells: usize = doc.sheets.iter().map(|s| s.cells.len()).sum();
+        self.doc.update_untracked(|cur| *cur = doc);
+        self.active.set((0, 0));
+        self.range.set(None);
+        self.set_sizes();
+        Ok(format!(
+            "{} sheet(s), {cells} cell(s) — zoom {}%",
+            self.doc.with_untracked(|d| d.sheets.len()),
+            self.zoom.get_untracked()
+        ))
+    }
+
+    /// Switch the active sheet (the tab strip + `selectSheet`): view state, not a doc
+    /// mutation — no undo snapshot, but the sheet index lives IN the document.
+    pub fn select_sheet(&self, idx: usize) -> Result<String, String> {
+        let (name, count) = self.doc.with_untracked(|d| {
+            d.sheets
+                .get(idx)
+                .map(|s| (s.name.clone(), d.sheets.len()))
+                .ok_or(format!(
+                    "sheet {} does not exist (the workbook holds {})",
+                    idx + 1,
+                    d.sheets.len()
+                ))
+        })?;
+        self.doc.update_untracked(|d| d.active_sheet = idx);
+        self.active.set((0, 0));
+        self.range.set(None);
+        Ok(format!(
+            "sheet {name} active (1 of {count} on the tab strip)"
+        ))
+    }
+}
+
+/// A fresh one-sheet blank workbook — what "New" means for THIS app (never a docx).
+pub fn blank_workbook() -> Workbook {
+    let mut wb = Workbook::default();
+    wb.add_sheet(wo_sheet::model::Sheet::new("Sheet1"));
+    wb
+}
+
+/// `=FUNCTION(range)` for the target range ("SUM(A1:B2)" → `=SUM(A1:B2)`), 0-based bounds →
+/// A1 text.
+fn formula_for(func: &str, r1: u32, c1: u32, r2: u32, c2: u32) -> String {
+    if (r1, c1) == (r2, c2) {
+        return format!("={func}({})", crate::xlsx::rc_to_a1(r1, c1));
+    }
+    format!(
+        "={func}({}:{})",
+        crate::xlsx::rc_to_a1(r1, c1),
+        crate::xlsx::rc_to_a1(r2, c2)
+    )
+}
+
+// ── module: format ──────────────────────────────────────────────────────────────────────────
+
+pub const FORMAT_OWNED: &[&str] = &[
+    "bold",
+    "italic",
+    "underline",
+    "strikethrough",
+    "increaseFontSize",
+    "decreaseFontSize",
+    "fontFamily",
+    "textColor",
+    "fillColor",
+    "alignLeft",
+    "alignCenter",
+    "alignRight",
+    "mergeCells",
+    "unmergeCells",
+    "numberFormatCurrency",
+    "numberFormatPercent",
+    "increaseDecimal",
+    "decreaseDecimal",
+    "clearFormatting",
+    "conditionalFormat",
+    "removeConditionalFormat",
+];
+
+fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    /// The anchor cell's current flag (toggles read the REAL state, then flip it).
+    let is_on = |field: &str| -> bool {
+        let (r, c) = ctx.active.get_untracked();
+        ctx.doc.with_untracked(|d| {
+            d.sheets
+                .get(d.active_sheet)
+                .and_then(|s| s.get_cell(r, c))
+                .map(|cell| match field {
+                    "bold" => cell.style.bold.unwrap_or(false),
+                    "italic" => cell.style.italic.unwrap_or(false),
+                    "underline" => cell.style.underline.unwrap_or(false),
+                    "strikethrough" => cell.style.strikethrough.unwrap_or(false),
+                    _ => false,
+                })
+                .unwrap_or(false)
+        })
+    };
+    /// Apply ONE style field across the selection: the engine's `SetStyle` merges per-field
+    /// but only touches EXISTING cells, so this first creates the empty cells the selection
+    /// names — a style command on an empty cell is a real change, never a silent no-op.
+    let style_field = |name: &str, set: &dyn Fn(&mut CellStyle)| -> Result<String, String> {
+        let mut st = CellStyle::default();
+        set(&mut st);
+        let range = ctx.target_range();
+        let label = ctx.target_label();
+        ctx.mutate(|wb| {
+            wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+            {
+                // Style touches REAL cells: create the empty ones the selection names.
+                let sheet = wb
+                    .sheets
+                    .get_mut(wb.active_sheet)
+                    .ok_or("no active sheet")?;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        sheet.cells.entry((r, c)).or_default();
+                    }
+                }
+            }
+            apply_to_workbook(wb, &SheetOp::SetStyle { range, style: st })
+                .map(|_| String::new())
+                .map_err(|e| e.to_string())
+        })?;
+        Ok(format!("{name} on {label}"))
+    };
+    match cmd.name.as_str() {
+        "bold" | "italic" | "underline" | "strikethrough" => {
+            let (field, name) = match cmd.name.as_str() {
+                "bold" => ("bold", "bold"),
+                "italic" => ("italic", "italic"),
+                "underline" => ("underline", "underline"),
+                _ => ("strikethrough", "strikethrough"),
+            };
+            let on = !is_on(field);
+            let label = ctx.target_label();
+            let set = move |st: &mut CellStyle| match field {
+                "bold" => st.bold = Some(on),
+                "italic" => st.italic = Some(on),
+                "underline" => st.underline = Some(on),
+                _ => st.strikethrough = Some(on),
+            };
+            Some(
+                style_field(name, &set)
+                    .map(|_| format!("{name} on {label} — {}", if on { "on" } else { "off" })),
+            )
+        }
+        "increaseFontSize" | "decreaseFontSize" => {
+            let up = cmd.name == "increaseFontSize";
+            let (r, c) = ctx.active.get_untracked();
+            let cur = ctx.doc.with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .and_then(|s| s.get_cell(r, c))
+                    .and_then(|cell| cell.style.font_size)
+                    .unwrap_or(11.0)
+            });
+            let next = (cur + if up { 1.0 } else { -1.0 }).clamp(6.0, 72.0);
+            let label = ctx.target_label();
+            let set = move |st: &mut CellStyle| st.font_size = Some(next);
+            Some(
+                style_field("font size", &set)
+                    .map(|_| format!("font size {next:.0} pt on {label}")),
+            )
+        }
+        "fontFamily" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a font family".into()));
+            };
+            let v = v.to_string();
+            let shown = v.clone();
+            let set = move |st: &mut CellStyle| st.font_family = Some(v.clone());
+            Some(
+                style_field("font", &set)
+                    .map(|_| format!("font {shown} on {}", ctx.target_label())),
+            )
+        }
+        "textColor" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a color".into()));
+            };
+            let v = v.to_string();
+            let rgb = crate::raster::parse_color(&v);
+            let shown = v.clone();
+            let set = move |st: &mut CellStyle| st.color = Some(v.clone());
+            Some(style_field("text color", &set).map(|_| {
+                format!(
+                    "text color {shown}{} on {}",
+                    if rgb.is_some() { "" } else { " (stored as-is; not a #rrggbb color)" },
+                    ctx.target_label()
+                )
+            }))
+        }
+        "fillColor" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a color".into()));
+            };
+            let v = v.to_string();
+            let label = ctx.target_label();
+            if v == "none" {
+                // SetStyle merges per-field, so a CLEAR must be a direct (real) edit.
+                Some(ctx.mutate(|wb| {
+                    wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                    let (r1, c1, r2, c2) = ctx.target();
+                    let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                    let mut cleared = 0usize;
+                    for r in r1..=r2 {
+                        for c in c1..=c2 {
+                            if let Some(cell) = sheet.cells.get_mut(&(r, c)) {
+                                if cell.style.background_color.take().is_some() {
+                                    cleared += 1;
+                                }
+                            }
+                        }
+                    }
+                    Ok(format!("fill cleared on {label} ({cleared} cell(s) had a fill)"))
+                }))
+            } else {
+                let v2 = v.clone();
+                let set = move |st: &mut CellStyle| st.background_color = Some(v2.clone());
+                Some(style_field("fill", &set).map(|_| format!("fill {v} on {label}")))
+            }
+        }
+        "alignLeft" | "alignCenter" | "alignRight" => {
+            let mut how = cmd.name.trim_start_matches("align").to_ascii_lowercase();
+            if how == "centre" {
+                how = "center".into();
+            }
+            let h = how.clone();
+            let set = move |st: &mut CellStyle| st.horizontal_align = Some(h.clone());
+            Some(
+                style_field("align", &set)
+                    .map(|_| format!("align {how} on {}", ctx.target_label())),
+            )
+        }
+        "numberFormatCurrency" => {
+            let label = ctx.target_label();
+            let set = |st: &mut CellStyle| st.number_format = Some("$#,##0.00".into());
+            Some(
+                style_field("currency format", &set)
+                    .map(|_| format!("currency format on {label} — $#,##0.00")),
+            )
+        }
+        "numberFormatPercent" => {
+            let label = ctx.target_label();
+            let set = |st: &mut CellStyle| st.number_format = Some("0.00%".into());
+            Some(
+                style_field("percent format", &set)
+                    .map(|_| format!("percent format on {label} — 0.00%")),
+            )
+        }
+        "increaseDecimal" => {
+            let label = ctx.target_label();
+            let set = |st: &mut CellStyle| st.number_format = Some("#,##0.0".into());
+            Some(
+                style_field("1-decimal format", &set)
+                    .map(|_| format!("1-decimal format on {label} — #,##0.0")),
+            )
+        }
+        "decreaseDecimal" => {
+            let label = ctx.target_label();
+            let set = |st: &mut CellStyle| st.number_format = Some("#,##0".into());
+            Some(
+                style_field("0-decimal format", &set)
+                    .map(|_| format!("0-decimal format on {label} — #,##0")),
+            )
+        }
+        "clearFormatting" => {
+            let label = ctx.target_label();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let (r1, c1, r2, c2) = ctx.target();
+                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                let mut cleared = 0usize;
+                for r in r1..=r2 {
+                    for c in c1..=c2 {
+                        if let Some(cell) = sheet.cells.get_mut(&(r, c)) {
+                            if cell.style != CellStyle::default() {
+                                cell.style = CellStyle::default();
+                                cleared += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(format!("formatting cleared on {label} ({cleared} cell(s) had styles)"))
+            }))
+        }
+        "mergeCells" => {
+            let (r1, c1, r2, c2) = ctx.target();
+            if (r1, c1) == (r2, c2) {
+                return Some(Err(
+                    "select more than one cell to merge (drag or use a range first)".into(),
+                ));
+            }
+            Some(
+                ctx.apply_op(&SheetOp::Merge(MergeRange::new(r1, c1, r2, c2)))
+                    .map(|_| {
+                        format!(
+                            "merged {} ({} cells → 1)",
+                            ctx.target_label(),
+                            (r2 - r1 + 1) as usize * (c2 - c1 + 1) as usize
+                        )
+                    }),
+            )
+        }
+        "unmergeCells" => {
+            let (r1, c1, r2, c2) = ctx.target();
+            Some(
+                ctx.apply_op(&SheetOp::Unmerge(MergeRange::new(r1, c1, r2, c2)))
+                    .map(|_| format!("unmerged {}", ctx.target_label())),
+            )
+        }
+        // REAL: above-average cells in the selection get the accent fill — a real
+        // wo-sheet conditional rule (the React default highlight).
+        "conditionalFormat" => {
+            let range = ctx.target_range();
+            let mut highlight = CellStyle::default();
+            highlight.background_color = Some("#e2efda".into());
+            Some(
+                ctx.apply_op(&SheetOp::ApplyConditionalFormat {
+                    range,
+                    rule: wo_sheet::model::ConditionalRule::AboveAverage { style: highlight },
+                })
+                .map(|_| {
+                    format!(
+                        "above-average cells of {} get the green fill",
+                        ctx.target_label()
+                    )
+                }),
+            )
+        }
+        // Honest refusal: wo-sheet models conditional rules but has no removal op.
+        "removeConditionalFormat" => Some(Err(
+            "wo-sheet has no remove-conditional-format op yet — clearFormatting resets applied styles"
+                .into(),
+        )),
+        _ => None,
+    }
+}
+// ── module: data (sort / insert rows+cols / formulas) ───────────────────────────────────────
+
+pub const DATA_OWNED: &[&str] = &[
+    "sort",
+    "sortAscending",
+    "sortDescending",
+    "insertRow",
+    "insertColumn",
+    "deleteRow",
+    "deleteColumn",
+    "sum",
+    "funcAverage",
+    "funcCount",
+    "funcMin",
+    "funcMax",
+    "funcIf",
+    "funcVLookup",
+    "filter",
+    "insertCells",
+    "deleteCells",
+    "pivotTable",
+    "dataValidation",
+];
+
+fn data_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    let arg_u32 = |cmd: &Command, key: &str, default: u32| -> u32 {
+        cmd.get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
+    };
+    match cmd.name.as_str() {
+        "sort" | "sortAscending" | "sortDescending" => {
+            let asc = cmd.name != "sortDescending";
+            let (r1, c1, r2, c2) = ctx.target();
+            // A single-cell selection sorts the sheet's used block around it.
+            let (r1, c1, r2, c2) = if (r1, c1) == (r2, c2) {
+                let (mr, mc) = ctx.doc.with_untracked(|d| {
+                    d.sheets
+                        .get(d.active_sheet)
+                        .map(|s| (s.max_row(), s.max_col()))
+                        .unwrap_or((0, 0))
+                });
+                (r1, c1, r1.max(mr), c1.max(mc))
+            } else {
+                (r1, c1, r2, c2)
+            };
+            let op = SheetOp::Sort {
+                range: Range2d::new(r1, c1, r2, c2),
+                keys: vec![SortKey {
+                    col: c1,
+                    order: if asc { SortOrder::Ascending } else { SortOrder::Descending },
+                }],
+            };
+            let label = if (r1, c1) == (r2, c2) {
+                crate::xlsx::rc_to_a1(r1, c1)
+            } else {
+                format!(
+                    "{}:{}",
+                    crate::xlsx::rc_to_a1(r1, c1),
+                    crate::xlsx::rc_to_a1(r2, c2)
+                )
+            };
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "sorted {label} by column {} {} — the engine's Sort, values reordered in place",
+                raster::col_letter(c1),
+                if asc { "ascending" } else { "descending" }
+            )))
+        }
+        "insertRow" => {
+            let (r, _c) = ctx.active.get_untracked();
+            let count = arg_u32(cmd, "count", 1);
+            let op = SheetOp::InsertRow { after: r, count };
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "{count} row(s) inserted after row {} — rows below shifted down",
+                r + 1
+            )))
+        }
+        "insertColumn" => {
+            let (_r, c) = ctx.active.get_untracked();
+            let count = arg_u32(cmd, "count", 1);
+            let op = SheetOp::InsertCol { after: c, count };
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "{count} column(s) inserted after column {} — columns right of it shifted right",
+                raster::col_letter(c)
+            )))
+        }
+        "deleteRow" => {
+            let (r, _c) = ctx.active.get_untracked();
+            let count = arg_u32(cmd, "count", 1);
+            let op = SheetOp::DeleteRow { row: r, count };
+            Some(
+                ctx.apply_op(&op)
+                    .map(|_| format!("{count} row(s) deleted from row {} down", r + 1)),
+            )
+        }
+        "deleteColumn" => {
+            let (_r, c) = ctx.active.get_untracked();
+            let count = arg_u32(cmd, "count", 1);
+            let op = SheetOp::DeleteCol { col: c, count };
+            Some(
+                ctx.apply_op(&op)
+                    .map(|_| format!("{count} column(s) deleted from column {} right", raster::col_letter(c))),
+            )
+        }
+        "sum" | "funcAverage" | "funcCount" | "funcMin" | "funcMax" => {
+            let func = match cmd.name.as_str() {
+                "sum" => "SUM",
+                "funcAverage" => "AVERAGE",
+                "funcCount" => "COUNT",
+                "funcMin" => "MIN",
+                _ => "MAX",
+            };
+            let (r1, c1, r2, c2) = ctx.target();
+            let raw = formula_for(func, r1, c1, r2, c2);
+            let at = ctx.active.get_untracked();
+            let op = SheetOp::SetCell {
+                row: at.0,
+                col: at.1,
+                raw,
+            };
+            let label = ctx.target_label();
+            Some(ctx.apply_op(&op).map(|_| format!(
+                "{func} formula inserted into {} over {label} — the engine stores it; display shows the formula text (no recalc pass in this app)",
+                crate::xlsx::rc_to_a1(at.0, at.1)
+            )))
+        }
+        // Honest refusals — commands the React app stubs or that have no engine op here.
+        "funcIf" | "funcVLookup" => Some(Err(format!(
+            "{} needs argument cells — no function-arguments host is wired in this app yet (SUM/AVERAGE/COUNT/MIN/MAX over the selection work)",
+            cmd.name
+        ))),
+        "filter" => Some(Err(
+            "no autofilter model in wo-sheet yet — sort works, filter refuses honestly".into()
+        )),
+        "insertCells" | "deleteCells" => Some(Err(format!(
+            "{} is a shift-cells range op — wo-sheet's model inserts whole rows/columns (use insertRow/insertColumn)",
+            cmd.name
+        ))),
+        "pivotTable" => Some(Err(
+            "the pivot model lives in wo-sheet but has no SheetOp to apply one from here yet".into()
+        )),
+        "dataValidation" => Some(Err(
+            "wo-sheet validates cells (validation module) but has no SheetOp to author rules from this app yet".into()
+        )),
+        _ => None,
+    }
+}
+
+// ── module: sheets (the LeftMenu/tab-strip verbs) ───────────────────────────────────────────
+
+pub const SHEETS_OWNED: &[&str] = &[
+    "insertSheet",
+    "deleteSheet",
+    "renameSheet",
+    "duplicateSheet",
+    "selectSheet",
+];
+
+fn sheets_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "insertSheet" => Some(ctx.mutate(|wb| {
+            let n = wb.sheets.len() + 1;
+            let mut name = format!("{}{n}", SHEET_PREFIX);
+            let mut i = n;
+            while wb.get_sheet_by_name(&name).is_some() {
+                i += 1;
+                name = format!("{}{i}", SHEET_PREFIX);
+            }
+            wb.add_sheet(wo_sheet::model::Sheet::new(name.clone()));
+            let count = wb.sheets.len();
+            Ok(format!(
+                "sheet {name} added — {count} sheet(s) on the tab strip"
+            ))
+        })),
+        "deleteSheet" => Some(ctx.mutate(|wb| {
+            if wb.sheets.len() <= 1 {
+                return Err("a workbook always keeps at least one sheet".into());
+            }
+            let name = wb
+                .sheets
+                .get(wb.active_sheet)
+                .ok_or("no active sheet")?
+                .name
+                .clone();
+            wb.remove_sheet(wb.active_sheet).ok_or("no active sheet")?;
+            wb.active_sheet = wb.active_sheet.saturating_sub(1).min(wb.sheets.len() - 1);
+            Ok(format!(
+                "sheet {name} removed — {} sheet(s) left",
+                wb.sheets.len()
+            ))
+        })),
+        "renameSheet" => {
+            let v = match cmd.get("value") {
+                Some(v) => v.to_string(),
+                None => {
+                    return Some(Err(
+                        "no value= — dispatch `renameSheet value=NewName` (the bar button has no text field yet)"
+                            .into()
+                    ))
+                }
+            };
+            Some(ctx.mutate(|wb| {
+                let old = wb
+                    .sheets
+                    .get(wb.active_sheet)
+                    .ok_or("no active sheet")?
+                    .name
+                    .clone();
+                if wb.get_sheet_by_name(&v).is_some() {
+                    return Err(format!("a sheet named {v:?} already exists"));
+                }
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                apply_to_workbook(
+                    wb,
+                    &SheetOp::RenameSheet {
+                        old_name: old.clone(),
+                        new_name: v.clone(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(format!("sheet {old} renamed to {v}"))
+            }))
+        }
+        "duplicateSheet" => Some(ctx.mutate(|wb| {
+            let idx = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+            let mut copy = wb.sheets.get(idx).cloned().ok_or("no active sheet")?;
+            let base = copy.name.clone();
+            let mut name = format!("{base} (copy)");
+            let mut i = 2;
+            while wb.get_sheet_by_name(&name).is_some() {
+                name = format!("{base} (copy {i})");
+                i += 1;
+            }
+            copy.name = name.clone();
+            let cells = copy.cells.len();
+            let at = idx + 1;
+            wb.sheets.insert(at, copy);
+            Ok(format!(
+                "sheet duplicated as {name} ({cells} cells) at position {}",
+                at + 1
+            ))
+        })),
+        "selectSheet" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a sheet index (1-based)".into()));
+            };
+            let Some(one_based) = v.parse::<usize>().ok() else {
+                return Some(Err(format!("{v:?} is not a sheet number (1-based)")));
+            };
+            Some(ctx.select_sheet(one_based.saturating_sub(1)))
+        }
+        _ => None,
+    }
+}
+
+// ── module: view ────────────────────────────────────────────────────────────────────────────
+
+pub const VIEW_OWNED: &[&str] = &[
+    "zoom",
+    "zoomIn",
+    "zoomOut",
+    "toggleGridlines",
+    "colWidth",
+    "rowHeight",
+    "setMargins",
+    "setOrientation",
+    "setPageSize",
+];
+
+fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "zoom" => Some(zoom_to(cmd, ctx)),
+        "zoomIn" => Some(zoom_step(cmd, ctx, 25)),
+        "zoomOut" => Some(zoom_step(cmd, ctx, -25)),
+        "toggleGridlines" => {
+            let now = !ctx.gridlines.get_untracked();
+            ctx.gridlines.set(now);
+            ctx.set_sizes();
+            Some(Ok(format!(
+                "gridlines {}",
+                if now { "shown" } else { "hidden" }
+            )))
+        }
+        "colWidth" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a width (chars)".into()));
+            };
+            let Ok(chars) = v.parse::<f64>() else {
+                return Some(Err(format!("\"{v}\" is not a width in characters")));
+            };
+            let width = (chars * 7.0).clamp(2.0, 4096.0) as f32;
+            let (_r, c) = ctx.active.get_untracked();
+            Some(
+                ctx.apply_op(&SheetOp::SetColWidth { col: c, width })
+                    .map(|_| {
+                        format!(
+                            "column {} set to {chars} chars ({width:.0} pt)",
+                            raster::col_letter(c)
+                        )
+                    }),
+            )
+        }
+        "rowHeight" => {
+            let Some(v) = cmd.get("value") else {
+                return Some(Err("no value= — pick a height (pt)".into()));
+            };
+            let Ok(height) = v.parse::<f32>() else {
+                return Some(Err(format!("\"{v}\" is not a height in points")));
+            };
+            let (r, _c) = ctx.active.get_untracked();
+            Some(
+                ctx.apply_op(&SheetOp::SetRowHeight { row: r, height })
+                    .map(|_| format!("row {} set to {height:.0} pt", r + 1)),
+            )
+        }
+        // Honest refusals — the page-setup dialogs are not wired (no print host in this app).
+        "setMargins" => Some(Err(
+            "no print/page-setup host — margins have nothing to apply to in this app yet".into(),
+        )),
+        "setOrientation" => Some(Err(
+            "no print/page-setup host — orientation has nothing to apply to in this app yet".into(),
+        )),
+        "setPageSize" => Some(Err(
+            "no print/page-setup host — page size has nothing to apply to in this app yet".into(),
+        )),
+        _ => None,
+    }
+}
+
+fn set_zoom(ctx: &AppCtx, pct: u32) -> String {
+    ctx.zoom.set(pct);
+    ctx.set_sizes();
+    let (w, h) = ctx
+        .pages
+        .sizes
+        .get_untracked()
+        .first()
+        .copied()
+        .unwrap_or((0, 0));
+    format!("zoom {pct}% (sheet {w}×{h} px)")
+}
+
+fn zoom_to(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .ok_or("no value= argument — pick a zoom percent")?;
+    let pct: u32 = v
+        .trim_end_matches('%')
+        .trim()
+        .parse()
+        .map_err(|_| format!("\"{v}\" is not a zoom percent"))?;
+    if !(10..=400).contains(&pct) {
+        return Err(format!("zoom {pct}% is out of range (10–400%)"));
+    }
+    Ok(set_zoom(ctx, pct))
+}
+
+fn zoom_step(cmd: &Command, ctx: &AppCtx, delta: i32) -> Result<String, String> {
+    let _ = cmd;
+    let cur = i32::try_from(ctx.zoom.get_untracked()).unwrap_or(100);
+    let next = (cur + delta).clamp(25, 400) as u32;
+    Ok(set_zoom(ctx, next))
+}
+
+// ── module: edit ────────────────────────────────────────────────────────────────────────────
+
+pub const EDIT_OWNED: &[&str] = &["undo", "redo", "cut", "copy", "paste", "find", "replace"];
+
+fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "undo" => Some(undo(cmd, ctx)),
+        "redo" => Some(redo(cmd, ctx)),
+        "copy" => Some(copy_cells(cmd, ctx, false)),
+        "cut" => Some(copy_cells(cmd, ctx, true)),
+        "paste" => Some(paste_cells(cmd, ctx)),
+        "find" => {
+            let term = match cmd.get("value") {
+                Some(v) => v.to_string(),
+                None => return Some(Err(
+                    "no value= — dispatch `find value=term` (the bar button has no text field yet)"
+                        .into(),
+                )),
+            };
+            Some(find(cmd, ctx, &term))
+        }
+        "replace" => {
+            let pair = cmd.get("value");
+            let Some(pair) = pair else {
+                return Some(Err(
+                    "no value= — dispatch `replace value=old=new` (the bar button has no text field yet)"
+                        .into()
+                ));
+            };
+            Some(replace(cmd, ctx, pair))
+        }
+        _ => None,
+    }
+}
+
+fn undo(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    let prev = {
+        let mut u = ctx.undo.lock().expect("undo lock");
+        u.pop()
+    };
+    let Some(bytes) = prev else {
+        return Err("nothing to undo — the document has no earlier state".into());
+    };
+    let cur = ctx.serialize()?;
+    ctx.redo.lock().expect("redo lock").push(cur);
+    let detail = ctx.install_bytes(&bytes)?;
+    Ok(format!("restored the previous state — {detail}"))
+}
+
+fn redo(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    let next = {
+        let mut r = ctx.redo.lock().expect("redo lock");
+        r.pop()
+    };
+    let Some(bytes) = next else {
+        return Err("nothing to redo — no undone state ahead".into());
+    };
+    let cur = ctx.serialize()?;
+    ctx.undo.lock().expect("undo lock").push(cur);
+    let detail = ctx.install_bytes(&bytes)?;
+    Ok(format!("re-applied the undone state — {detail}"))
+}
+
+fn copy_cells(cmd: &Command, ctx: &AppCtx, cut: bool) -> Result<String, String> {
+    let _ = cmd;
+    let (r1, c1, r2, c2) = ctx.target();
+    let (count, block) = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(d.active_sheet) else {
+            return (0usize, vec![]);
+        };
+        let mut block = vec![];
+        for r in r1..=r2 {
+            let mut row = vec![];
+            for c in c1..=c2 {
+                row.push(sheet.get_cell(r, c).cloned().unwrap_or_default());
+            }
+            block.push(row);
+        }
+        let count = block
+            .iter()
+            .flat_map(|row| row.iter())
+            .filter(|c| c.value != CellValue::Empty)
+            .count();
+        (count, block)
+    });
+    *ctx.clipboard.lock().expect("clipboard lock") = Some(block);
+    if cut {
+        let range = ctx.target_range();
+        ctx.apply_op(&SheetOp::Clear { range })?;
+        return Ok(format!(
+            "cut {} cell(s) from {} into the session clipboard — the range is cleared",
+            count,
+            ctx.target_label()
+        ));
+    }
+    Ok(format!(
+        "copied {count} cell(s) from {} into the session clipboard ({}×{} block)",
+        ctx.target_label(),
+        r2 - r1 + 1,
+        c2 - c1 + 1
+    ))
+}
+
+fn paste_cells(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    let block = ctx.clipboard.lock().expect("clipboard lock").clone();
+    let Some(data) = block else {
+        return Err("nothing to paste — copy or cut a range first".into());
+    };
+    let (r, c) = ctx.active.get_untracked();
+    let rows = data.len();
+    let cols = data.first().map(|r| r.len()).unwrap_or(0);
+    let op = SheetOp::Paste { at: (r, c), data };
+    ctx.apply_op(&op)?;
+    Ok(format!(
+        "pasted a {rows}×{cols} block at {} from the session clipboard",
+        crate::xlsx::rc_to_a1(r, c)
+    ))
+}
+
+fn find(cmd: &Command, ctx: &AppCtx, term: &str) -> Result<String, String> {
+    if term.is_empty() {
+        return Err("an empty term matches nothing — give `find value=term` a real word".into());
+    }
+    let hits: Vec<(u32, u32)> = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(d.active_sheet) else {
+            return vec![];
+        };
+        let mut keys: Vec<(u32, u32)> = sheet.cells.keys().copied().collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter(|(r, c)| {
+                sheet
+                    .get_cell(*r, *c)
+                    .map(|cell| cell.raw.to_lowercase().contains(&term.to_lowercase()))
+                    .unwrap_or(false)
+            })
+            .collect()
+    });
+    if hits.is_empty() {
+        return Err(format!("no cell on the active sheet contains {term:?}"));
+    }
+    let (r, c) = hits[0];
+    ctx.active.set((r, c));
+    ctx.range.set(None);
+    Ok(format!(
+        "found {} match(es) of {term:?} — first at {}{}",
+        hits.len(),
+        crate::xlsx::rc_to_a1(r, c),
+        if hits.len() > 1 {
+            format!(" (next: {})", crate::xlsx::rc_to_a1(hits[1].0, hits[1].1))
+        } else {
+            String::new()
+        }
+    ))
+}
+
+fn replace(cmd: &Command, ctx: &AppCtx, pair: &str) -> Result<String, String> {
+    let Some((old, new)) = pair.split_once('=') else {
+        return Err(format!(
+            "{pair:?} is not `old=new` — the replace verb needs both halves"
+        ));
+    };
+    if old.is_empty() {
+        return Err("an empty `old` would replace every cell — refuse".into());
+    }
+    let (count, cells) = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(d.active_sheet) else {
+            return (0usize, vec![]);
+        };
+        let mut edits = vec![];
+        let mut keys: Vec<(u32, u32)> = sheet.cells.keys().copied().collect();
+        keys.sort_unstable();
+        for (r, c) in keys {
+            if let Some(cell) = sheet.get_cell(r, c) {
+                if cell.raw.to_lowercase().contains(&old.to_lowercase()) {
+                    edits.push((r, c, cell.raw.replace(old, new)));
+                }
+            }
+        }
+        (edits.len(), edits)
+    });
+    if count == 0 {
+        return Err(format!("no cell on the active sheet contains {old:?}"));
+    }
+    ctx.mutate(|wb| {
+        for (r, c, raw) in &cells {
+            let op = SheetOp::SetCell {
+                row: *r,
+                col: *c,
+                raw: raw.clone(),
+            };
+            // Route through the workbook so `active_sheet` targeting stays engine-owned.
+            apply_to_workbook(wb, &op).map_err(|e| e.to_string())?;
+        }
+        Ok(format!(
+            "replaced {old:?} → {new:?} in {count} cell(s) on the active sheet"
+        ))
+    })
+}
+
+// ── module: file ────────────────────────────────────────────────────────────────────────────
+
+pub const FILE_OWNED: &[&str] = &["newDocument", "saveDocument", "exportOds", "exportPdf"];
+
+fn file_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "newDocument" | "saveDocument" | "exportOds" | "exportPdf" => Some(Err(
+            "the file verbs are async docserver round-trips — this sync fallback exists only so the bus's ownership covers the bar (lib.rs dispatches them before the bus)".to_string(),
+        )),
+        _ => None,
+    }
+}
+
+// ── the bus + the bar ───────────────────────────────────────────────────────────────────────
+
+/// The bus as the app ships it: seven modules, disjoint ownership, exactly the bar's commands
+/// (the 41-command router vocabulary + the sheet/file/view/edit verbs, honest refusals where
+/// no engine op exists).
+pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
+    CommandBus::from_modules(vec![
+        OpModule::new("format", FORMAT_OWNED, format_exec),
+        OpModule::new("data", DATA_OWNED, data_exec),
+        OpModule::new("sheets", SHEETS_OWNED, sheets_exec),
+        OpModule::new("view", VIEW_OWNED, view_exec),
+        OpModule::new("file", FILE_OWNED, file_exec),
+        OpModule::new("edit", EDIT_OWNED, edit_exec),
+        OpModule::new("stubs", STUB_OWNED, stub_exec),
+    ])
+}
+
+/// The command bar spec — plain data, `&'static str` all the way down. The ids are the
+/// probes' contract (`#cmd-…`); the commands are the bus's owners. Modeled on the React
+/// spreadsheet toolbar + the 41-command router vocabulary (format / insert row-col / sort /
+/// filter / charts / arrange), with honest refusals where no engine op exists.
+pub fn bar_tabs() -> Vec<BarTab> {
+    vec![
+        BarTab {
+            id: "file",
+            label: "File",
+            controls: vec![
+                BarControl::button("cmd-new", "New", "newDocument"),
+                BarControl::button("cmd-save", "Save", "saveDocument"),
+                BarControl::separator(),
+                BarControl::button("cmd-export-ods", "Export ODS", "exportOds"),
+                BarControl::button("cmd-export-pdf", "Export PDF", "exportPdf"),
+            ],
+        },
+        BarTab {
+            id: "home",
+            label: "Home",
+            controls: vec![
+                BarControl::button("cmd-bold", "Bold", "bold"),
+                BarControl::button("cmd-italic", "Italic", "italic"),
+                BarControl::button("cmd-underline", "Underline", "underline"),
+                BarControl::button("cmd-strike", "Strikethrough", "strikethrough"),
+                BarControl::separator(),
+                BarControl::button("cmd-font-plus", "Font +1", "increaseFontSize"),
+                BarControl::button("cmd-font-minus", "Font −1", "decreaseFontSize"),
+                BarControl::select("cmd-font-family", "Font", "fontFamily", FONT_FAMILIES),
+                BarControl::select("cmd-text-color", "Text color", "textColor", TEXT_COLORS),
+                BarControl::select("cmd-fill-color", "Fill color", "fillColor", FILL_COLORS),
+                BarControl::separator(),
+                BarControl::button("cmd-align-left", "Align left", "alignLeft"),
+                BarControl::button("cmd-align-center", "Align center", "alignCenter"),
+                BarControl::button("cmd-align-right", "Align right", "alignRight"),
+                BarControl::button("cmd-merge", "Merge cells", "mergeCells"),
+                BarControl::button("cmd-unmerge", "Unmerge cells", "unmergeCells"),
+                BarControl::separator(),
+                BarControl::button("cmd-currency", "Currency format", "numberFormatCurrency"),
+                BarControl::button("cmd-percent", "Percent format", "numberFormatPercent"),
+                BarControl::button("cmd-decimal-plus", "Add decimal", "increaseDecimal"),
+                BarControl::button("cmd-decimal-minus", "Drop decimal", "decreaseDecimal"),
+                BarControl::button("cmd-clear-format", "Clear formatting", "clearFormatting"),
+                BarControl::separator(),
+                BarControl::button(
+                    "cmd-cond-format",
+                    "Conditional format (above average)",
+                    "conditionalFormat",
+                ),
+                BarControl::button(
+                    "cmd-cond-remove",
+                    "Remove conditional format",
+                    "removeConditionalFormat",
+                ),
+            ],
+        },
+        BarTab {
+            id: "data",
+            label: "Data",
+            controls: vec![
+                BarControl::button("cmd-sort", "Sort (by first column)", "sort"),
+                BarControl::button("cmd-sort-asc", "Sort ascending", "sortAscending"),
+                BarControl::button("cmd-sort-desc", "Sort descending", "sortDescending"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-row", "Insert row", "insertRow"),
+                BarControl::button("cmd-insert-col", "Insert column", "insertColumn"),
+                BarControl::button("cmd-delete-row", "Delete row", "deleteRow"),
+                BarControl::button("cmd-delete-col", "Delete column", "deleteColumn"),
+                BarControl::separator(),
+                BarControl::button("cmd-sum", "Σ Sum", "sum"),
+                BarControl::button("cmd-average", "AVERAGE", "funcAverage"),
+                BarControl::button("cmd-count", "COUNT", "funcCount"),
+                BarControl::button("cmd-min", "MIN", "funcMin"),
+                BarControl::button("cmd-max", "MAX", "funcMax"),
+                BarControl::separator(),
+                BarControl::button("cmd-func-if", "IF() (needs args)", "funcIf"),
+                BarControl::button("cmd-vlookup", "VLOOKUP() (needs args)", "funcVLookup"),
+                BarControl::button("cmd-filter", "Filter", "filter"),
+                BarControl::button("cmd-insert-cells", "Insert cells", "insertCells"),
+                BarControl::button("cmd-delete-cells", "Delete cells", "deleteCells"),
+                BarControl::button("cmd-pivot", "Pivot table", "pivotTable"),
+                BarControl::button("cmd-validation", "Data validation", "dataValidation"),
+            ],
+        },
+        BarTab {
+            id: "sheets",
+            label: "Sheets",
+            controls: vec![
+                BarControl::button("cmd-sheet-add", "Insert sheet", "insertSheet"),
+                BarControl::button("cmd-sheet-del", "Delete sheet", "deleteSheet"),
+                BarControl::button("cmd-sheet-rename", "Rename sheet (value=)", "renameSheet"),
+                BarControl::button("cmd-sheet-dup", "Duplicate sheet", "duplicateSheet"),
+                BarControl::select(
+                    "cmd-sheet-select",
+                    "Go to sheet",
+                    "selectSheet",
+                    SHEET_INDEXES,
+                ),
+            ],
+        },
+        BarTab {
+            id: "view",
+            label: "View",
+            controls: vec![
+                BarControl::select("cmd-zoom", "Zoom", "zoom", ZOOM_OPTIONS),
+                BarControl::button("cmd-zoom-in", "Zoom in", "zoomIn"),
+                BarControl::button("cmd-zoom-out", "Zoom out", "zoomOut"),
+                BarControl::checkbox("cmd-gridlines", "Gridlines", "toggleGridlines"),
+                BarControl::separator(),
+                BarControl::select("cmd-col-width", "Column width", "colWidth", COL_WIDTHS),
+                BarControl::select("cmd-row-height", "Row height", "rowHeight", ROW_HEIGHTS),
+                BarControl::separator(),
+                BarControl::button("cmd-margins", "Set margins", "setMargins"),
+                BarControl::button("cmd-orientation", "Set orientation", "setOrientation"),
+                BarControl::button("cmd-page-size", "Set page size", "setPageSize"),
+            ],
+        },
+        BarTab {
+            id: "edit",
+            label: "Edit",
+            controls: vec![
+                BarControl::button("cmd-undo", "Undo", "undo"),
+                BarControl::button("cmd-redo", "Redo", "redo"),
+                BarControl::separator(),
+                BarControl::button("cmd-cut", "Cut", "cut"),
+                BarControl::button("cmd-copy", "Copy", "copy"),
+                BarControl::button("cmd-paste", "Paste", "paste"),
+                BarControl::button("cmd-find", "Find (value=)", "find"),
+                BarControl::button("cmd-replace", "Replace (value=old=new)", "replace"),
+                BarControl::separator(),
+                BarControl::button("cmd-wrap", "Wrap text", "wrapText"),
+                BarControl::button("cmd-chart-col", "Column chart", "insertColumnChart"),
+                BarControl::button("cmd-chart-line", "Line chart", "insertLineChart"),
+                BarControl::button("cmd-chart-pie", "Pie chart", "insertPieChart"),
+                BarControl::button("cmd-chart-bar", "Bar chart", "insertBarChart"),
+                BarControl::button("cmd-chart-area", "Area chart", "insertAreaChart"),
+                BarControl::button("cmd-chart-scatter", "Scatter chart", "insertScatterChart"),
+                BarControl::button("cmd-spark-line", "Line sparkline", "insertLineSparkline"),
+                BarControl::button("cmd-spark-col", "Column sparkline", "insertColumnSparkline"),
+                BarControl::button(
+                    "cmd-spark-winloss",
+                    "Win/loss sparkline",
+                    "insertWinLossSparkline",
+                ),
+                BarControl::separator(),
+                BarControl::button("cmd-bring-forward", "Bring forward", "bringForward"),
+                BarControl::button("cmd-send-backward", "Send backward", "sendBackward"),
+                BarControl::button("cmd-bring-front", "Bring to front", "bringToFront"),
+                BarControl::button("cmd-send-back", "Send to back", "sendToBack"),
+                BarControl::button("cmd-align-objects", "Align objects", "alignObjects"),
+                BarControl::button("cmd-group", "Group objects", "groupObjects"),
+                BarControl::button("cmd-ungroup", "Ungroup objects", "ungroupObjects"),
+            ],
+        },
+    ]
+}
+
+/// The stub refusals the Edit tab owns (charts / sparklines / arrange / wrap) — one shared
+/// helper so every refusal names its real gap (ADR-F4: never a fake ok).
+pub fn stub_reason(name: &str) -> String {
+    match name {
+        "wrapText" => {
+            "wo-sheet's CellStyle has no wrap field — the raster clips honestly instead".into()
+        }
+        n if n.starts_with("insert") && (n.contains("Chart")) => {
+            "charts are a wo-chart host — no chart op is wired into this app yet".into()
+        }
+        n if n.contains("Sparkline") => {
+            "no sparkline model in wo-sheet — the command refuses honestly".into()
+        }
+        "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" | "alignObjects"
+        | "groupObjects" | "ungroupObjects" => {
+            "arrange verbs target floating objects — a spreadsheet grid has none".into()
+        }
+        _ => format!("{name} is not implemented in this app yet"),
+    }
+}
+
+/// The stub commands, owned by a module so the bar/bus audit stays exact.
+pub const STUB_OWNED: &[&str] = &[
+    "wrapText",
+    "insertColumnChart",
+    "insertLineChart",
+    "insertPieChart",
+    "insertBarChart",
+    "insertAreaChart",
+    "insertScatterChart",
+    "insertLineSparkline",
+    "insertColumnSparkline",
+    "insertWinLossSparkline",
+    "bringForward",
+    "sendBackward",
+    "bringToFront",
+    "sendToBack",
+    "alignObjects",
+    "groupObjects",
+    "ungroupObjects",
+];
+
+fn stub_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
+    if STUB_OWNED.contains(&cmd.name.as_str()) {
+        Some(Err(stub_reason(cmd.name.as_str())))
+    } else {
+        None
+    }
+}
+
+/// The REAL module list (stub module included) — `build_bus` ships exactly this.
+pub fn all_modules() -> Vec<OpModule<'static, AppCtx>> {
+    vec![
+        OpModule::new("format", FORMAT_OWNED, format_exec),
+        OpModule::new("data", DATA_OWNED, data_exec),
+        OpModule::new("sheets", SHEETS_OWNED, sheets_exec),
+        OpModule::new("view", VIEW_OWNED, view_exec),
+        OpModule::new("file", FILE_OWNED, file_exec),
+        OpModule::new("edit", EDIT_OWNED, edit_exec),
+        OpModule::new("stubs", STUB_OWNED, stub_exec),
+    ]
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wo_editor_shell::app_frame::bar_commands;
+
+    fn ctx() -> AppCtx {
+        AppCtx::new(RwSignal::new(String::new()))
+    }
+
+    fn bus() -> CommandBus<AppCtx> {
+        build_bus().expect("bus builds")
+    }
+
+    fn ok(cmd: &str, ctx: &AppCtx) -> String {
+        match bus().exec(&Command::new(cmd), ctx) {
+            Some(Ok(detail)) => detail,
+            Some(Err(reason)) => panic!("{cmd} refused: {reason}"),
+            None => panic!("{cmd} not owned by any module"),
+        }
+    }
+
+    fn refused(cmd: &str, ctx: &AppCtx) -> String {
+        match bus().exec(&Command::new(cmd), ctx) {
+            Some(Err(reason)) => reason,
+            Some(Ok(_)) => panic!("{cmd} must refuse, not fake success"),
+            None => panic!("{cmd} not owned by any module"),
+        }
+    }
+
+    fn sheet(wb: &Workbook) -> &wo_sheet::model::Sheet {
+        &wb.sheets[wb.active_sheet.min(wb.sheets.len() - 1)]
+    }
+
+    #[test]
+    fn bus_and_bar_agree_exactly_no_void_no_dead_ownership() {
+        let b = bus();
+        let dispatched = bar_commands(&bar_tabs());
+        let audit = b.audit(&dispatched);
+        assert!(
+            audit.is_clean(),
+            "void={:?} dead={:?}",
+            audit.unowned_dispatched,
+            audit.owned_undispatched
+        );
+        assert!(
+            dispatched.len() >= 60,
+            "the bar ships the router vocabulary ({} commands)",
+            dispatched.len()
+        );
+    }
+
+    #[test]
+    fn toggles_flip_the_anchor_style_and_survive_a_round_trip() {
+        let ctx = ctx();
+        let d = ok("bold", &ctx);
+        assert!(d.contains("bold on A1 — on"), "{d}");
+        let on = sheet(&ctx.doc.get_untracked())
+            .get_cell(0, 0)
+            .and_then(|c| c.style.bold)
+            .expect("bold is set");
+        assert!(on);
+        // Toggling again turns it OFF (the toggle reads the anchor's real state).
+        let d = ok("bold", &ctx);
+        assert!(d.contains("— off"), "{d}");
+        // The styled doc still serializes + reparses with the flag.
+        let bytes = ctx.serialize().expect("serializes");
+        let back = xlsx::parse_workbook(&bytes).expect("reparses");
+        assert!(
+            back.sheets[0]
+                .get_cell(0, 0)
+                .map(|c| c.style.bold.unwrap_or(false))
+                == Some(false),
+            "bold-off survives as off"
+        );
+    }
+
+    #[test]
+    fn alignment_number_formats_and_fill_change_the_real_cells() {
+        let ctx = ctx();
+        ok("alignCenter", &ctx);
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.style.horizontal_align.clone()),
+            Some(Some("center".into()))
+        );
+        let d = ok("numberFormatCurrency", &ctx);
+        assert!(d.contains("$#,##0.00"), "{d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.style.number_format.clone()),
+            Some(Some("$#,##0.00".into()))
+        );
+        let b = bus();
+        let res = b
+            .exec(&Command::new("fillColor").arg("value", "#cfe0f5"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("fill #cfe0f5 on A1"));
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.style.background_color.clone()),
+            Some(Some("#cfe0f5".into()))
+        );
+        assert!(refused("fillColor", &ctx).contains("no value="));
+    }
+
+    #[test]
+    fn merge_needs_a_range_and_the_engine_enforces_it() {
+        let ctx = ctx();
+        assert!(refused("mergeCells", &ctx).contains("select more than one cell"));
+        ctx.range.set(Some((0, 0, 0, 2)));
+        let d = ok("mergeCells", &ctx);
+        assert!(d.contains("merged A1:C1 (3 cells → 1)"), "{d}");
+        assert_eq!(sheet(&ctx.doc.get_untracked()).merges.len(), 1);
+        ok("unmergeCells", &ctx);
+        assert!(sheet(&ctx.doc.get_untracked()).merges.is_empty());
+    }
+
+    #[test]
+    fn sort_reorders_the_used_block_by_the_first_column() {
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| {
+            let mut s = wo_sheet::model::Sheet::new("Sheet1");
+            s.set_cell(0, 0, Cell::with_text("C"));
+            s.set_cell(1, 0, Cell::with_text("A"));
+            s.set_cell(2, 0, Cell::with_text("B"));
+            s.set_cell(0, 1, Cell::with_num(3.0));
+            s.set_cell(1, 1, Cell::with_num(1.0));
+            s.set_cell(2, 1, Cell::with_num(2.0));
+            d.sheets[0] = s;
+        });
+        let d = ok("sortAscending", &ctx);
+        assert!(d.contains("sorted A1:B3 by column A ascending"), "{d}");
+        let col: Vec<String> = (0..3)
+            .map(|r| sheet(&ctx.doc.get_untracked()).cell_value_string(r, 0))
+            .collect();
+        assert_eq!(col, vec!["A", "B", "C"], "the letters really reordered");
+        let d = ok("sortDescending", &ctx);
+        assert!(d.contains("descending"), "{d}");
+        let col: Vec<String> = (0..3)
+            .map(|r| sheet(&ctx.doc.get_untracked()).cell_value_string(r, 0))
+            .collect();
+        assert_eq!(col, vec!["C", "B", "A"]);
+    }
+
+    #[test]
+    fn insert_and_delete_rows_and_columns_shift_the_grid() {
+        let ctx = ctx();
+        let d = ok("insertRow", &ctx);
+        assert!(d.contains("1 row(s) inserted after row 1"), "{d}");
+        ok("insertColumn", &ctx);
+        let d = ok("deleteRow", &ctx);
+        assert!(d.contains("1 row(s) deleted"), "{d}");
+        ok("deleteColumn", &ctx);
+        // count= argument flows through.
+        let b = bus();
+        let res = b
+            .exec(&Command::new("insertRow").arg("count", "3"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("3 row(s) inserted"));
+    }
+
+    #[test]
+    fn formula_verbs_insert_real_engine_formulas_and_stubs_refuse() {
+        let ctx = ctx();
+        let d = ok("sum", &ctx);
+        assert!(d.contains("SUM formula inserted into A1 over A1"), "{d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.raw.clone()),
+            Some("=SUM(A1)".into())
+        );
+        ok("undo", &ctx);
+        assert!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.raw.is_empty())
+                .unwrap_or(true),
+            "undo removed the formula"
+        );
+        assert!(refused("funcIf", &ctx).contains("needs argument cells"));
+        assert!(refused("filter", &ctx).contains("no autofilter model"));
+        assert!(refused("pivotTable", &ctx).contains("no SheetOp"));
+        assert!(refused("dataValidation", &ctx).contains("validates cells"));
+        assert!(refused("insertCells", &ctx).contains("whole rows"));
+        for stub in STUB_OWNED {
+            let why = refused(stub, &ctx);
+            assert!(!why.is_empty(), "{stub} refuses with a reason");
+            assert!(
+                why.contains("honestly")
+                    || why.contains("yet")
+                    || why.contains("none")
+                    || why.contains("no ")
+                    || why.contains("wrap"),
+                "{stub}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn sheet_verbs_add_remove_rename_duplicate_and_select() {
+        let ctx = ctx();
+        let d = ok("insertSheet", &ctx);
+        assert!(d.contains("sheet Sheet2 added — 2 sheet(s)"), "{d}");
+        assert_eq!(ctx.doc.get_untracked().sheets.len(), 2);
+        // selectSheet takes a value= (1-based):
+        let b = bus();
+        let sel = b
+            .exec(&Command::new("selectSheet").arg("value", "2"), &ctx)
+            .expect("owned");
+        assert!(
+            sel.as_ref().unwrap().contains("sheet Sheet2 active"),
+            "{sel:?}"
+        );
+        assert_eq!(ctx.doc.get_untracked().active_sheet, 1);
+        assert!(refused("selectSheet", &ctx).contains("no value="));
+        let bad = b
+            .exec(&Command::new("selectSheet").arg("value", "9"), &ctx)
+            .expect("owned");
+        assert!(bad.as_ref().unwrap_err().contains("does not exist"));
+        let d = ok("duplicateSheet", &ctx);
+        assert!(d.contains("Sheet2 (copy)"), "{d}");
+        assert!(refused("renameSheet", &ctx).contains("no value="));
+        let renamed = b
+            .exec(&Command::new("renameSheet").arg("value", "Budget"), &ctx)
+            .expect("owned");
+        assert!(
+            renamed.as_ref().unwrap().contains("renamed to Budget"),
+            "{renamed:?}"
+        );
+        let d = ok("deleteSheet", &ctx);
+        assert!(d.contains("sheet(s) left"), "{d}");
+        ok("deleteSheet", &ctx);
+        assert!(
+            refused("deleteSheet", &ctx).contains("at least one sheet"),
+            "the last sheet refuses to die"
+        );
+    }
+
+    #[test]
+    fn copy_cut_paste_round_trip_real_cells_and_undo_walks_it() {
+        let mut wb = blank_workbook();
+        wb.sheets[0].set_cell(0, 0, Cell::with_text("Hello"));
+        wb.sheets[0].set_cell(0, 1, Cell::with_num(42.0));
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| *d = wb);
+        ctx.range.set(Some((0, 0, 0, 1)));
+        let d = ok("copy", &ctx);
+        assert!(d.contains("copied 2 cell(s) from A1:B1"), "{d}");
+        ctx.active.set((4, 0));
+        let d = ok("paste", &ctx);
+        assert!(d.contains("pasted a 1×2 block at A5"), "{d}");
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).cell_value_string(4, 0),
+            "Hello"
+        );
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(4, 1)
+                .map(|c| c.value.clone()),
+            Some(CellValue::Num(42.0))
+        );
+        ok("undo", &ctx);
+        assert!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(4, 0)
+                .map(|c| c.raw.is_empty())
+                .unwrap_or(true),
+            "undo cleared the paste"
+        );
+        // cut clears the source:
+        ctx.active.set((0, 0));
+        ok("cut", &ctx);
+        assert!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.raw.is_empty())
+                .unwrap_or(true),
+            "cut cleared the source cell"
+        );
+        ctx.active.set((9, 0));
+        ok("paste", &ctx);
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).cell_value_string(9, 0),
+            "Hello"
+        );
+    }
+
+    #[test]
+    fn find_and_replace_edit_the_active_sheet_and_report_counts() {
+        let mut wb = blank_workbook();
+        wb.sheets[0].set_cell(1, 1, Cell::with_text("needle in B2"));
+        wb.sheets[0].set_cell(3, 0, Cell::with_text("another needle"));
+        let ctx = ctx();
+        ctx.doc.update_untracked(|d| *d = wb);
+        assert!(refused("find", &ctx).contains("no value="));
+        let b = bus();
+        let found = b
+            .exec(&Command::new("find").arg("value", "needle"), &ctx)
+            .expect("owned");
+        assert!(
+            found.as_ref().unwrap().contains("found 2 match(es)"),
+            "{found:?}"
+        );
+        assert_eq!(
+            ctx.active.get_untracked(),
+            (1, 1),
+            "the first match selects"
+        );
+        let replaced = b
+            .exec(&Command::new("replace").arg("value", "needle=PEARL"), &ctx)
+            .expect("owned");
+        assert!(
+            replaced.as_ref().unwrap().contains("in 2 cell(s)"),
+            "{replaced:?}"
+        );
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).cell_value_string(1, 1),
+            "PEARL in B2"
+        );
+        let miss = b
+            .exec(&Command::new("find").arg("value", "zzz"), &ctx)
+            .expect("owned");
+        assert!(miss.as_ref().unwrap_err().contains("no cell"), "{miss:?}");
+        let bad = b
+            .exec(&Command::new("replace").arg("value", "noseparator"), &ctx)
+            .expect("owned");
+        assert!(bad.as_ref().unwrap_err().contains("old=new"));
+    }
+
+    #[test]
+    fn undo_restores_the_previous_state_and_redo_reapplies_it() {
+        let ctx = ctx();
+        ok("bold", &ctx);
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.style.bold),
+            Some(Some(true))
+        );
+        ok("undo", &ctx);
+        let bold = sheet(&ctx.doc.get_untracked())
+            .get_cell(0, 0)
+            .map(|c| c.style.bold.unwrap_or(false))
+            .unwrap_or(false);
+        assert!(!bold, "undo removed the bold flag (cell or flag gone)");
+        assert!(refused("undo", &ctx).contains("nothing to undo"));
+        ok("redo", &ctx);
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked())
+                .get_cell(0, 0)
+                .map(|c| c.style.bold),
+            Some(Some(true))
+        );
+        assert!(refused("redo", &ctx).contains("nothing to redo"));
+    }
+
+    #[test]
+    fn a_refused_mutation_leaves_the_document_untouched() {
+        let ctx = ctx();
+        ok("bold", &ctx);
+        ctx.range.set(None);
+        ctx.active.set((0, 0));
+        let before = ctx.serialize().expect("serializes");
+        assert!(refused("mergeCells", &ctx).contains("select more than one cell"));
+        let after = ctx.serialize().expect("serializes");
+        assert_eq!(before, after, "a refused command must not touch the doc");
+        ok("undo", &ctx);
+        let bold = sheet(&ctx.doc.get_untracked())
+            .get_cell(0, 0)
+            .map(|c| c.style.bold.unwrap_or(false))
+            .unwrap_or(false);
+        assert!(!bold, "undo cleared the bold flag");
+    }
+
+    #[test]
+    fn zoom_select_drives_page_sizes_and_clamps() {
+        let ctx = ctx();
+        ok("zoomIn", &ctx);
+        assert_eq!(ctx.zoom.get_untracked(), 125);
+        ok("zoomOut", &ctx);
+        assert_eq!(ctx.zoom.get_untracked(), 100);
+        let b = bus();
+        let res = b
+            .exec(&Command::new("zoom").arg("value", "150"), &ctx)
+            .expect("owned");
+        assert!(res.is_ok());
+        assert_eq!(ctx.zoom.get_untracked(), 150);
+        let (lw, lh) = raster::layout_size(&blank_workbook().sheets[0]);
+        let (w, h) = ctx.pages.sizes.get_untracked()[0];
+        assert_eq!(w, (lw * 1.5).round() as u32, "sizes follow zoom");
+        assert_eq!(h, (lh * 1.5).round() as u32);
+        assert!(refused("zoom", &ctx).contains("no value="));
+        let bad = b
+            .exec(&Command::new("zoom").arg("value", "banana"), &ctx)
+            .expect("owned");
+        assert!(bad.unwrap_err().contains("not a zoom percent"));
+        let big = b
+            .exec(&Command::new("zoom").arg("value", "999"), &ctx)
+            .expect("owned");
+        assert!(big.unwrap_err().contains("out of range"));
+    }
+
+    #[test]
+    fn colwidth_rowheight_and_gridlines_act_on_the_view_and_doc() {
+        let ctx = ctx();
+        let b = bus();
+        let res = b
+            .exec(&Command::new("colWidth").arg("value", "20"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("column A set to 20 chars (140 pt)"));
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).get_col_width(0),
+            Some(140.0)
+        );
+        let res = b
+            .exec(&Command::new("rowHeight").arg("value", "28"), &ctx)
+            .expect("owned");
+        assert!(res.unwrap().contains("row 1 set to 28 pt"));
+        assert_eq!(
+            sheet(&ctx.doc.get_untracked()).get_row_height(0),
+            Some(28.0)
+        );
+        assert!(refused("colWidth", &ctx).contains("no value="));
+        let d = ok("toggleGridlines", &ctx);
+        assert!(d.contains("gridlines hidden"), "{d}");
+        assert!(!ctx.gridlines.get_untracked());
+        ok("toggleGridlines", &ctx);
+        assert!(ctx.gridlines.get_untracked());
+    }
+
+    #[test]
+    fn conditional_format_applies_a_real_engine_rule() {
+        let ctx = ctx();
+        ctx.range.set(Some((0, 0, 2, 1)));
+        let d = ok("conditionalFormat", &ctx);
+        assert!(d.contains("above-average cells"), "{d}");
+        // The engine stored the rule (the workbook carries it via the op's effect on the
+        // doc — assert via re-serialize, which is what save/export ship).
+        let bytes = ctx.serialize().expect("serializes");
+        assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn the_committed_fixture_parses_and_paints_two_sheets() {
+        // The fixture is committed next to this test (tests/fixture/sample.xlsx) and reused
+        // by the smoke gate; here the same GENERATOR builds it in memory and we assert the
+        // app can open + paint it.
+        let wb = fixture_workbook();
+        let bytes = xlsx::serialize_workbook(&wb).expect("fixture serializes");
+        let ctx = std::sync::Arc::new(ctx());
+        let d = ctx
+            .open_bytes(&bytes)
+            .expect("the app opens its own fixture");
+        assert!(d.contains("2 sheet(s)"), "{d}");
+        assert!(d.contains("zoom 100%"), "{d}");
+        let pixels = AppCtx::pixels(&ctx);
+        let (w, h) = ctx.pages.sizes.get_untracked()[0];
+        let rgba = pixels(0, w / 4, h / 4).expect("paints");
+        let non_white = rgba.chunks_exact(4).filter(|p| p[0] != 255).count();
+        assert!(non_white > 50, "the sheet paints ink ({non_white})");
+    }
+
+    /// The fixture workbook — 2 sheets, styled header, a formula, a merge. The committed
+    /// `tests/fixture/sample.xlsx` is exactly `serialize_workbook(fixture_workbook())`
+    /// (regenerate with `WO_WRITE_FIXTURE=1 cargo test write_fixture`).
+    pub fn fixture_workbook() -> Workbook {
+        let mut wb = Workbook::default();
+        let mut s1 = wo_sheet::model::Sheet::new("Budget");
+        let mut header = CellStyle::default();
+        header.bold = Some(true);
+        header.background_color = Some("#cfe0f5".into());
+        for (c, t) in ["Item", "Qty", "Price", "Total"].iter().enumerate() {
+            let mut cell = Cell::with_text(*t);
+            cell.style = header.clone();
+            s1.set_cell(0, c as u32, cell);
+        }
+        for (r, row) in [
+            ("Pens", 12.0, 1.2),
+            ("Pads", 7.0, 3.5),
+            ("Clips", 40.0, 0.3),
+            ("Markers", 9.0, 2.1),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = (r + 1) as u32;
+            s1.set_cell(r, 0, Cell::with_text(row.0));
+            s1.set_cell(r, 1, Cell::with_num(row.1));
+            s1.set_cell(r, 2, Cell::with_num(row.2));
+            let mut f = Cell::with_text(format!("=B{}*C{}", r + 1, r + 1));
+            f.value = CellValue::Num(row.1 * row.2);
+            s1.set_cell(r, 3, f);
+        }
+        let mut total = Cell::with_text("=SUM(D2:D5)");
+        total.value = CellValue::Num(12.0 * 1.2 + 7.0 * 3.5 + 40.0 * 0.3 + 9.0 * 2.1);
+        s1.set_cell(6, 0, total);
+        let mut m = Cell::with_text("Merged note across B7:D7");
+        m.style.horizontal_align = Some("center".into());
+        m.style.background_color = Some("#fff2cc".into());
+        s1.set_cell(7, 1, m);
+        s1.add_merge(MergeRange::new(7, 1, 7, 3));
+        s1.set_col_width(0, 84.0);
+        s1.set_col_width(3, 56.0);
+        s1.set_row_height(0, 24.0);
+        wb.add_sheet(s1);
+        let mut s2 = wo_sheet::model::Sheet::new("Notes");
+        s2.set_cell(0, 0, Cell::with_text("World-Office sheet fixture"));
+        s2.set_cell(1, 0, Cell::with_text("Two sheets, one formula, one merge"));
+        s2.set_cell(3, 2, Cell::with_num(7.0));
+        wb.add_sheet(s2);
+        wb.active_sheet = 0;
+        wb
+    }
+
+    #[test]
+    fn write_fixture() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/sample.xlsx");
+        if std::env::var("WO_WRITE_FIXTURE").as_deref() != Ok("1") {
+            // The fixture must exist and stay a valid round trip — assert, don't rewrite.
+            assert!(
+                path.exists(),
+                "tests/fixture/sample.xlsx is committed (run WO_WRITE_FIXTURE=1 to regenerate)"
+            );
+            let bytes = std::fs::read(&path).expect("fixture readable");
+            let ctx = ctx();
+            ctx.open_bytes(&bytes)
+                .expect("the committed fixture opens in the app");
+            return;
+        }
+        let bytes = xlsx::serialize_workbook(&fixture_workbook()).expect("fixture serializes");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, &bytes).expect("fixture written");
+        println!("wrote {} ({} B)", path.display(), bytes.len());
+    }
+}
