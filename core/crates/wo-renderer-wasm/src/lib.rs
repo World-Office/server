@@ -10,6 +10,7 @@
 pub mod canvas_bridge;
 pub mod events;
 pub mod layout;
+pub mod odt_bridge;
 pub mod ops;
 pub mod props;
 pub mod session;
@@ -1311,11 +1312,11 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
 
 /// Create a document model from ODT bytes (ODT is the standard format).
 ///
-/// Parses the ODT with wo-odf's [`wo_odf::OdfParser`], bridges the
-/// [`wo_odf::OdfDocument`] into the engine's [`DocxBody`] model via wo-x2t's
-/// `odf_bridge::odf_to_docx_body`, and stores it exactly like the docx arm
-/// does — so every layout, editing and save path treats an ODT-opened
-/// document identically to a DOCX one.
+/// Parses the ODT with wo-odf's [`wo_odf::OdfParser`] and bridges the
+/// [`wo_odf::OdfDocument`] into the engine's [`DocxBody`] model via this
+/// crate's [`odt_bridge::odf_to_docx_body`], then stores it exactly like the
+/// docx arm does — so every layout, editing and save path treats an
+/// ODT-opened document identically to a DOCX one.
 ///
 /// DOC_STORE keeps the model serialized as a DOCX package (the engine's
 /// internal container format): the save/rel-id paths (`serialize_document`'s
@@ -1325,7 +1326,7 @@ fn create_odt_model(bytes: &[u8]) -> Result<u32, String> {
     let odf = wo_odf::OdfParser::new()
         .parse(bytes)
         .map_err(|e| format!("Failed to parse ODT: {}", e))?;
-    let body = wo_x2t::odf_bridge::odf_to_docx_body(&odf);
+    let body = odt_bridge::odf_to_docx_body(&odf);
 
     let meta = &odf.metadata;
     let doc = OoxmlDocument {

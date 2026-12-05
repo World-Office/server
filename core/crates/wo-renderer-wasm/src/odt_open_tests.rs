@@ -1,38 +1,66 @@
 //! Tests for ENGINE-ODT-OPEN: `create_document` / `create_model` open ODT
 //! directly (the ODT-standard directive — ODT is the standard format, DOCX the
 //! alternative). The "odt" arm parses ODT bytes -> `OdfDocument` (wo-odf) ->
-//! `DocxBody` via wo-x2t's `odf_bridge::odf_to_docx_body`, producing the SAME
-//! model the docx arm produces. The fixtures here are real ODT files (a ZIP
-//! with mimetype + content.xml) serialized by wo-odf's `OdfSerializer`.
+//! `DocxBody` via this crate's `odt_bridge::odf_to_docx_body`, producing the
+//! SAME model the docx arm produces. The fixtures here are real ODT files (a
+//! ZIP with mimetype + content.xml) serialized by wo-odf's `OdfSerializer`.
 //! Registered via `#[cfg(test)] mod odt_open_tests;`.
 
 use super::*;
-use wo_odf::model::OdfMetadata;
-use wo_x2t::odf_bridge::docx_body_to_odf;
+use wo_odf::model::{
+    OdfContent, OdfDocument, OdfMetadata, OdfTextContent, OdfType, TextParagraph, TextSpan,
+};
+
+/// Hand-built OdfDocument -> real ODT bytes (OdfSerializer ZIP: mimetype,
+/// content.xml, meta.xml, META-INF/manifest.xml).
+fn odt_bytes(content: Vec<OdfTextContent>) -> Vec<u8> {
+    let doc = OdfDocument {
+        doc_type: OdfType::Text,
+        version: "1.2".to_string(),
+        metadata: OdfMetadata::default(),
+        content: OdfContent::Text {
+            content,
+            page_layouts: Vec::new(),
+            sections: Vec::new(),
+        },
+        manifest: Vec::new(),
+        fonts: Vec::new(),
+        styles: Vec::new(),
+        automatic_cell_styles: Vec::new(),
+    };
+    wo_odf::OdfSerializer::new()
+        .serialize(&doc)
+        .expect("serialize ODT fixture")
+}
+
+fn span(text: &str, bold: bool) -> TextSpan {
+    TextSpan {
+        text: text.to_string(),
+        style_name: None,
+        bold,
+        italic: false,
+        underline: false,
+        strike: false,
+        font: None,
+        color: None,
+    }
+}
 
 /// A real ODT fixture: three paragraphs (first one bold), serialized to ODT
-/// bytes through the DocxBody -> OdfDocument bridge + OdfSerializer.
+/// bytes through wo-odf's OdfSerializer.
 fn real_odt_bytes() -> Vec<u8> {
-    let para = |text: &str, bold: bool| DocxBlock::Paragraph(DocxParagraph {
-        runs: vec![DocxRun {
+    let para = |text: &str, bold: bool| {
+        OdfTextContent::Paragraph(TextParagraph {
             text: text.to_string(),
-            bold,
-            ..Default::default()
-        }],
-        ..Default::default()
-    });
-    let body = DocxBody {
-        blocks: vec![
-            para("First ODT paragraph", true),
-            para("Second ODT paragraph", false),
-            para("Third ODT paragraph", false),
-        ],
-        ..Default::default()
+            style_name: None,
+            spans: vec![span(text, bold)],
+        })
     };
-    let odf = docx_body_to_odf(&body, OdfMetadata::default());
-    wo_odf::OdfSerializer::new()
-        .serialize(&odf)
-        .expect("serialize ODT fixture")
+    odt_bytes(vec![
+        para("First ODT paragraph", true),
+        para("Second ODT paragraph", false),
+        para("Third ODT paragraph", false),
+    ])
 }
 
 fn paragraphs(body: &DocxBody) -> Vec<&DocxParagraph> {
