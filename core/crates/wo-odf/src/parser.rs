@@ -229,7 +229,10 @@ impl OdfParser {
             }
             let tag = node.tag_name().name();
             let ns = node.tag_name().namespace().unwrap_or("");
-            if ns != META_NS {
+            // Dublin Core fields (dc:title, dc:creator, dc:subject, …) live
+            // in the dc namespace; keyword/date/generator in meta:.
+            let is_dc = ns == "http://purl.org/dc/elements/1.1/";
+            if ns != META_NS && !is_dc {
                 continue;
             }
 
@@ -343,7 +346,7 @@ impl OdfParser {
             } else if node.has_tag_name((TABLE_NS, "table")) {
                 content.push(OdfTextContent::Table(self.parse_table(node)));
             } else if node.has_tag_name((TEXT_NS, "list")) {
-                content.push(OdfTextContent::List(self.parse_list(node, styles)));
+                content.push(OdfTextContent::List(self.parse_list(node, styles, 0)));
             } else if node.has_tag_name((DRAW_NS, "image")) {
                 if let Some(img) = self.parse_image(node, archive) {
                     content.push(OdfTextContent::Image(img));
@@ -413,7 +416,12 @@ impl OdfParser {
         spans
     }
 
-    fn parse_list(&self, list_node: roxmltree::Node, styles: &[OdfStyle]) -> OdfList {
+    fn parse_list(
+        &self,
+        list_node: roxmltree::Node,
+        styles: &[OdfStyle],
+        depth: u32,
+    ) -> OdfList {
         let list_style_name = list_node
             .attribute((TEXT_NS, "style-name"))
             .map(|s| s.to_string());
@@ -458,13 +466,13 @@ impl OdfParser {
                         spans,
                     }));
                 } else if child.has_tag_name((TEXT_NS, "list")) {
-                    item_content.push(OdfTextContent::List(self.parse_list(child, styles)));
+                    item_content.push(OdfTextContent::List(self.parse_list(child, styles, depth + 1)));
                 }
             }
 
             items.push(OdfListItem {
                 content: item_content,
-                nesting_level: 0,
+                nesting_level: depth,
             });
         }
 

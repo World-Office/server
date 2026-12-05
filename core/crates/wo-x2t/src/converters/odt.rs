@@ -22,7 +22,9 @@ use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
 
 
+use wo_odf::model::OdfMetadata;
 use wo_odf::OdfSerializer;
+use wo_ooxml::model::{CoreProperties, OoxmlDocument, OoxmlFormat};
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 
 
@@ -158,11 +160,25 @@ impl FormatConverter for DocxToOdtConverter {
     }
 
     fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        // STANDARD export path: docx bytes -> DocxBody -> OdfDocument -> ODT
+        // bytes via the direct bridge (no lossy via-txt/html hop).
         let doc = OoxmlParser::new()
             .parse(data)
             .map_err(|e| ConversionError::Parse(e.to_string()))?;
+        let body = doc.docx_body.as_ref().ok_or_else(|| {
+            ConversionError::Parse("docx document has no body".to_string())
+        })?;
 
-        let odf_doc = docx_to_odf(&doc);
+        let meta = OdfMetadata {
+            title: doc.core_properties.title.clone(),
+            creator: doc.core_properties.creator.clone(),
+            subject: doc.core_properties.subject.clone(),
+            description: doc.core_properties.description.clone(),
+            keywords: doc.core_properties.keywords.clone(),
+            language: doc.core_properties.language.clone(),
+            ..Default::default()
+        };
+        let odf_doc = crate::odf_bridge::docx_body_to_odf(body, meta);
 
         OdfSerializer::new()
             .serialize(&odf_doc)
@@ -185,11 +201,33 @@ impl FormatConverter for OdtToDocxConverter {
     }
 
     fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        // ALTERNATIVE export path: odt bytes -> OdfDocument -> DocxBody via
+        // the direct bridge, so both directions share one model mapping.
         let doc = OdfParser::new()
             .parse(data)
             .map_err(|e| ConversionError::Parse(e.to_string()))?;
 
-        let ooxml_doc = odf_to_ooxml(&doc);
+        let body = crate::odf_bridge::odf_to_docx_body(&doc);
+        let ooxml_doc = OoxmlDocument {
+            format: OoxmlFormat::Docx,
+            version: "1.0".to_string(),
+            content_types: vec![],
+            main_part: Some("word/document.xml".to_string()),
+            shared_strings: vec![],
+            part_count: 1,
+            core_properties: CoreProperties {
+                title: doc.metadata.title.clone(),
+                creator: doc.metadata.creator.clone(),
+                subject: doc.metadata.subject.clone(),
+                description: doc.metadata.description.clone(),
+                keywords: doc.metadata.keywords.clone(),
+                language: doc.metadata.language.clone(),
+                ..Default::default()
+            },
+            relationships: vec![],
+            xlsx_workbook: None,
+            docx_body: Some(body),
+        };
 
         OoxmlSerializer::new()
             .serialize(&ooxml_doc)

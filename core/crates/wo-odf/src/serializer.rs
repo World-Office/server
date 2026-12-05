@@ -690,8 +690,24 @@ fn serialize_text_content(
             for li in &list.items {
                 let item_pad = " ".repeat(indent + 1);
                 writeln!(xml, "{}<text:list-item>", item_pad).unwrap();
+                // Level-n items wrap their content in n nested text:list
+                // shells, the ODF way of expressing nesting; the parser
+                // tracks depth symmetrically.
+                let mut shell_pad = item_pad.clone();
+                for _ in 0..li.nesting_level.min(16) {
+                    let inner = format!("{}  ", shell_pad);
+                    writeln!(xml, "{}<text:list>", inner).unwrap();
+                    shell_pad = format!("{}  ", inner);
+                    writeln!(xml, "{}<text:list-item>", shell_pad).unwrap();
+                }
                 for sub in &li.content {
                     serialize_text_content(sub, xml, indent + 2, style_idx);
+                }
+                for _ in 0..li.nesting_level.min(16) {
+                    writeln!(xml, "{}</text:list-item>", shell_pad).unwrap();
+                    let inner = shell_pad[..shell_pad.len().saturating_sub(4)].to_string();
+                    writeln!(xml, "{}</text:list>", inner).unwrap();
+                    shell_pad = inner;
                 }
                 writeln!(xml, "{}</text:list-item>", item_pad).unwrap();
             }
