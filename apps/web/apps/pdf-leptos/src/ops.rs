@@ -148,6 +148,15 @@ pub struct AppCtx {
     pub text_items: RwSignal<Vec<Vec<TextItem>>>,
     /// The active search term (lowercased; drives overlay hit markers).
     pub query: RwSignal<String>,
+    /// pdf.js has an OPEN document — page renders may be kicked (before that, a kick would
+    /// only be refused by the glue and marked failed before its chance to run).
+    pub render_ready: RwSignal<bool>,
+    /// The view EPOCH: bumped by [`AppCtx::set_sizes`] and [`AppCtx::sync_overlay`]. The
+    /// shell's CanvasPageView keys its pages and markers by INDEX, so a changed value at
+    /// the same index never re-renders (zoom sizes, moved markers); the app remounts its
+    /// whole document subtree per epoch — canvases repaint from the pixel cache, markers
+    /// rebuild — and the shell stays untouched.
+    pub view_epoch: RwSignal<u64>,
     pub undo: Mutex<Vec<AnnotSnapshot>>,
     pub redo: Mutex<Vec<AnnotSnapshot>>,
     /// Finished page renders: (page, width px) → RGBA (pdf.js is async; the sync paint seam
@@ -202,6 +211,8 @@ impl AppCtx {
             pending: Mutex::new(HashSet::new()),
             failed: Mutex::new(HashMap::new()),
             text_loaded: Mutex::new(HashSet::new()),
+            render_ready: RwSignal::new(false),
+            view_epoch: RwSignal::new(0),
         };
         ctx.set_sizes();
         ctx
@@ -226,6 +237,7 @@ impl AppCtx {
             });
         self.pages.sizes.set(sizes);
         self.pages.rev.set(self.pages.rev.get_untracked() + 1);
+        self.view_epoch.set(self.view_epoch.get_untracked() + 1);
     }
 
     /// The shell's paint seam: page `page` at exactly `w×h` px. pdf.js renders ASYNC — the
@@ -243,17 +255,37 @@ impl AppCtx {
                 return Ok(rgba.clone());
             }
             let white = vec![255u8; (w as usize) * (h as usize) * 4];
-            let fresh = ctx.pending.lock().expect("pending lock").insert(key);
+            // A render that failed ONCE stays failed: retrying would spin the rev forever
+            // (fail → repaint → miss → respawn), and the honest sentence is already on the
+            // status line via render_failure(). And before pdf.js has its document open,
+            // a kick would only be refused — the mount paints white until it is ready.
+            let fresh = ctx.render_ready.get_untracked()
+                && !ctx.failed.lock().expect("failed lock").contains_key(&key)
+                && ctx.pending.lock().expect("pending lock").insert(key);
             if fresh {
+                // The pdf.js scale is CANVAS PX PER PT: target width over the page's width
+                // in pt (the same rule the sizes were derived from).
+                let ptw = ctx.doc.with_untracked(|d| {
+                    d.pages
+                        .get(key.0 as usize)
+                        .map(|p| page_pt(p).0)
+                        .unwrap_or(612.0)
+                });
+                let scale = f64::from(key.1) / ptw;
                 let ctx2 = ctx.clone();
                 wasm_bindgen_futures::spawn_local(async move {
-                    let out = crate::pdfjs::render_rgba(key.0 + 1, f64::from(key.1)).await;
+                    let out = crate::pdfjs::render_rgba(key.0 + 1, scale).await;
                     let mut failed = ctx2.failed.lock().expect("failed lock");
                     match out {
                         Ok(rgba) => {
                             ctx2.rendered.lock().expect("render lock").insert(key, rgba);
                         }
                         Err(e) => {
+                            // A failed page render is user-visible (the honest sentence),
+                            // not a silent white page.
+                            ctx2
+                                .status
+                                .set(format!("render page {} failed — {e}", key.0 + 1));
                             failed.insert(key, e);
                         }
                     }
@@ -331,6 +363,7 @@ impl AppCtx {
             }
         });
         self.pages.overlay.update(|o| o.markers = markers);
+        self.view_epoch.set(self.view_epoch.get_untracked() + 1);
     }
 
     /// Canvas-px click → PDF pt with y up (the annotation geometry the engine stores).

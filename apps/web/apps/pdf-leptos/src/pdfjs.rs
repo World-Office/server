@@ -7,14 +7,14 @@
 //! is no browser — host tests never call them, and a failure lands on the status line, not
 //! in a panic. All rendering math that can be host-tested lives in [`crate::ops`].
 
-use js_sys::{Object, Uint8Array};
+use js_sys::Uint8Array;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::ops::TextItem;
 
 thread_local! {
-    static GLUE: std::cell::RefCell<Option<Object>> = std::cell::RefCell::new(None);
+    static GLUE: std::cell::RefCell<Option<JsValue>> = std::cell::RefCell::new(None);
 }
 
 /// `true` on non-wasm targets — pdf.js needs a browser.
@@ -23,8 +23,10 @@ fn host() -> bool {
 }
 
 /// The `pdfjs/pdf-glue.js` module namespace, imported once per thread (document-relative,
-/// so the app works at any deployment path).
-async fn glue() -> Result<Object, String> {
+/// so the app works at any deployment path). Kept as a raw `JsValue`: module namespace
+/// objects are exotic and FAIL js-sys's `instanceof Object` probe, so `Reflect` is the
+/// only honest way into their exports.
+async fn glue() -> Result<JsValue, String> {
     if host() {
         return Err("pdf.js needs a browser — there is none on this target".to_string());
     }
@@ -39,9 +41,9 @@ async fn glue() -> Result<Object, String> {
     let ns = JsFuture::from(promise)
         .await
         .map_err(|e| format!("pdf.js glue module failed to load: {e:?}"))?;
-    let ns = ns
-        .dyn_into::<Object>()
-        .map_err(|_| "pdf.js glue module is not a module namespace".to_string())?;
+    if !ns.is_object() {
+        return Err("pdf.js glue module did not resolve to a namespace".to_string());
+    }
     GLUE.with(|c| *c.borrow_mut() = Some(ns.clone()));
     Ok(ns)
 }
@@ -54,7 +56,7 @@ async fn call(name: &str, args: &[JsValue]) -> Result<JsValue, String> {
         .dyn_into::<js_sys::Function>()
         .map_err(|_| format!("pdf.js glue {name} is not a function"))?;
     let promise = f
-        .apply(&g.into(), &js_sys::Array::from_iter(args.iter()))
+        .apply(&g, &js_sys::Array::from_iter(args.iter()))
         .map_err(|e| format!("{name} failed to start: {e:?}"))?
         .dyn_into::<js_sys::Promise>()
         .map_err(|_| format!("{name} did not return a promise"))?;

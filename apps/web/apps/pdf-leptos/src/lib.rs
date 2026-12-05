@@ -279,22 +279,39 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     });
 
     let tabs = ops::bar_tabs();
-    let ctx_show = ctx.clone();
-    let ctx_thumbs = ctx.clone();
-    let pixels_thumbs = pixels.clone();
+    let ctx_each = ctx.clone();
+    let ctx_children = ctx.clone();
+    let pixels_children = pixels.clone();
     view! {
         <div class="app">
             <CommandBar tabs=tabs on_command=on_command />
             <SearchBox ctx=ctx.clone() />
             <div class="workspace">
-                <Show when=move || ctx_show.thumbs.get() fallback=|| ()>
-                    <Thumbnails ctx=ctx_thumbs.clone() pixels=pixels_thumbs.clone() />
-                </Show>
-                <CanvasPageView
-                    pages=ctx.pages
-                    pixels=pixels.clone()
-                    on_click=on_click
-                    status=status
+                // The document subtree is keyed by the view epoch (ops::AppCtx::view_epoch):
+                // zooms and overlay changes bump it, the whole subtree remounts, and the
+                // shell's index-keyed page/marker For staleness never shows (the shell
+                // stays untouched). Canvases repaint from the pixel cache instantly.
+                <For
+                    each=move || vec![ctx_each.view_epoch.get()]
+                    key=|e| *e
+                    children=move |_| {
+                        let ctx = ctx_children.clone();
+                        let pixels = pixels_children.clone();
+                        let ctx_show = ctx.clone();
+                        let ctx_thumbs = ctx.clone();
+                        let pixels_thumbs = pixels.clone();
+                        view! {
+                            <Show when=move || ctx_show.thumbs.get() fallback=|| ()>
+                                <Thumbnails ctx=ctx_thumbs.clone() pixels=pixels_thumbs.clone() />
+                            </Show>
+                            <CanvasPageView
+                                pages=ctx.pages
+                                pixels=pixels.clone()
+                                on_click=on_click.clone()
+                                status=status
+                            />
+                        }
+                    }
                 />
             </div>
             <wo_editor_shell::app_frame::StatusBar status=status />
@@ -492,10 +509,14 @@ async fn start_pdfjs(ctx: Arc<AppCtx>, bytes: Vec<u8>) {
             ));
         }
         Ok(n) => {
+            // Renders may kick now: the paint effects' white canvases repaint on the rev
+            // bump and each page's pixels closure runs with the document actually open.
+            ctx.render_ready.set(true);
             ctx.status.set(format!(
                 "{} — pdf.js rendering {n} page(s)",
                 ctx.ready_detail.get_untracked()
             ));
+            ctx.pages.rev.set(ctx.pages.rev.get_untracked() + 1);
             let count = ctx.pages.sizes.get_untracked().len().min(n as usize);
             for i in 0..count {
                 let pth = ctx.doc.with_untracked(|d| {
