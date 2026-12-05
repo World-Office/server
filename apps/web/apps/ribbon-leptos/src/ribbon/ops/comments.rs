@@ -15,6 +15,7 @@
 //! `links.rs`.
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use crate::ribbon::engine::Doc;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use wasm_bindgen::JsCast;
@@ -46,6 +47,28 @@ thread_local! {
     static STATE: PanelState = const { RefCell::new(None) };
 }
 
+/// Run a caret-targeting comment op: at the caret when there is one, otherwise on the
+/// panel's first thread. Word's Review ▸ Resolve / Delete act on the comment the cursor
+/// sits in; with none there the Comments pane takes over (its list IS the fallback — the
+/// panel's first thread is its highlighted one). An EMPTY catalogue keeps the engine's
+/// honest refusal verbatim (nothing anywhere to act on — the blank document's answer).
+fn at_caret_or_first_thread(
+    doc: &Doc,
+    op: &str,
+    value: &str,
+    threads: &[Thread],
+) -> Result<String, String> {
+    match doc.structure_value(op, value) {
+        Ok(layout) => Ok(layout),
+        Err(e) if e.contains("no comment at the caret") => match threads.first() {
+            Some(t) => doc.structure_value(op, &t.id),
+            // Propagate the original refusal without the borrow alive.
+            None => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// The engine op behind `command` — the status names what landed; the layout refresh is the
 /// whole change to the page.
 fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
@@ -67,7 +90,7 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
         "resolveComment" => {
             // The engine toggles; the statuses say which way each thread went.
             let before = threads(&doc);
-            let layout = doc.structure_value("resolve-comment", value)?;
+            let layout = at_caret_or_first_thread(&doc, "resolve-comment", value, &before)?;
             let after = threads(&doc);
             let mut resolved = Vec::new();
             let mut reopened = Vec::new();
@@ -96,7 +119,7 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
         }
         "deleteComment" => {
             let before = threads(&doc);
-            let layout = doc.structure_value("delete-comment", value)?;
+            let layout = at_caret_or_first_thread(&doc, "delete-comment", value, &before)?;
             let after = threads(&doc);
             let gone: Vec<&str> = before
                 .iter()
@@ -650,6 +673,50 @@ mod tests {
         assert!(list("not json").is_empty());
         assert_eq!(quote("  a\n b  "), "a b");
         assert_eq!(quote(&"x".repeat(41)), format!("{}…", "x".repeat(40)));
+    }
+
+    /// With no comment at the caret but threads in the catalogue, the bare Resolve / Delete
+    /// fall back to the panel's first thread (the pane IS the fallback in Word) instead of
+    /// refusing while the list shows an actionable thread. An EMPTY catalogue still refuses
+    /// (dispatch_without_a_panel) — nothing anywhere to act on.
+    #[test]
+    fn the_bare_buttons_fall_back_to_the_panels_first_thread() {
+        let ui = ui();
+        let d = ui.doc();
+        d.insert_text("abc def").expect("type");
+        // anchor the comment on "bc", not on the whole line
+        d.key("Home", false, false).expect("home");
+        d.key("ArrowRight", false, false).expect("right");
+        d.key("ArrowRight", false, true).expect("shift right");
+        d.key("ArrowRight", false, true).expect("shift right");
+        assert_eq!(
+            exec(&cmd("addComment", Some("first")), &ui)
+                .expect("owned")
+                .expect("ok"),
+            "addComment ok (comment \"first\" on \"bc\")"
+        );
+        // the caret back outside the anchored range
+        d.key("Home", false, false).expect("home");
+
+        // nothing at the caret — the fallback resolves the panel's first thread
+        assert_eq!(
+            exec(&cmd("resolveComment", None), &ui)
+                .expect("owned")
+                .expect("ok"),
+            "resolveComment ok (resolved comment 1)"
+        );
+        let ts = threads(&d);
+        assert_eq!(ts.len(), 1, "{ts:?}");
+        assert!(ts.iter().all(|t| t.resolved), "{ts:?}");
+
+        // and the fallback deletes it, anchors included
+        assert_eq!(
+            exec(&cmd("deleteComment", None), &ui)
+                .expect("owned")
+                .expect("ok"),
+            "deleteComment ok (deleted comment 1)"
+        );
+        assert!(threads(&d).is_empty());
     }
 
     fn ui() -> Ui {

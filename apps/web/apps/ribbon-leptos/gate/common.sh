@@ -18,6 +18,10 @@ grep -E "wasm-bindgen version|success" "$LOG" | tail -2 || true
 WASM=$(ls dist/*_bg.wasm | head -1); JS=$(ls dist/*.js | head -1)
 printf 'gate: wasm %s B (%s B gzip)  js %s B (%s B gzip)\n' \
   "$(stat -c%s "$WASM")" "$(gzip -9c "$WASM" | wc -c)" "$(stat -c%s "$JS")" "$(gzip -9c "$JS" | wc -c)"
+# The sweep's fixture doc rides along in dist/: sweep.cjs boots the app with `?doc=` over it
+# (the app's raw-bytes fetch), and tests/fixture/ is the same source the parity-report's
+# shared static serve copies (tests/parity/parity-report.sh copies tests/fixture into word/).
+cp "$CRATE"/tests/fixture/*.docx dist/ 2>/dev/null || true
 
 # A port nobody listens on (parallel gates must never share a server — that serves another
 # task's dist). bash's /dev/tcp connect fails fast on a closed port.
