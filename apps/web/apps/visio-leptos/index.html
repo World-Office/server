@@ -33,6 +33,11 @@
     /* The minimap: fixed thumbnail of page 1, painted through the same raster seam. */
     .minimap{position:absolute;right:12px;bottom:12px;z-index:50;border:1px solid #d0d0d0;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2)}
     .minimap canvas{display:block}
+    /* Interface theme (ops::toggleThemeVisio → body.dark-canvas): the paper the user sees
+       inverts, the engine's canvas bitmaps are untouched (word's dark-document idiom). */
+    body.dark-canvas{background:#1b1b1f}
+    .dark-canvas .pages{background:#1b1b1f}
+    .dark-canvas .page canvas,.dark-canvas .minimap canvas{filter:invert(1) hue-rotate(180deg)}
   </style>
   <link data-trunk rel="rust" data-bin-pkg="wo-visio-leptos">
 </head>
