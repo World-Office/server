@@ -1,0 +1,59 @@
+[package]
+name = "wo-presentation-leptos"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "World-Office presentation (PowerPoint) editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the pptx engine, the second port after the visio reference."
+
+# Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos,
+# apps/web/apps/visio-leptos and core/crates/wo-editor-shell). NOT a workspace member: own
+# Cargo.lock, own wasm-bindgen version (trunk auto-matches its CLI to it), never built by
+# `cargo build --workspace`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Leptos 0.8 (csr = client-side rendering), the exact stack the word app, the shell and the
+# visio reference port ship on.
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+  # shell canvas (CanvasPageView + slide-list thumbnails): raster upload, click coordinates
+  "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "MouseEvent",
+  "Element", "HtmlElement", "DomRect", "Window", "Document",
+  # boot (?doc= / ?doc_id=): read the query string, fetch the document as bytes
+  "Location", "Request", "RequestInit", "Response", "Headers",
+  # export: hand the converted bytes to a download (Blob -> object URL -> anchor click)
+  "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
+  # slide-text editor panel (SlideTextEditor parity): the textarea + button the panel binds
+  "HtmlTextAreaElement", "HtmlInputElement", "HtmlButtonElement", "Event",
+] }
+
+# The generic editor substrate: docclient (the ONE /api/documents client), conversion
+# (/api/conversion/convert), canvas (CanvasPageView), command_bus, app_frame (command bar,
+# status line, file-menu verbs, boot). Root-workspace crate; path dep from the app side.
+wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
+
+# The pptx ENGINE: PPTX parse + serialize (core/crates/wo-ooxml — the same model the
+# docserver's own pptx converter and the /api/conversion/convert pptx routes run on).
+# wo-slide (core/crates/wo-slide) is a PARALLEL engine: its Presentation/SlideOp model has
+# no pptx byte IO and no slide rasterizer, so the byte format rides wo-ooxml and the
+# slide-local RGBA adapter is LOCAL to this app (src/raster.rs) — the shell canvas stays
+# format-agnostic (README records the full reasoning).
+wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
+# The ZIP reader the parse path needs (the engine's own dependency, re-exposed here so
+# open_bytes can hand OoxmlParser::parse_pptx a ZipArchive).
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+
+# Engine-first wasm release profile — the workspace's settings under which every wasm bundle
+# in this repo ships (opt-level "z" blows stack frames past the browser's 1 MB wasm stack).
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# panic = "abort" is NOT set: unwinding must stay available.
