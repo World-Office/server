@@ -1,0 +1,49 @@
+[package]
+name = "wo-visio-leptos"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "World-Office diagram (Visio) editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the wo-visio engine. The reference port the pdf/slide/sheet apps copy."
+
+# Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos
+# and core/crates/wo-editor-shell). NOT a workspace member: own Cargo.lock, own wasm-bindgen
+# version (trunk auto-matches its CLI to it), never built by `cargo build --workspace`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Leptos 0.8 (csr = client-side rendering), the exact stack the word app and the shell ship on.
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+  # shell canvas (CanvasPageView + the minimap): raster upload, click coordinates, wheel
+  "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "MouseEvent", "WheelEvent",
+  "Element", "HtmlElement", "DomRect", "Window", "Document",
+  # boot (?doc= / ?doc_id=): read the query string, fetch the document as bytes
+  "Location", "Request", "RequestInit", "Response", "Headers",
+  # export: hand the converted bytes to a download (Blob -> object URL -> anchor click)
+  "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
+] }
+
+# The generic editor substrate: docclient (the ONE /api/documents client), conversion
+# (/api/conversion/convert), canvas (CanvasPageView), command_bus, app_frame (command bar,
+# status line, file-menu verbs, boot). Root-workspace crate; path dep from the app side.
+wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
+
+# The visio ENGINE: VSDX parse + serialize (core/crates/wo-visio). The raster adapter that
+# turns a parsed page into RGBA pixels is LOCAL to this app (src/raster.rs) — the shell canvas
+# stays format-agnostic and wo-visio ships no rasterizer of its own.
+wo-visio = { path = "../../../../core/crates/wo-visio" }
+
+# Engine-first wasm release profile — the workspace's settings under which every wasm bundle
+# in this repo ships (opt-level "z" blows stack frames past the browser's 1 MB wasm stack).
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# panic = "abort" is NOT set: unwinding must stay available.
