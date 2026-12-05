@@ -25,7 +25,7 @@ const log = (m) => { console.log(m); if (m.startsWith('FAIL')) failed++; };
 
 async function run() {
   const browser = await chromium.launch();
-  const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage();
+  const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 }, permissions: ["clipboard-read", "clipboard-write"] })).newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message.split('\n')[0]));
   await page.goto(url, { waitUntil: 'networkidle' });

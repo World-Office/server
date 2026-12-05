@@ -49,6 +49,7 @@ use super::Ui;
 use crate::ribbon::control::Cmd;
 use crate::ribbon::engine::Doc;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 /// Every command this module owns — disjoint from the engine's ops and from the other modules.
 pub const OWNED: &[&str] = &[
@@ -942,6 +943,27 @@ pub fn Panel(ui: Ui) -> impl IntoView {
         signals.merge_open.set(false);
         signals.chat_open.set(false);
     };
+    // Escape closes the whole review panel from wherever the focus is — without it the
+    // panel covers the toolbar and a keyboard-driven sweep (or a user) cannot get past it.
+    // Mirrors page-decor's on_escape (each panel module keeps its own listener).
+    let on_escape = {
+        let e = signals.encrypt_open.clone();
+        let c = signals.compare_open.clone();
+        let m = signals.merge_open.clone();
+        let ch = signals.chat_open.clone();
+        move |ev: web_sys::Event| {
+            if let Ok(k) = ev.dyn_into::<web_sys::KeyboardEvent>() {
+                if k.key() == "Escape" {
+                    e.set(false);
+                    c.set(false);
+                    m.set(false);
+                    ch.set(false);
+                    open.set(false);
+                }
+            }
+        }
+    };
+    let _ = window_event_listener("keydown", on_escape);
     let any_open = move || {
         open.get()
             || signals.encrypt_open.get()
@@ -1043,6 +1065,22 @@ fn install_probe(ui: Ui) {
         wo_renderer_wasm::get_document_restriction(ui.doc).unwrap_or_else(|e| format!("error: {e}"))
     });
     let _ = js_sys::Reflect::set(&w, &"woReviewProbe".into(), &probe.into_js_value());
+}
+
+/// A window event listener that outlives the call (the panel is mounted once at boot, so a
+/// `forget`-held closure is correct, not a leak). The same idiom `page-decor` keeps locally —
+/// sibling modules don't share it, so each panel that needs Escape-to-close has its own.
+fn window_event_listener<F>(event: &str, callback: F)
+where
+    F: 'static + FnMut(web_sys::Event) + Send + Sync,
+{
+    let window = web_sys::window().expect("window (browser-only call)");
+    let closure =
+        wasm_bindgen::closure::Closure::wrap(Box::new(callback) as Box<dyn FnMut(web_sys::Event)>);
+    window
+        .add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
+        .expect("keydown listener");
+    closure.forget();
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ const ok = (m) => console.log('port-gate ok: ' + m)
 
 ;(async () => {
   const browser = await chromium.launch()
-  const page = await browser.newPage()
+  const page = await (await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] })).newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(base)
