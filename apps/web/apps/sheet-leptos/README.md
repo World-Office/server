@@ -103,9 +103,13 @@ honestly when nothing in the selection carries the fill).
 `funcMax` (REAL: the formula is stored as an engine cell raw, e.g. `=SUM(A1:B3)`, with
 the honest note that display shows formula text — wo-sheet has no recalc pass here) ·
 `funcIf` `funcVLookup` (REAL via the FUNCTION-ARGUMENTS HOST — see below) ·
-`filter` `insertCells` `deleteCells` `pivotTable`
-`dataValidation` (honest refusals: no autofilter model /
-shift-cells is a Univer range op / no SheetOp to author pivots or validation rules).
+`filter` `insertCells` `deleteCells` `pivotTable` `dataValidation`
+(ALL REAL: filter installs the engine autofilter, insert/delete cells shift the grid,
+pivot writes the summarized grid, and dataValidation authors a rule into
+`Sheet.validations` — `SheetOp::SetValidation` — enforced by the engine's validator:
+`whole,min,max` / `decimal,min,max` / `textlen,n` / `list,v1,v2,…` / `clear`, plain
+click = whole-number 0..100 over the selection or used block; existing values that
+violate the rule are flagged on the status line).
 
 **The function-arguments host** (`funcIf` / `funcVLookup`, the React insert-function
 wizard's pattern): the click opens a small panel under the bar (`FuncPanel` in lib.rs)
@@ -121,14 +125,19 @@ error on the status — a spreadsheet stores what you typed. Escape / a grid cli
 Cancel close the host without storing.
 
 **Sheets** (5) — `insertSheet` `deleteSheet` `renameSheet` `duplicateSheet`
-`selectSheet` (REAL; the tab strip drives the same `select_sheet` path; rename/find
-need a `value=` argument — the bar buttons say so honestly).
+`selectSheet` (REAL; the tab strip drives the same `select_sheet` path; rename takes
+`value=NewName` or — plain click — renames the active sheet to the next free
+`Sheet<n>`; the rename goes through `SheetOp::RenameSheet`, which rewrites every
+cross-sheet formula ref so other sheets' refs stay intact).
 
 **View** (9) — `zoom` `zoomIn` `zoomOut` `toggleGridlines` `colWidth` `rowHeight`
 (REAL) · `setMargins` `setOrientation` `setPageSize` (honest refusals — no print host).
 
 **Edit** (24: 11 real + 13 honest refusals) — `undo` `redo` `cut` `copy` `paste` `find` `replace` (ALL REAL —
-copy/paste through a session clipboard + `SheetOp::Paste`; find/replace take `value=`) ·
+copy/paste through a session clipboard + `SheetOp::Paste`; find searches raw AND
+evaluated formula results and answers ok with the true match count (`value=term`, or
+the selection's value on a plain click); replace takes `value=old=new`, or — plain
+click — freezes the active formula cell into its computed value) ·
 `wrapText` and the 3 `insert*Sparkline` are REAL too (see below) · the 6
 `insert*Chart`, `bringForward`
 `sendBackward` `bringToFront` `sendToBack` `alignObjects` `groupObjects`
@@ -164,8 +173,11 @@ canonical names keeps the bar/bus audit exact.
 - Formula cells display their formula text, not a recalculated result (the
   function-arguments host is the one exception: it reports the evaluated value at
   confirm time).
-- Charts, pivot authoring, autofilter, data-validation authoring, print
-  page-setup: honest refusals (see the command set above).
+- Charts, pivot authoring beyond the app's one config, print page-setup: honest
+  refusals (see the command set above). Data-validation rules live in the engine
+  model (`Sheet.validations`) but do NOT survive an xlsx round-trip yet (the
+  wo-ooxml writer has no `<dataValidation>` element) — the undo snapshots share
+  that limitation, like charts.
 - Wrap text + sparklines live in app render state (`AppCtx::wrapped` / `AppCtx::sparks`)
   because `CellStyle` has no wrap field and there is no sparkline model in the engine —
   the commands are REAL in the app (the raster renders both, with tests), but neither
