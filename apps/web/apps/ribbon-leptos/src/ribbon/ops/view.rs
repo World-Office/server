@@ -65,7 +65,6 @@ const FIT_PAGE_TEXT: &str = "fit to page";
 /// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with
 /// the command name itself).
 const ERR_NO_PANEL: &str = "the view panel is not mounted";
-const ERR_NO_PANEL: &str = "the view panel is not mounted";
 
 thread_local! {
     /// The live zoom factor, created by [`Panel`] at mount (`RwSignal` is `Copy`, so a plain
@@ -84,9 +83,10 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         "fitToWidth" => fit(Fit::Width),
         "fitToPage" => fit(Fit::Page),
         "toggleDarkDocument" => toggle_dark_document(cmd.value.as_deref()),
-/// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with
-/// the command name itself).
-const ERR_NO_PANEL: &str = "the view panel is not mounted";
+        "toggleGridlines" => toggle_gridlines(cmd.value.as_deref(), ui),
+        "macros" => play(ui),
+        "recordMacro" => toggle_recording(),
+        "pauseMacroRecording" => pause_recording(cmd.value.as_deref()),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Err(format!(
