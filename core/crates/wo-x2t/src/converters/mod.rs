@@ -32,6 +32,9 @@ mod spreadsheet;
 mod visio;
 mod xps;
 
+/// Bridge-visible run -> span mapping (full-fidelity DOCX run formatting).
+pub(crate) use helpers::docx_runs_to_odf_spans;
+
 #[cfg(test)]
 mod tests;
 

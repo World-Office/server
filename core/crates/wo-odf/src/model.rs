@@ -106,6 +106,15 @@ pub struct TextSpan {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Strikethrough (`style:text-line-through-style="solid"`).
+    #[serde(default)]
+    pub strike: bool,
+    /// Typeface name (`style:font-name`), e.g. "Arial".
+    #[serde(default)]
+    pub font: Option<String>,
+    /// Font color as `#RRGGBB` (`fo:color`).
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// A table.

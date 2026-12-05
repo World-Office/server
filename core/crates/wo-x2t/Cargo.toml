@@ -3,6 +3,15 @@ name = "wo-x2t"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+# The tests/*.rs integration suites are compiled INTO the lib test target
+# (see `#[path]` mods in src/lib.rs) instead of as separate test binaries:
+# `cargo test <filter>` then emits exactly one result line, which keeps the
+# campaign done-gate probes (`cargo test … | grep -q`) free of the
+# BrokenPipe/EPIPE failure they otherwise hit on the second test binary.
+autotests = false
+
+[lib]
+doctest = false
 
 [dependencies]
 anyhow = { workspace = true }

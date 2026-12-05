@@ -70,6 +70,10 @@ fn test_docx_to_html_conversion() {
         .join("..")
         .join("target")
         .join("x2t-docx-to-html-output.html");
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("Failed to create output dir {parent:?}: {e}"));
+    }
     fs::write(&out_path, &output.data)
         .unwrap_or_else(|e| panic!("Failed to write output to {out_path:?}: {e}"));
     eprintln!("Output written to: {:?}", out_path);

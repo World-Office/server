@@ -2147,6 +2147,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2159,6 +2162,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: true,
                         italic: false,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2171,6 +2177,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: true,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2183,6 +2192,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: true,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2195,6 +2207,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: false,
+                        strike: true,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2207,6 +2222,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: true,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2218,6 +2236,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2230,6 +2251,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                             bold: false,
                             italic: false,
                             underline: false,
+                            strike: false,
+                            font: None,
+                            color: None,
                         });
                     }
                 }
@@ -2248,6 +2272,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2260,6 +2287,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         bold: false,
                         italic: false,
                         underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
                     });
                 }
             }
@@ -2848,6 +2878,10 @@ pub(crate) fn docx_body_to_html_blocks(doc: &OoxmlDocument) -> Vec<BlockElement>
 // ── ODF (ODT) "from" helpers ─────────────────────────────────────────
 
 /// Convert an OOXML document to an ODF document (DOCX → ODT).
+/// Lossy docx->odf flattening (paragraphs/tables split apart, spans limited
+/// to b/i/u). Superseded as the ODT export path by the direct
+/// `odf_bridge::docx_body_to_odf`; kept for the txt/html hops' unit tests.
+#[allow(dead_code)]
 pub(crate) fn docx_to_odf(doc: &OoxmlDocument) -> OdfDocument {
     let mut content: Vec<OdfTextContent> = Vec::new();
 
@@ -2942,7 +2976,10 @@ pub(crate) fn docx_to_odf(doc: &OoxmlDocument) -> OdfDocument {
     }
 }
 
-/// Convert DOCX runs to ODF text spans.
+/// Convert DOCX runs to ODF text spans (full fidelity: bold, italic,
+/// underline, strike, font, color). Colors are stored ODF-style with a
+/// leading '#' (DOCX w:color carries the bare "RRGGBB"). Text is sanitized
+/// to XML 1.0-legal characters (Word page breaks 0x0C become spaces).
 pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     for run in runs {
@@ -2950,17 +2987,22 @@ pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
             continue;
         }
         spans.push(TextSpan {
-            text: run.text.clone(),
+            text: crate::odf_bridge::sanitize_xml_text(&run.text),
             style_name: None,
             bold: run.bold,
             italic: run.italic,
             underline: run.underline.is_some(),
+            strike: run.strikethrough,
+            font: run.font.clone(),
+            color: run.color.as_deref().map(|c| format!("#{}", c)),
         });
     }
     spans
 }
 
-/// Convert an ODF document to an OOXML document (ODT → DOCX).
+/// Lossy odf->ooxml flattening. Superseded as the DOCX export path by the
+/// direct `odf_bridge::odf_to_docx_body`; kept for its unit tests.
+#[allow(dead_code)]
 pub(crate) fn odf_to_ooxml(doc: &OdfDocument) -> OoxmlDocument {
     let mut paragraphs: Vec<DocxParagraph> = Vec::new();
     let mut tables: Vec<DocxTable> = Vec::new();

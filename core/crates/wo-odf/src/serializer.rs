@@ -8,6 +8,42 @@ use wo_office_utils::ArchiveWriter;
 
 use crate::model::*;
 
+/// Normalize an image href into a `Pictures/…` package path.
+fn pictures_path(href: &str) -> String {
+    if href.starts_with("Pictures/") {
+        href.to_string()
+    } else if href.starts_with('/') {
+        format!("Pictures/{}", &href[1..])
+    } else {
+        format!("Pictures/{}", href)
+    }
+}
+
+/// Write every embedded text image (recursively through lists) into the archive.
+fn write_text_images(
+    content: &[OdfTextContent],
+    writer: &mut ArchiveWriter,
+) -> Result<(), anyhow::Error> {
+    for item in content {
+        match item {
+            OdfTextContent::Image(img) => {
+                if let Some(data) = &img.data {
+                    if !img.href.is_empty() && !data.is_empty() {
+                        writer.add_file(&pictures_path(&img.href), data)?;
+                    }
+                }
+            }
+            OdfTextContent::List(list) => {
+                for li in &list.items {
+                    write_text_images(&li.content, writer)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Serializes an [`OdfDocument`] into ODT bytes (ZIP archive).
 pub struct OdfSerializer;
 
@@ -36,7 +72,14 @@ impl OdfSerializer {
         let content_xml = build_content_xml(doc);
         writer.add_file("content.xml", content_xml.as_bytes())?;
 
-        // 4. Image files (ODP) — write embedded images to Pictures/
+        // 4. Image files — write embedded images to Pictures/ (ODP shapes
+        //    and ODT text images alike).
+        if let OdfContent::Text { content, sections, .. } = &doc.content {
+            write_text_images(content, &mut writer)?;
+            for section in sections {
+                write_text_images(&section.content, &mut writer)?;
+            }
+        }
         if let OdfContent::Presentation { slides } = &doc.content {
             for slide in slides {
                 for shape in &slide.shapes {
@@ -379,8 +422,12 @@ fn build_content_xml(doc: &OdfDocument) -> String {
 
     match &doc.content {
         OdfContent::Text { content, .. } => {
+            // The body must reference the auto style the collection pass
+            // assigned to the Nth formatted span — count formatted spans in
+            // the same traversal order (not the style_idx emission counter).
+            let mut span_ref_idx = 1u32;
             for item in content {
-                serialize_text_content(item, &mut xml, 3);
+                serialize_text_content(item, &mut xml, 3, &mut span_ref_idx);
             }
         }
         OdfContent::Spreadsheet { sheets } => {
@@ -402,14 +449,25 @@ fn build_content_xml(doc: &OdfDocument) -> String {
     xml
 }
 
-/// Collect auto-styles from spans (bold, italic, underline) and emit style elements.
+/// Does the span carry direct formatting that needs an automatic style?
+fn span_is_formatted(span: &TextSpan) -> bool {
+    span.bold
+        || span.italic
+        || span.underline
+        || span.strike
+        || span.font.is_some()
+        || span.color.is_some()
+}
+
+/// Collect auto-styles from spans (bold, italic, underline, strike, font,
+/// color) and emit style elements.
 fn collect_auto_styles(content: &[OdfTextContent], xml: &mut String, idx: &mut u32) {
     for item in content {
         match item {
             OdfTextContent::Paragraph(p) => {
                 for span in &p.spans {
-                    if span.bold || span.italic || span.underline {
-                        emit_span_style(xml, idx, span.bold, span.italic, span.underline);
+                    if span_is_formatted(span) {
+                        emit_span_style(xml, idx, span);
                     }
                 }
             }
@@ -432,29 +490,41 @@ fn collect_auto_styles(content: &[OdfTextContent], xml: &mut String, idx: &mut u
     }
 }
 
-fn emit_span_style(xml: &mut String, idx: &mut u32, bold: bool, italic: bool, underline: bool) {
+fn emit_span_style(xml: &mut String, idx: &mut u32, span: &TextSpan) {
     writeln!(
         xml,
         "  <style:style style:name=\"T{}\" style:family=\"text\">",
         idx
     )
     .unwrap();
-    writeln!(
-        xml,
-        "   <style:text-properties{}{}{}/>",
-        if bold { " fo:font-weight=\"bold\"" } else { "" },
-        if italic {
-            " fo:font-style=\"italic\""
-        } else {
-            ""
-        },
-        if underline {
+    write!(xml, "   <style:text-properties").unwrap();
+    if span.bold {
+        write!(xml, " fo:font-weight=\"bold\"").unwrap();
+    }
+    if span.italic {
+        write!(xml, " fo:font-style=\"italic\"").unwrap();
+    }
+    if span.underline {
+        write!(
+            xml,
             " style:text-underline-style=\"solid\" style:text-underline-type=\"single\""
-        } else {
-            ""
-        },
-    )
-    .unwrap();
+        )
+        .unwrap();
+    }
+    if span.strike {
+        write!(
+            xml,
+            " style:text-line-through-style=\"solid\" style:text-line-through-type=\"single\""
+        )
+        .unwrap();
+    }
+    if let Some(font) = &span.font {
+        write!(xml, " style:font-name=\"{}\"", escape_xml(font)).unwrap();
+    }
+    if let Some(color) = &span.color {
+        write!(xml, " fo:color=\"{}\"", escape_xml(color)).unwrap();
+    }
+    writeln!(xml, "/>").unwrap();
     writeln!(xml, "  </style:style>").unwrap();
     *idx += 1;
 }
@@ -557,7 +627,12 @@ fn emit_cell_style(xml: &mut String, style: &OdfStyle) {
     writeln!(xml, "  </style:style>").unwrap();
 }
 
-fn serialize_text_content(item: &OdfTextContent, xml: &mut String, indent: usize) {
+fn serialize_text_content(
+    item: &OdfTextContent,
+    xml: &mut String,
+    indent: usize,
+    style_idx: &mut u32,
+) {
     let pad = " ".repeat(indent);
     match item {
         OdfTextContent::Paragraph(p) => {
@@ -570,11 +645,10 @@ fn serialize_text_content(item: &OdfTextContent, xml: &mut String, indent: usize
             if p.spans.is_empty() {
                 write!(xml, "{}{}", pad, escape_xml(&p.text)).unwrap();
             } else {
-                let mut idx = 1u32;
                 for span in &p.spans {
-                    if span.bold || span.italic || span.underline {
-                        let style_name = format!("T{}", idx);
-                        idx += 1;
+                    if span_is_formatted(span) {
+                        let style_name = format!("T{}", *style_idx);
+                        *style_idx += 1;
                         write!(
                             xml,
                             "<text:span text:style-name=\"{}\">{}</text:span>",
@@ -616,8 +690,24 @@ fn serialize_text_content(item: &OdfTextContent, xml: &mut String, indent: usize
             for li in &list.items {
                 let item_pad = " ".repeat(indent + 1);
                 writeln!(xml, "{}<text:list-item>", item_pad).unwrap();
+                // Level-n items wrap their content in n nested text:list
+                // shells, the ODF way of expressing nesting; the parser
+                // tracks depth symmetrically.
+                let mut shell_pad = item_pad.clone();
+                for _ in 0..li.nesting_level.min(16) {
+                    let inner = format!("{}  ", shell_pad);
+                    writeln!(xml, "{}<text:list>", inner).unwrap();
+                    shell_pad = format!("{}  ", inner);
+                    writeln!(xml, "{}<text:list-item>", shell_pad).unwrap();
+                }
                 for sub in &li.content {
-                    serialize_text_content(sub, xml, indent + 2);
+                    serialize_text_content(sub, xml, indent + 2, style_idx);
+                }
+                for _ in 0..li.nesting_level.min(16) {
+                    writeln!(xml, "{}</text:list-item>", shell_pad).unwrap();
+                    let inner = shell_pad[..shell_pad.len().saturating_sub(4)].to_string();
+                    writeln!(xml, "{}</text:list>", inner).unwrap();
+                    shell_pad = inner;
                 }
                 writeln!(xml, "{}</text:list-item>", item_pad).unwrap();
             }
@@ -688,9 +778,32 @@ fn serialize_text_content(item: &OdfTextContent, xml: &mut String, indent: usize
 
             writeln!(xml, "{}</table:table>", pad).unwrap();
         }
-        OdfTextContent::Image(_img) => {
-            // Skip images in serialization (placeholder)
-            writeln!(xml, "{}<text:p>[image]</text:p>", pad).unwrap();
+        OdfTextContent::Image(img) => {
+            if img.href.is_empty() && img.data.is_none() {
+                // No usable target — keep the textual placeholder.
+                writeln!(xml, "{}<text:p>[image]</text:p>", pad).unwrap();
+            } else {
+                write!(xml, "{}<draw:frame", pad).unwrap();
+                if let Some(name) = &img.name {
+                    write!(xml, " draw:name=\"{}\"", escape_xml(name)).unwrap();
+                }
+                if let Some(w) = &img.width {
+                    write!(xml, " svg:width=\"{}\"", escape_xml(w)).unwrap();
+                }
+                if let Some(h) = &img.height {
+                    write!(xml, " svg:height=\"{}\"", escape_xml(h)).unwrap();
+                }
+                writeln!(xml, ">").unwrap();
+                writeln!(
+                    xml,
+                    "{}  <draw:image xlink:href=\"{}\" xlink:type=\"simple\" \
+                     xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
+                    pad,
+                    escape_xml(&img.href)
+                )
+                .unwrap();
+                writeln!(xml, "{}</draw:frame>", pad).unwrap();
+            }
         }
     }
 }
@@ -1419,6 +1532,9 @@ mod tests {
                     bold: true,
                     italic: false,
                     underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
                 },
                 TextSpan {
                     text: "italic".into(),
@@ -1426,6 +1542,9 @@ mod tests {
                     bold: false,
                     italic: true,
                     underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
                 },
             ],
         })]);
@@ -1436,6 +1555,61 @@ mod tests {
         assert!(content.contains("<text:span text:style-name=\"T2\">italic</text:span>"));
         assert!(content.contains("fo:font-weight=\"bold\""));
         assert!(content.contains("fo:font-style=\"italic\""));
+    }
+
+    // --- ODT span formatting round-trip (bridge support) ---
+    // Bold / italic / underline / strike / font / color must survive a
+    // serialize → parse cycle through real ODT bytes.
+    #[test]
+    fn test_odt_span_formatting_roundtrip() {
+        let doc = make_doc(vec![OdfTextContent::Paragraph(TextParagraph {
+            text: String::new(),
+            style_name: None,
+            spans: vec![
+                TextSpan {
+                    text: "bold".into(),
+                    style_name: None,
+                    bold: true,
+                    italic: false,
+                    underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
+                },
+                TextSpan {
+                    text: "fancy".into(),
+                    style_name: None,
+                    bold: false,
+                    italic: true,
+                    underline: true,
+                    strike: true,
+                    font: Some("Arial".into()),
+                    color: Some("#FF0000".into()),
+                },
+            ],
+        })]);
+
+        let bytes = OdfSerializer::new().serialize(&doc).unwrap();
+        let parsed = crate::parser::OdfParser::new()
+            .parse(&bytes)
+            .expect("parse back");
+
+        let OdfContent::Text { content, .. } = parsed.content else {
+            panic!("expected text content");
+        };
+        assert_eq!(content.len(), 1);
+        let OdfTextContent::Paragraph(p) = &content[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p.spans.len(), 2, "both spans must survive");
+        let s1 = &p.spans[0];
+        assert_eq!(s1.text, "bold");
+        assert!(s1.bold && !s1.italic && !s1.underline && !s1.strike);
+        let s2 = &p.spans[1];
+        assert_eq!(s2.text, "fancy");
+        assert!(s2.italic && s2.underline && s2.strike, "s2 flags: {:?}", s2);
+        assert_eq!(s2.font.as_deref(), Some("Arial"));
+        assert_eq!(s2.color.as_deref(), Some("#FF0000"));
     }
 
     // --- F-306: ODP slide background serialization ---
