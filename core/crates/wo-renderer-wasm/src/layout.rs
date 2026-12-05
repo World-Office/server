@@ -2771,11 +2771,7 @@ pub(crate) fn default_page_layout() -> PageLayout {
 /// position — the content box's top for the pre-pass) plus its `offset_y`, kept inside the
 /// content box. A zero extent rectifies to a zero rect at the content origin (the caller
 /// skips it — never paints a lie).
-pub(crate) fn shape_rect(
-    shape: &DocxShape,
-    pl: &PageLayout,
-    base_y: f32,
-) -> (f32, f32, f32, f32) {
+pub(crate) fn shape_rect(shape: &DocxShape, pl: &PageLayout, base_y: f32) -> (f32, f32, f32, f32) {
     let emu_to_px = PT_TO_PX / 12700.0;
     let w = shape.width_emu as f32 * emu_to_px;
     let h = shape.height_emu as f32 * emu_to_px;
@@ -4846,7 +4842,10 @@ mod tests {
         );
         // A point only the FIRST shape owns (past the second's right edge).
         let only_first = pl.content_x + 10.0;
-        assert_eq!(hit_test_shape(&shapes, only_first, pl.content_y + 10.0), Some(0));
+        assert_eq!(
+            hit_test_shape(&shapes, only_first, pl.content_y + 10.0),
+            Some(0)
+        );
         // A point under no rect misses.
         assert_eq!(hit_test_shape(&shapes, 0.0, 0.0), None, "the page margin");
         assert_eq!(

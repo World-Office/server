@@ -574,12 +574,7 @@ pub fn rasterize_shape_png(shape: &DocxShape, width_px: u32, height_px: u32) -> 
         "ellipse" | "oval" | "circle" => {
             canvas.set_fill(Paint::Color(fill));
             canvas.begin_path();
-            canvas.ellipse(
-                w as f32 / 2.0,
-                h as f32 / 2.0,
-                fw / 2.0,
-                fh / 2.0,
-            );
+            canvas.ellipse(w as f32 / 2.0, h as f32 / 2.0, fw / 2.0, fh / 2.0);
             canvas.fill();
             canvas.set_stroke(Paint::Color(line));
             canvas.stroke();
@@ -624,9 +619,7 @@ pub fn rasterize_shape_png(shape: &DocxShape, width_px: u32, height_px: u32) -> 
     // The selection ring: a 2-px band just inside every edge, the overlay's highlight as far
     // as a rasterized shape can carry one.
     if shape.selected {
-        canvas.set_fill(Paint::Color(
-            hex_color(SHAPE_RING).expect("constant hex"),
-        ));
+        canvas.set_fill(Paint::Color(hex_color(SHAPE_RING).expect("constant hex")));
         let edge = 2.0;
         let (rx, ry) = (0.0, 0.0);
         let (rw, rh) = (w as f32, h as f32);
@@ -746,10 +739,14 @@ mod tests {
             fill: Some("00AA00".into()),
             ..Default::default()
         };
-        let decoded = image::load_from_memory(&rasterize_shape_png(&shape, 60, 40))
-            .expect("a valid PNG");
+        let decoded =
+            image::load_from_memory(&rasterize_shape_png(&shape, 60, 40)).expect("a valid PNG");
         let px = decoded.to_rgba8();
-        assert_eq!(px.get_pixel(30, 20).0[..3], [0x00, 0xAA, 0x00], "the centre");
+        assert_eq!(
+            px.get_pixel(30, 20).0[..3],
+            [0x00, 0xAA, 0x00],
+            "the centre"
+        );
         assert_eq!(
             px.get_pixel(0, 0).0[..3],
             [255, 255, 255],
@@ -769,11 +766,15 @@ mod tests {
             selected: true,
             ..Default::default()
         };
-        let decoded = image::load_from_memory(&rasterize_shape_png(&shape, 30, 20))
-            .expect("a valid PNG");
+        let decoded =
+            image::load_from_memory(&rasterize_shape_png(&shape, 30, 20)).expect("a valid PNG");
         let px = decoded.to_rgba8();
         let ring = px.get_pixel(0, 10).0;
-        assert_ne!(&ring[..3], [0xFF, 0x00, 0x00], "the edge is the ring, not the fill");
+        assert_ne!(
+            &ring[..3],
+            [0xFF, 0x00, 0x00],
+            "the edge is the ring, not the fill"
+        );
         let unselected = DocxShape {
             selected: false,
             ..shape.clone()

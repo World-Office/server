@@ -366,17 +366,19 @@ fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let (mut width_px, mut height_px) = (120u32, 80u32);
     let mut fill = String::from("2E74B5");
     if let Some(size) = words.next() {
-        let (w, h) = size.split_once('x').ok_or_else(|| {
-            format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`")
-        })?;
-        width_px = w.parse::<u32>().map_err(|_| {
-            format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`")
-        })?;
-        height_px = h.parse::<u32>().map_err(|_| {
-            format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`")
-        })?;
+        let (w, h) = size
+            .split_once('x')
+            .ok_or_else(|| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
+        width_px = w
+            .parse::<u32>()
+            .map_err(|_| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
+        height_px = h
+            .parse::<u32>()
+            .map_err(|_| format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"))?;
         if width_px == 0 || height_px == 0 {
-            return Err(format!("shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"));
+            return Err(format!(
+                "shape size is `WxH` in pixels, e.g. 200x100; not `{size}`"
+            ));
         }
     }
     if let Some(colour) = words.next() {
@@ -398,8 +400,8 @@ fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         })
         .fold(0u32, u32::max)
         .saturating_add(300_000); // one small gap (≈ 0.3 cm) between stacked shapes
-    // The new shape takes the selection: it is the Draw panel's one op target (Word selects
-    // what it just inserted, never what it inserted before).
+                                  // The new shape takes the selection: it is the Draw panel's one op target (Word selects
+                                  // what it just inserted, never what it inserted before).
     for shape in &mut ctx.body.shapes {
         shape.selected = false;
     }
@@ -428,13 +430,19 @@ fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
 /// show.
 fn draw_select(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let (x, y) = value.split_once(',').ok_or_else(|| {
-        format!("select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`")
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
     })?;
     let x = x.trim().parse::<f32>().map_err(|_| {
-        format!("select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`")
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
     })?;
     let y = y.trim().parse::<f32>().map_err(|_| {
-        format!("select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`")
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
     })?;
     let hit = crate::layout::hit_test_shape(&ctx.body.shapes, x, y);
     for shape in &mut ctx.body.shapes {
@@ -1163,7 +1171,10 @@ mod shapes_tests {
         // A second insert stacks BELOW the first — inserts never overlap.
         apply("insert-shape", "", &mut c).expect("insert");
         assert_eq!(c.body.shapes.len(), 2);
-        assert!(!c.body.shapes[0].selected, "the new shape takes the selection");
+        assert!(
+            !c.body.shapes[0].selected,
+            "the new shape takes the selection"
+        );
         assert!(c.body.shapes[1].selected);
         assert_eq!(
             float_offsets(&c.body.shapes[1]).1,
@@ -1212,10 +1223,8 @@ mod shapes_tests {
         apply("insert-shape", "ellipse 100x50", &mut c).expect("insert");
         // The second shape stacked below the first: two non-overlapping rects to click.
         let pl = crate::layout::default_page_layout();
-        let (x0, y0, w0, h0) =
-            crate::layout::shape_rect(&c.body.shapes[0], &pl, pl.content_y);
-        let (x1, y1, w1, h1) =
-            crate::layout::shape_rect(&c.body.shapes[1], &pl, pl.content_y);
+        let (x0, y0, w0, h0) = crate::layout::shape_rect(&c.body.shapes[0], &pl, pl.content_y);
+        let (x1, y1, w1, h1) = crate::layout::shape_rect(&c.body.shapes[1], &pl, pl.content_y);
         assert!(
             y0 + h0 <= y1,
             "the second shape sits below the first (no overlap)"
