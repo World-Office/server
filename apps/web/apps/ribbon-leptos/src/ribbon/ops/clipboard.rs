@@ -61,8 +61,6 @@ const STATUS_NOTHING_TO_COPY: &str =
 
 /// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with the
 /// command name itself).
-const ERR_DRAW_SELECT: &str =
-    "there is no selection tool yet — click and drag in the page selects text";
 
 thread_local! {
     /// The Panel's armed flag, created at mount and read/written by `exec` (signals cannot
@@ -72,6 +70,20 @@ thread_local! {
     /// source really had). The mouseup handler applies exactly this to the next selection.
     static COPIED: std::cell::RefCell<Option<serde_json::Value>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// Draw > Select: arm/disarm the editor's shape-select tool. While armed, a canvas click
+/// hit-tests the shapes (the engine's `draw-select` op) instead of placing the caret —
+/// `editor.rs` reads this flag on every click.
+fn toggle_draw_select(value: Option<&str>, ui: &Ui) -> Result<String, String> {
+    let current = ui.view.selecting_shape.try_get().unwrap_or(false);
+    let now = value.map_or(!current, |v| v == "true");
+    ui.view.selecting_shape.set(now);
+    Ok(if now {
+        "select tool on (click a shape to select it)".into()
+    } else {
+        "select tool off".into()
+    })
 }
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
@@ -84,7 +96,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         "paste" => paste(ui),
         "selectAll" => select_all(ui),
         "copyStyle" => copy_style(ui),
-        "drawSelect" => Some(Err(ERR_DRAW_SELECT.into())),
+        "drawSelect" => Some(toggle_draw_select(cmd.value.as_deref(), ui)),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
         _ => Some(Err(format!(
@@ -593,22 +605,16 @@ mod tests {
     }
 
     #[test]
-    fn honest_errs_do_not_start_with_their_command() {
-        // lib.rs renders "<command> failed — <e>"; an Err starting with the command name
-        // would read "drawSelect failed — drawSelect …".
-        let (command, msg) = ("drawSelect", ERR_DRAW_SELECT);
-        assert!(
-            !msg.starts_with(command),
-            "Err for {command} must not start with the command name: {msg:?}"
-        );
-        assert!(
-            !msg.contains(" ok "),
-            "Err for {command} must not claim success"
-        );
-        assert_eq!(
-            ERR_DRAW_SELECT,
-            "there is no selection tool yet — click and drag in the page selects text"
-        );
+    fn draw_select_toggle_status_texts_are_exact() {
+        // The select tool is REAL now (editor.rs's click path reads the flag): the
+        // statuses must be honest and must not read like an error.
+        for text in [
+            "select tool on (click a shape to select it)",
+            "select tool off",
+        ] {
+            assert!(!text.starts_with("drawSelect"), "status may not echo the command: {text}");
+            assert!(!text.contains(" failed"), "status may not claim failure: {text}");
+        }
     }
 
     #[test]

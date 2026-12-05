@@ -27,6 +27,9 @@ pub struct PageView {
     /// over every page while it is on. Host-side view state — the engine has no gridlines op
     /// and the pixels are untouched, the grid lives in the DOM overlay like caret/selection.
     pub gridlines: RwSignal<bool>,
+    /// Draw > Select (`ribbon::ops::clipboard` arms it): while set, canvas clicks hit-test
+    /// shapes (the engine's `draw-select` op) instead of placing the text caret.
+    pub selecting_shape: RwSignal<bool>,
 }
 
 /// Cheap overlay state, drawn as absolutely-positioned `<div>`s on top of the page canvases.
@@ -44,6 +47,7 @@ impl PageView {
             rev: RwSignal::new(0),
             overlay: RwSignal::new(Overlay::default()),
             gridlines: RwSignal::new(false),
+            selecting_shape: RwSignal::new(false),
         }
     }
 
@@ -250,6 +254,17 @@ impl Host {
     fn click(self, page: usize, e: &MouseEvent, c: &HtmlCanvasElement) {
         let (x, y) = Self::page_xy(e, c);
         let d = Doc::from_handle(self.doc);
+        // The select tool is armed: hit-test the shapes (the engine's draw-select op
+        // paints the selection ring in the next layout) — the text caret stays put.
+        if self.view.selecting_shape.try_get().unwrap_or(false) {
+            if let Some(layout) = d.draw_select(x, y) {
+                self.view.refresh(&self.pressed, &d, &layout);
+                self.status.set("shape selected".to_string());
+                return;
+            }
+            self.status.set("no shape at that point".to_string());
+            return;
+        }
         match d.click(page as u32, x, y) {
             Ok(c) if c.found => {
                 self.view
