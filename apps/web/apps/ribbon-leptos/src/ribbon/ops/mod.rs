@@ -17,6 +17,7 @@ pub mod ai;
 pub mod chart;
 pub mod clipboard;
 pub mod comments;
+pub mod docclient;
 pub mod fields;
 pub mod file;
 pub mod find_replace;
