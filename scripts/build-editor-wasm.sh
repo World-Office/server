@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# build-editor-wasm.sh — build a Leptos wasm editor bundle (trunk build --release).
+# build-editor-wasm.sh - build a Leptos wasm editor bundle (trunk build --release).
 #
 # Generalizes the per-app build: every editor in apps/web/apps is a standalone
-# trunk workspace, so one script stages any of them. The word editor kept
-# build-word-wasm.sh as a thin wrapper for back-compat (the make-editor-ui.sh
-# word/ step and the gates call it).
+# trunk workspace, so one script stages any of them. make-editor-ui.sh stages
+# all five editors through this script.
 #
 # Usage: scripts/build-editor-wasm.sh <app-name> [<staging-dir>]
-#   app-name     the app dir under apps/web/apps (ribbon-leptos | visio-leptos
-#                | pdf-leptos | presentation-leptos | sheet-leptos)
+#   app-name     the app dir under apps/web/apps (ribbon-leptos | visio-leptos |
+#                pdf-leptos | presentation-leptos | sheet-leptos)
 #   staging-dir  output dir (default: apps/web/apps/<app>/dist)
 # Needs trunk (cargo install trunk) and the wasm32-unknown-unknown target.
 # Fails loud if the build did not produce index.html + a *_bg.wasm.
@@ -27,26 +26,41 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 (cd "$APP" && trunk build --release --dist "$OUT") \
   || { echo "build-editor-wasm: trunk build FAILED for $APP_NAME" >&2; exit 1; }
 
-# a dist without the wasm bundle is not an editor — refuse to stage it
+# a dist without the wasm bundle is not an editor - refuse to stage it
 [ -f "$OUT/index.html" ] || { echo "build-editor-wasm: no index.html in $OUT" >&2; exit 1; }
 
-# trunk emits ABSOLUTE asset links (href="/pkg-hash.js"). The docserver serves each
-# editor under a SUBPATH (/word/, /sheet/, ...) — absolute links 404 there and the
-# app renders empty (2026-12-05 prod incident: word/ deployed, zero assets loaded).
-# Rewrite them relative (./...) so the bundle serves from any mount prefix.
-/usr/bin/python3 - "$OUT/index.html" <<'PYREL'
-import re, sys
-p = sys.argv[1]
+# trunk emits ABSOLUTE asset links in index.html (href="/pkg-hash.js"). The
+# docserver serves each editor under a SUBPATH (/word/, /sheet/, ...) - absolute
+# links 404 there and the app renders empty (2026-12-05 prod incident: word/ was
+# deployed but every asset 404'd). Rewrite them relative (./...), matching only
+# filenames the dist actually contains so we never touch a real route.
+/usr/bin/python3 - "$OUT/index.html" "$OUT" <<'PYREL'
+import os, re, sys
+p, out = sys.argv[1], sys.argv[2]
+names = {n for n in os.listdir(out) if os.path.isfile(os.path.join(out, n))}
 s = open(p).read()
-# trunk's dist asset links are absolute (/ops-*.css, /wo-*-*.js, /wo-*_bg.wasm, /pdfjs/).
-# Relative-ize: href="/foo" -> href="./foo" so the bundle serves from any mount prefix.
-s = re.sub(r'="/(ops-|wo-|pdfjs)([^"]*)"', r'="./\1\2"', s)
-open(p, 'w').write(s)
+pat = re.compile(r'(href|src)=(")(/[^"]*)\2')
+def rel(m):
+    name = m.group(3).strip("/")
+    if name in names:
+        return m.group(1) + '="./' + name + '"'
+    return m.group(0)
+open(p, "w").write(pat.sub(rel, s))
 PYREL
-grep -qE '(href|src)="/(ops|wo|pdfjs)' "$OUT/index.html" && {
-  echo "build-editor-wasm: $APP_NAME dist still has absolute asset links — the rewrite missed" >&2
-  exit 1
-}
+
+# verify: no absolute link that names a real dist file may remain (the rewrite
+# must be total, or the editor ships half-broken like the 2026-12-05 incident).
+REMAIN=$(/usr/bin/python3 - "$OUT/index.html" "$OUT" <<'PYCHK'
+import os, re, sys
+p, out = sys.argv[1], sys.argv[2]
+names = {n for n in os.listdir(out) if os.path.isfile(os.path.join(out, n))}
+s = open(p).read()
+bad = [m.group(3) for m in re.finditer(r'(href|src)=(")(/[^"]*)\2', s) if m.group(3).strip("/") in names]
+print(" ".join(bad))
+PYCHK
+)
+[ -z "$REMAIN" ] || { echo "build-editor-wasm: $APP_NAME dist still has absolute asset links ($REMAIN) - rewrite missed" >&2; exit 1; }
+
 ls "$OUT"/*_bg.wasm >/dev/null 2>&1 || { echo "build-editor-wasm: no *_bg.wasm in $OUT" >&2; exit 1; }
 
 echo "build-editor-wasm: staged wasm $APP_NAME in $OUT ($(ls "$OUT" | wc -l) files)"
