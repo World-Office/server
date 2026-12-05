@@ -1,5 +1,5 @@
 //! Shapes (`ribbon::ops`): the Insert tab's media and text objects — `image` (Insert > Picture),
-//! `equation` (Insert > Equation), and the floating objects the engine refuses honestly:
+//! `equation` (Insert > Equation), and the floating objects the engine really builds:
 //! `insertShape` (Insert > Shape).
 //!
 //! `textBox` (Insert > Text Box) and `textArt` (Insert > Text Art) are engine structure ops too:
@@ -26,9 +26,14 @@
 //! starts from the default its action means (one step, the left edge, a square wrap, a
 //! process diagram, …), so every click really runs the engine op and answers `ok`.
 //!
-//! `insertShape` answers the engine's honest refusal (no panel): a shape needs a gallery pick
-//! the ribbon has no picker for, and the model has no shape primitive to build one from a bare
-//! click.
+//! `insertShape` is an engine op like the rest: a click (bare or valued) dispatches
+//! `insert-shape`, which pushes a REAL shape onto the document's tree — `[kind] [WxH]
+//! [RRGGBB]`, the default a 120×80 accent-blue rect — selected, stacked below the tree's
+//! bottom; the engine's layout positions it (`layout::shape_rect`), rasterizes it onto the
+//! page behind the text and wraps body text around it. The Draw tab's `drawSelect` stays
+//! owned by the clipboard family (its control dispatches from there); the SELECTION TOOL
+//! itself is the engine's `draw-select` hit-test (`wo_renderer_wasm::ops::shapes`), ready
+//! for that rewire.
 //!
 //! PENDING (take over when the engine can): the chart commands (see `ops::chart`).
 use super::Ui;
@@ -66,16 +71,15 @@ const SHAPE_OPS: &[(&str, &str)] = &[
     ("drawEraser", "draw-eraser"),
     ("insertSmartArt", "insert-smart-art"),
     ("wrapping", "set-wrap"),
+    ("insertShape", "insert-shape"),
 ];
 
 /// (command, honest gap) for the floating objects. `lib.rs` prefixes `"<command> failed — "`,
 /// so a gap must NOT start with the command name and must not claim ` ok ` (ADR-F4).
-const HONEST_ERRS: &[(&str, &str)] = &[
-    (
-        "insertShape",
-        "the renderer lays out no shapes — a shape is a floating drawing the model keeps as raw XML and never draws",
-    ),
-];
+///
+/// Empty: the engine builds real shapes now — `insertShape` inserts one (the family has no
+/// honest gap left); this list is where the next honest gap goes.
+const HONEST_ERRS: &[(&str, &str)] = &[];
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<&'static str>, RwSignal<String>)>>;
 
@@ -131,7 +135,8 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
     }
-    // A shape needs no panel, valued or not: the engine's refusal is the whole answer.
+    // An honest gap needs no panel, valued or not: the gap text is the whole answer (the
+    // family's list is empty today — every owned command really dispatches).
     if let Some(gap) = honest_err(cmd.command) {
         return Some(Err(gap.to_string()));
     }
@@ -197,6 +202,17 @@ fn shape_op(command: &str) -> Option<&'static str> {
 /// button-click case, each the action a click of that control starts from.
 fn shape_click(command: &str, value: &str) -> (String, String) {
     match (command, value) {
+        ("insertShape", v) => {
+            let kind = v.split_whitespace().next().unwrap_or("rect");
+            (
+                if v.is_empty() {
+                    "rect".to_string()
+                } else {
+                    v.to_string()
+                },
+                format!("insertShape ok (inserted a {kind} on the page)"),
+            )
+        }
         ("bringForward", v) => (
             if v.is_empty() { "1" } else { v }.to_string(),
             "bringForward ok (moved the selected shape forward in the z-order)".into(),
@@ -479,6 +495,8 @@ mod tests {
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
     /// Every honest arm is honest (ADR-F4): never the command name first, never a fake `ok`.
+    /// (The family's honest gap was `insertShape` — the engine inserts real shapes now, so
+    /// the list is empty; this keeps whatever gap returns honest.)
     #[test]
     fn status_texts_are_honest() {
         for (command, msg) in HONEST_ERRS.iter().copied() {
@@ -488,8 +506,9 @@ mod tests {
     }
 
     /// The bare picture / equation / text-box / WordArt buttons open the panel (or say it is
-    /// not mounted), a shape answers the engine's refusal without one, a bad value is refused and
-    /// passed through as the honest reason, and nothing else is our business.
+    /// not mounted), `insertShape` really inserts (a click means "a shape, now" — no panel),
+    /// a bad value is refused and passed through as the honest reason, and nothing else is
+    /// our business.
     #[test]
     fn dispatch_without_a_panel() {
         let cmd = |command: &'static str, value: Option<&'static str>| Cmd {
@@ -515,19 +534,13 @@ mod tests {
                 "{command}"
             );
         }
-        for (command, gap) in HONEST_ERRS.iter().copied() {
-            assert_eq!(
-                exec(&cmd(command, None), &ui()),
-                Some(Err(gap.to_string())),
-                "{command}"
-            );
-            // A valued dispatch of a floating object is the same refusal.
-            assert_eq!(
-                exec(&cmd(command, Some("rectangle")), &ui()),
-                Some(Err(gap.to_string())),
-                "{command}"
-            );
-        }
+        // insertShape answers ok — a bare click inserts the default shape, honestly worded
+        // (the model check is `insert_shape_dispatch_really_inserts`'s).
+        let out = exec(&cmd("insertShape", None), &ui())
+            .expect("insertShape is owned")
+            .expect("a bare click inserts the default shape");
+        assert!(out.starts_with("insertShape"), "{out:?}");
+        assert!(out.contains(" ok "), "{out:?}");
         // A URL is not the bytes; a blank equation is refused — by the engine, by name.
         assert_eq!(
             exec(&cmd("image", Some("https://example.com/cat.png")), &ui()),
@@ -548,6 +561,58 @@ mod tests {
             ))
         );
         assert!(!panel_mounted());
+    }
+
+    /// The insertShape dispatch really inserts: the model's shape tree grows a selected
+    /// shape of the picked kind and size, a value the engine refuses comes back as the
+    /// honest reason, and the tree is what a bare click leaves.
+    #[test]
+    fn insert_shape_dispatch_really_inserts() {
+        let cmd = |command: &'static str, value: Option<&'static str>| Cmd {
+            id: "x",
+            command,
+            value: value.map(Into::into),
+        };
+        let ui = ui();
+        let model = || {
+            serde_json::from_str::<serde_json::Value>(&ui.doc().model().expect("model"))
+                .expect("json")
+        };
+        exec(&cmd("insertShape", None), &ui)
+            .expect("owned")
+            .expect("a bare click inserts");
+        let m = model();
+        assert_eq!(m["shapes"][0]["shape_type"], "rect", "the default kind");
+        assert_eq!(m["shapes"][0]["width_emu"], 120 * 9525, "the default width");
+        assert_eq!(
+            m["shapes"][0]["height_emu"],
+            80 * 9525,
+            "the default height"
+        );
+        assert_eq!(m["shapes"][0]["selected"], true, "the Draw panel's target");
+        // A valued dispatch: the gallery pick flows through to the engine op.
+        exec(&cmd("insertShape", Some("ellipse 200x100")), &ui)
+            .expect("owned")
+            .expect("a valued dispatch inserts");
+        let m = model();
+        assert_eq!(m["shapes"][1]["shape_type"], "ellipse");
+        assert_eq!(m["shapes"][1]["width_emu"], 200 * 9525);
+        assert_eq!(m["shapes"][1]["selected"], true, "the new shape takes it");
+        assert_eq!(
+            m["shapes"][0]["selected"], false,
+            "the old shape gave the selection up"
+        );
+        // A value the engine refuses is the honest reason — never a fake ok.
+        let err = exec(&cmd("insertShape", Some("star")), &ui)
+            .expect("owned")
+            .expect_err("an unknown kind is refused");
+        assert!(!err.starts_with("insertShape"), "{err}");
+        let m = model();
+        assert_eq!(
+            m["shapes"].as_array().map(Vec::len),
+            Some(2),
+            "the refusal changed nothing"
+        );
     }
 
     /// The binding the panel submits through: the picture lands as a `DocxImage` block after
@@ -618,7 +683,11 @@ mod tests {
     /// the ribbon still sends it.
     #[test]
     fn every_shape_control_maps_to_an_existing_engine_shape_op() {
-        assert_eq!(SHAPE_OPS.len(), 8, "the 8 Draw + Layout shape controls");
+        assert_eq!(
+            SHAPE_OPS.len(),
+            9,
+            "the 9 Draw + Layout + Insert shape controls"
+        );
         for (command, op) in SHAPE_OPS.iter().copied() {
             assert!(
                 OWNED.contains(&command),
@@ -630,17 +699,18 @@ mod tests {
                 wo_renderer_wasm::ops::shapes::OPS.join(", ")
             );
         }
-        // And the engine has no Draw/Layout shape op the ribbon forgot to wire (the Insert
-        // family's five ops are this module's other arms — insert-image / insert-equation /
-        // insert-text-box / insert-text-art and the honest insert-shape stub).
+        // And the engine has no shape op the ribbon forgot to wire (the Insert family's
+        // four panel ops are this module's other arms — insert-image / insert-equation /
+        // insert-text-box / insert-text-art — and `draw-select` is the Draw tab's engine
+        // hit-test whose ribbon control the clipboard family owns until it rewires).
         for op in wo_renderer_wasm::ops::shapes::OPS.iter().copied() {
             if matches!(
                 op,
                 "insert-image"
-                    | "insert-shape"
                     | "insert-text-box"
                     | "insert-text-art"
                     | "insert-equation"
+                    | "draw-select"
             ) {
                 continue;
             }
@@ -651,9 +721,10 @@ mod tests {
         }
     }
 
-    /// The Draw + Layout controls close end to end: a bare click of each dispatches its engine
-    /// op on the freshly opened document and answers `ok` (the engine accepts a no-selection
-    /// tree as an honest no-op — never a fake success, never an invented shape). A select's
+    /// The Draw + Layout + Insert controls close end to end: a bare click of each dispatches
+    /// its engine op on the freshly opened document and answers `ok` (the engine accepts a
+    /// no-selection tree as an honest no-op — never a fake success, never an invented
+    /// shape; `insertShape` is not a no-op — it inserts the default shape). A select's
     /// value flows straight through.
     #[test]
     fn the_draw_and_layout_controls_answer_ok_end_to_end() {
@@ -663,6 +734,7 @@ mod tests {
             value: value.map(Into::into),
         };
         let sweep = [
+            ("insertShape", None),
             ("insertSmartArt", None),
             ("drawEraser", None),
             ("wrapping", Some("tight")),
@@ -672,7 +744,7 @@ mod tests {
             ("groupObjects", None),
             ("mergeShapes", None),
         ];
-        assert_eq!(sweep.len(), 8, "the 8 Draw + Layout ribbon controls");
+        assert_eq!(sweep.len(), 9, "the 9 shape ribbon controls");
         for (command, value) in sweep {
             let out =
                 exec(&cmd(command, value), &ui()).unwrap_or_else(|| panic!("`{command}` owned"));
