@@ -37,14 +37,13 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 /usr/bin/python3 - "$OUT/index.html" "$OUT" <<'PYREL'
 import os, re, sys
 p, out = sys.argv[1], sys.argv[2]
-names = {n for n in os.listdir(out) if os.path.isfile(os.path.join(out, n))}
+tops = set(os.listdir(out))
 s = open(p).read()
-pat = re.compile(r'(href|src)=(")(/[^"]*)\2')
+pat = re.compile(r'(["\'])(/[^"\']+?)\1')
 def rel(m):
-    name = m.group(3).strip("/")
-    if name in names:
-        return m.group(1) + '="./' + name + '"'
-    return m.group(0)
+    q, path = m.group(1), m.group(2)
+    top = path.strip("/").split("/")[0]
+    return q + "./" + path.strip("/") + q if top in tops else m.group(0)
 open(p, "w").write(pat.sub(rel, s))
 PYREL
 
@@ -53,9 +52,9 @@ PYREL
 REMAIN=$(/usr/bin/python3 - "$OUT/index.html" "$OUT" <<'PYCHK'
 import os, re, sys
 p, out = sys.argv[1], sys.argv[2]
-names = {n for n in os.listdir(out) if os.path.isfile(os.path.join(out, n))}
+tops = set(os.listdir(out))
 s = open(p).read()
-bad = [m.group(3) for m in re.finditer(r'(href|src)=(")(/[^"]*)\2', s) if m.group(3).strip("/") in names]
+bad = [m.group(2) for m in re.finditer(r'(["\'])(/[^"\']+?)\1', s) if m.group(2).strip("/").split("/")[0] in tops]
 print(" ".join(bad))
 PYCHK
 )
