@@ -1,0 +1,6 @@
+# Trunk config for the presentation app. Lowercase ON PURPOSE — this is the file the
+# PRESENTATION-LEPTOS acceptance gate checks (`[ -f apps/web/apps/presentation-leptos/trunk.toml ]`),
+# and trunk 0.22 reads trunk.toml / Trunk.toml / trunk.yaml / trunk.json alike.
+[build]
+target = "index.html"
+dist = "dist"
