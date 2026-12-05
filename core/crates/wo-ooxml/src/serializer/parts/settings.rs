@@ -35,9 +35,7 @@ impl OoxmlSerializer {
                 xml.push_str(&format!(
                     r#" w:enforcement="1" w:cryptProviderType="rsaFull""#
                 ));
-                xml.push_str(
-                    r#" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny""#,
-                );
+                xml.push_str(r#" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny""#);
                 xml.push_str(&format!(
                     r#" w:cryptAlgorithmSid="14" w:cryptSpinCount="100000""#
                 ));

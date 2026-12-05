@@ -34,31 +34,97 @@ pub const PROTECTION_SALT_LEN: usize = 16;
 // ── SHA-512 (FIPS 180-4) ────────────────────────────────────────────────────
 
 const K64: [u64; 80] = [
-    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
-    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
-    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
-    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
-    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
-    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
-    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
-    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
-    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
-    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
-    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
-    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
-    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
-    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
-    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
-    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
-    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
-    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
-    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+    0x428a2f98d728ae22,
+    0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f,
+    0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,
+    0x59f111f1b605d019,
+    0x923f82a4af194f9b,
+    0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,
+    0x12835b0145706fbe,
+    0x243185be4ee4b28c,
+    0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,
+    0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235,
+    0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,
+    0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5,
+    0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,
+    0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4,
+    0x76f988da831153b5,
+    0x983e5152ee66dfab,
+    0xa831c66d2db43210,
+    0xb00327c898fb213f,
+    0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,
+    0xd5a79147930aa725,
+    0x06ca6351e003826f,
+    0x142929670a0e6e70,
+    0x27b70a8546d22ffc,
+    0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df,
+    0x650a73548baf63de,
+    0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6,
+    0x92722c851482353b,
+    0xa2bfe8a14cf10364,
+    0xa81a664bbc423001,
+    0xc24b8b70d0f89791,
+    0xc76c51a30654be30,
+    0xd192e819d6ef5218,
+    0xd69906245565a910,
+    0xf40e35855771202a,
+    0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,
+    0x1e376c085141ab53,
+    0x2748774cdf8eeb99,
+    0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,
+    0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,
+    0x78a5636f43172f60,
+    0x84c87814a1f0ab72,
+    0x8cc702081a6439ec,
+    0x90befffa23631e28,
+    0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915,
+    0xc67178f2e372532b,
+    0xca273eceea26619c,
+    0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e,
+    0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,
+    0x0a637dc5a2c898a6,
+    0x113f9804bef90dae,
+    0x1b710b35131c471b,
+    0x28db77f523047d84,
+    0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,
+    0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec,
+    0x6c44198c4a475817,
 ];
 
 const H0: [u64; 8] = [
-    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    0x6a09e667f3bcc908,
+    0xbb67ae8584caa73b,
+    0x3c6ef372fe94f82b,
+    0xa54ff53a5f1d36f1,
+    0x510e527fade682d1,
+    0x9b05688c2b3e6c1f,
+    0x1f83d9abfb41bd6b,
+    0x5be0cd19137e2179,
 ];
 
 /// One 128-byte block of the message expansion + compression function.
@@ -73,10 +139,10 @@ fn sha512_block(state: &mut [u64; 8], block: &[u8]) {
     let mut w_full = [0u64; 80];
     w_full[..16].copy_from_slice(&w);
     for i in 16..80 {
-        let s0 = w_full[i - 15].rotate_right(1) ^ w_full[i - 15].rotate_right(8)
-            ^ (w_full[i - 15] >> 7);
-        let s1 = w_full[i - 2].rotate_right(19) ^ w_full[i - 2].rotate_right(61)
-            ^ (w_full[i - 2] >> 6);
+        let s0 =
+            w_full[i - 15].rotate_right(1) ^ w_full[i - 15].rotate_right(8) ^ (w_full[i - 15] >> 7);
+        let s1 =
+            w_full[i - 2].rotate_right(19) ^ w_full[i - 2].rotate_right(61) ^ (w_full[i - 2] >> 6);
         w_full[i] = w_full[i - 16]
             .wrapping_add(s0)
             .wrapping_add(w_full[i - 7])
@@ -202,7 +268,7 @@ fn from_hex(s: &str) -> Option<Vec<u8>> {
 /// random salts; a caller that already holds one passes it to
 /// [`hash_protection_password`], so only fresh encrypts land here.
 fn new_salt_hex() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0x0d_bee_f00d_1234_5678);
+    static COUNTER: AtomicU64 = AtomicU64::new(0x0dbe_ef00_d123_4567);
     #[cfg(not(target_arch = "wasm32"))]
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -224,9 +290,7 @@ fn new_salt_hex() -> String {
 /// A fresh best-effort salt is minted unless one is supplied (the verify path
 /// reuses the stored salt).
 pub fn hash_protection_password(password: &str, salt_hex: Option<&str>) -> (String, String) {
-    let salt_hex = salt_hex
-        .map(str::to_string)
-        .unwrap_or_else(new_salt_hex);
+    let salt_hex = salt_hex.map(str::to_string).unwrap_or_else(new_salt_hex);
     let salt = from_hex(&salt_hex).unwrap_or_default();
     let mut dk = [0u8; PROTECTION_DKLEN];
     pbkdf2_fill(password.as_bytes(), &salt, PROTECTION_ITERATIONS, &mut dk);
@@ -258,7 +322,10 @@ pub fn verify_protection_password(password: &str, salt_hex: &str, hash_hex: &str
 /// the serializer emits raw XML unchanged when present, so the protection
 /// would never reach the file without this. Errors on an empty password (an
 /// encryption without a secret is not an encryption).
-pub fn protect_settings(settings: &mut DocxSettings, password: &str) -> Result<(String, String), String> {
+pub fn protect_settings(
+    settings: &mut DocxSettings,
+    password: &str,
+) -> Result<(String, String), String> {
     if password.trim().is_empty() {
         return Err("a protection password is required".to_string());
     }
@@ -324,12 +391,24 @@ mod tests {
     #[test]
     fn hmac_sha512_vectors() {
         let fox = hex("b42af09057bac1e2d41708e48a902e09b5ff7f12ab428a4fe86653c73dd248fb82f948a549f7b791a5b41915ee4d1ec3935357e4e2317250d0372afa2ebeeb3a");
-        assert_eq!(to_hex(&hmac_sha512(b"key", b"The quick brown fox jumps over the lazy dog")), fox);
+        assert_eq!(
+            to_hex(&hmac_sha512(
+                b"key",
+                b"The quick brown fox jumps over the lazy dog"
+            )),
+            fox
+        );
         let jefe = hex("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737");
-        assert_eq!(to_hex(&hmac_sha512(b"Jefe", b"what do ya want for nothing?")), jefe);
+        assert_eq!(
+            to_hex(&hmac_sha512(b"Jefe", b"what do ya want for nothing?")),
+            jefe
+        );
         let long_key = "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567";
         let lk = hex("059ae7cab5c9f5b878ce5188aab9c67b45bded30777bc7b589df3c0cf69d50c9e9fa508e9517f9702b10e7bde19aeeaafdb77e760fc53da17316a96a036f4c14");
-        assert_eq!(to_hex(&hmac_sha512(long_key.as_bytes(), b"long key test")), lk);
+        assert_eq!(
+            to_hex(&hmac_sha512(long_key.as_bytes(), b"long key test")),
+            lk
+        );
     }
 
     /// PBKDF2-HMAC-SHA512, the docserver's parameters — the first vector is
@@ -387,7 +466,10 @@ mod tests {
         assert_eq!(settings.protection, Some(DocxProtection::ReadOnly));
         assert_eq!(settings.protection_salt.as_deref(), Some(salt.as_str()));
         assert_eq!(settings.protection_hash.as_deref(), Some(hash.as_str()));
-        assert!(settings.raw_xml.is_none(), "raw_xml would shadow the typed write");
+        assert!(
+            settings.raw_xml.is_none(),
+            "raw_xml would shadow the typed write"
+        );
         assert!(verify_protection_password("s3cret", &salt, &hash));
         assert!(is_protected(Some(&settings)));
         // An empty password is refused, and nothing was half-written.
@@ -399,14 +481,19 @@ mod tests {
     #[test]
     fn unprotect_settings_clears_everything_including_raw_xml() {
         let mut settings = DocxSettings {
-            raw_xml: Some("<w:settings><w:documentProtection w:edit=\"readOnly\"/></w:settings>".to_string()),
+            raw_xml: Some(
+                "<w:settings><w:documentProtection w:edit=\"readOnly\"/></w:settings>".to_string(),
+            ),
             ..Default::default()
         };
         protect_settings(&mut settings, "s3cret").expect("protect");
         unprotect_settings(&mut settings);
         assert!(!is_protected(Some(&settings)));
         assert!(settings.protection_salt.is_none() && settings.protection_hash.is_none());
-        assert!(settings.raw_xml.is_none(), "the verbatim capture still carries the element");
+        assert!(
+            settings.raw_xml.is_none(),
+            "the verbatim capture still carries the element"
+        );
     }
 
     /// The whole file-level encrypt: protect → serialize → RE-OPEN (parse) →
@@ -432,8 +519,7 @@ mod tests {
         let mut doc = minimal();
         let body = doc.docx_body.as_mut().expect("body");
         let mut settings = DocxSettings::default();
-        let (salt, hash) =
-            protect_settings(&mut settings, "open sesame").expect("protect");
+        let (salt, hash) = protect_settings(&mut settings, "open sesame").expect("protect");
         body.settings = Some(settings);
 
         // 2. serialize — the settings part carries the password form element
