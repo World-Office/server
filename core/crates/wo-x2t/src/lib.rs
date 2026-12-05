@@ -3,6 +3,28 @@
 //! Routes conversion requests between format modules and manages
 //! the conversion pipeline. Replaces the C++ X2tConverter (38 files).
 
+// The tests/*.rs suites are lib test modules (autotests = false) so the
+// whole crate has exactly one test target; they keep referencing the crate
+// by its own name via this self-extern.
+#[cfg(test)]
+extern crate self as wo_x2t;
+
+#[cfg(test)]
+#[path = "../tests/convert_docx_to_html.rs"]
+mod convert_docx_to_html_it;
+
+#[cfg(test)]
+#[path = "../tests/convert_sample_docx_to_html.rs"]
+mod convert_sample_docx_to_html_it;
+
+#[cfg(test)]
+#[path = "../tests/converter_gaps.rs"]
+mod converter_gaps_it;
+
+#[cfg(test)]
+#[path = "../tests/hf_real.rs"]
+mod hf_real_it;
+
 pub mod converter;
 pub mod converters;
 pub mod error;
