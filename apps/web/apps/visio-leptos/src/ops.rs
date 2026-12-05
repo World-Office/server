@@ -31,6 +31,10 @@ pub const GRID_IN: f64 = 0.25;
 /// The default step a plain "moveShape" nudge takes (the bar button carries no args).
 pub const NUDGE_IN: f64 = 0.5;
 
+/// Each paste walks the captured copy a little further down-right (Word's offset idiom —
+/// repeated pastes never stack invisibly on top of each other).
+pub const PASTE_STEP_IN: f64 = 0.25;
+
 /// Insert/new-shape footprint in inches — the React palette's default node size.
 pub const SHAPE_W_IN: f64 = 2.5;
 pub const SHAPE_H_IN: f64 = 1.2;
@@ -55,6 +59,19 @@ pub struct AppCtx {
     pub dark: RwSignal<bool>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
+    /// The session-local shape clipboard (`copy`/`cut` fill it, `paste` drains it). Full
+    /// wo-visio model shapes, each with the page it was captured from — there is no browser
+    /// round-trip in this sync bus (word's clipboard store, model-shaped). `Mutex` like the
+    /// undo stacks: the pixel closure must stay `Send + Sync`.
+    pub clipboard: Mutex<Clipboard>,
+}
+
+/// What the clipboard holds: the captured `(source page, shape)` pairs plus how many pastes
+/// this capture has already served (each one walks the copy further down-right).
+#[derive(Default)]
+pub struct Clipboard {
+    pub shapes: Vec<(usize, VisioShape)>,
+    pub pastes: usize,
 }
 
 impl AppCtx {
@@ -71,6 +88,7 @@ impl AppCtx {
             dark: RwSignal::new(false),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
+            clipboard: Mutex::new(Clipboard::default()),
         };
         ctx.set_sizes();
         ctx
@@ -799,11 +817,13 @@ fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
         "undo" => Some(undo(cmd, ctx)),
         "redo" => Some(redo(cmd, ctx)),
-        // Honest refusals: clipboard/find hosts are not wired in this app yet (the React
-        // app's cut/copy/paste/find/format are Monaco code-editor commands anyway).
-        "cut" => Some(Err("no clipboard host yet — select the shape and use deleteShape".into())),
-        "copy" => Some(Err("no clipboard host yet — use duplicateShape to copy a selected shape".into())),
-        "paste" => Some(Err("no clipboard host yet — nothing was ever copied in this session".into())),
+        // The shape clipboard: copy/cut capture the selection as full wo-visio model shapes
+        // into the session clipboard, paste re-inserts them (Word's down-right offset).
+        // Nothing selected / nothing captured is an honest no-op Ok — never a fake effect,
+        // never a refusal for a state the app can be in.
+        "cut" => Some(cut_shapes(cmd, ctx)),
+        "copy" => Some(copy_shapes(cmd, ctx)),
+        "paste" => Some(paste_shapes(cmd, ctx)),
         "find" => Some(Err("no text find host — shape labels are edited through the engine model, not a find bar (yet)".into())),
         // The text-replace host: shape text lives in the wo-visio model, so a model-level
         // replace is real. The bar button carries no find-bar value: value-less it re-labels
@@ -914,6 +934,140 @@ fn replace(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
         Some(f) => replace_text(cmd, ctx, f, cmd.get("with").unwrap_or("")),
         None => replace_labels(cmd, ctx),
     }
+}
+
+// ── module: edit — the shape clipboard ──────────────────────────────────────────────────────
+
+/// Capture the selection into the session clipboard as full wo-visio model shapes, each
+/// tagged with the page it came from. Empty helper shared by copy/cut: the shapes IN
+/// SELECTION ORDER OF THE MODEL (page, then model order) — deterministic for tests.
+fn capture_selection(doc: &VisioDocument, sel: &[String]) -> Vec<(usize, VisioShape)> {
+    let mut out = vec![];
+    for (pi, p) in doc.pages.iter().enumerate() {
+        for s in &p.shapes {
+            if sel.iter().any(|id| id == &s.id) {
+                out.push((pi, s.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Store a capture, resetting the paste offset counter (a fresh capture pastes from the
+/// copied position again).
+fn store_capture(ctx: &AppCtx, shapes: Vec<(usize, VisioShape)>) {
+    *ctx.clipboard.lock().expect("clipboard lock") = Clipboard { shapes, pastes: 0 };
+}
+
+/// The no-selection report for copy/cut (word's clipboard idiom: an honest no-op Ok — the
+/// clipboard is deliberately NOT touched).
+fn nothing_selected_note() -> String {
+    "nothing selected — the clipboard is unchanged".into()
+}
+
+/// copy: the selected shapes → the clipboard. The document is untouched (no undo snapshot).
+fn copy_shapes(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    let sel = ctx.selection.get_untracked();
+    let captured = ctx.doc.with_untracked(|d| capture_selection(d, &sel));
+    if captured.is_empty() {
+        return Ok(nothing_selected_note());
+    }
+    let n = captured.len();
+    store_capture(ctx, captured);
+    Ok(format!("copied {n} shape(s) to the clipboard"))
+}
+
+/// cut: capture FIRST (inside the one mutation path), then remove the shapes — the
+/// deleteShape rule applies (glued connectors go with their shapes), selection clears.
+fn cut_shapes(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    if ctx.selection.get_untracked().is_empty() {
+        return Ok(nothing_selected_note());
+    }
+    ctx.mutate(|doc| {
+        let sel = ctx.selection.get_untracked();
+        let captured = capture_selection(doc, &sel);
+        if captured.is_empty() {
+            return Ok(nothing_selected_note());
+        }
+        let ids: Vec<String> = captured.iter().map(|(_, s)| s.id.clone()).collect();
+        let mut connectors = 0usize;
+        for p in doc.pages.iter_mut() {
+            p.shapes.retain(|s| !ids.contains(&s.id));
+            let cbefore = p.connectors.len();
+            p.connectors.retain(|c| {
+                !(c.from_shape_id
+                    .as_deref()
+                    .is_some_and(|f| ids.iter().any(|id| id == f))
+                    || c.to_shape_id
+                        .as_deref()
+                        .is_some_and(|t| ids.iter().any(|id| id == t)))
+            });
+            connectors += cbefore - p.connectors.len();
+        }
+        let n = captured.len();
+        store_capture(ctx, captured);
+        ctx.selection.set(vec![]);
+        Ok(format!(
+            "cut {n} shape(s) to the clipboard{maybe_conn} — selection cleared",
+            maybe_conn = if connectors > 0 {
+                format!(" with {connectors} glued connector(s)")
+            } else {
+                String::new()
+            }
+        ))
+    })
+}
+
+/// paste: re-insert the captured shapes with FRESH ids, `{name} (copy)` names and Word's
+/// offset (each paste of one capture walks PASTE_STEP_IN further down-right). The pasted
+/// shapes become the selection, like every insert in this app.
+fn paste_shapes(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let _ = cmd;
+    let entry_shapes = ctx.clipboard.lock().expect("clipboard lock").shapes.clone();
+    if entry_shapes.is_empty() {
+        return Ok("the clipboard is empty — nothing to paste".into());
+    }
+    let nth = ctx.clipboard.lock().expect("clipboard lock").pastes;
+    let offset = PASTE_STEP_IN * (nth as f64 + 1.0);
+    let page_count = ctx.doc.with_untracked(|d| d.pages.len());
+    if page_count == 0 {
+        return Err("the document has nowhere to paste — open a diagram first".into());
+    }
+    ctx.mutate(|doc| {
+        let mut pasted_ids: Vec<String> = vec![];
+        let mut pages: Vec<usize> = vec![];
+        for (src_page, shape) in &entry_shapes {
+            // A capture can outlive its source page (a later paste after a page delete):
+            // clamp to the last page instead of vanishing.
+            let page = (*src_page).min(doc.pages.len().saturating_sub(1));
+            let id = next_shape_id(doc);
+            let mut copy = shape.clone();
+            copy.id = id.clone();
+            if let Some(name) = copy.name.take() {
+                copy.name = Some(format!("{name} (copy)"));
+            }
+            copy.x += offset;
+            copy.y += offset;
+            if !pages.contains(&page) {
+                pages.push(page);
+            }
+            doc.pages[page].shapes.push(copy);
+            pasted_ids.push(id);
+        }
+        let page_list = pages
+            .iter()
+            .map(|p| (p + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        ctx.clipboard.lock().expect("clipboard lock").pastes += 1;
+        ctx.selection.set(pasted_ids.clone());
+        Ok(format!(
+            "pasted {} shape(s) from the clipboard onto page(s) {page_list} — offset +{offset:.2} in down-right, selected",
+            pasted_ids.len()
+        ))
+    })
 }
 
 fn undo(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
@@ -1312,7 +1466,7 @@ mod tests {
         let d3 = ok_cmd(&Command::new("toggleThemeVisio").arg("value", "true"), &ctx);
         assert!(d3.contains("dark theme on"), "{d3}");
         assert!(ctx.dark.get_untracked(), "value=true forces dark");
-        for honest in ["cut", "copy", "paste", "find", "formatDocument"] {
+        for honest in ["find", "formatDocument"] {
             let r = refused(honest, &ctx);
             assert!(!r.is_empty(), "{honest} must explain itself");
         }
@@ -1543,5 +1697,134 @@ mod tests {
                 .any(|c| (c[0], c[1], c[2]) == (0x42, 0x85, 0xf4)),
             "the blue Process shape is painted"
         );
+    }
+
+    // ── the shape clipboard ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn copy_then_paste_puts_a_second_shape_in_the_model() {
+        let ctx = ctx();
+        // Empty state: both ends of the pair are honest no-op Oks, and neither touches the
+        // document nor pushes an undo snapshot.
+        assert!(ok("copy", &ctx).contains("nothing selected"));
+        assert!(ok("paste", &ctx).contains("the clipboard is empty"));
+        assert_eq!(ctx.undo.lock().expect("undo lock").len(), 0);
+        assert_eq!(shapes(&ctx), 0);
+
+        // Select (insert selects the NEW shape), copy, paste — the task's acceptance walk.
+        ok("insertRectangle", &ctx);
+        assert_eq!(ok("copy", &ctx), "copied 1 shape(s) to the clipboard");
+        assert_eq!(shapes(&ctx), 1, "copy alone changes nothing in the model");
+        let detail = ok("paste", &ctx);
+        assert_eq!(shapes(&ctx), 2, "paste re-inserts through the wo-visio model");
+        assert!(detail.contains("offset +0.25 in"), "{detail}");
+        ctx.doc.with_untracked(|d| {
+            let a = &d.pages[0].shapes[0];
+            let b = &d.pages[0].shapes[1];
+            assert_eq!(b.id, "2", "the pasted copy takes the next free id");
+            assert_eq!(
+                b.name.as_deref(),
+                Some("Rectangle.1 (copy)"),
+                "duplicating names, like duplicateShape"
+            );
+            assert_eq!(
+                (b.x, b.y),
+                (a.x + PASTE_STEP_IN, a.y + PASTE_STEP_IN),
+                "Word's down-right paste offset"
+            );
+            assert_eq!(b.width, a.width, "the geometry travels with the copy");
+            assert_eq!(b.text, a.text, "so does the label");
+            assert_eq!(b.fill_color, a.fill_color, "and the fill");
+        });
+        // The pasted copy is selected, like every insert.
+        assert_eq!(ctx.selection.get_untracked(), vec!["2".to_string()]);
+        // And the paste is undoable like every mutation.
+        ok("undo", &ctx);
+        assert_eq!(shapes(&ctx), 1);
+        ok("redo", &ctx);
+        assert_eq!(shapes(&ctx), 2);
+    }
+
+    #[test]
+    fn cut_moves_the_selection_into_the_clipboard_and_glued_connectors_go() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx);
+        ok("insertEllipse", &ctx);
+        ctx.selection.set(vec!["1".into(), "2".into()]);
+        ok("connectShapes", &ctx);
+        assert_eq!(connectors(&ctx), 1);
+        let detail = ok("cut", &ctx);
+        assert!(detail.contains("cut 2 shape(s) to the clipboard"), "{detail}");
+        assert!(
+            detail.contains("with 1 glued connector(s)"),
+            "{detail}"
+        );
+        assert_eq!(shapes(&ctx), 0, "cut removes from the model");
+        assert_eq!(connectors(&ctx), 0);
+        assert!(ctx.selection.get_untracked().is_empty());
+        // Paste restores BOTH shapes on the source page, with fresh ids and both selected.
+        let detail = ok("paste", &ctx);
+        assert!(detail.contains("pasted 2 shape(s)"), "{detail}");
+        assert_eq!(shapes(&ctx), 2);
+        assert_eq!(connectors(&ctx), 0, "connectors are not part of the clipboard");
+        assert_eq!(
+            ctx.selection.get_untracked(),
+            vec!["1".to_string(), "2".to_string()],
+            "both pasted copies selected (fresh ids — the model was emptied by the cut)"
+        );
+        ctx.doc.with_untracked(|d| {
+            assert_eq!(d.pages[0].shapes[0].name.as_deref(), Some("Rectangle.1 (copy)"));
+            assert_eq!(d.pages[0].shapes[1].name.as_deref(), Some("Ellipse.1 (copy)"));
+        });
+    }
+
+    #[test]
+    fn cut_without_selection_is_an_honest_noop_ok() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx);
+        ok("clearSelection", &ctx);
+        assert_eq!(shapes(&ctx), 1);
+        assert_eq!(
+            ok("cut", &ctx),
+            "nothing selected — the clipboard is unchanged"
+        );
+        assert_eq!(shapes(&ctx), 1, "the noop cut must not eat the document");
+        // And the clipboard still holds whatever was captured before.
+        ok("selectAll", &ctx);
+        ok("copy", &ctx);
+        ok("clearSelection", &ctx);
+        ok("cut", &ctx); // noop — clipboard KEEPS the copy
+        ok("paste", &ctx);
+        assert_eq!(shapes(&ctx), 2);
+    }
+
+    #[test]
+    fn repeated_pastes_walk_the_copy_down_right_like_word() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx);
+        ok("copy", &ctx);
+        let (ax, ay) = ctx.doc.with_untracked(|d| (d.pages[0].shapes[0].x, d.pages[0].shapes[0].y));
+        ok("paste", &ctx);
+        ok("paste", &ctx);
+        assert_eq!(shapes(&ctx), 3);
+        ctx.doc.with_untracked(|d| {
+            let first = &d.pages[0].shapes[1];
+            let second = &d.pages[0].shapes[2];
+            assert_eq!((first.x, first.y), (ax + 0.25, ay + 0.25), "paste #1");
+            assert_eq!((second.x, second.y), (ax + 0.5, ay + 0.5), "paste #2");
+        });
+        // A fresh capture resets the offset walk back to the copied position.
+        ctx.selection.set(vec!["3".into()]);
+        ok("copy", &ctx);
+        ok("paste", &ctx);
+        ctx.doc.with_untracked(|d| {
+            let src = &d.pages[0].shapes[2];
+            let fresh = &d.pages[0].shapes[3];
+            assert_eq!(
+                (fresh.x, fresh.y),
+                (src.x + 0.25, src.y + 0.25),
+                "a new capture starts its own offset walk"
+            );
+        });
     }
 }
