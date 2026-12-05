@@ -1,6 +1,7 @@
 //! The canvas host: pages rasterized by the engine, the text-input path (keyboard, IME,
-//! clipboard), and the caret/selection overlay. Same flow as the React `CanvasEditor.tsx`:
-//! click → engine hit-test → caret; edit → layout JSON → repaint. Differences are deliberate:
+//! clipboard), and the caret/selection/gridlines overlay. Same flow as the React
+//! `CanvasEditor.tsx`: click → engine hit-test → caret; edit → layout JSON → repaint.
+//! Differences are deliberate:
 //! typed text goes through `insert_text` (UTF-8 safe), the overlay is positioned DOM nodes (a
 //! caret move never re-uploads page pixels), and the clipboard uses native copy/cut/paste events.
 
@@ -22,6 +23,10 @@ pub struct PageView {
     pub pages: RwSignal<Vec<(u32, u32)>>,
     pub rev: RwSignal<u32>,
     pub overlay: RwSignal<Overlay>,
+    /// View > Gridlines (`ribbon::ops::view` flips it): the overlay draws the document grid
+    /// over every page while it is on. Host-side view state — the engine has no gridlines op
+    /// and the pixels are untouched, the grid lives in the DOM overlay like caret/selection.
+    pub gridlines: RwSignal<bool>,
 }
 
 /// Cheap overlay state, drawn as absolutely-positioned `<div>`s on top of the page canvases.
@@ -38,6 +43,7 @@ impl PageView {
             pages: RwSignal::new(vec![]),
             rev: RwSignal::new(0),
             overlay: RwSignal::new(Overlay::default()),
+            gridlines: RwSignal::new(false),
         }
     }
 
@@ -323,6 +329,26 @@ fn rect_style(r: Rect) -> String {
     )
 }
 
+/// Grid spacing: half an inch at 96 dpi — Word's default document grid.
+const GRID_STEP_PX: i32 = 48;
+/// Grid line colour: a hairline grey that reads against the white paper without competing
+/// with the text.
+const GRID_LINE: &str = "rgba(0,0,0,0.14)";
+
+/// The gridlines overlay's inline style: 1 px lines every [`GRID_STEP_PX`] px in both
+/// directions over the whole page. Inline (like the `.sel` rects, not a CSS file), and drawn
+/// inside `.page` so it scales with the CSS zoom exactly like the canvas underneath;
+/// `pointer-events: none` keeps clicks on the canvas.
+fn grid_style() -> String {
+    format!(
+        "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;\
+         background-image:repeating-linear-gradient(to right,{line} 0,{line} 1px,transparent 1px,{step}px),\
+         repeating-linear-gradient(to bottom,{line} 0,{line} 1px,transparent 1px,{step}px)",
+        line = GRID_LINE,
+        step = GRID_STEP_PX,
+    )
+}
+
 /// One page: the raster plus its selection rects and caret. Repaints when `view.rev` moves.
 #[component]
 fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
@@ -349,6 +375,9 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
             }
         >
             <canvas node_ref=canvas width=w height=h></canvas>
+            <Show when=move || host.view.gridlines.get()>
+                <div class="gridlines" style=grid_style()></div>
+            </Show>
             <For
                 each=move || {
                     host.view.overlay.with(|o| o.selection.get(page).cloned().unwrap_or_default())
@@ -460,7 +489,29 @@ pub fn Editor(
 
 #[cfg(test)]
 mod tests {
-    use super::edits_document;
+    use super::*;
+
+    /// The gridlines overlay: a half-inch grid in both directions, over the whole page,
+    /// transparent to clicks.
+    #[test]
+    fn gridlines_style_draws_a_half_inch_grid() {
+        let s = super::grid_style();
+        assert!(s.contains("repeating-linear-gradient(to right"), "{s}");
+        assert!(s.contains("repeating-linear-gradient(to bottom"), "{s}");
+        assert!(s.contains("48px"), "{s}");
+        assert!(s.contains("position:absolute"), "{s}");
+        assert!(s.contains("pointer-events:none"), "{s}");
+    }
+
+    /// The flag the View > Gridlines toggle flips starts off (the spec's default) and lives
+    /// on the view, so every mounted page canvas sees the same state.
+    #[test]
+    fn gridlines_flag_starts_off() {
+        let v = super::PageView::new();
+        assert!(!v.gridlines.get());
+        v.gridlines.set(true);
+        assert!(v.gridlines.get());
+    }
 
     /// Viewing mode refuses the keys that edit and keeps the ones that only move or select.
     #[test]

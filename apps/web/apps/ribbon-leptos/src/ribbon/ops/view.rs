@@ -1,7 +1,7 @@
-//! View ops (`ribbon::ops`): zoomIn, zoomOut, zoomTo100, fitToWidth, fitToPage and
-//! toggleDarkDocument — plus honest `Err`s for gridlines and macros. Multiple pages, the ruler,
-//! the navigation pane and the interface theme live in their own modules (`multipage`, `ruler`,
-//! `navigation`, `theme`), each owning its files.
+//! View ops (`ribbon::ops`): zoomIn, zoomOut, zoomTo100, fitToWidth, fitToPage,
+//! toggleDarkDocument and toggleGridlines — plus an honest `Err` for macros. Multiple pages,
+//! the ruler, the navigation pane and the interface theme live in their own modules
+//! (`multipage`, `ruler`, `navigation`, `theme`), each owning its files.
 //!
 //! Zoom is HOST-SIDE: the engine has no zoom op and the canvas bitmap never changes. The module
 //! keeps one factor (1.0 = 100%) in a signal created by [`Panel`] (a signal can only be made
@@ -13,6 +13,10 @@
 //!
 //! The dark document is a `dark-document` class on `<body>` plus a CSS filter on the canvas: the
 //! user sees inverted paper, the engine's pixels are untouched (`woProbe('dark')` is identical).
+//!
+//! Gridlines are HOST-SIDE too: the flag lives on the editor's [`crate::editor::PageView`] and
+//! the editor's overlay layer (`editor.rs`, the one that draws caret and selection) renders a
+//! half-inch grid over every page while it is on — no re-raster, the canvas pixels are untouched.
 //!
 //! Command NAMES are owned, matched on `cmd.command` — never on `cmd.id`: the View/Home/Plugins/
 //! Draw twins (`draw-zoom-in`, `draw-fit-to-page`, …) carry the SAME command as their originals.
@@ -57,7 +61,6 @@ const FIT_PAGE_TEXT: &str = "fit to page";
 
 /// The honest `Err` texts (lib.rs prefixes `"<command> failed — "`: they must not start with
 /// the command name themselves).
-const ERR_GRIDLINES: &str = "gridlines are not rendered yet";
 const ERR_MACROS: &str = "macros are not available in the editor";
 const ERR_NO_PANEL: &str = "the view panel is not mounted";
 
@@ -67,7 +70,7 @@ thread_local! {
     static ZOOM: Cell<Option<RwSignal<f64>>> = const { Cell::new(None) };
 }
 
-pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
+pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
         return None;
     }
@@ -78,7 +81,7 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         "fitToWidth" => fit(Fit::Width),
         "fitToPage" => fit(Fit::Page),
         "toggleDarkDocument" => toggle_dark_document(cmd.value.as_deref()),
-        "toggleGridlines" => Err(ERR_GRIDLINES.into()),
+        "toggleGridlines" => toggle_gridlines(cmd.value.as_deref(), ui),
         "macros" | "recordMacro" | "pauseMacroRecording" => Err(ERR_MACROS.into()),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
@@ -156,6 +159,56 @@ fn toggle_dark_document(value: Option<&str>) -> Result<String, String> {
         "dark document off".into()
     })
 }
+
+/// Gridlines on/off. The checkbox sends the new state ("true"/"false"); without a value the
+/// flag flips. The flag is the editor's [`crate::editor::PageView::gridlines`] signal — the
+/// overlay draws the document grid over every page while it is on — so this is a REAL toggle:
+/// the pages visibly change, the engine's pixels and layout do not (there is no engine op and
+/// none is needed; the grid is view furniture, like the ruler).
+fn toggle_gridlines(value: Option<&str>, ui: &Ui) -> Result<String, String> {
+    // Untracked read on purpose: `exec` runs inside lib.rs's dispatch effect.
+    let current = ui.view.gridlines.try_get().unwrap_or(false);
+    let now = next_gridlines(value, current);
+    ui.view.gridlines.set(now);
+    sync_gridlines_dom(now);
+    Ok(if now {
+        "gridlines on".into()
+    } else {
+        "gridlines off".into()
+    })
+}
+
+/// The next gridlines state: the checkbox's explicit value ("true"/"false") wins, no value
+/// flips. (The checkbox's click count starts from the spec's `gridlinesVisible` default —
+/// `false` — which is also the flag's, so value and flip agree here.)
+fn next_gridlines(value: Option<&str>, current: bool) -> bool {
+    value.map_or(!current, |v| v == "true")
+}
+
+/// Browser-only touches after a gridlines flip: sync the View checkbox's DOM (its glyph follows
+/// the spec's ctx field, which nothing updates — same drift [`super::ruler`] fixes) and put the
+/// keyboard back in the editor. Host twin below: under `cargo test` there is no DOM.
+#[cfg(target_arch = "wasm32")]
+fn sync_gridlines_dom(on: bool) {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("gridlines"))
+        .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+    {
+        let _ = el.set_attribute("aria-pressed", if on { "true" } else { "false" });
+        if let Ok(Some(glyph)) = el.query_selector(".box") {
+            let text = if on { "☑" } else { "☐" };
+            let _ = glyph
+                .dyn_into::<HtmlElement>()
+                .map(|g| g.set_text_content(Some(text)));
+        }
+    }
+    crate::editor::focus_input();
+}
+
+/// Host twin of [`sync_gridlines_dom`]: no DOM to sync, no input to refocus.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_gridlines_dom(_on: bool) {}
 
 // ── pure geometry (host-tested) ───────────────────────────────────────────────────────────────
 
@@ -481,5 +534,66 @@ mod tests {
         for c in ["bold", "fontSize", "undo", "cut", "selectAll"] {
             assert!(!owns(c), "{c} belongs to another module");
         }
+    }
+
+    /// A minimal `Ui` for command tests: a fresh view (gridlines off, the spec's
+    /// `gridlinesVisible` default), no document behind the handle (gridlines never touch it).
+    fn grid_ui() -> Ui {
+        Ui {
+            doc: 0,
+            view: crate::editor::PageView::new(),
+            pressed: crate::ribbon::control::Pressed::new(Vec::new()),
+            status: RwSignal::new(String::new()),
+        }
+    }
+
+    fn grid_cmd(value: Option<&str>) -> Cmd {
+        Cmd {
+            id: "gridlines",
+            command: "toggleGridlines",
+            value: value.map(str::to_string),
+        }
+    }
+
+    /// THE toggle: `toggleGridlines` flips the editor's gridlines flag — the flag the page
+    /// overlay draws the document grid from. The checkbox sends the new state explicitly;
+    /// a command without a value flips. Status says the truth either way.
+    #[test]
+    fn toggle_gridlines_flips_the_page_view_flag() {
+        let ui = grid_ui();
+        assert!(!ui.view.gridlines.get(), "starts off (the spec default)");
+        let r = exec(&grid_cmd(Some("true")), &ui)
+            .expect("toggleGridlines is owned")
+            .expect("toggling on must succeed");
+        assert_eq!(r, "gridlines on");
+        assert!(ui.view.gridlines.get());
+
+        let r = exec(&grid_cmd(Some("false")), &ui).unwrap().unwrap();
+        assert_eq!(r, "gridlines off");
+        assert!(!ui.view.gridlines.get());
+
+        // no value: flips (an out-of-band caller, e.g. the keyboard path, gets the same deal)
+        exec(&grid_cmd(None), &ui).unwrap().unwrap();
+        assert!(ui.view.gridlines.get());
+        exec(&grid_cmd(None), &ui).unwrap().unwrap();
+        assert!(!ui.view.gridlines.get());
+        // "false" while off stays off (idempotent, still reported honestly)
+        assert_eq!(
+            exec(&grid_cmd(Some("false")), &ui).unwrap().unwrap(),
+            "gridlines off"
+        );
+    }
+
+    /// The state decision itself, without the dispatch: an explicit value wins, nothing flips.
+    #[test]
+    fn next_gridlines_value_wins_flip_falls_back() {
+        assert!(next_gridlines(Some("true"), false));
+        assert!(next_gridlines(Some("true"), true));
+        assert!(!next_gridlines(Some("false"), true));
+        assert!(!next_gridlines(Some("false"), false));
+        assert!(next_gridlines(None, false));
+        assert!(!next_gridlines(None, true));
+        // anything but "true" is off — the checkbox only ever sends "true"/"false"
+        assert!(!next_gridlines(Some(""), true));
     }
 }
