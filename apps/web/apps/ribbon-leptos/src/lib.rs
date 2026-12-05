@@ -18,6 +18,11 @@ use wasm_bindgen::JsCast;
 pub(crate) const BLANK_DOCX: &[u8] =
     include_bytes!("../../../../../assets/templates/new/en-US/new.docx");
 
+/// The parity sweep's rich fixture (tests/fixture/rich-fixture.docx — a running footer, a
+/// field TOC and an anchored comment; see make-fixture.py). The sweep boots the app with
+/// `?doc=` over these bytes; the host tests prove the engine reads all three states back.
+pub(crate) const FIXTURE_DOCX: &[u8] = include_bytes!("../tests/fixture/rich-fixture.docx");
+
 /// Gate hook: run bold through the engine. With `use_app_doc` it exercises the APP's document
 /// handle (the one the ribbon's click handler uses) instead of a fresh one — separates
 /// "the engine call crashes" from "the app's document handle is bad".

@@ -28,12 +28,37 @@ async function run() {
   const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 }, permissions: ["clipboard-read", "clipboard-write"] })).newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message.split('\n')[0]));
-  await page.goto(url, { waitUntil: 'networkidle' });
+  // Boot with the rich fixture (tests/fixture/rich-fixture.docx — a running footer, a field
+  // TOC and an anchored comment; the ?doc= raw-bytes fetch is the app's own boot path). The
+  // commands whose pre-condition lives in the DOCUMENT are then measured DOING their job:
+  // remove-footer, update-toc, delete-comment, resolve-comment (and View:macros replays the
+  // macro recorded below). A missing fixture must fail loudly — the HONEST ratchet depends
+  // on the states being there, so there is no silent fall-back to the blank document.
+  await page.goto(`${url}?doc=${encodeURIComponent(new URL('rich-fixture.docx', url).href)}`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', null, { timeout: 20000 });
   await page.evaluate(() => window.woSetEditMode(true));
   await page.locator('.page').first().click();
   await page.keyboard.type('sweep');
   await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'insert ok');
+
+  // The fixture's fourth state, the recorded macro, is session state (the engine's recorder
+  // lives in the wasm module): record one through the REAL ribbon controls — View ▸
+  // record-macro opens the capture window, a real structure op (Home ▸ bullet-list) is
+  // captured through the engine dispatch, the next record-macro click closes it.
+  await page.click('[role=tab]#tab-view');
+  await page.waitForSelector('#record-macro');
+  await page.click('#record-macro');
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'recording macro', null, { timeout: 5000 });
+  await page.click('[role=tab]#tab-home');
+  await page.waitForSelector('#bullet-list');
+  await page.click('#bullet-list');
+  await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, 'recording macro', { timeout: 5000 });
+  await page.click('[role=tab]#tab-view');
+  await page.waitForSelector('#record-macro');
+  await page.click('#record-macro');
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('macro recorded'), null, { timeout: 5000 });
+  await page.click('[role=tab]#tab-home');
+  await page.waitForTimeout(80);
 
   const tabs = await page.$$eval('[role=tab]', (els) => els.map((e) => ({ id: e.id, label: e.textContent.trim() })));
   const rows = [];

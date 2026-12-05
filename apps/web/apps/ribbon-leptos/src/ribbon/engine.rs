@@ -147,7 +147,9 @@ impl Doc {
             let fmt = toggle_off_if_pressed(cmd, fmt, pressed);
             wo_renderer_wasm::apply_formatting(h, &fmt, s, o, m)?
         } else if let Some(op) = structure_op_for_command(cmd.command) {
-            wo_renderer_wasm::apply_structure_op(h, op, s, o, m)?
+            let layout = wo_renderer_wasm::apply_structure_op(h, op, s, o, m)?;
+            record_macro_step(op, v);
+            layout
         } else {
             match cmd.command {
                 "undo" => wo_renderer_wasm::undo(h, s, o, m)?,
@@ -369,6 +371,25 @@ fn toggle_off_if_pressed(cmd: &Cmd, fmt: String, pressed: &Pressed) -> String {
     }
 }
 
+/// Feed the engine's macro recorder (while its capture window is open): the structure op the
+/// command just applied, with the command's value — the engine replays steps through the very
+/// same `apply_structure_op_with_value` arms, so a formatting command or undo/redo is NOT
+/// recorded (it could only ever replay as failed). The engine's own rules decide kept vs
+/// dropped (a paused window drops, a closed window ignores); the recorder's errors are
+/// irrelevant here — a refused capture must never fail the command that landed.
+fn record_macro_step(op: &str, value: Option<&str>) {
+    let open = serde_json::from_str::<serde_json::Value>(
+        &wo_renderer_wasm::session::macro_status(),
+    )
+    .unwrap_or_default()
+    .get("recording")
+    .and_then(|r| r.as_bool())
+    .unwrap_or(false);
+    if open {
+        let _ = wo_renderer_wasm::session::macro_record_op(op, value.unwrap_or(""));
+    }
+}
+
 /// Commands whose format JSON is a single boolean we can flip.
 fn toggle_key(command: &str) -> Option<&'static str> {
     match command {
@@ -470,7 +491,7 @@ mod engine_roundtrip_tests {
     /// sends bold:false → unpressed. This is the contract the UI depends on.
     #[test]
     fn bold_toggles_through_the_real_engine() {
-        let d = Doc::open(BLANK_DOCX).expect("open");
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
         d.layout().expect("layout");
         let pressed = Pressed::default();
         let cmd = Cmd {
@@ -499,7 +520,7 @@ mod engine_roundtrip_tests {
 
     #[test]
     fn non_engine_commands_are_reported_unhandled_not_errors() {
-        let d = Doc::open(BLANK_DOCX).expect("open");
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
         d.layout().expect("layout");
         let pressed = Pressed::default();
         let cut = Cmd {
@@ -525,6 +546,7 @@ mod engine_roundtrip_tests {
 #[cfg(test)]
 mod host_tests {
     use super::*;
+    use serde_json::json;
 
     fn doc() -> Doc {
         let d = Doc::open(crate::BLANK_DOCX).expect("open");
@@ -647,6 +669,126 @@ mod host_tests {
         assert!(
             d.selected_text().contains("Hell"),
             "undo brought the 'o' back"
+        );
+    }
+
+    /// The rich fixture the parity sweep boots with (`?doc=`): the engine reads all three
+    /// document states back — the comment thread, the running footer and the TOC field —
+    /// and the fixture's ops do their job on them.
+    #[test]
+    fn the_rich_sweep_fixture_opens_with_footer_toc_and_comment() {
+        let d = Doc::open(crate::FIXTURE_DOCX).expect("open");
+        d.layout().expect("layout");
+
+        // the comments: catalogue entries + the anchored threads the panel lists
+        let ts = crate::ribbon::ops::comments::threads(&d);
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert_eq!(ts[0].id, "1");
+        assert_eq!(ts[0].author, "Ada Lovelace");
+        assert_eq!(ts[0].text, "Rewrite this opening.");
+        assert_eq!(ts[0].anchor, "alpha beta gamma");
+        let second = ts.iter().find(|t| t.id == "2").expect("thread 2");
+        assert_eq!(second.author, "Grace Hopper");
+        assert_eq!(second.text, "Tighten this sentence.");
+
+        // the TOC: update-toc rewrites the stale field result from the outline levels
+        let model = || -> serde_json::Value {
+            serde_json::from_str(&d.model().expect("model")).expect("model JSON")
+        };
+        assert_eq!(
+            model()["blocks"][1]["fields"][0]["cached_result"],
+            json!("First chapter"),
+            "the baked-in result is stale (Second chapter is missing)"
+        );
+        d.structure_value("update-toc", "").expect("update");
+        assert_eq!(
+            model()["blocks"][1]["fields"][0]["cached_result"],
+            json!("First chapter\nSecond chapter"),
+            "{:#?}",
+            model()["blocks"][1]["fields"]
+        );
+
+        // the footer: remove-footer clears the region the sectPr reference resolved
+        assert!(model()["footer"].is_object(), "{:#?}", model()["footer"]);
+        d.structure_value("remove-footer", "").expect("remove footer");
+        assert!(model()["footer"].is_null(), "{:#?}", model()["footer"]);
+    }
+
+    /// A structure op applied while the macro recorder's window is open is captured as a
+    /// replayable step (the browser's dispatch path now feeds the recorder; before this the
+    /// engine recorded nothing and every real playback refused "no macro recorded").
+    #[test]
+    fn a_structure_op_while_recording_is_captured_and_replays() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        d.layout().expect("layout");
+        d.insert_text("alpha").expect("type");
+
+        wo_renderer_wasm::session::macro_record_start().expect("start");
+        let out = d.exec(
+            &Cmd {
+                id: "bullet-list",
+                command: "bulletList",
+                value: None,
+            },
+            &Pressed::default(),
+        );
+        assert!(matches!(out, Ok(Some(_))), "the op lands: {out:?}");
+        assert_eq!(
+            wo_renderer_wasm::session::macro_record_stop().expect("stop"),
+            "macro recorded (1 ops)"
+        );
+
+        let st: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::session::macro_status()).unwrap();
+        assert_eq!(st["ops"], json!(["bullet-list"]));
+        let summary = wo_renderer_wasm::session::macro_playback(
+            d.handle(),
+            d.page_setup().size,
+            d.page_setup().orientation,
+            d.page_setup().margin_pt,
+        )
+        .expect("replay");
+        let v: serde_json::Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(v["applied"], json!(1), "{summary}");
+        assert_eq!(v["failed"], json!(0), "{summary}");
+    }
+
+    /// Nothing is captured outside a capture window, and a formatting command is never
+    /// recorded: the recorder replays through the engine's structure-op arms only, so a
+    /// formatting step could only ever replay as failed.
+    #[test]
+    fn nothing_is_captured_outside_a_window_and_formatting_is_never_recorded() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        d.layout().expect("layout");
+        d.insert_text("alpha").expect("type");
+
+        d.exec(
+            &Cmd {
+                id: "bullet-list",
+                command: "bulletList",
+                value: None,
+            },
+            &Pressed::default(),
+        )
+        .expect("lands");
+        let st: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::session::macro_status()).unwrap();
+        assert_eq!(st["steps"], json!(0), "a closed window records nothing");
+
+        wo_renderer_wasm::session::macro_record_start().expect("start");
+        d.exec(
+            &Cmd {
+                id: "bold",
+                command: "bold",
+                value: None,
+            },
+            &Pressed::default(),
+        )
+        .expect("lands");
+        assert_eq!(
+            wo_renderer_wasm::session::macro_record_stop().expect("stop"),
+            "macro recorded (0 ops)",
+            "formatting is not a replayable step"
         );
     }
 }

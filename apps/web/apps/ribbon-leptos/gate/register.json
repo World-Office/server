@@ -1,20 +1,14 @@
 {
- "note": "dead-command register: re-baked 2026-12-05 on leptos-port (wo-wasm-a Wave A complete: 16 functional gaps closed \u2014 document theme model, gridlines, macros record/playback, review ops [compare/combine/mail-merge/encrypt/chat], text-from-file, shape rendering + draw-select tool, review-panel Escape-to-close, macros empty-state made an honest sentence). Live sweep: 217 controls, ok 165, err 5 [remove-footer/update-toc/delete-comment/resolve-comment/macros \u2014 all state-dependent empty-doc refusals: the op fires and refuses on the pre-condition], other 47, DEAD 0, NO-DISPATCH 0. gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write. 2026-12-05: HONEST set = the state-empty commands whose current err is the EXPECTED refusal (fixture doc lacks the pre-condition), not parity debt.",
+ "note": "dead-command register: re-baked 2026-12-05 on the RICH SWEEP FIXTURE (tests/fixture/rich-fixture.docx via ?doc= — a running footer, a field TOC, two anchored comments; plus a macro recorded through the real record-macro window in sweep.cjs). The former HONEST state-empty set is GONE — its five commands are measured DOING their job: remove-footer (footer removed), update-toc (TOC current), delete-comment (comment 1 at the caret), resolve-comment (comment 2 via the panel's first thread — Word's pane fallback, ribbon/ops/comments.rs), macros (replays 1/1 captured ops — the browser dispatch now feeds the engine recorder, ribbon/engine.rs record_macro_step). Live sweep: 217 controls, ok 169, err 0, other 48, DEAD 0, NO-DISPATCH 0, gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write.",
  "counts": {
   "controls": 217,
   "DEAD": 0,
-  "err": 5,
-  "ok": 165,
-  "other": 47,
+  "err": 0,
+  "ok": 169,
+  "other": 48,
   "NO-DISPATCH": 0
  },
  "DEAD": {},
  "NO-DISPATCH": [],
- "HONEST": [
-  "Layout:remove-footer",
-  "References:update-toc",
-  "Collaboration:delete-comment",
-  "Collaboration:resolve-comment",
-  "View:macros"
- ]
+ "HONEST": []
 }
