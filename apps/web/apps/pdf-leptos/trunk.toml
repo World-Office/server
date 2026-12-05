@@ -1,0 +1,6 @@
+# Trunk config for the pdf app. Lowercase ON PURPOSE — this is the file the PDF-LEPTOS
+# acceptance gate checks (`[ -f apps/web/apps/pdf-leptos/trunk.toml ]`), and trunk 0.22
+# reads trunk.toml / Trunk.toml / trunk.yaml / trunk.json alike.
+[build]
+target = "index.html"
+dist = "dist"
