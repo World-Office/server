@@ -14,6 +14,7 @@ pub mod ops;
 pub mod props;
 pub mod session;
 pub mod stub_model;
+pub mod theme;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
