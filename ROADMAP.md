@@ -130,7 +130,7 @@ campaign — every item is DONE and gate-measured; release work remains open.**
 - [ ] Optional: crates.io for reusable library crates (wo-common, wo-odf,
       wo-fonts, wo-renderer).
 
-## Phase 4 — Desktop & mobile
+## Phase 4 — Desktop & mobile  *(DEFERRED INDEFINITELY — directive 2026-12-06: focus on cloud)*
 
 - macOS (.dmg) and Windows (.msi) Tauri builds + signing; CI pipelines.
 - Android: audit `integrations/android/`, Tauri mobile target, touch editor
@@ -163,7 +163,30 @@ campaign — every item is DONE and gate-measured; release work remains open.**
 
 ## ODT standard / OOXML alternative (directive 2026-12-06)
 
-**Status: campaign `wo-odt-standard` running (director-driven, continuous).** The engine's I/O boundary inverts: ODT becomes the canonical open/save format, DOCX the alternative. The internal model stays `DocxBody` (the renderer rasterizes it); the new work is the `DocxBody<->OdfDocument` bridge in wo-x2t (which already depends on both crates), an `odt` arm in `create_document`, `Doc::to_odt()` as the default save, and the docserver/app defaulting to ODT. Done gate: `tests/parity/odt-standard-report.sh` (O1 bridge / O2 open-odt / O3 default-odt / O3a docx-alt / O4 no 5-app parity regression). After O1-O3 go green, the director finishes the roadmap remainder: export-to-file expansion, chart 3D, L4 fidelity for the non-docx editors, BEH-26/27/28/29, v1.0.0.
+**Status: DONE — campaign `wo-odt-standard` completed (ODTSTD gaps=0 @ 93067853).** The engine's
+I/O boundary inverts: ODT is the canonical open/save format, DOCX the alternative. `DocxBody<->
+OdfDocument` bridge in wo-x2t (+ mirrored in the renderer), `odt` arm in `create_document`,
+`Doc::to_odt()` as the default save, round-trip tests green, 5-app parity held at 0.
+
+## Finish the roadmap (directive 2026-12-06)
+
+**Status: the bounded remainder is DONE — campaign `wo-roadmap-finish` completed (FINISH
+ gaps=0 @ 2f22c3d1).** Word gained a real Export/Download-As control wired to the docserver
+conversion API (E1/E2), CHANGELOG.md + release-checklist.md for v1.0.0 (E3/E4), non-docx L4
+conformance probes in the harness (M1), and the BEH-26/27/28 OCO editing cohort (M2).
+
+**Remaining OPEN points are queued as SEQUENTIAL af campaigns (`tests/parity/wo-schedule.sh`) —
+CLOUD-FOCUSED (directive: Android + desktop editor deferred indefinitely):**
+
+1. `wo-beh29-reference` — BEH-29 OO behavioral reference (last unmeasured row; rig :8099 up).
+2. `wo-chart3d` — real 3-D projection render in wo-chart (replace the string stub).
+3. `wo-pluginstore` — docserver plugin store (install/persist/serve bundles) over /api/plugins.
+4. `wo-cloudauth` — docserver API auth (Bearer/x-api-key vs config secret) + token route.
+5. `wo-collab-durable` — collab persistence + tombstone-RGA (now in-memory full-text snapshots).
+6. `wo-helm-selfhost` — Helm chart packaging the cloud (docserver + editor static bundle).
+
+Done gate: `tests/parity/roadmap-extras-report.sh` (B1/C1/P1/I1/D1/O1 + R1/R2 guards). The v1.0.0
+TAG is a HUMAN-GATE (publish action — release-checklist.md documents it; never auto-created).
 
 ## Verification commands (how "done" is proven)
 
