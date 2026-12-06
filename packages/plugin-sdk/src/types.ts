@@ -17,6 +17,13 @@ export interface PluginManifest {
   homepage?: string
   /** Entry point relative to plugin directory (default: "src/index.ts") */
   main?: string
+  /**
+   * Bundled runtime entry asset (e.g. "entry.js") — when the plugin is
+   * installed on the document server, the cloud plugin store serves this
+   * asset at `GET /api/plugins/{id}/asset/{path}` and the editor loads it
+   * as the plugin runtime hook. Defaults to `"entry.js"` on the server.
+   */
+  entry?: string
   /** Lucide icon name for the plugin */
   icon?: string
 }

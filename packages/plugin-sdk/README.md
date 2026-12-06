@@ -256,6 +256,22 @@ Alternatively, distribute your plugin as a package:
 2. Users install it: `npm install your-plugin-name`
 3. Users configure it in World Office Plugin Manager by pointing to the installed path.
 
+### Cloud plugin store (hosted bundles)
+
+The document server ships a cloud plugin store that installs, enables and
+serves plugin **bundles** (a zip with a `manifest.json` plus a runtime
+`entry.js`) over `/api/plugins`:
+
+- `POST /api/plugins/install` — install a bundle (raw zip body)
+- `GET  /api/plugins` — list installed plugins + enable state
+- `POST /api/plugins/{id}/enable` / `POST /api/plugins/{id}/disable`
+- `GET  /api/plugins/{id}/asset/{path}` — serve the bundle's runtime entry
+- `DELETE /api/plugins/{id}` — uninstall
+
+A bundle's `manifest.json` must carry `id`, `name`, `version`, and `entry`
+(the runtime asset the store serves; defaults to `entry.js`). The `id` must
+match the plugin id (alphanumerics plus `-_.`).
+
 ## Examples
 
 - [hello-world](./examples/hello-world/) — Minimal plugin demonstrating all API features
