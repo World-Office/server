@@ -17,6 +17,7 @@ pub mod docx_util;
 pub mod editor_docs;
 pub mod editor_serve;
 pub mod hosting;
+pub mod plugins;
 pub mod render;
 pub mod static_files;
 pub mod store;
@@ -64,6 +65,8 @@ pub struct AppState {
     pub collab: Arc<collab::CollabHub>,
     /// In-memory agent-run audit (E20).
     pub agent_runs: Arc<api_ext::AgentRunStore>,
+    /// Cloud plugin store (installed bundles under `{data_dir}/plugins`).
+    pub plugins: Arc<plugins::PluginStore>,
 }
 
 impl AppState {
@@ -78,6 +81,9 @@ impl AppState {
             store: DocStore::new(&config.data_dir),
             collab: Arc::new(collab::CollabHub::new()),
             agent_runs: Arc::new(api_ext::AgentRunStore::new()),
+            plugins: Arc::new(plugins::PluginStore::new(
+                std::path::Path::new(&config.data_dir),
+            )),
             config,
             wopi_client,
             conversion_router: Arc::new(ConversionRouter::new()),
@@ -275,7 +281,12 @@ pub fn create_app(config: DocServerConfig) -> Router {
             "/api/documents/{id}/unlock",
             post(editor_docs::release_lock),
         )
-        .route("/api/plugins", get(editor_docs::plugins))
+        .route("/api/plugins", get(plugins::list))
+        .route("/api/plugins/install", post(plugins::install_bundle))
+        .route("/api/plugins/{id}/enable", post(plugins::enable))
+        .route("/api/plugins/{id}/disable", post(plugins::disable))
+        .route("/api/plugins/{id}/asset/{*path}", get(plugins::asset))
+        .route("/api/plugins/{id}", axum::routing::delete(plugins::uninstall))
         // upload (octet-stream; filename via query)
         .route("/api/upload", post(editor_docs::upload_document))
         // ── Collaboration (CRDT hub, SSE) ──

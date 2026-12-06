@@ -777,7 +777,35 @@ async fn test_doc_management_full_cycle() {
         StatusCode::OK
     );
 
-    // plugins registry
+    // cloud plugin store: install a bundle, then list the catalog
+    let mut bundle = Vec::new();
+    {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut bundle));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(
+            br#"{"id":"testplugins","name":"Test Plugin","version":"1.0.0","description":"e2e","entry":"entry.js"}"#,
+        )
+        .unwrap();
+        zw.start_file("entry.js", opts).unwrap();
+        zw.write_all(b"export default {};\n").unwrap();
+    }
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/plugins/install")
+                .header("content-type", "application/zip")
+                .body(Body::from(bundle))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "install must succeed");
+
+    // plugins catalog now lists the installed bundle
     let resp = app
         .clone()
         .oneshot(
@@ -793,7 +821,12 @@ async fn test_doc_management_full_cycle() {
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(v["plugins"].as_array().unwrap().len() >= 2);
+    let plugins = v["plugins"].as_array().unwrap();
+    assert!(
+        plugins.iter().any(|p| p["id"] == "testplugins"),
+        "store must list the installed bundle, got {v}"
+    );
+    assert_eq!(v["count"].as_u64(), Some(plugins.len() as u64));
 
     std::fs::remove_dir_all(&dir).ok();
 }
