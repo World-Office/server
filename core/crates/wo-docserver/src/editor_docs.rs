@@ -928,6 +928,8 @@ mod tests {
             data_dir: dir.to_str().unwrap().to_string(),
             wopi_token_mode: "jwt".into(),
             wopi_insecure: false,
+        auth_enabled: false,
+        api_token: String::new(),
         };
         (crate::create_app(cfg), dir)
     }
