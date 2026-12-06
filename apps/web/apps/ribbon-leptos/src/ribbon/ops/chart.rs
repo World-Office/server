@@ -130,7 +130,7 @@ fn click(command: &str, value: &str) -> (String, String) {
             let angles = if v.is_empty() { "30 20" } else { v };
             (
                 angles.to_string(),
-                format!("chart3DRotation ok (the 3-D view is rotated {angles}°)"),
+                format!("chart3DRotation ok (projected the 3-D view at rot-x/rot-y {angles}°)"),
             )
         }
         ("chartWidth", v) => {
