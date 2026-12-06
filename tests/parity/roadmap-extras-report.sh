@@ -7,8 +7,10 @@
 #   I1 cloud auth (SSO/API token)      D1 cloud collab (persistence)  O1 cloud helm (self-host)
 # Plus R1 (5-app parity) + R2 (word lib) as regression guards.
 set -uo pipefail
-SERVER=/home/weiss/git/World-Office/server-leptos-port
-HARNESS=/home/weiss/git/World-Office/wo-test-harness
+# Paths are overridable via env so af acceptance gates can scan the AGENT'S WORKTREE
+# (the committed task branch), not just the canonical base checkout.
+SERVER=${WO_EXTRAS_SERVER:-/home/weiss/git/World-Office/server-leptos-port}
+HARNESS=${WO_EXTRAS_HARNESS:-/home/weiss/git/World-Office/wo-test-harness}
 cd "$SERVER"
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/bin:$PATH"
 export WO_E2E_NODE_MODULES="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
