@@ -2713,6 +2713,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-odf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "serde",
+ "thiserror 2.0.21",
+ "wo-common",
+ "wo-office-utils",
+ "zip",
+]
+
+[[package]]
+name = "wo-office-utils"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "thiserror 2.0.21",
+ "wo-common",
+ "zip",
+]
+
+[[package]]
 name = "wo-ooxml"
 version = "0.1.0"
 dependencies = [
@@ -2759,6 +2783,7 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "wo-common",
+ "wo-odf",
  "wo-ooxml",
  "wo-ooxml-ops",
  "wo-renderer",
