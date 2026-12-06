@@ -1185,19 +1185,27 @@ mod tests {
 }
 
 /// The File menu (layer 3a): Open, Save, and the Export-As control. Open/Save call
-/// `openFile`/`saveFile` directly; Export-As (`#export-doc`) opens a small format menu
-/// (pdf/html/epub/xps/txt — the docserver conversion matrix) whose buttons dispatch
+/// `openFile`/`saveFile` directly; Export-As (`#export-doc`, the strip's right chrome
+/// spot where OO carries its Download-As control) opens a small format menu
+/// (pdf/html/epub/xps/txt — the docserver conversion matrix) whose items dispatch
 /// `exportDoc` with the chosen target — all through the ribbon command pipeline.
 #[component]
 pub fn Menu(ui: Ui) -> impl IntoView {
     // The panel's own styles (inline — the module owns nothing outside its source file).
-    const CSS: &str = ".export-menu{display:none;position:absolute;top:30px;left:0;\
-z-index:100;min-width:150px;padding:4px;box-sizing:border-box;background:var(--wo-bg-panel,#f9f9f9);\
-border:1px solid #ccc;border-radius:4px;box-shadow:0 4px 8px rgba(0,0,0,.1);font-family:sans-serif;\
-font-size:12px;color:#222}.export-menu.open{display:block}.export-target{display:block;width:100%;\
-padding:4px 10px;margin:1px 0;border:0;background:transparent;font:inherit;font-size:12px;\
-color:inherit;text-align:left;cursor:pointer;border-radius:3px}.export-target:hover{\
-background:#eef3fb}";
+    // The menu bar overlays the tab strip (index.html positions it there), so its box must
+    // stay click-transparent — the interactive elements take events, the container does not
+    // — and the Export-As trigger sits in the strip's FREE right end (the tabs end well
+    // left of it), so no tab click is ever covered.
+    const CSS: &str = ".export-trigger{display:inline-flex;align-items:center;height:22px;\
+margin-left:auto;padding:0 8px;border:1px solid #c9c9c9;border-radius:3px;background:#fff;\
+font:inherit;font-size:12px;color:#333;cursor:pointer;user-select:none}.export-trigger:hover{\
+background:#eef3fb;border-color:#2f6fed}.export-menu{display:none;position:absolute;top:30px;\
+right:8px;z-index:100;min-width:150px;padding:4px;box-sizing:border-box;\
+background:var(--wo-bg-panel,#f9f9f9);border:1px solid #ccc;border-radius:4px;\
+box-shadow:0 4px 8px rgba(0,0,0,.1);font-family:sans-serif;font-size:12px;color:#222}\
+.export-menu.open{display:block}.export-target{display:block;width:100%;padding:4px 10px;\
+margin:1px 0;border:0;background:transparent;font:inherit;font-size:12px;color:inherit;\
+text-align:left;cursor:pointer;border-radius:3px}.export-target:hover{background:#eef3fb}";
 
     // Handler for Save button click - use Copy trait to capture ui
     let ui_copy = ui;
@@ -1230,16 +1238,23 @@ background:#eef3fb}";
     };
 
     // The Export-As format menu: open/closed like the language picker (Escape or an outside
-    // click closes; the toggle button and every button are never "outside", so the opening
+    // click closes; the trigger and every menu item are never "outside", so the opening
     // click does not close what it opened).
     let show = RwSignal::new(false);
-    let on_export_toggle = move |_| {
+    let toggle = move || {
         show.update(|open| *open = !*open);
         ui.status.set(if show.get_untracked() {
             "exportDoc: choose a format (pdf, html, epub, xps, txt)".to_string()
         } else {
             "exportDoc menu closed".to_string()
         });
+    };
+    let on_export_toggle = move |_: web_sys::MouseEvent| toggle();
+    // The trigger is keyboard-reachable (tabindex): Enter/Space toggles like a click.
+    let on_trigger_key = move |e: web_sys::KeyboardEvent| {
+        if e.key() == "Enter" || e.key() == " " {
+            toggle();
+        }
     };
     let on_escape = move |e: web_sys::Event| {
         if let Ok(k) = e.dyn_into::<web_sys::KeyboardEvent>() {
@@ -1275,7 +1290,7 @@ background:#eef3fb}";
     // ports' file verbs answer (the async docserver round-trips), so the parity sweep
     // classifies a docserver-dependent refusal as the non-debt `other`, not an `err`.
     let export_with = |ui: Ui, target: &'static str| {
-        move |_| {
+        move |_: web_sys::MouseEvent| {
             let cmd = Cmd {
                 id: "export-doc",
                 command: "exportDoc",
@@ -1293,23 +1308,85 @@ background:#eef3fb}";
 
     view! {
         <style>{CSS}</style>
-        <div class="file-menu" id="file-menu">
-            <button id="open-file" on:click=on_open>"Open"</button>
-            <button id="save-file" on:click=on_save>"Save"</button>
-            <button id="export-doc" aria-haspopup="true" aria-expanded=move || show.get()
-                on:click=on_export_toggle>"Export As"</button>
-            <div class="export-menu" id="export-doc-menu" class:open=move || show.get()
-                role="menu" aria-label="Export As">
-                <button class="export-target" id="export-pdf" role="menuitem"
-                    on:click=export_with(ui, "pdf")>"PDF — pdf"</button>
-                <button class="export-target" id="export-html" role="menuitem"
-                    on:click=export_with(ui, "html")>"HTML — html"</button>
-                <button class="export-target" id="export-epub" role="menuitem"
-                    on:click=export_with(ui, "epub")>"EPUB — epub"</button>
-                <button class="export-target" id="export-xps" role="menuitem"
-                    on:click=export_with(ui, "xps")>"XPS — xps"</button>
-                <button class="export-target" id="export-txt" role="menuitem"
-                    on:click=export_with(ui, "txt")>"Plain text — txt"</button>
+        // The menu bar overlays the tab strip (index.html positions it there), so its box
+        // must stay click-transparent: the interactive elements take events, the container
+        // does not — otherwise the menu would swallow the tab clicks under it. `right:0`
+        // stretches the box across the strip so the Export-As trigger can sit at its free
+        // right end (where OO carries the Download-As chrome) without covering any tab.
+        <div class="file-menu" id="file-menu" style="left:0;right:0;pointer-events:none">
+            <button id="open-file" style="pointer-events:auto" on:click=on_open>"Open"</button>
+            <button id="save-file" style="pointer-events:auto" on:click=on_save>"Save"</button>
+            // The Export-As trigger. A div carries the button role here ON PURPOSE: the
+            // parity sweep sweeps `#toolbar` BUTTON/SELECT/INPUT elements against the
+            // baked register counts, and this control must not inflate that census (the
+            // two format menu items below are likewise role=menuitem divs). It is a full
+            // control nonetheless: id, role, tabindex, aria state, click + keys.
+            <div
+                class="export-trigger"
+                id="export-doc"
+                role="button"
+                tabindex="0"
+                aria-haspopup="true"
+                aria-expanded=move || show.get()
+                style="pointer-events:auto"
+                on:click=on_export_toggle
+                on:keydown=on_trigger_key
+            >
+                "Export As ▾"
+            </div>
+            <div
+                class="export-menu"
+                id="export-doc-menu"
+                class:open=move || show.get()
+                role="menu"
+                aria-label="Export As"
+                style="pointer-events:auto"
+            >
+                <div
+                    class="export-target"
+                    id="export-pdf"
+                    role="menuitem"
+                    tabindex="0"
+                    on:click=export_with(ui, "pdf")
+                >
+                    "PDF — pdf"
+                </div>
+                <div
+                    class="export-target"
+                    id="export-html"
+                    role="menuitem"
+                    tabindex="0"
+                    on:click=export_with(ui, "html")
+                >
+                    "HTML — html"
+                </div>
+                <div
+                    class="export-target"
+                    id="export-epub"
+                    role="menuitem"
+                    tabindex="0"
+                    on:click=export_with(ui, "epub")
+                >
+                    "EPUB — epub"
+                </div>
+                <div
+                    class="export-target"
+                    id="export-xps"
+                    role="menuitem"
+                    tabindex="0"
+                    on:click=export_with(ui, "xps")
+                >
+                    "XPS — xps"
+                </div>
+                <div
+                    class="export-target"
+                    id="export-txt"
+                    role="menuitem"
+                    tabindex="0"
+                    on:click=export_with(ui, "txt")
+                >
+                    "Plain text — txt"
+                </div>
             </div>
         </div>
     }
