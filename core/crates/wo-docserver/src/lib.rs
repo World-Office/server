@@ -9,6 +9,7 @@
 
 pub mod ai;
 pub mod api_ext;
+pub mod auth;
 pub mod collab;
 pub mod config;
 pub mod core_routes;
@@ -281,6 +282,9 @@ pub fn create_app(config: DocServerConfig) -> Router {
             "/api/documents/{id}/unlock",
             post(editor_docs::release_lock),
         )
+        // ── Cloud auth (API token / SSO gate) ──────────────────────────
+        .route("/api/auth/login", post(auth::token_login))
+        .route("/api/auth/status", get(auth::auth_status))
         .route("/api/plugins", get(plugins::list))
         .route("/api/plugins/install", post(plugins::install_bundle))
         .route("/api/plugins/{id}/enable", post(plugins::enable))
@@ -334,8 +338,10 @@ pub fn create_app(config: DocServerConfig) -> Router {
     // One `editor_routes!` call registers all ten of them (previously ten
     // handwritten serve_{word,sheet,slide,diagram,pdf}_{index,assets}
     // wrappers).
-    let mut app =
-        editor_routes!(base_router, "word", "sheet", "slide", "diagram", "pdf",).with_state(state);
+    let api_auth = axum::middleware::from_fn_with_state(state.clone(), auth::require_api_auth);
+    let mut app = editor_routes!(base_router, "word", "sheet", "slide", "diagram", "pdf",)
+        .layer(api_auth)
+        .with_state(state);
 
     // Serve editor UI if the directory exists, otherwise fall back to landing page
     if static_files::editor_ui_service(&config.editor_ui_dir).is_some() {

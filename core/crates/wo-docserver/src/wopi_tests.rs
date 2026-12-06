@@ -29,6 +29,8 @@ fn test_config() -> DocServerConfig {
         data_dir: "./test-data".into(),
         wopi_token_mode: "jwt".into(),
         wopi_insecure: false,
+        auth_enabled: false,
+        api_token: String::new(),
     }
 }
 
@@ -443,6 +445,8 @@ const PINNED_ROUTES: &[&str] = &[
     "/api/documents/{id}/protect",
     "/api/documents/{id}/lock",
     "/api/documents/{id}/unlock",
+    "/api/auth/login",
+    "/api/auth/status",
     "/api/plugins",
     "/api/upload",
     "/api/documents/{id}/collab/state",
@@ -511,7 +515,7 @@ async fn test_editor_route_table_pinned() {
 
     assert_eq!(
         PINNED_ROUTES.len(),
-        59,
+        61,
         "route count drifted — update PINNED_ROUTES together with create_app"
     );
 
@@ -1613,10 +1617,153 @@ fn lib_rs_is_router_shell_and_core_routes_still_serve() {
 /// must not grow or shrink silently.
 #[test]
 fn test_route_table_inventory_count() {
-    assert_eq!(PINNED_ROUTES.len(), 59);
+    assert_eq!(PINNED_ROUTES.len(), 61);
     assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
     assert!(
         PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
         "direct editor routes must stay registered"
     );
+}
+
+// ── Cloud auth gate (I1) — /api routes enforce an API token / SSO ────
+
+/// With cloud auth enabled, /api routes must return 401 without a
+/// credential and pass with the configured shared token, while non-/api
+/// routes (health, editor) stay open.
+#[tokio::test]
+async fn test_api_auth_gate_enforced_when_enabled() {
+    let mut cfg = test_config();
+    cfg.auth_enabled = true;
+    cfg.api_token = "cloud-secret-token".into();
+    let app = create_app(cfg);
+
+    // No credential → 401 on an /api route.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Wrong token → 401.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .header("x-api-key", "nope")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Correct bearer token → 200.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .header("authorization", "Bearer cloud-secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Non-/api routes stay open.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// Default (disabled) auth must not break any existing /api route.
+#[tokio::test]
+async fn test_api_auth_gate_disabled_by_default() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// `POST /api/auth/login` exchanges the shared token for a session JWT that
+/// then unlocks the same /api surface; `GET /api/auth/status` is open.
+#[tokio::test]
+async fn test_auth_login_mints_session_token_for_api() {
+    let mut cfg = test_config();
+    cfg.auth_enabled = true;
+    cfg.api_token = "cloud-secret-token".into();
+    let app = create_app(cfg);
+
+    let post = |token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(r#"{{"token":"{token}"}}"#)))
+            .unwrap()
+    };
+
+    // Wrong credential → 401.
+    let resp = app.clone().oneshot(post("wrong")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Correct shared token → 200 with a session JWT.
+    let resp = app.clone().oneshot(post("cloud-secret-token")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let session = v["token"].as_str().expect("session token").to_string();
+    assert_eq!(v["token_type"], "Bearer");
+    assert_eq!(v["issuer"], "wo-docserver");
+
+    // Session JWT unlocks /api.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/conversion/formats")
+                .header("authorization", format!("Bearer {session}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // /api/auth/* bootstrap routes are exempt (status reachable bare).
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }

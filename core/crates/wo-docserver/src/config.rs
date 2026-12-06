@@ -27,6 +27,13 @@ pub struct DocServerConfig {
     pub wopi_token_mode: String,
     /// Accept self-signed TLS certificates when connecting to the WOPI host (env: WOPI_INSECURE, default: false).
     pub wopi_insecure: bool,
+    /// Enforce cloud auth on `/api/*` routes (env: DOCSERVER_AUTH_ENABLED, default: false).
+    /// When false (default, local / same-network trust) the auth gate is disabled.
+    pub auth_enabled: bool,
+    /// Shared API token accepted on `/api/*` routes (env: DOCSERVER_API_TOKEN).
+    /// Callers present it as `Authorization: Bearer <token>`, `X-API-Key: <token>`
+    /// or `?access_token=<token>`. Empty = no token enforced (dev/trusted-network).
+    pub api_token: String,
 }
 
 impl DocServerConfig {
@@ -56,6 +63,10 @@ impl DocServerConfig {
             wopi_insecure: env::var("WOPI_INSECURE")
                 .map(|v| v == "true" || v == "1")
                 .unwrap_or(false),
+            auth_enabled: env::var("DOCSERVER_AUTH_ENABLED")
+                .map(|v| v == "true" || v == "1")
+                .unwrap_or(false),
+            api_token: env::var("DOCSERVER_API_TOKEN").unwrap_or_default(),
         }
     }
 
@@ -93,6 +104,8 @@ mod tests {
             "WOPI_TOKEN_MODE",
             "DOCSERVER_WOPI_TOKEN_MODE",
             "WOPI_INSECURE",
+            "DOCSERVER_AUTH_ENABLED",
+            "DOCSERVER_API_TOKEN",
         ] {
             env::remove_var(var);
         }
@@ -106,6 +119,8 @@ mod tests {
         assert_eq!(config.editor_ui_dir, "./editor-ui");
         assert_eq!(config.data_dir, "./data");
         assert_eq!(config.bind_addr(), "0.0.0.0:80");
+        assert!(!config.auth_enabled, "cloud auth must default to disabled");
+        assert_eq!(config.api_token, "", "no api token by default");
     }
 
     #[test]
