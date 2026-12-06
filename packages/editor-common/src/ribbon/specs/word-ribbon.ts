@@ -1880,7 +1880,7 @@ export const wordRibbonSpec: RibbonSpec = {
       label: "Chart Design",
       // OO shows Diagrammdesign ONLY while a chart is selected (contextual tab); the strip
       // must not carry it otherwise (parity gate finding: "tabs WO always shows").
-      visible: (ctx) => ctx.chartSelected,
+      visible: (ctx) => ctx.chartSelected ?? false,
       groups: [
         {
           id: "chart-elements",
