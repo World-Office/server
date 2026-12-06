@@ -18,6 +18,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --dry-run) DRY=1;; --from) FROM="$2"; shift;; --only) ONLY="$2"; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/bin:$PATH"
 SERVER=/home/weiss/git/World-Office/server-leptos-port
+HARNESS=/home/weiss/git/World-Office/wo-test-harness
 CAMPS=$HOME/.local/share/agentflow/campaigns
 LOG=/tmp/wo-schedule.log
 STATE=/tmp/wo-schedule.state
@@ -38,6 +39,32 @@ done_cmd() {  # the campaign's goal.done, verbatim
   /usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["goal"]["done"])' "$CAMPS/$1/tasks.json" 2>/dev/null
 }
 orch_alive() { pgrep -f "release/af run" >/dev/null 2>&1; }
+
+# ── reconcile: af merges each task onto a per-task "*-stage" branch but NEVER advances
+# the base (leptos-port / harness main) — that was done by hand in prior campaigns. The
+# chain must merge those stage branches into the base and push, else the next campaign
+# branches from a stale base.
+# repo <path> <base-branch> <task-ids...> — merges any local branch that is ahead of base
+# and carries one of the campaign's task-commit forms (af: <ID> / feat(ID) / fix(ID) /
+# chore(ID)), skipping the base itself, main, and tf/*-rejected archives.
+reconcile() {
+  local rp="$1" base="$2"; shift 2
+  local ids="$*"
+  [ -d "$rp/.git" ] || { log "  reconcile: no repo at $rp"; return; }
+  ( cd "$rp" || return
+    git fetch origin --quiet 2>/dev/null || true
+    for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+      case "$b" in "$base"|HEAD|*rejected*|*main) continue;; esac
+      git merge-base --is-ancestor "$base" "$b" 2>/dev/null || continue   # B must be ahead of base
+      if git log --format='%s' "$base".."$b" 2>/dev/null | grep -qE "(af: |feat\(|fix\(|chore\().*($ids)"; then
+        log "  -> merge $b into $base"
+        git checkout -q "$base" || return 2
+        git merge --no-edit -m "reconcile: merge $b (scheduled chain)" "$b" >/dev/null 2>&1 || {
+          log "  ! merge conflict on $b — STOP (resolve by hand, rerun --from)"; return 3; }
+      fi
+    done
+    git checkout -q "$base" 2>/dev/null || true )
+}
 
 : > "$LOG"; echo "running" > "$STATE"
 trap 'echo "interrupted" > "$STATE"' INT TERM
@@ -68,7 +95,20 @@ for NAME in "${CHAIN[@]}"; do
   PID=$(grep -oE "detached: pid [0-9]+" "/tmp/$NAME-launch.log" | grep -oE "[0-9]+$")
   log "      pid $PID — waiting for the orchestrator to settle (campaign can take hours)"
   while kill -0 "$PID" 2>/dev/null; do sleep 60; done
-  log "      orchestrator exited. verdict = goal.done on the merged tree:"
+  log "      orchestrator exited. reconciling stage branches into the base branch:"
+  case "$NAME" in
+    wo-beh29-reference)
+      reconcile "$HARNESS" main "BEH29|REFERENCE" && \
+        (GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_github -o IdentitiesOnly=yes" git -C "$HARNESS" push origin main >/dev/null 2>&1 \
+          && log "      pushed harness main" || log "      ! harness push failed (needs id_github ssh)")
+      ;;
+    *)
+      reconcile "$SERVER" leptos-port "CHART3D|PLUGIN|AUTH|COLLAB|HELM" && \
+        (git -C "$SERVER" push codeberg HEAD:leptos-port >/dev/null 2>&1 && log "      pushed codeberg leptos-port" || log "      ! codeberg push failed")
+      ;;
+  esac
+  [ -z "$(git -C "$SERVER" status --porcelain)" ] || log "      ! server tree dirty after reconcile"
+  log "      verdict = goal.done on the merged tree:"
   if (cd "$SERVER" && eval "$CMD") > "/tmp/$NAME-done.log" 2>&1; then
     log "DONE  $NAME ✓ (goal.done exit 0)"
   else
