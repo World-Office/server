@@ -72,13 +72,12 @@ belongs to Phase 2.
 (2026-12-04, base leptos-port 57ac2e9c).**
 
 - [x] `w:sdt` docx emitter — see `../plan/CONTENT_CONTROLS.md`.
-- [ ] `textDirection` in wo-ooxml (parse + serialize).
-- [ ] List `start` value emission in numbering.xml (ceiling today).
-- [ ] `ilvl` nesting depth (flattened today — round-trips as flat list).
+- [x] `textDirection` in wo-ooxml (parse + serialize) — wo-parity 2026-12-04.
+- [x] List `start` value emission in numbering.xml — wo-parity 2026-12-04.
+- [x] `ilvl` nesting depth (nested ol/ul projection) — wo-parity 2026-12-04.
+- [x] Deep census of OO Home-tab dialogs — wo-parity 2026-12-04 (21 dialogs).
 - [ ] Export-to-file expansion of Download As (formats beyond docx/html/pdf).
 - [ ] Chart 3D depth rendering.
-- [ ] Optional: deep census of OO Home-tab dialogs (completes dialog
-      inventory for the formatting cluster).
 
 **wo-finish leftovers — all closed 2026-12-04 by the wo-refactor campaign**
 (AI-HOST-CLIENT reconciled at 4de0caf7, gate/ai-roundtrip ALL PASS;
@@ -91,12 +90,16 @@ Provider resolution (2026-12-04): no new litellm — the single instance at
 
 ## Phase 2 — Measurement depth (harness)
 
+- [x] Consolidate the ~30 point-probe `.cjs` scripts into the reconcile flow
+      (probe-inventory.md + `reconcile --deep`) — wo-parity 2026-12-04.
+- [x] 5-app command parity (the per-app per-command sweep) — wo-parity-cont
+      2026-12-05: word/sheet/slide/diagram/pdf all at TOTAL gaps=0 on the wasm
+      editors (React retired, all five are native wasm now).
 - [ ] L2 behavior-probe coverage parity with L1 (fx covers 108 controls;
-      extend to dialog-level probes).
+      extend to dialog-level probes); word behavioral BEH at 32/36.
 - [ ] L4 fidelity scoring beyond docx rendering (sheet/slide conformance).
-- [ ] Deep/dialog census for React editors (word-only today) and for
+- [ ] Deep/dialog census for the wasm editors (word-only today) and for
       sheet/slide/pdf/visio apps.
-- [ ] Consolidate the ~30 point-probe `.cjs` scripts into the reconcile flow
       where they've become permanent gates.
 
 ## Phase 3 — Release engineering v1.0.0
