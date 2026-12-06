@@ -1,24 +1,34 @@
-//! File (`ribbon::ops`): openFile, saveFile, saveFileDocx, textFromFile.
+//! File (`ribbon::ops`): openFile, saveFile, saveFileDocx, exportDoc, textFromFile.
 //!
-//! layer-3a File menu (Open / Save through `Doc::open` / the engine's ODT +
-//! DOCX serializers) plus textFromFile: a hidden `<input type="file" accept=".txt">`
+//! layer-3a File menu (Open / Save / Export-As through `Doc::open` / the engine's ODT +
+//! DOCX serializers / the docserver conversion service) plus textFromFile: a hidden
+//! `<input type="file" accept=".txt">`
 //! picker whose picked file is read as text (FileReader) and inserted at the caret
 //! through the insert-text path. Headless callers (tests, the port sweep) bypass the
 //! dialog: queue the file text with [`inject_text`] or set `window.__WO_TEXT_FROM_FILE__`
 //! (string or `() => text`) — both are drained one-shot.
 //! engine helpers `dump_model` and `serialize_document` are already wired in `engine.rs`.
-use super::Ui;
 use super::docclient;
+use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
 use std::cell::RefCell;
+use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
-use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+use wasm_bindgen::{closure::Closure, JsValue};
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
 /// `saveFile` is the CANONICAL save (ODT — the standard format);
-/// `saveFileDocx` is the DOCX alternative export.
-pub const OWNED: &[&str] = &["openFile", "saveFile", "saveFileDocx", "textFromFile"];
+/// `saveFileDocx` is the DOCX alternative export;
+/// `exportDoc` is the Download-As export through the docserver conversion
+/// service (ODT in → pdf/html/epub/xps/txt out, then a browser download).
+pub const OWNED: &[&str] = &[
+    "openFile",
+    "saveFile",
+    "saveFileDocx",
+    "exportDoc",
+    "textFromFile",
+];
 
 /// Execute a file command. `openFile` creates a fresh docserver document
 /// (`docclient::new_document`), boots its bytes via `Doc::open` and remembers the id in the
@@ -27,6 +37,10 @@ pub const OWNED: &[&str] = &["openFile", "saveFile", "saveFileDocx", "textFromFi
 /// format) via the engine's `serialize_document_to_odt` and, when a docserver session is
 /// known, PUTs them with `docclient::save_contents` (standalone: local only).
 /// `saveFileDocx` is the same flow over `Doc::to_docx` — the DOCX alternative export.
+/// `exportDoc` serializes the current model to ODT (the canonical source of every
+/// conversion) and asks the docserver's conversion service for the chosen target
+/// (pdf/html/epub/xps/txt — the `GET /api/conversion/formats` matrix; the router
+/// chains e.g. odt→docx→pdf itself), then hands the bytes to a browser download.
 /// `textFromFile` inserts the picked text file at the caret — a hidden browser
 /// `<input type="file">`, or the injected-text seam under headless tests.
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
@@ -41,9 +55,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             // (`DocxBody -> OdfDocument -> ODT`), and the docserver PUT, when
             // there is a session, rides on exactly these bytes.
             match doc_to_odt(ui) {
-                Ok(bytes) if bytes.is_empty() => {
-                    Err("serialization produced no bytes".to_string())
-                }
+                Ok(bytes) if bytes.is_empty() => Err("serialization produced no bytes".to_string()),
                 Ok(bytes) => save_file(ui, &bytes),
                 Err(e) => Err(format!("serialize failed — {}", e)),
             }
@@ -52,14 +64,13 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             // DOCX stays available as the ALTERNATIVE export (Download-As);
             // to_docx itself is unchanged.
             match ui.doc().to_docx() {
-                Ok(bytes) if bytes.is_empty() => {
-                    Err("serialization produced no bytes".to_string())
-                }
+                Ok(bytes) if bytes.is_empty() => Err("serialization produced no bytes".to_string()),
                 Ok(bytes) => save_file(ui, &bytes),
                 Err(e) => Err(format!("serialize failed — {}", e)),
             }
         }
         "textFromFile" => text_from_file(ui),
+        "exportDoc" => export_doc(ui, cmd.value.as_deref()),
         _ => Err(format!(
             "internal: {} is owned but not dispatched",
             cmd.command
@@ -144,6 +155,8 @@ struct ClientStandin {
     new_document: Box<dyn Fn() -> Result<String, String>>,
     load_contents: Box<dyn Fn(&str) -> Result<Vec<u8>, String>>,
     save_contents: Box<dyn Fn(&str, &[u8]) -> Result<(), String>>,
+    /// `export_document`: (target_format, odt source bytes) → converted bytes.
+    convert: Box<dyn Fn(&str, &[u8]) -> Result<Vec<u8>, String>>,
 }
 
 #[cfg(test)]
@@ -167,8 +180,7 @@ fn drop_the_client_standin() {
 async fn create_doc(base: &str) -> Result<String, String> {
     #[cfg(test)]
     {
-        let canned =
-            CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.new_document)()));
+        let canned = CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.new_document)()));
         if let Some(out) = canned {
             return out;
         }
@@ -180,8 +192,7 @@ async fn create_doc(base: &str) -> Result<String, String> {
 async fn fetch_doc_bytes(base: &str, id: &str) -> Result<Vec<u8>, String> {
     #[cfg(test)]
     {
-        let canned =
-            CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.load_contents)(id)));
+        let canned = CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.load_contents)(id)));
         if let Some(out) = canned {
             return out;
         }
@@ -194,8 +205,8 @@ async fn put_doc_bytes(base: &str, id: &str, bytes: &[u8]) -> Result<(), String>
     #[cfg(test)]
     {
         let owned = bytes.to_vec();
-        let canned = CLIENT_STANDIN
-            .with(|c| c.borrow().as_ref().map(|s| (s.save_contents)(id, &owned)));
+        let canned =
+            CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.save_contents)(id, &owned)));
         if let Some(out) = canned {
             return out;
         }
@@ -308,6 +319,165 @@ fn first_poll<F: std::future::Future>(f: F) -> F::Output {
         }
         panic!("docserver futures must not park on the host");
     }
+}
+
+// ── exportDoc: the Download-As export through the docserver conversion service ──────────────
+
+/// The conversion targets the File menu's Export-As offers, with the download
+/// metadata. Every target rides `wo_editor_shell::app_frame::export_document`
+/// (the docserver's `POST /api/conversion/convert`) with the CANONICAL ODT as
+/// the source format — the router's chain finder reaches pdf/epub/xps through
+/// odt→docx→{pdf,epub,xps}, so the app sends one format and the matrix at
+/// `GET /api/conversion/formats` decides the rest. ODT/DOCX themselves stay
+/// client-side engine serializers (saveFile / saveFileDocx).
+const EXPORT_TARGETS: &[(&str, &str, &str)] = &[
+    // (target format, file extension, mime type for the browser download)
+    ("pdf", "pdf", "application/pdf"),
+    ("html", "html", "text/html"),
+    ("epub", "epub", "application/epub+zip"),
+    ("xps", "xps", "application/vnd.ms-xpsdocument"),
+    ("txt", "txt", "text/plain"),
+];
+
+/// The default Download-As target (the File menu select opens on it).
+const DEFAULT_EXPORT_TARGET: &str = "pdf";
+
+/// (`extension`, `mime`) of a known export target, or `None` for a name the
+/// docserver conversion service would refuse anyway — refused here, by name.
+fn export_target_meta(target: &str) -> Option<(&'static str, &'static str)> {
+    EXPORT_TARGETS
+        .iter()
+        .find(|(fmt, _, _)| *fmt == target)
+        .map(|(_, ext, mime)| (*ext, *mime))
+}
+
+/// exportDoc: serialize the current model to ODT bytes (the same canonical
+/// bytes saveFile PUTs), send them to the docserver conversion service for the
+/// chosen target, and hand the converted bytes to a browser download. Without
+/// a docserver session a conversion target cannot be produced in the browser
+/// (the engine has no client converter) — that is an honest Err (ADR-F4),
+/// never a fake ok. A value that is none of the matrix targets is refused by
+/// name; no value means pdf.
+fn export_doc(ui: &Ui, target: Option<&str>) -> Result<String, String> {
+    let target = target
+        .filter(|t| !t.is_empty())
+        .unwrap_or(DEFAULT_EXPORT_TARGET);
+    let Some((ext, mime)) = export_target_meta(target) else {
+        return Err(format!(
+            "\"{target}\" is none of the docserver conversion targets \
+             (pdf, html, epub, xps, txt)"
+        ));
+    };
+    let Some(_session) = doc_session() else {
+        return Err(format!(
+            "{target} needs the docserver conversion service \
+             (no docserver session; standalone the engine produces odt/docx only)"
+        ));
+    };
+    let bytes = match doc_to_odt(ui) {
+        Ok(b) if b.is_empty() => return Err("serialization produced no bytes".to_string()),
+        Ok(b) => b,
+        Err(e) => return Err(format!("serialize failed — {e}")),
+    };
+    let base = docclient::base_url();
+    let in_len = bytes.len();
+    let name = format!("document.{ext}");
+    let mime = mime.to_string();
+    let target = target.to_string();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let status = ui.status;
+        let in_flight = name.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let landed = match convert_export(&base, &target, &bytes).await {
+                Ok(out) => match download_as_file(&name, &mime, &out) {
+                    Ok(()) => format!(
+                        "exportDoc ok — docserver converted {in_len} → {} bytes \
+                         (downloaded as {name})",
+                        out.len()
+                    ),
+                    Err(e) => format!(
+                        "exportDoc — converted to {} bytes but the download failed: {e}",
+                        out.len()
+                    ),
+                },
+                Err(e) => format!("exportDoc failed — {e}"),
+            };
+            status.set(landed);
+        });
+        // The ack while the conversion is in flight (classified `ok`, as the landed result
+        // is on success; the standalone refusal above is the honest Err).
+        Ok(format!(
+            "exportDoc ok (converting {in_flight} on the docserver…)"
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = ui;
+        first_poll(convert_export(&base, &target, &bytes))
+            .map(|out| {
+                format!(
+                    "exportDoc ok — docserver converted {in_len} → {} bytes (downloaded as {name})",
+                    out.len()
+                )
+            })
+            .map_err(|e| format!("docserver refused the export — {e}"))
+    }
+}
+
+/// `wo_editor_shell::app_frame::export_document` — the docserver conversion POST
+/// (`{source_format: "odt", target_format, data: base64}` → the converted bytes),
+/// behind the same host-test stand-in as the three document verbs above.
+async fn convert_export(base: &str, target: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    {
+        let owned = bytes.to_vec();
+        let canned =
+            CLIENT_STANDIN.with(|c| c.borrow().as_ref().map(|s| (s.convert)(target, &owned)));
+        if let Some(out) = canned {
+            return out;
+        }
+    }
+    wo_editor_shell::app_frame::export_document(base, "odt", target, bytes).await
+}
+
+/// Hand converted bytes to the user as a download (Blob → object URL → anchor click).
+/// This crate's web-sys feature set has no Blob/Url/HtmlAnchorElement types, so — exactly
+/// like the textFromFile picker reaches FileReader — those are reached dynamically via
+/// `js_sys` (plain JS through a helper function, no glue file: the ONE-wasm-module rule).
+#[cfg(target_arch = "wasm32")]
+fn download_as_file(file_name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+    let win = web_sys::window().ok_or("no window")?;
+    // Stage the bytes on a one-shot global slot the helper reads; the helper
+    // deletes it after taking the bytes.
+    js_sys::Reflect::set(
+        &win.into(),
+        &JsValue::from("__WO_EXPORT_BYTES__"),
+        &js_sys::Uint8Array::from(bytes).into(),
+    )
+    .map_err(|_| "cannot stage the export bytes".to_string())?;
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &JsValue::from("name"), &JsValue::from(file_name));
+    let _ = js_sys::Reflect::set(&opts, &JsValue::from("mime"), &JsValue::from(mime));
+    let helper = js_sys::Function::new_no_args(
+        r#"(function () {
+            const bytes = new Uint8Array(window.__WO_EXPORT_BYTES__);
+            const blob = new Blob([bytes], { type: this.mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = this.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+            delete window.__WO_EXPORT_BYTES__;
+        })()"#,
+    );
+    helper
+        .call1(&opts, &JsValue::UNDEFINED)
+        .map_err(|e| format!("download: {e:?}"))?;
+    Ok(())
 }
 
 // ── textFromFile: picked text file → insert at the caret ────────────────────────────────────
@@ -607,6 +777,7 @@ mod tests {
             new_document: Box::new(|| panic!("no session → saveFile must not create a document")),
             load_contents: Box::new(|_| panic!("no session → saveFile must not load")),
             save_contents: Box::new(|_, _| panic!("no session → saveFile must not PUT")),
+            convert: Box::new(|_, _| panic!("no session → exportDoc must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -646,7 +817,10 @@ mod tests {
                 Ok("doc-123".to_string())
             }),
             load_contents: Box::new(|id| {
-                assert_eq!(id, "doc-123", "the bytes boot for the id new_document returned");
+                assert_eq!(
+                    id, "doc-123",
+                    "the bytes boot for the id new_document returned"
+                );
                 // The engine really parses what it boots — the stand-in serves real docx bytes.
                 Ok(crate::BLANK_DOCX.to_vec())
             }),
@@ -654,6 +828,7 @@ mod tests {
                 *put2.borrow_mut() = Some((id.to_string(), bytes.to_vec()));
                 Ok(())
             }),
+            convert: Box::new(|_, _| panic!("openFile must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -706,6 +881,7 @@ mod tests {
                 *seen2.borrow_mut() = Some((id.to_string(), bytes.to_vec()));
                 Ok(())
             }),
+            convert: Box::new(|_, _| panic!("saveFile must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -737,6 +913,7 @@ mod tests {
                 *seen2.borrow_mut() = Some(bytes.to_vec());
                 Ok(())
             }),
+            convert: Box::new(|_, _| panic!("saveFile must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -766,6 +943,7 @@ mod tests {
                 *seen2.borrow_mut() = Some(bytes.to_vec());
                 Ok(())
             }),
+            convert: Box::new(|_, _| panic!("saveFileDocx must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -776,7 +954,117 @@ mod tests {
         let result = exec(&cmd, &ui).expect("owned");
         assert_eq!(result.unwrap(), "saveFile ok (saved to docserver)");
         let bytes = seen.borrow().clone().expect("the PUT happened");
-        assert!(!bytes.is_empty() && !is_odt_bytes(&bytes), "DOCX alternative bytes");
+        assert!(
+            !bytes.is_empty() && !is_odt_bytes(&bytes),
+            "DOCX alternative bytes"
+        );
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn export_doc_is_owned_and_dispatches_the_docserver_conversion() {
+        // The File menu's Export-As is an OWNED command that rides the docserver
+        // conversion service: the stand-in answers the POST and the test asserts the
+        // wire shape (source = the canonical ODT of THIS document, target = the
+        // chosen format) and the landed status — the same mock-the-fetch discipline
+        // as the shell's docclient/conversion tests.
+        assert!(
+            OWNED.contains(&"exportDoc"),
+            "exportDoc must be owned by the file module"
+        );
+        set_doc_session("export-doc-1");
+        let seen = Rc::new(RefCell::new(None::<(String, Vec<u8>)>));
+        let seen2 = seen.clone();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("exportDoc must not create a document")),
+            load_contents: Box::new(|_| panic!("exportDoc must not load")),
+            save_contents: Box::new(|_, _| panic!("exportDoc must not PUT (that is saveFile)")),
+            convert: Box::new(move |target, bytes| {
+                *seen2.borrow_mut() = Some((target.to_string(), bytes.to_vec()));
+                Ok(b"%PDF-1.7 converted-by-the-docserver".to_vec())
+            }),
+        });
+        let ui = ui();
+        let cmd = Cmd {
+            id: "export-doc",
+            command: "exportDoc",
+            value: Some("pdf".to_string()),
+        };
+        let result = exec(&cmd, &ui).expect("owned");
+        let status = result.expect("the conversion succeeded");
+        assert!(
+            status.starts_with("exportDoc ok")
+                && status.contains("docserver converted")
+                && status.contains("downloaded as document.pdf"),
+            "the status names the conversion and the download: {status}"
+        );
+        let (target, source) = seen.borrow().clone().expect("the conversion was called");
+        assert_eq!(target, "pdf", "the chosen target rides the conversion POST");
+        assert!(
+            is_odt_bytes(&source),
+            "the conversion source is the canonical ODT serialization"
+        );
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn a_standalone_export_of_a_conversion_format_is_an_honest_err() {
+        // No docserver session: a pdf/html/epub/xps/txt target cannot be produced
+        // in the browser (the engine has no client converter), so exportDoc must
+        // REFUSE — a fake ok here would promise a download that never happens
+        // (ADR-F4). And with no session the conversion service is never touched:
+        // the stand-in panics if it were.
+        clear_doc_session();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("no session → must not create a document")),
+            load_contents: Box::new(|_| panic!("no session → must not load")),
+            save_contents: Box::new(|_, _| panic!("no session → must not PUT")),
+            convert: Box::new(|_, _| panic!("no session → must not convert")),
+        });
+        let ui = ui();
+        for target in ["pdf", "html", "epub", "xps", "txt"] {
+            let cmd = Cmd {
+                id: "export-doc",
+                command: "exportDoc",
+                value: Some(target.to_string()),
+            };
+            let result = exec(&cmd, &ui).expect("owned");
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("docserver"),
+                "the refusal names the missing docserver: {err}"
+            );
+            assert!(err.contains(target), "the refusal names the target: {err}");
+        }
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn an_unknown_export_target_is_refused_by_name() {
+        // A value outside the conversion matrix is refused before anything is
+        // serialized or sent — and the refusal lists what IS offered.
+        set_doc_session("export-doc-2");
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("must not create a document")),
+            load_contents: Box::new(|_| panic!("must not load")),
+            save_contents: Box::new(|_, _| panic!("must not PUT")),
+            convert: Box::new(|_, _| panic!("an unknown target must not reach the docserver")),
+        });
+        let ui = ui();
+        let cmd = Cmd {
+            id: "export-doc",
+            command: "exportDoc",
+            value: Some("docxml".to_string()),
+        };
+        let result = exec(&cmd, &ui).expect("owned");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("docxml") && err.contains("pdf, html, epub, xps, txt"),
+            "the refusal names the bad target and the matrix: {err}"
+        );
         drop_the_client_standin();
         clear_doc_session();
     }
@@ -793,7 +1081,10 @@ mod tests {
         )
         .expect("to_odt");
         assert!(is_odt_bytes(&odt), "the ODT package sniffs as ODT");
-        assert!(!is_odt_bytes(crate::BLANK_DOCX), "the DOCX blank is not ODT");
+        assert!(
+            !is_odt_bytes(crate::BLANK_DOCX),
+            "the DOCX blank is not ODT"
+        );
         assert!(!is_odt_bytes(b"<p>not a zip at all</p>"));
     }
 
@@ -820,6 +1111,7 @@ mod tests {
                 Ok(odt.clone())
             }),
             save_contents: Box::new(|_, _| panic!("openFile must not PUT")),
+            convert: Box::new(|_, _| panic!("openFile must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -862,6 +1154,7 @@ mod tests {
             new_document: Box::new(|| panic!("saveFile must not create a document")),
             load_contents: Box::new(|_| panic!("saveFile must not load")),
             save_contents: Box::new(|_, _| Err("409".to_string())),
+            convert: Box::new(|_, _| panic!("saveFile must not convert")),
         });
         let ui = ui();
         let cmd = Cmd {
@@ -883,16 +1176,29 @@ mod tests {
     fn owns_only_its_commands() {
         assert!(OWNED.contains(&"openFile"));
         assert!(OWNED.contains(&"saveFile"));
+        assert!(OWNED.contains(&"saveFileDocx"));
+        assert!(OWNED.contains(&"exportDoc"));
         assert!(OWNED.contains(&"textFromFile"));
         assert!(!OWNED.contains(&"bold"));
         assert!(!OWNED.contains(&"open"));
     }
 }
 
-/// The File menu (layer 3a): renders Open and Save buttons that call `openFile` and `saveFile`
-/// via the ribbon command pipeline.
+/// The File menu (layer 3a): Open, Save, and the Export-As control. Open/Save call
+/// `openFile`/`saveFile` directly; Export-As (`#export-doc`) opens a small format menu
+/// (pdf/html/epub/xps/txt — the docserver conversion matrix) whose buttons dispatch
+/// `exportDoc` with the chosen target — all through the ribbon command pipeline.
 #[component]
 pub fn Menu(ui: Ui) -> impl IntoView {
+    // The panel's own styles (inline — the module owns nothing outside its source file).
+    const CSS: &str = ".export-menu{display:none;position:absolute;top:30px;left:0;\
+z-index:100;min-width:150px;padding:4px;box-sizing:border-box;background:var(--wo-bg-panel,#f9f9f9);\
+border:1px solid #ccc;border-radius:4px;box-shadow:0 4px 8px rgba(0,0,0,.1);font-family:sans-serif;\
+font-size:12px;color:#222}.export-menu.open{display:block}.export-target{display:block;width:100%;\
+padding:4px 10px;margin:1px 0;border:0;background:transparent;font:inherit;font-size:12px;\
+color:inherit;text-align:left;cursor:pointer;border-radius:3px}.export-target:hover{\
+background:#eef3fb}";
+
     // Handler for Save button click - use Copy trait to capture ui
     let ui_copy = ui;
     let on_save = move |_| {
@@ -923,10 +1229,106 @@ pub fn Menu(ui: Ui) -> impl IntoView {
         }
     };
 
+    // The Export-As format menu: open/closed like the language picker (Escape or an outside
+    // click closes; the toggle button and every button are never "outside", so the opening
+    // click does not close what it opened).
+    let show = RwSignal::new(false);
+    let on_export_toggle = move |_| {
+        show.update(|open| *open = !*open);
+        ui.status.set(if show.get_untracked() {
+            "exportDoc: choose a format (pdf, html, epub, xps, txt)".to_string()
+        } else {
+            "exportDoc menu closed".to_string()
+        });
+    };
+    let on_escape = move |e: web_sys::Event| {
+        if let Ok(k) = e.dyn_into::<web_sys::KeyboardEvent>() {
+            if k.key() == "Escape" {
+                show.set(false);
+            }
+        }
+    };
+    let _ = window_event_listener("keydown", on_escape);
+    let on_click_outside = move |e: web_sys::Event| {
+        let Some(target) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            return;
+        };
+        // A button (or tab) is never "outside" — a ribbon control's own click dispatches
+        // synchronously and may have just OPENED the menu when the bubble reaches the window.
+        if target
+            .closest("#file-menu, button, [role=tab]")
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            show.set(false);
+        }
+    };
+    let _ = window_event_listener("click", on_click_outside);
+
+    // One format button of the Export-As menu: dispatch `exportDoc` with the chosen
+    // conversion target, land the outcome on the status line, close the menu. The Err
+    // branch carries the reason verbatim after "exportDoc — " — the same wording the four
+    // ports' file verbs answer (the async docserver round-trips), so the parity sweep
+    // classifies a docserver-dependent refusal as the non-debt `other`, not an `err`.
+    let export_with = |ui: Ui, target: &'static str| {
+        move |_| {
+            let cmd = Cmd {
+                id: "export-doc",
+                command: "exportDoc",
+                value: Some(target.to_string()),
+            };
+            match super::exec(&cmd, &ui) {
+                Some(Ok(status)) => ui.status.set(status),
+                Some(Err(e)) => ui.status.set(format!("exportDoc — {e}")),
+                None => ui.status.set("exportDoc not handled".to_string()),
+            }
+            show.set(false);
+            crate::editor::focus_input();
+        }
+    };
+
     view! {
+        <style>{CSS}</style>
         <div class="file-menu" id="file-menu">
             <button id="open-file" on:click=on_open>"Open"</button>
             <button id="save-file" on:click=on_save>"Save"</button>
+            <button id="export-doc" aria-haspopup="true" aria-expanded=move || show.get()
+                on:click=on_export_toggle>"Export As"</button>
+            <div class="export-menu" id="export-doc-menu" class:open=move || show.get()
+                role="menu" aria-label="Export As">
+                <button class="export-target" id="export-pdf" role="menuitem"
+                    on:click=export_with(ui, "pdf")>"PDF — pdf"</button>
+                <button class="export-target" id="export-html" role="menuitem"
+                    on:click=export_with(ui, "html")>"HTML — html"</button>
+                <button class="export-target" id="export-epub" role="menuitem"
+                    on:click=export_with(ui, "epub")>"EPUB — epub"</button>
+                <button class="export-target" id="export-xps" role="menuitem"
+                    on:click=export_with(ui, "xps")>"XPS — xps"</button>
+                <button class="export-target" id="export-txt" role="menuitem"
+                    on:click=export_with(ui, "txt")>"Plain text — txt"</button>
+            </div>
         </div>
     }
+}
+
+/// `window.addEventListener` without a Leptos node — the menu lives outside the reactive
+/// tree it listens for. Returns `Err` off-wasm (host tests), where nothing is listened
+/// (the same helper the language picker carries; file.rs keeps its own copy so the File
+/// menu stays buildable without touching that module).
+fn window_event_listener<F>(event: &str, callback: F) -> Result<(), String>
+where
+    F: 'static + FnMut(web_sys::Event) + Send + Sync,
+{
+    let window = web_sys::window().ok_or("no window")?;
+    let closure =
+        wasm_bindgen::closure::Closure::wrap(Box::new(callback) as Box<dyn FnMut(web_sys::Event)>);
+    window
+        .add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
+        .map_err(|e| format!("{e:?}"))?;
+    closure.forget();
+    Ok(())
 }
