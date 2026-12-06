@@ -50,7 +50,7 @@ orch_alive() { pgrep -f "release/af run" >/dev/null 2>&1; }
 reconcile() {
   local rp="$1" base="$2"; shift 2
   local ids="$*"
-  [ -d "$rp/.git" ] || { log "  reconcile: no repo at $rp"; return; }
+  git -C "$rp" rev-parse --git-dir >/dev/null 2>&1 || { log "  reconcile: no repo at $rp"; return; }
   ( cd "$rp" || return
     git fetch origin --quiet 2>/dev/null || true
     for b in $(git for-each-ref --format='%(refname:short)' refs/heads); do
