@@ -79,7 +79,7 @@ jobs:
         with:
           name: "Release ${{ github.ref_name }}"
           tag_name: ${{ github.ref_name }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_RELEASE_TOKEN }}
           files: |
             target/release/wo-docserver
             web-dist/**/*
