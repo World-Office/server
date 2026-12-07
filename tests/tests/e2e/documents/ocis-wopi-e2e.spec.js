@@ -79,8 +79,19 @@ test.describe("WOPI Integration @headed", () => {
     const state = await getEditorState(editorFrame)
     expect(state.hasCanvas).toBe(true)
     expect(state.isError).toBe(false)
+
+    // Content assert: a blank mount also renders a canvas, so the canvas and
+    // no-error checks alone cannot tell a loaded OpenCloud file from an empty
+    // editor. The uploaded test docx contains "Hello from World Office!"; the
+    // wasm editor exposes its document model through window.woProbe('model').
+    const model = await editorFrame.evaluate(() =>
+      typeof window.woProbe === "function" ? window.woProbe("model") : "",
+    )
+    expect(model, `Editor model was: ${String(model).slice(0, 200)}`).toContain(
+      "Hello from World Office",
+    )
     console.log(
-      `✅ Editor rendering (canvas=${state.hasCanvas}, error=${state.isError}, title=${state.title})`,
+      `✅ Editor rendering (canvas=${state.hasCanvas}, model contains marker=${model.includes("Hello from World Office")})`,
     )
 
     await page.screenshot({ path: "test-results/wopi-full-chain.png", fullPage: false })
