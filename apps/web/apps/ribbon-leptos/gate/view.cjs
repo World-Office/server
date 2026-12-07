@@ -104,6 +104,8 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   await fresh.close();
 
   // ── 4. click mapping at 200% ──
+  // Section 3 left the zoom at 120%; reset to 100% first so this measures a true 100→200 map.
+  check('zoom-100 reports zoom 100%', (await clickStatus('#zoom-100')) === 'zoom 100%', await status());
   const p100 = await box('.page');
   check('zoom 100% restores the page width', Math.abs(p100.width - page1.width) <= 1, `${r1(p100.width)} vs ${r1(page1.width)} px`);
   const st100 = await clickAt(p100.x + 100, p100.y + 110);
@@ -181,12 +183,18 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   check('dark document off: status', (await status()) === 'dark document off', await status());
   check('dark document off: checkbox released, class gone, no filter', off.pressed === 'false' && off.cls === false && off.filter === 'none', JSON.stringify(off));
 
-  // ── 9. honest Errs for what is not rendered ──
+  // ── 9. honest Errs for what is not rendered (ruler/navigation), real behavior for the ──
+  // ── ops that landed (gridlines, macros, record-macro) ─────────────────────────────────
   check('ruler', either('toggleRuler', 'toggleRuler failed — the ruler is not rendered yet', await clickStatus('#ruler')), await status());
-  check('gridlines', (await clickStatus('#gridlines')) === 'toggleGridlines failed — gridlines are not rendered yet', await status());
+  // gridlines now renders: the first click turns them on, the second off.
+  check('gridlines on', (await clickStatus('#gridlines')) === 'gridlines on', await status());
+  check('gridlines off again', (await clickStatus('#gridlines')) === 'gridlines off', await status());
   check('navigation', either('toggleNavigation', 'toggleNavigation failed — the navigation pane is not rendered yet', await clickStatus('#navigation')), await status());
-  check('macros', (await clickStatus('#macros')) === 'macros failed — macros are not available in the editor', await status());
-  check('record-macro', (await clickStatus('#record-macro')) === 'recordMacro failed — macros are not available in the editor', await status());
+  // macros is implemented; with no macro recorded in this session it refuses honestly.
+  check('macros (none recorded)', (await clickStatus('#macros')) === 'macros failed — there is no macro recorded to replay', await status());
+  // record-macro opens the capture window; a second click closes it. Leave the recorder closed.
+  check('record-macro opens', (await clickStatus('#record-macro')) === 'recording macro', await status());
+  check('record-macro closes', (await clickStatus('#record-macro')).startsWith('macro recorded'), await status());
   await page.click('[role=tab]#tab-home');
   await page.waitForTimeout(100);
   check('multiple-pages', either('multiplePages', 'multiplePages failed — pages are shown in one column — no multi-page grid yet', await clickStatus('#multiple-pages')), await status());
