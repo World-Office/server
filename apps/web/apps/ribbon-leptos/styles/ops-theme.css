@@ -131,16 +131,19 @@ body:not(.dark-document) .pages {
 .btn[aria-pressed="true"] {
     background: var(--wo-chrome-accent) !important;
     border-color: var(--wo-chrome-accent) !important;
+    color: #fff !important;
 }
 
 [data-theme="classic"] .btn[aria-pressed="true"] {
     background: #dbe9f9 !important;
     border-color: #8da3c5 !important;
+    color: #000 !important;
 }
 
 [data-theme="dark"] .btn[aria-pressed="true"] {
     background: #0a3d8a !important;
     border-color: #4d78c5 !important;
+    color: #fff !important;
 }
 
 [data-theme="contrast"] .btn[aria-pressed="true"] {
