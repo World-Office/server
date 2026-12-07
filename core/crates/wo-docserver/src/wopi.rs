@@ -254,6 +254,75 @@ impl WopiClient {
         Ok(())
     }
 
+    /// User identity for a WOPI session, as the host's CheckFileInfo reports
+    /// it (UserId / UserFriendlyName / IsAnonymousUser / OwnerId). The
+    /// `GET /api/documents/{id}/user` endpoint serves these to the editor's
+    /// info panel; when the host does not carry a field we say so honestly
+    /// instead of fabricating one.
+    pub async fn user_identity(
+        &self,
+        file_id: &str,
+        access_token: &str,
+    ) -> Result<serde_json::Value> {
+        let info = self.check_file_info(file_id, access_token).await?;
+        Ok(serde_json::json!({
+            "wopi": true,
+            "user_id": info.get("UserId").cloned().unwrap_or(serde_json::Value::Null),
+            "user_name": info.get("UserFriendlyName").cloned().unwrap_or(serde_json::Value::Null),
+            "is_anonymous": info.get("IsAnonymousUser").cloned().unwrap_or(serde_json::Value::Bool(false)),
+            "owner_id": info.get("OwnerId").cloned().unwrap_or(serde_json::Value::Null),
+            "base_file_name": info.get("BaseFileName").cloned().unwrap_or(serde_json::Value::Null),
+        }))
+    }
+
+    /// Attempt to refresh a WOPI access token for a long-running session.
+    ///
+    /// The WOPI protocol does not define one universal renew endpoint —
+    /// renewal is a host capability. We probe the WOPI host once with the
+    /// standard `X-WOPI-Override: REFRESH_TOKEN` call against the file; a
+    /// host that implements renewal answers `200` with the fresh token in
+    /// the `X-WOPI-Token` response header.
+    ///
+    /// HONESTY: OpenCloud's collaboration service does NOT implement this
+    /// refresh verb (verified in earlier campaigns) — it returns non-2xx and
+    /// we return `Ok(None)` so the caller can tell the user "the session may
+    /// expire when the token's TTL passes" instead of pretending the token
+    /// was renewed. A transport error is still an `Err` (that is a real
+    /// failure, not a missing capability).
+    pub async fn refresh_token(&self, file_id: &str, access_token: &str) -> Result<Option<String>> {
+        let url = format!(
+            "{}/wopi/files/{}?access_token={}",
+            self.wopi_host_url, file_id, access_token
+        );
+        let http = self.http.clone();
+        let resp = http
+            .post(&url)
+            .header("X-WOPI-Override", "REFRESH_TOKEN")
+            .send()
+            .await
+            .context("wopi token refresh request")?;
+        if !resp.status().is_success() {
+            // Non-2xx = host does not expose renewal (the honest answer).
+            return Ok(None);
+        }
+        let refreshed = resp
+            .headers()
+            .get("x-wopi-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        Ok(refreshed)
+    }
+
+    /// Expiry (unix seconds) of an access token's `exp` claim, when it
+    /// decodes against the shared secret. Returns `None` when the token is
+    /// not a JWT we can read (e.g. passthrough mode or opaque tokens) —
+    /// callers use this to report "expires at T" on the refresh path.
+    pub fn token_expiry(access_token: &str, secret: &str) -> Option<usize> {
+        WopiClient::validate_token(access_token, secret)
+            .ok()
+            .map(|claims| claims.exp)
+    }
+
     /// Validate a JWT access token using the shared secret.
     pub fn validate_token(token: &str, secret: &str) -> Result<Claims> {
         let key = DecodingKey::from_secret(secret.as_bytes()).expect("jwt key");

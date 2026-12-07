@@ -23,6 +23,7 @@ pub mod render;
 pub mod static_files;
 pub mod store;
 pub mod wopi;
+pub mod wopi_doc;
 
 #[cfg(test)]
 #[path = "wopi_tests.rs"]
@@ -68,6 +69,9 @@ pub struct AppState {
     pub agent_runs: Arc<api_ext::AgentRunStore>,
     /// Cloud plugin store (installed bundles under `{data_dir}/plugins`).
     pub plugins: Arc<plugins::PluginStore>,
+    /// WOPI-backed document sessions (minted doc_id -> OpenCloud session),
+    /// so the editor's `/api/documents/{id}` contract round-trips to OCIS.
+    pub wopi_docs: wopi_doc::WopiDocStore,
 }
 
 impl AppState {
@@ -85,6 +89,7 @@ impl AppState {
             plugins: Arc::new(plugins::PluginStore::new(
                 std::path::Path::new(&config.data_dir),
             )),
+            wopi_docs: wopi_doc::WopiDocStore::new(),
             config,
             wopi_client,
             conversion_router: Arc::new(ConversionRouter::new()),
@@ -259,6 +264,11 @@ pub fn create_app(config: DocServerConfig) -> Router {
             put(editor_docs::put_document_contents).post(editor_docs::put_document_contents),
         )
         .route("/api/documents/{id}/info", get(editor_docs::document_info))
+        .route("/api/documents/{id}/user", get(editor_docs::document_user))
+        .route(
+            "/api/documents/{id}/token-refresh",
+            post(editor_docs::refresh_wopi_token),
+        )
         .route("/api/documents/{id}", get(editor_docs::document_meta))
         .route("/api/documents", get(editor_docs::document_list))
         .route(
