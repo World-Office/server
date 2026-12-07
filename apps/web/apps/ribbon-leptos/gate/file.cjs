@@ -26,11 +26,12 @@ const url = process.argv[2];
   const probe = (what) => page.evaluate((w) => window.woProbe(w), what);
   const model = () => probe('model');
 
-  // ── 1. File menu mounts with Open and Save buttons ──
-  await page.waitForSelector('#file-menu', { timeout: 10000 });
-  check('File menu mounts', await page.locator('#file-menu').count() > 0);
-  check('File menu has Open button', await page.locator('#open-file').count() > 0);
-  check('File menu has Save button', await page.locator('#save-file').count() > 0);
+  // ── 1. The File tab carries Open / Save / Download-As (OO backstage model) ──
+  await page.click('[role=tab]#tab-file');
+  await page.waitForSelector('#file-open', { timeout: 10000 });
+  check('File tab shows Open', await page.locator('#file-open').count() > 0);
+  check('File tab shows Save', await page.locator('#file-save').count() > 0);
+  check('File tab shows Download As', await page.locator('#file-export').count() > 0);
 
   // ── 2. seed the document: click the page, type some text, then Save it ──
   //     The Save button in the File menu should call saveFile which serializes via to_docx.
@@ -43,7 +44,7 @@ const url = process.argv[2];
   check('model before save is non-empty', beforeSaveModel.length > 100, `len=${beforeSaveModel.length}`);
 
   // Click Save button in the File menu
-  await page.click('#save-file');
+  await page.click('#file-save');
   await waitExact('saveFile ok');
   check('saveFile status is exact', (await status()) === 'saveFile ok', await status());
 
@@ -52,7 +53,7 @@ const url = process.argv[2];
   check('model unchanged after save', beforeSaveModel === afterSaveModel);
 
   // ── 3. Open test: click Open in the File menu to open BLANK_DOCX ──
-  await page.click('#open-file');
+  await page.click('#file-open');
   await waitExact('openFile ok');
   check('openFile status is exact', (await status()) === 'openFile ok', await status());
 

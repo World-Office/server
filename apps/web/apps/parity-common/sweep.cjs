@@ -35,7 +35,7 @@ const { chromium } = require('playwright');
 
 const CAP_GAP =
   /not implemented|has no\b|no \S+ (host|model|yet|ui)|no remove-|no function-arg|no autofilter|no SheetOp|no text replace|is a .* op —|no pivot model/;
-const DOC_DEP = /docserver unreachable|no docserver document/;
+const DOC_DEP = /docserver unreachable|no docserver document|needs the docserver conversion service/;
 
 async function run(cfg) {
   // cfg: { app, url, tabSel, ctrlSel, statusSel, readySubstr, registerPath, resetSel }

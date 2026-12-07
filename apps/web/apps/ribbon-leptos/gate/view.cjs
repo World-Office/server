@@ -65,8 +65,13 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   check('typed text reaches the document', (await status()) === 'insert ok', await status());
 
   // ── 2. View tab: the 100% geometry ──
+  // OO fits the page to the window on open, so the app now boots fit-to-width, not at 100%.
+  // This section exercises the ZOOM mechanic, so establish a known 100% baseline first (the
+  // default-view fit is checked separately below).
   await page.click('[role=tab]#tab-view');
   await page.waitForTimeout(100);
+  const sBase = await clickStatus('#zoom-100');
+  check('baseline set to 100%', sBase === 'zoom 100%', sBase);
   const page1 = await box('.page');
   check('page is the engine A4 at 100%', page1.width === 793 && page1.height === 1123, `${r1(page1.width)}×${r1(page1.height)}`);
   check('zoom starts at 100%', (await readout()) === '100%', await readout());
@@ -88,8 +93,17 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   const c1 = rel(caret1, page1); const c2 = rel(caret2, page2);
   check('caret stays on the same document point (1.2× page-relative)', Math.abs(c2.x - c1.x * 1.2) <= 3 && Math.abs(c2.y - c1.y * 1.2) <= 3, `(${r1(c1.x)}, ${r1(c1.y)}) → (${r1(c2.x)}, ${r1(c2.y)})`);
 
+  // ── OO default view: a fresh open (no manual zoom) fits the page to the window width. ──
+  // A new context has no persisted manual zoom, so the panel auto-fits on load.
+  const fresh = await (await browser.newContext({ viewport: { width: 900, height: 700 } })).newPage();
+  await fresh.goto(url, { waitUntil: 'networkidle' });
+  await fresh.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', { timeout: 20000 });
+  await fresh.waitForTimeout(400);
+  const fitW = await fresh.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
+  check('OO default: page auto-fits the window width on open (±8)', Math.abs(fitW.page - (fitW.pages - 48)) <= 8, `page ${fitW.page} vs container ${fitW.pages}`);
+  await fresh.close();
+
   // ── 4. click mapping at 200% ──
-  check('zoom-100 reports zoom 100%', (await clickStatus('#zoom-100')) === 'zoom 100%', await status());
   const p100 = await box('.page');
   check('zoom 100% restores the page width', Math.abs(p100.width - page1.width) <= 1, `${r1(p100.width)} vs ${r1(page1.width)} px`);
   const st100 = await clickAt(p100.x + 100, p100.y + 110);

@@ -28,8 +28,9 @@ use std::cell::Cell;
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use js_sys::Reflect;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::HtmlElement;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
@@ -137,6 +138,7 @@ pub(crate) fn apply_zoom(next: f64, how: Option<&str>) -> Result<String, String>
     let s = zoom_signal()?;
     let z = clamp_zoom(next);
     write_dom_zoom(z)?;
+    set_user_zoom(true); // a manual zoom (including a chosen fit) is the user's choice: persist it
     s.set(z);
     crate::editor::focus_input();
     Ok(zoom_status(z, how))
@@ -447,12 +449,94 @@ fn dom_zoom() -> f64 {
 
 /// Hosts the zoom state and shows the factor (Word's status-bar zoom). Fixed in a corner of the
 /// document area, `pointer-events: none` — it takes no layout room and no clicks.
+/// OO fits the page to the window on open (until the user picks a zoom). We persist a manual
+/// zoom in localStorage so a reload keeps it; absent that, the panel auto-fits to width once.
+fn user_set_zoom() -> bool {
+    get_local_storage("wo-zoom").map(|v| v == "1").unwrap_or(false)
+}
+
+fn set_user_zoom(flag: bool) {
+    set_local_storage("wo-zoom", if flag { "1" } else { "0" });
+}
+
+fn get_local_storage(key: &str) -> Option<String> {
+    let win = web_sys::window()?;
+    let local_storage = Reflect::get(&win, &JsValue::from_str("localStorage")).ok()?;
+    let value = Reflect::get(&local_storage, &JsValue::from_str(key)).ok()?;
+    value.as_string()
+}
+
+fn set_local_storage(key: &str, value: &str) {
+    let Some(win) = web_sys::window() else { return };
+    let Some(local_storage) = Reflect::get(&win, &JsValue::from_str("localStorage")).ok() else { return };
+    let _ = Reflect::set(&local_storage, &JsValue::from_str(key), &JsValue::from_str(value));
+}
+
+/// Fit the page to the window width (OO's default open view), unless the user already chose a
+/// zoom. Tries synchronously, then again on a few animation frames — the editor's `.page` lays
+/// out a tick or two after the ribbon, so early reads may predate a measurable width. Each retry
+/// re-checks the user-zoom flag so a manual zoom that lands mid-retry is never overridden.
+fn autofit(zoom: RwSignal<f64>) {
+    if user_set_zoom() || do_fit(zoom) {
+        return;
+    }
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let mut depth = 3;
+    let mut cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+        if user_set_zoom() || do_fit(zoom) {
+            return;
+        }
+        depth -= 1;
+        if depth <= 0 {
+            return;
+        }
+        if let Some(w) = web_sys::window() {
+            let cb2 = wasm_bindgen::closure::Closure::once_into_js(move || autofit2(zoom, depth));
+            let _ = w.request_animation_frame(cb2.unchecked_ref::<js_sys::Function>());
+        }
+    });
+    let _ = win.request_animation_frame(cb.unchecked_ref::<js_sys::Function>());
+}
+
+fn autofit2(zoom: RwSignal<f64>, depth: u32) {
+    if user_set_zoom() || do_fit(zoom) || depth <= 1 {
+        return;
+    }
+    let Some(w) = web_sys::window() else {
+        return;
+    };
+    let cb = wasm_bindgen::closure::Closure::once_into_js(move || autofit2(zoom, depth - 1));
+    let _ = w.request_animation_frame(cb.unchecked_ref::<js_sys::Function>());
+}
+
+/// One fit attempt. `true` when a zoom was applied (so the caller can skip the rAF retry).
+fn do_fit(zoom: RwSignal<f64>) -> bool {
+    let Ok(a) = measure() else {
+        return false;
+    };
+    if a.container_w <= 0.0 || a.page_w <= 0.0 {
+        return false;
+    }
+    let z = fit_to_width(a.container_w, a.page_w, 1.0);
+    if z.is_finite() && z > 0.0 && write_dom_zoom(z).is_ok() {
+        zoom.set(z);
+        true
+    } else {
+        false
+    }
+}
+
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
     // A signal can only be created inside the reactive tree: this is the one place.
     let zoom = RwSignal::new(dom_zoom());
     ZOOM.with(|c| c.set(Some(zoom)));
     let _ = &ui; // host-side only: no engine call, the document never changes
+    // OO behavior: fit the page to the window on open unless the user already set a zoom.
+    // The component body runs once at mount, so run the (sync + rAF-retry) fit here.
+    autofit(zoom);
     view! {
         <div class="ops-panel" id="ops-view" title="Zoom (View tab)" aria-label=move || zoom_status(zoom.get(), None)>
             <span class="zoom-readout">{move || format!("{}%", percent(zoom.get()))}</span>

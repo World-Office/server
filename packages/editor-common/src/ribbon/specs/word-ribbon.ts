@@ -116,6 +116,23 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Save",
               command: "saveFile",
             },
+            {
+              id: "file-export",
+              type: "select",
+              label: "Download As",
+              value: () => "pdf",
+              onChange: (val: string) =>
+                window.dispatchEvent(
+                  new CustomEvent("wo-command", { detail: { command: "exportDoc", value: val } }),
+                ),
+              options: [
+                { value: "pdf", label: "PDF" },
+                { value: "html", label: "HTML" },
+                { value: "epub", label: "EPUB" },
+                { value: "xps", label: "XPS" },
+                { value: "txt", label: "Plain text" },
+              ],
+            },
           ],
         },
       ],

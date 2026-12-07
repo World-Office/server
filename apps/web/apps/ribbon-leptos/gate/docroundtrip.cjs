@@ -12,7 +12,7 @@
 //      (a `doc load failed — …` note is a loud FAIL — the docclient GET did not return bytes);
 //   2. the engine actually opened the fetched bytes (woProbe lines >= 1);
 //   3. typing at the caret inserts (`insert ok` — the document is editable);
-//   4. File > Save (#save-file → saveFile) PUTs through the docclient and the LANDED status is
+//   4. File > Save (#file-save → saveFile) PUTs through the docclient and the LANDED status is
 //      exactly `saveFile ok (saved to docserver)` — the docserver accepted the PUT;
 //   5. GET /api/documents/{id}/contents again (through the browser, same origin as the editor)
 //      returns bytes that DIFFER from the pre-edit snapshot and are a real docx zip — the edit
@@ -79,7 +79,7 @@ const check = (name, ok, detail = '') => {
     // ── 4. File > Save → saveFile → docclient PUT /api/documents/{id}/contents ──
     //    Transient ack is `saveFile ok (saving to the docserver…)`; the LANDED status — the
     //    spawned PUT's outcome — must be exactly `saveFile ok (saved to docserver)`.
-    await page.click('#save-file');
+    await page.click('#file-save');
     await page.waitForFunction(
       () => document.querySelector('#status')?.textContent === 'saveFile ok (saved to docserver)',
       null,

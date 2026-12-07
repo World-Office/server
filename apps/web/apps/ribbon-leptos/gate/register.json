@@ -1,14 +1,16 @@
 {
- "note": "dead-command register: re-baked 2026-12-05 on the RICH SWEEP FIXTURE (tests/fixture/rich-fixture.docx via ?doc= — a running footer, a field TOC, two anchored comments; plus a macro recorded through the real record-macro window in sweep.cjs). The former HONEST state-empty set is GONE — its five commands are measured DOING their job: remove-footer (footer removed), update-toc (TOC current), delete-comment (comment 1 at the caret), resolve-comment (comment 2 via the panel's first thread — Word's pane fallback, ribbon/ops/comments.rs), macros (replays 1/1 captured ops — the browser dispatch now feeds the engine recorder, ribbon/engine.rs record_macro_step). Live sweep: 217 controls, ok 169, err 0, other 48, DEAD 0, NO-DISPATCH 0, gaps.sh: 0/217. Clipboard paste ok: gate contexts grant clipboard-read/write.",
- "counts": {
-  "controls": 217,
-  "DEAD": 0,
-  "err": 0,
-  "ok": 169,
-  "other": 48,
-  "NO-DISPATCH": 0
- },
- "DEAD": {},
- "NO-DISPATCH": [],
- "HONEST": []
+  "note": "Re-baked 2026-12-07: File tab now carries Open/Save/Download-As (spec-driven); the floating file-menu overlay over the tab strip is gone. File:file-export is a docserver-dependent err (no session in the static sweep), registered HONEST like the other state-empty refusals.",
+  "counts": {
+    "controls": 196,
+    "DEAD": 0,
+    "err": 1,
+    "ok": 147,
+    "other": 48,
+    "NO-DISPATCH": 0
+  },
+  "DEAD": {},
+  "NO-DISPATCH": [],
+  "HONEST": [
+    "File:file-export"
+  ]
 }
