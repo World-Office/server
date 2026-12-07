@@ -55,6 +55,11 @@ pub const MAX_ZOOM: f64 = 5.0;
 pub const STEP: f64 = 0.10;
 /// Room the fit modes leave around the page (all sides together), in CSS px.
 pub const FIT_MARGIN: f64 = 48.0;
+/// The DEFAULT open view's gutter. OO's "fit to window" leaves ~57px on each side (its
+/// golden shows the page at x59-772 in an 827px frame, i.e. ~114px total), far more than the
+/// 48px the explicit fit-to-width command uses. The autofit (not the user's fit command) targets
+/// this so a fresh open matches OO's resting view.
+pub const AUTOFIT_MARGIN: f64 = 114.0;
 /// The custom property `styles/ops-view.css` binds `.page { zoom: var(--wo-zoom, 1) }` to.
 const ZOOM_PROPERTY: &str = "--wo-zoom";
 /// Body class of the dark document (styles in `styles/ops-view.css`).
@@ -513,7 +518,11 @@ fn do_fit(zoom: RwSignal<f64>) -> bool {
     if a.container_w <= 0.0 || a.page_w <= 0.0 {
         return false;
     }
-    let z = fit_to_width(a.container_w, a.page_w, 1.0);
+    // Fit leaving the OO default gutter (per side, since the page is centered) — not the
+    // explicit fit-to-width command's 48px total.
+    let avail = a.container_w - AUTOFIT_MARGIN;
+    let z = (avail / a.page_w * 100.0).floor() / 100.0;
+    let z = clamp_zoom(z);
     if z.is_finite() && z > 0.0 && write_dom_zoom(z).is_ok() {
         zoom.set(z);
         true

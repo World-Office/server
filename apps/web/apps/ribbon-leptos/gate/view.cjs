@@ -100,7 +100,9 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   await fresh.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', { timeout: 20000 });
   await fresh.waitForTimeout(400);
   const fitW = await fresh.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
-  check('OO default: page auto-fits the window width on open (±8)', Math.abs(fitW.page - (fitW.pages - 48)) <= 8, `page ${fitW.page} vs container ${fitW.pages}`);
+  // The default open view leaves OO's ~114px total gutter (view.rs AUTOFIT_MARGIN),
+  // not the explicit fit-to-width command's 48px.
+  check('OO default: page auto-fits with the OO gutter on open (±8)', Math.abs(fitW.page - (fitW.pages - 114)) <= 8, `page ${fitW.page} vs container ${fitW.pages}`);
   await fresh.close();
 
   // ── 4. click mapping at 200% ──
