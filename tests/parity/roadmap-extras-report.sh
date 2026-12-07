@@ -85,5 +85,32 @@ if (cd "$SERVER/apps/web/apps/ribbon-leptos" && timeout 400 cargo test --lib > /
    && ! grep -E "test result:" /tmp/ext-w-$$.log | grep -v " 0 failed" | grep -q .; then
   note ok R2 "word lib tests green"; else note gap R2 "word lib tests failed"; fi
 
+# ── W1: CLOUD WOPI load/save bridge — docserver mints a WOPI-backed doc session and routes the editor's /api/documents/{id}/contents through it ────────────
+W1BRIDGE=$(grep -rlE 'wopi_(backed|session)|fn.*wopi.*doc|WopiDoc|wopi_backing|backing_wopi|file_id.*access_token' "$SERVER/core/crates/wo-docserver/src/" 2>/dev/null | grep -v 'target' | wc -l)
+W1REDIR=$(grep -cE 'doc_id=\?' "$SERVER/core/crates/wo-docserver/src/hosting.rs" 2>/dev/null | awk '{print $1+0}')
+W1TEST=$(grep -rlE 'wopi.*round.?trip|wopi_backed|doc_id.*wopi|WopiDoc' "$SERVER/core/crates/wo-docserver/src/" 2>/dev/null | grep -v target | wc -l)
+if [ "$W1BRIDGE" -ge 1 ] && [ "$W1REDIR" -ge 1 ] && [ "$W1TEST" -ge 1 ]; then
+  note ok W1 "WOPI load/save bridge wired (docserver WOPI-backed doc session: bridge=$W1BRIDGE redirect-doc_id=$W1REDIR test=$W1TEST)"
+else
+  note gap W1 "WOPI->editor load seam not wired (docserver WOPI-backed doc session: bridge=$W1BRIDGE redirect-doc_id=$W1REDIR round-trip-test=$W1TEST)"
+fi
+
+# ── W2: CLOUD WOPI discovery advertises the contract (policy + action requires) the host needs to enable editing ──
+W2POLICY=$(grep -cE '<policy>|UserCanSaveAs|Locks|RefreshToken|requires=' "$SERVER/core/crates/wo-docserver/src/wopi.rs" 2>/dev/null | awk '{print $1+0}')
+if [ "$W2POLICY" -ge 1 ]; then
+  note ok W2 "WOPI discovery advertises policy/requires contract (refs=$W2POLICY)"
+else
+  note gap W2 "WOPI discovery has no policy/requires (host may not enable edit/save; refs=$W2POLICY)"
+fi
+
+# ── W3: CLOUD WOPI round-trip e2e asserts the LOADED FILE TEXT (not just a canvas) + is CI-wired ────────────
+W3CONTENT=$(grep -rlE 'toContain.*[A-Z][a-z]+|innerText|textContent|bodyText' "$SERVER/tests/" 2>/dev/null | grep -iE 'wopi' | wc -l)
+W3CI=$(grep -rlE 'test-wopi-full|wopi.*e2e|ocis-wopi|playwright.*wopi' "$SERVER/.github/workflows/" 2>/dev/null | wc -l)
+if [ "$W3CONTENT" -ge 1 ] && [ "$W3CI" -ge 1 ]; then
+  note ok W3 "WOPI e2e asserts loaded file text + is CI-wired (content-assert=$W3CONTENT ci=$W3CI)"
+else
+  note gap W3 "WOPI e2e does not assert loaded file text and/or not CI-wired (content-assert=$W3CONTENT ci=$W3CI)"
+fi
+
 echo "EXTRAS gaps=$GAPS (B1 beh29 / C1 chart3d / P1 plugin-store / I1 auth / D1 collab / O1 helm / R1 parity / R2 word)"
 [ "$GAPS" -eq 0 ] || exit 1
