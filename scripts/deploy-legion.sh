@@ -14,8 +14,10 @@ SHA="$(git rev-parse --short HEAD)"
 COMPOSE_DIR="/home/weiss/opencloud-compose"
 COMPOSE="$COMPOSE_DIR/docker-compose.yml"
 OPENCLOUD_VERSION="${OPENCLOUD_VERSION:-9.2.0}"
-PUBLIC_URL="${PUBLIC_URL:-https://editor.cloud.graphwiz.ai}"
-CLOUD_URL="${CLOUD_URL:-https://cloud.graphwiz.ai}"
+# Verify the deployed containers from legion itself (the public host may be
+# unreachable from the runner).
+PUBLIC_URL="${PUBLIC_URL:-http://192.168.42.42:8082}"
+CLOUD_URL="${CLOUD_URL:-http://192.168.42.42:9200}"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
@@ -48,26 +50,26 @@ docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
 
 # ── 4. Verify the live deployment ─────────────────────────────────────────
 for i in $(seq 1 30); do
-  if curl -fsS "$PUBLIC_URL/health" 2>/dev/null | grep -q "ok"; then break; fi
+  if curl -fsS --max-time 5 "$PUBLIC_URL/health" 2>/dev/null | grep -q "ok"; then break; fi
   sleep 2
   [ "$i" -eq 30 ] && { echo "health never came up" >&2; exit 1; }
 done
-curl -fsS "$PUBLIC_URL/api/auth/status" | grep -q "auth_enabled"
-curl -fsS "$PUBLIC_URL/hosting/discovery" | grep -q "<policy>"
-curl -fsS "$PUBLIC_URL/word/" | grep -qE "_bg.wasm|data-trunk"
-if curl -fsS "$PUBLIC_URL/word/" | grep -q 'id="root"'; then
+curl -fsS --max-time 10 "$PUBLIC_URL/api/auth/status" | grep -q "auth_enabled"
+curl -fsS --max-time 10 "$PUBLIC_URL/hosting/discovery" | grep -q "<policy>"
+curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -qE "_bg.wasm|data-trunk"
+if curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -q 'id="root"'; then
   echo "live /word/ is the retired React editor" >&2
   exit 1
 fi
-curl -fsS "$PUBLIC_URL/build-info.json" | grep -q "\"sha\":\"$SHA\""
-curl -fsS "$PUBLIC_URL/demo/document" -o /tmp/deploy-demo.docx
+curl -fsS --max-time 10 "$PUBLIC_URL/word/build-info.json" | grep -q "\"sha\":\"$SHA\""
+curl -fsS --max-time 15 "$PUBLIC_URL/demo/document" -o /tmp/deploy-demo.docx
 /usr/bin/python3 - <<'PY'
 import zipfile, sys
 z = zipfile.ZipFile("/tmp/deploy-demo.docx")
 sys.exit(1 if z.testzip() else 0)
 PY
 for i in $(seq 1 20); do
-  if curl -fsS "$CLOUD_URL/app/list" 2>/dev/null | /usr/bin/python3 -c '
+  if curl -fsS --max-time 10 "$CLOUD_URL/app/list" 2>/dev/null | /usr/bin/python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 providers = [p for t in d.get("mime-types", []) for p in t.get("app_providers", [])]
