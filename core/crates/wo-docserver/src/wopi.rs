@@ -291,29 +291,40 @@ impl WopiClient {
         // (plus optional lang/dchat params) itself via its addQueryToURL logic.
         // Including `?WOPISrc=<WOPISrc>` here would produce a malformed app_url with
         // a double WOPISrc parameter (`?WOPISrc=<WOPISrc>&WOPISrc=<actual>`).
+        // The `<policy>` block declares the WOPI capabilities this app actually
+        // implements (MS-WOPI discovery § policy elements), so the host can tell
+        // that editing + locking are supported and enable the edit/save UI.
+        //   Locks                  — put_file performs the Lock → PutFile → Unlock dance
+        //   UserCanSave            — PutFile (save) is implemented
+        //   UserCanNotWriteRelative— PutRelativeFile / save-as is NOT implemented
+        //   ReadWrite              — both GetFile and PutFile are implemented
+        // (Deliberately NOT advertised: RefreshToken/GetFileVersion/ContainerLocks —
+        //  those endpoints do not exist here.)
+        // Edit actions carry requires="locks,update" so hosts know they must provide
+        // WOPI Lock + PutFile (update) support for editing; view actions need neither.
         let xml = format!(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <wopi-discovery>
   <net-zone name="external-http">
     <app name="World Office Document Server" href="{base}">
       <!-- Word / Document -->
-      <action name="edit" ext="docx" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="odt" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="fodt" urlsrc="{base}/hosting/wopi/word/edit"/>
+      <action name="edit" ext="docx" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
+      <action name="edit" ext="odt" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
+      <action name="edit" ext="fodt" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
       <action name="view" ext="ott" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="rtf" urlsrc="{base}/hosting/wopi/word/edit"/>
+      <action name="edit" ext="rtf" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
       <!-- Spreadsheet -->
-      <action name="edit" ext="xlsx" urlsrc="{base}/hosting/wopi/sheet/edit"/>
-      <action name="edit" ext="ods" urlsrc="{base}/hosting/wopi/sheet/edit"/>
-      <action name="edit" ext="fods" urlsrc="{base}/hosting/wopi/sheet/edit"/>
+      <action name="edit" ext="xlsx" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
+      <action name="edit" ext="ods" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
+      <action name="edit" ext="fods" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
       <action name="view" ext="ots" urlsrc="{base}/hosting/wopi/sheet/edit"/>
       <!-- Presentation -->
-      <action name="edit" ext="pptx" urlsrc="{base}/hosting/wopi/slide/edit"/>
-      <action name="edit" ext="odp" urlsrc="{base}/hosting/wopi/slide/edit"/>
-      <action name="edit" ext="fodp" urlsrc="{base}/hosting/wopi/slide/edit"/>
+      <action name="edit" ext="pptx" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
+      <action name="edit" ext="odp" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
+      <action name="edit" ext="fodp" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
       <action name="view" ext="otp" urlsrc="{base}/hosting/wopi/slide/edit"/>
       <!-- Diagram / Visio -->
-      <action name="edit" ext="vsdx" urlsrc="{base}/hosting/wopi/diagram/edit"/>
+      <action name="edit" ext="vsdx" urlsrc="{base}/hosting/wopi/diagram/edit" requires="locks,update"/>
       <action name="view" ext="vssx" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <action name="view" ext="vstx" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <action name="view" ext="vsdm" urlsrc="{base}/hosting/wopi/diagram/view"/>
@@ -321,6 +332,13 @@ impl WopiClient {
       <action name="view" ext="vstm" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <!-- PDF -->
       <action name="view" ext="pdf" urlsrc="{base}/hosting/wopi/pdf/view"/>
+      <!-- Capabilities we honestly implement (see comment above the XML). -->
+      <policy>
+        <Locks/>
+        <UserCanSave/>
+        <UserCanNotWriteRelative/>
+        <ReadWrite/>
+      </policy>
     </app>
   </net-zone>
 </wopi-discovery>
@@ -534,6 +552,59 @@ mod tests {
             "discovery urlsrc must not contain WOPISrc"
         );
         assert!(!xml.contains("localhost:8080"));
+    }
+
+    #[tokio::test]
+    async fn test_discovery_advertises_policy_and_requires_contract() {
+        // G3 (W2): the host (OpenCloud/MS/OO) reads the discovery's <policy> block
+        // and the action requires="..." to know whether the app supports editing,
+        // locking and saving. Both must be present or the host may never enable
+        // the edit/save UI for our app.
+        let client = WopiClient::new(
+            "http://ocis:9200".into(),
+            "https://editor.example.com".into(),
+            false,
+        );
+        let xml = client.get_discovery().await.unwrap();
+
+        // 1. A <policy> block declaring the capabilities we implement.
+        assert!(
+            xml.contains("<policy>"),
+            "discovery must declare a <policy> block: {xml}"
+        );
+        // Only capabilities that actually exist (lock dance + save + read/write).
+        assert!(xml.contains("<Locks/>"), "policy must declare locks: {xml}");
+        assert!(xml.contains("<UserCanSave/>"), "policy must declare save: {xml}");
+        assert!(
+            xml.contains("<UserCanNotWriteRelative/>"),
+            "policy must declare no-relative-save: {xml}"
+        );
+        assert!(
+            xml.contains("<ReadWrite/>"),
+            "policy must declare read-write: {xml}"
+        );
+        // RefreshToken is deliberately NOT declared — docserver has no RenewAccessToken.
+
+        // 2. Every edit action requires locks + update so the host enables editing.
+        let requires_edit = xml.matches("requires=\"locks,update\"").count();
+        assert!(
+            requires_edit >= 1,
+            "discovery must carry requires=\"locks,update\" on edit actions: {xml}"
+        );
+        // ... and every one of the advertised edit actions carries it.
+        let edit_actions = xml.matches("name=\"edit\"").count();
+        assert_eq!(
+            edit_actions, requires_edit,
+            "every edit action must require lock+update (edit={edit_actions}, requires={requires_edit}): {xml}"
+        );
+
+        // 3. urlsrc values must be untouched — hosts append WOPISrc themselves.
+        for ext in ["docx", "xlsx", "pptx", "vsdx"] {
+            assert!(
+                xml.contains(&format!("ext=\"{ext}\"")),
+                "discovery must still advertise {ext}"
+            );
+        }
     }
 
     #[tokio::test]
