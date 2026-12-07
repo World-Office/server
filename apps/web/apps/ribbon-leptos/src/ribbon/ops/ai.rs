@@ -44,6 +44,14 @@
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
+
+// One AI dialog at a time: the command name of the open panel ("" = none).
+// Thread-local because the panel DOM and the dispatcher share one wasm thread.
+thread_local! {
+    static OPEN: std::cell::RefCell<Option<RwSignal<String>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
 #[cfg(target_arch = "wasm32")]
 use js_sys::Reflect;
 use leptos::prelude::*;
@@ -245,6 +253,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 
 /// Open the AI panel for the given feature.
 fn open_panel(command: &str) -> String {
+    // The panel DOM registers its open signal here; a value-less command opens it.
+    OPEN.with(|s| {
+        if let Some(sig) = s.borrow().clone() {
+            sig.set(command.to_string());
+        }
+    });
     match command {
         "aiSettings" => "ai-settings panel opened".to_string(),
         "aiChatbot" => "ai-chatbot panel opened".to_string(),
@@ -312,8 +326,16 @@ fn AiRunBox(
 /// per-control status text matches what a human would click.
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
+    // The dialog's own styles (inline — the module owns nothing outside its source file).
+    // Without this, every panel was a static block at width 100% (half the screen).
+    const CSS: &str = ".ops-panel.ai-panel{display:none;position:absolute;top:150px;left:0;z-index:100;width:340px;padding:10px;box-sizing:border-box;background:var(--wo-bg-panel,#f9f9f9);border:1px solid #ccc;border-radius:4px;box-shadow:0 4px 8px rgba(0,0,0,.1);font-family:sans-serif;font-size:12px;color:#222}.ops-panel.ai-panel.open{display:block}.ai-panel h3{margin:0 0 8px;font-size:12px;font-weight:600}.ai-panel p{margin:0 0 8px;color:#666}.ai-panel .ai-prompt{width:100%;height:24px;padding:0 6px;border:1px solid #b5b5b5;border-radius:3px;font:inherit;font-size:13px;box-sizing:border-box}.ai-panel .ai-run{margin-top:6px;padding:0 10px;height:24px;font:inherit;color:inherit;background:#fff;border:1px solid #ccc;border-radius:3px;cursor:pointer}.ai-panel .ai-run:hover{background:#eef3fb}";
+    let open = RwSignal::new(String::new());
+    OPEN.with(|s| *s.borrow_mut() = Some(open));
+
     view! {
-        <div class="ops-panel ai-panel" id="ops-ai-settings">
+        <style>{CSS}</style>
+        <div class="ops-panel ai-panel" id="ops-ai-settings"
+            class:open=move || open.get() == "aiSettings">
             <h3>"AI Settings"</h3>
             <p>{move || {
                 let b = ai_base_url();
@@ -321,19 +343,24 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 else { format!("Backend: {b}") }
             }}</p>
         </div>
-        <div class="ops-panel ai-panel" id="ops-ai-chatbot">
+        <div class="ops-panel ai-panel" id="ops-ai-chatbot"
+            class:open=move || open.get() == "aiChatbot">
             <AiRunBox ui command="aiChatbot" title="AI Chatbot" placeholder="Ask about the document…"/>
         </div>
-        <div class="ops-panel ai-panel" id="ops-ai-summarization">
+        <div class="ops-panel ai-panel" id="ops-ai-summarization"
+            class:open=move || open.get() == "aiSummarization">
             <AiRunBox ui command="aiSummarization" title="AI Summarization" placeholder="Document text to summarize…"/>
         </div>
-        <div class="ops-panel ai-panel" id="ops-ai-translation">
+        <div class="ops-panel ai-panel" id="ops-ai-translation"
+            class:open=move || open.get() == "aiTranslation">
             <AiRunBox ui command="aiTranslation" title="AI Translation" placeholder="Text to translate…"/>
         </div>
-        <div class="ops-panel ai-panel" id="ops-ai-grammar-spelling">
+        <div class="ops-panel ai-panel" id="ops-ai-grammar-spelling"
+            class:open=move || open.get() == "aiGrammarSpelling">
             <AiRunBox ui command="aiGrammarSpelling" title="AI Grammar & Spelling" placeholder="Text to proofread…"/>
         </div>
-        <div class="ops-panel ai-panel" id="ops-ai-assistant">
+        <div class="ops-panel ai-panel" id="ops-ai-assistant"
+            class:open=move || open.get() == "ai-assistant">
             <AiRunBox ui command="ai-assistant" title="AI Assistant" placeholder="What should AI create or do?…"/>
         </div>
     }
