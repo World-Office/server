@@ -9,6 +9,12 @@
   <style>
     html,body{margin:0;height:100%;background:#ececec;font:13px/1.2 "Segoe UI",Arial,sans-serif;user-select:none}
     #toolbar{background:#f4f4f4;border-bottom:1px solid #d1d1d1;position:relative}
+    /* OO carries its status line at the BOTTOM of the window, not under the ribbon. Keeping
+       it out of #toolbar's flow is what holds the toolbar to OO's 116px so the document starts
+       at the same y (fullframe gate). The bar overlays the page gutter, like OO's. */
+    #status{position:fixed;left:0;right:0;bottom:0;z-index:250;margin:0;height:24px;
+      box-sizing:border-box;padding:0 12px;border-top:1px solid #d1d1d1;background:#f4f4f4;
+      color:#444;font:12px/24px "Segoe UI",Arial,sans-serif;user-select:none;pointer-events:none}
     /* OO puts the File menu in the tab strip's left third; the strip reserves 110px for it
        (padding-left below). Overlaying it removes its 21px flow block — the tab strip starts
        at y=0 like OO's, which is what keeps the panel bottom within the OO toolbar's 116px. */

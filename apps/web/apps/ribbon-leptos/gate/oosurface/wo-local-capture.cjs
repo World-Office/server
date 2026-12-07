@@ -33,7 +33,6 @@ const TABS = [
   ['view', ['Ansicht', 'View']],
   ['plugins', ['Plugins']],
   ['ai', ['AI']],
-  ['charttab', ['Diagrammdesign', 'Chart Design']],
 ];
 function dedupeTabText(t) { t = t.trim(); return t.length >= 2 && t.length % 2 === 0 && t.slice(0, t.length / 2) === t.slice(t.length / 2) ? t.slice(0, t.length / 2) : t; }
 const BOX = `const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };`;
@@ -55,7 +54,7 @@ const BOX = `const box = (e) => { const r = e.getBoundingClientRect(); return { 
   await sleep(500);
 
   const woTabs = await page.evaluate(`(() => { ${dedupeTabText.toString()} ${BOX}
-    return [...document.querySelectorAll('[role=tab]')].filter((e) => e.offsetParent).map((e) => { const r = e.getBoundingClientRect(); return { label: dedupeTabText(e.textContent || ''), ...box(e) }; });
+    return [...document.querySelectorAll('[role=tab]')].filter((e) => e.offsetParent).map((e) => { const r = e.getBoundingClientRect(); return { id: e.id, label: dedupeTabText(e.textContent || ''), ...box(e) }; });
   })()`);
 
   const census = { engine: 'wo-editor', doc: 'Bericht.docx', locale: 'de-DE', capturedAt: new Date().toISOString(), viewport: { width: GEO_W, height: 874 }, tabbar: woTabs.map((t) => ({ label: t.label, x: t.x, y: t.y, w: t.w, h: t.h })), tabs: Object.fromEntries(TABS.map(([k, labels]) => [k, { label: (woTabs.find((t) => labels.includes(t.label)) || {}).label || null }])), geometry: {} };
@@ -65,8 +64,7 @@ const BOX = `const box = (e) => { const r = e.getBoundingClientRect(); return { 
   for (const [key, labels] of TABS) {
     const woTab = woTabs.find((t) => labels.includes(t.label));
     if (!woTab) { census.geometry[key] = { label: null, ribbon: [] }; continue; }
-    const idx = woTabs.indexOf(woTab);
-    await page.locator('[role=tab]').nth(idx).click();
+    await page.locator('#' + woTab.id).click({ force: true });
     await sleep(300);
     const data = await page.evaluate(`(() => { ${BOX}
       const tabBottom = Math.max(...[...document.querySelectorAll('[role=tab]')].map((e) => e.getBoundingClientRect().bottom));
