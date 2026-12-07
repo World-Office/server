@@ -366,7 +366,10 @@ async fn test_hosting_wopi_accepts_get_with_query_token() {
 async fn test_wopi_backed_doc_load_save_round_trip() {
     let file_bytes: &[u8] = b"PK\x03\x04wopi-file-bytes";
     let (url, upstream) = wopi::mock_upstream::spawn(vec![
-        // info + user both CheckFileInfo this file (consumed in request order).
+        // Four CheckFileInfo scripts: LockFile (POST /wopi/files/<id>), UnlockFile
+        // (the same POST path after PutFile), the info panel, and the /user
+        // endpoint. The mock matches on path suffix only, so the lock dance
+        // swallows scripts in exactly this order.
         wopi::Script::json(
             "/wopi/files/parity$doc",
             200,
@@ -390,6 +393,16 @@ async fn test_wopi_backed_doc_load_save_round_trip() {
                 "UserFriendlyName": "Alice Weiss",
                 "IsAnonymousUser": false,
             }),
+        ),
+        wopi::Script::json(
+            "/wopi/files/parity$doc",
+            200,
+            serde_json::json!({ "BaseFileName": "parity-files.docx", "Size": 42, "Version": "v9", "UserId": "alice", "UserFriendlyName": "Alice Weiss", "IsAnonymousUser": false }),
+        ),
+        wopi::Script::json(
+            "/wopi/files/parity$doc",
+            200,
+            serde_json::json!({ "BaseFileName": "parity-files.docx", "Size": 42, "Version": "v9", "UserId": "alice", "UserFriendlyName": "Alice Weiss", "IsAnonymousUser": false }),
         ),
         // the editor's load: GetFile returns the proxied bytes
         wopi::Script::bytes("/contents", 200, file_bytes),
