@@ -475,7 +475,11 @@ fn set_local_storage(key: &str, value: &str) {
 /// Fit the page to the window width (OO's default open view), unless the user already chose a
 /// zoom. Tries synchronously, then again on a few animation frames — the editor's `.page` lays
 /// out a tick or two after the ribbon, so early reads may predate a measurable width. Each retry
-/// re-checks the user-zoom flag so a manual zoom that lands mid-retry is never overridden.
+/// Fit to the window width (OO's default open view) unless the user already chose a zoom.
+/// The page may not be measurable yet — on the docserver boot path (`?doc_id`) the document
+/// fetches asynchronously, so a `.page` appears a few hundred ms after mount. Poll on a 100 ms
+/// timer (up to ~5 s) until it is measurable; each poll re-checks the user-zoom flag so a manual
+/// zoom that lands mid-wait is never overridden.
 fn autofit(zoom: RwSignal<f64>) {
     if user_set_zoom() || do_fit(zoom) {
         return;
@@ -483,32 +487,22 @@ fn autofit(zoom: RwSignal<f64>) {
     let Some(win) = web_sys::window() else {
         return;
     };
-    let mut depth = 3;
-    let mut cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-        if user_set_zoom() || do_fit(zoom) {
-            return;
-        }
-        depth -= 1;
-        if depth <= 0 {
-            return;
-        }
-        if let Some(w) = web_sys::window() {
-            let cb2 = wasm_bindgen::closure::Closure::once_into_js(move || autofit2(zoom, depth));
-            let _ = w.request_animation_frame(cb2.unchecked_ref::<js_sys::Function>());
-        }
-    });
-    let _ = win.request_animation_frame(cb.unchecked_ref::<js_sys::Function>());
+    schedule_autofit(win, zoom, 50);
 }
 
-fn autofit2(zoom: RwSignal<f64>, depth: u32) {
-    if user_set_zoom() || do_fit(zoom) || depth <= 1 {
+/// The window is captured by VALUE: the setTimeout fires asynchronously, long after the caller's
+/// local has gone out of scope, so a `&Window` would dangle. Owning it keeps the poll alive.
+fn schedule_autofit(win: web_sys::Window, zoom: RwSignal<f64>, tries_left: u32) {
+    if user_set_zoom() || do_fit(zoom) || tries_left == 0 {
         return;
     }
-    let Some(w) = web_sys::window() else {
-        return;
-    };
-    let cb = wasm_bindgen::closure::Closure::once_into_js(move || autofit2(zoom, depth - 1));
-    let _ = w.request_animation_frame(cb.unchecked_ref::<js_sys::Function>());
+    // 100 ms between polls: the docserver round-trip is the slow leg. Clone the window for the
+    // timer (the original moves into the closure) so the call does not use it after the move.
+    let timer = win.clone();
+    let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+        schedule_autofit(win, zoom, tries_left - 1);
+    });
+    let _ = timer.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 100);
 }
 
 /// One fit attempt. `true` when a zoom was applied (so the caller can skip the rAF retry).
