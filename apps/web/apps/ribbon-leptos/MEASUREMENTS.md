@@ -2,11 +2,11 @@
 
 ## Machine-readable summary
 
-WO_COMMIT=a94bde11
-WASM_RAW=5627609
-WASM_GZ=2222217
-JS_RAW=144917
-JS_GZ=22141
+WO_COMMIT=fdf32ff6
+WASM_RAW=6659573
+WASM_GZ=2575113
+JS_RAW=158346
+JS_GZ=24117
 OO_ROWS=2
 WO_ROWS=2
 OO_GROUPS=12
@@ -19,10 +19,10 @@ LAYOUT_OK=1
 |--------|-------------|-------------------------|
 | Rows (Home ribbon) | 2 | 2 |
 | Groups (Home ribbon) | 12 | 11 |
-| WASM raw size | N/A | 5627609 B |
-| WASM gzipped | N/A | 2222217 B |
-| JS raw size | N/A | 144917 B |
-| JS gzipped | N/A | 22141 B |
+| WASM raw size | N/A | 6659573 B |
+| WASM gzipped | N/A | 2575113 B |
+| JS raw size | N/A | 158346 B |
+| JS gzipped | N/A | 24117 B |
 | Layout parity | N/A | PASS |
 
 ## Verbatim layout-diff output
@@ -37,4 +37,4 @@ layout-diff [Home]  OO: 2 rows / 12 groups   WO: 2 rows / 11 groups   -> ok
 - Census: census-react-deep.cjs from /home/weiss/git/World-Office/wo-test-harness/census/ running against the local build served on 127.0.0.1 (random port 8700-8799)
 - Layout diff: layout-diff.py from /home/weiss/git/World-Office/wo-test-harness/census/ comparing against golden census-oo-deep.json
 - Viewport: 1600x1000
-- Source commit date: 2026-11-29T22:48:39+01:00
+- Source commit date: 2026-12-07T17:16:59+01:00
