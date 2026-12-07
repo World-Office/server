@@ -163,9 +163,70 @@ body:not(.dark-document) .pages {
     background: var(--wo-chrome-bg) !important;
 }
 
-/* Ops panels (dropdowns/popups from modules) */
+/* Ops panels (dropdowns/popups from modules). Module CSS hard-codes light
+   colours (#222/#666/#fff), so the panel's text and controls must follow the theme. */
 .ops-panel {
     background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ops-panel h3,
+.ops-panel label {
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ops-panel p {
+    color: var(--wo-chrome-muted) !important;
+}
+
+.ops-panel button {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+.ops-panel button:hover {
+    background: var(--wo-chrome-bg) !important;
+}
+
+/* Context sidebar follows the theme too. */
+#ctx-sidebar {
+    background: var(--wo-chrome-bg) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+#ctx-sidebar h2,
+.ctx-stats dt,
+.ctx-author,
+.ctx-empty {
+    color: var(--wo-chrome-muted) !important;
+}
+
+.ctx-thread {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+.ctx-text {
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ctx-sidebar-btn {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+/* Resolved threads are muted by colour, not by opacity (opacity lowers contrast). */
+.ctx-thread.resolved {
+    opacity: 1 !important;
+}
+
+.ctx-thread.resolved .ctx-author,
+.ctx-thread.resolved .ctx-text {
+    color: var(--wo-chrome-muted) !important;
 }
 
 [data-theme="dark"] .ops-panel,

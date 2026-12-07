@@ -15,7 +15,7 @@
     box-shadow: 0 4px 8px rgba(0,0,0,0.1);
     border-radius: 4px;
     font-family: sans-serif;
-    color: #222;
+    color: var(--wo-chrome-fg, #222);
     user-select: none;
 }
 .ops-panel#ops-insert-text.open {
@@ -38,26 +38,27 @@
     font-size: 16px;
     line-height: 1;
     padding: 0 6px;
-    color: #444;
+    color: var(--wo-chrome-muted, #444);
 }
 .it-close:hover {
-    border-color: #c5c5c5;
-    background: #e9e9e9;
+    border-color: var(--wo-chrome-border, #c5c5c5);
+    background: var(--wo-chrome-bg, #e9e9e9);
 }
+/* Inactive sections are muted by colour, not opacity (opacity lowers contrast). */
 .it-section {
     padding: 6px 0;
-    opacity: 0.55;
+    color: var(--wo-chrome-muted, #555);
 }
 .it-section.active {
-    opacity: 1;
+    color: var(--wo-chrome-fg, #222);
 }
 .it-section .it-label {
     font-size: 11px;
-    color: #555;
+    color: var(--wo-chrome-muted, #555);
     margin-bottom: 4px;
 }
 .it-section.active .it-label {
-    color: #000;
+    color: var(--wo-chrome-fg, #222);
     font-weight: 600;
 }
 .it-dates {
@@ -68,15 +69,18 @@
 .it-date {
     text-align: left;
     padding: 4px 8px;
-    border: 1px solid #ccc;
-    background: #fff;
+    border: 1px solid var(--wo-chrome-border, #ccc);
+    background: var(--wo-bg-panel, #f9f9f9);
     cursor: pointer;
     font: inherit;
-    color: #222;
+    color: var(--wo-chrome-fg, #222);
+}
+.it-section:not(.active) .it-date {
+    color: var(--wo-chrome-muted, #555);
 }
 .it-date:hover {
-    background: #e9f1fb;
-    border-color: #9bc0e6;
+    background: var(--wo-chrome-bg, #e9f1fb);
+    border-color: var(--wo-chrome-accent, #9bc0e6);
 }
 .it-symbols {
     display: grid;
@@ -86,16 +90,16 @@
 .it-sym {
     width: 100%;
     height: 28px;
-    border: 1px solid #ccc;
-    background: #fff;
+    border: 1px solid var(--wo-chrome-border, #ccc);
+    background: var(--wo-bg-panel, #f9f9f9);
     cursor: pointer;
     font: inherit;
     font-size: 16px;
     line-height: 1;
     padding: 0;
-    color: #222;
+    color: var(--wo-chrome-fg, #222);
 }
 .it-sym:hover {
-    background: #e9f1fb;
-    border-color: #9bc0e6;
+    background: var(--wo-chrome-bg, #e9f1fb);
+    border-color: var(--wo-chrome-accent, #9bc0e6);
 }
