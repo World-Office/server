@@ -20,7 +20,8 @@ env:
 jobs:
   wopi-content:
     name: Docserver WOPI content round-trip
-    runs-on: ubuntu-latest
+    # Playwright does not support Chromium on ubuntu-latest (26.04); pin 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout
