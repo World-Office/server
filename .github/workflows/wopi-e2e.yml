@@ -45,8 +45,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libssl-dev libxml2-dev
+          rustup target add wasm32-unknown-unknown
           cargo install trunk --locked
           cargo install wasm-pack --locked || true
+          rustup target add wasm32-unknown-unknown
         timeout-minutes: 15
 
       - name: Build wo-docserver (release)
