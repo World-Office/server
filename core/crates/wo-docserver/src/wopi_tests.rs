@@ -314,11 +314,18 @@ async fn test_hosting_wopi_accepts_post_with_form_body() {
         .await
         .unwrap();
     let html = String::from_utf8_lossy(&bytes);
-    assert!(
-        html.contains("access_token=secret123"),
-        "redirect query string must carry the access_token: {html}"
-    );
     assert!(html.contains("Redirecting to word editor"));
+    // The whole point of the WOPI-backed doc session: the editor is
+    // redirected to a REAL docserver doc_id (wopi_<file_id>), never the raw
+    // access_token+file_id that the editors don't read.
+    assert!(
+        html.contains("/editors/document/?doc_id=wopi_abc-456"),
+        "redirect must carry the minted doc_id, got: {html}"
+    );
+    assert!(
+        !html.contains("access_token=secret123"),
+        "the raw access_token must not reach the editor URL: {html}"
+    );
 }
 
 #[tokio::test]
@@ -340,6 +347,201 @@ async fn test_hosting_wopi_accepts_get_with_query_token() {
         .unwrap();
     let html = String::from_utf8_lossy(&bytes);
     assert!(html.contains("Redirecting to sheet editor"));
+    assert!(
+        html.contains("/editors/spreadsheet/?doc_id=wopi_xyz"),
+        "GET hosting entry must also mint a doc_id, got: {html}"
+    );
+}
+
+// ── WOPI-backed doc session: the load/save bridge (G1) ──────────────────
+//
+// Full round-trip through a scripted mock OCIS upstream:
+//   1. the hosting entry mints a doc_id (wopi_<file_id>) from the form POST;
+//   2. GET  /api/documents/{id}/contents proxies GetFile (the editor load);
+//   3. PUT  /api/documents/{id}/contents proxies PutFile with the right
+//      file_id + access_token + body (the editor save);
+//   4. GET  /api/documents/{id}/info + /user serve CheckFileInfo identity so
+//      the info panel shows the real OpenCloud file name.
+#[tokio::test]
+async fn test_wopi_backed_doc_load_save_round_trip() {
+    let file_bytes: &[u8] = b"PK\x03\x04wopi-file-bytes";
+    let (url, upstream) = wopi::mock_upstream::spawn(vec![
+        // info + user both CheckFileInfo this file (consumed in request order).
+        wopi::Script::json(
+            "/wopi/files/parity$doc",
+            200,
+            serde_json::json!({
+                "BaseFileName": "parity-files.docx",
+                "Size": 42,
+                "Version": "v9",
+                "UserId": "alice",
+                "UserFriendlyName": "Alice Weiss",
+                "IsAnonymousUser": false,
+            }),
+        ),
+        wopi::Script::json(
+            "/wopi/files/parity$doc",
+            200,
+            serde_json::json!({
+                "BaseFileName": "parity-files.docx",
+                "Size": 42,
+                "Version": "v9",
+                "UserId": "alice",
+                "UserFriendlyName": "Alice Weiss",
+                "IsAnonymousUser": false,
+            }),
+        ),
+        // the editor's load: GetFile returns the proxied bytes
+        wopi::Script::bytes("/contents", 200, file_bytes),
+    ])
+    .await;
+
+    let app = create_app(wopi_config(&url, "jwt"));
+
+    // ── 1. hosting entry mints the WOPI-backed doc session ─────────────
+    let hosting_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/hosting/wopi/word/edit?WOPISrc=https%3A%2F%2Focis%2Fwopi%2Ffiles%2Fparity%24doc")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("access_token=real-ocis-token&file_id=parity$doc"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hosting_resp.status(), StatusCode::OK);
+    let hosting_html = String::from_utf8(
+        axum::body::to_bytes(hosting_resp.into_body(), 64 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    // the redirect carries a REAL docserver doc_id, never the raw token:
+    let doc_id = hosting_html
+        .split("/?doc_id=")
+        .nth(1)
+        .and_then(|s| s.split('\'').next())
+        .expect("hosting redirect must carry ?doc_id=")
+        .to_string();
+    // The doc_id is URL-encoded in the redirect (`$` -> %24); the browser
+    // decodes it back to wopi_parity$doc before the API call below.
+    assert_eq!(doc_id, "wopi_parity%24doc");
+    assert!(
+        !hosting_html.contains("real-ocis-token"),
+        "raw access token must never reach the editor URL"
+    );
+
+    // ── 2. editor load: GET contents -> proxied OCIS bytes ─────────────
+    let load = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(load.status(), StatusCode::OK);
+    let loaded = axum::body::to_bytes(load.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(loaded.to_vec(), file_bytes, "load must return the OCIS bytes");
+
+    // ── 3. editor save: PUT contents -> PutFile w/ right target ─────────
+    let save_body = b"PK\x03\x04edited-bytes";
+    let save = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/documents/{doc_id}/contents"))
+                .body(Body::from(save_body.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save.status(), StatusCode::OK);
+    let save_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(save.into_body(), 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(save_json["ok"], true, "save must not fake a failure");
+
+    let reqs = upstream.requests.lock().unwrap().clone();
+    // PutFile must target the OCIS file with the token + bytes.
+    let put = reqs
+        .iter()
+        .find(|r| r.method == "POST" && r.path.ends_with("/contents"))
+        .expect("PutFile must reach the OCIS contents endpoint");
+    assert!(put.path.starts_with("/wopi/files/parity$doc/contents"));
+    assert!(
+        put.query.contains("access_token=real-ocis-token"),
+        "PutFile must carry the OCIS access_token, got query {}",
+        put.query
+    );
+    assert_eq!(put.body, save_body, "PutFile must upload the editor's bytes");
+    assert_eq!(put.header("x-wopi-override"), Some("PUT"));
+
+    // ── 4. info + user report the real OpenCloud file ───────────────────
+    let info_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/info"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(info_resp.status(), StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(info_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(info["name"], "parity-files.docx", "info must show the OCIS file name");
+    assert_eq!(info["size"], 42);
+    assert_eq!(info["wopi"], true);
+
+    let user_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}/user"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(user_resp.status(), StatusCode::OK);
+    let user: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(user_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(user["user_id"], "alice");
+    assert_eq!(user["user_name"], "Alice Weiss");
+    assert_eq!(user["is_anonymous"], false);
+}
+
+/// A minted WOPI doc_id with NO registered session must 404 (not silently
+/// fall into the fs store) — otherwise a restart would fake a blank doc.
+#[tokio::test]
+async fn test_wopi_backed_unregistered_session_404s() {
+    let app = create_app(test_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/documents/wopi_ghost$file/contents")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
