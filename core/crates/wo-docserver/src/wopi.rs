@@ -363,11 +363,14 @@ impl WopiClient {
         // a double WOPISrc parameter (`?WOPISrc=<WOPISrc>&WOPISrc=<actual>`).
         // The `<policy>` block declares the WOPI capabilities this app actually
         // implements (MS-WOPI discovery § policy elements), so the host can tell
-        // that editing + locking are supported and enable the edit/save UI.
+        // that editing + locking + save-as are supported and enable the edit/save UI.
         //   Locks                  — put_file performs the Lock → PutFile → Unlock dance
         //   UserCanSave            — PutFile (save) is implemented
-        //   UserCanNotWriteRelative— PutRelativeFile / save-as is NOT implemented
+        //   SupportsRename         — PutRelativeFile rename is implemented
+        //   SupportsSaveAs         — PutRelativeFile save-as is implemented
         //   ReadWrite              — both GetFile and PutFile are implemented
+        // (UserCanNotWriteRelative was dropped: PutRelativeFile is implemented at
+        //  POST /wopi/files/{id}/put_relative_file.)
         // (Deliberately NOT advertised: RefreshToken/GetFileVersion/ContainerLocks —
         //  those endpoints do not exist here.)
         // Edit actions carry requires="locks,update" so hosts know they must provide
@@ -406,7 +409,8 @@ impl WopiClient {
       <policy>
         <Locks/>
         <UserCanSave/>
-        <UserCanNotWriteRelative/>
+        <SupportsRename/>
+        <SupportsSaveAs/>
         <ReadWrite/>
       </policy>
     </app>
@@ -642,12 +646,16 @@ mod tests {
             xml.contains("<policy>"),
             "discovery must declare a <policy> block: {xml}"
         );
-        // Only capabilities that actually exist (lock dance + save + read/write).
+        // Only capabilities that actually exist (lock dance + save + rename/save-as + read/write).
         assert!(xml.contains("<Locks/>"), "policy must declare locks: {xml}");
         assert!(xml.contains("<UserCanSave/>"), "policy must declare save: {xml}");
         assert!(
-            xml.contains("<UserCanNotWriteRelative/>"),
-            "policy must declare no-relative-save: {xml}"
+            xml.contains("<SupportsRename/>") && xml.contains("<SupportsSaveAs/>"),
+            "policy must declare rename/save-as (PutRelativeFile is implemented): {xml}"
+        );
+        assert!(
+            !xml.contains("UserCanNotWriteRelative"),
+            "no-relative-save is obsolete — PutRelativeFile exists: {xml}"
         );
         assert!(
             xml.contains("<ReadWrite/>"),
@@ -1219,21 +1227,37 @@ pub(crate) async fn wopi_check_file_info(
     Ok(Json(info))
 }
 
-/// Advertise this docserver's lock capabilities in the CheckFileInfo payload
-/// we hand back to the WOPI client (MS-WOPI CheckFileInfo contract).
+/// Advertise this docserver's capabilities in the CheckFileInfo payload we
+/// hand back to the WOPI client (MS-WOPI CheckFileInfo contract).
 ///
-/// The upstream host's answer describes the HOST's capabilities; the lock
-/// verbs below (`POST /wopi/files/{id}` with X-WOPI-Override LOCK / UNLOCK /
-/// REFRESH_LOCK / GET_LOCK) are implemented by THIS docserver, so we always
-/// claim them regardless of what the host reported. `SupportsLocks` gates
-/// the editor's save flow, `SupportsGetLock` the lock probe, and
-/// `SupportsExtendedLocks` (+ the `SupportsExtendedLock` alias seen in the
-/// wild) the RefreshLock extension.
+/// The upstream host's answer describes the HOST's capabilities; the verbs
+/// below are implemented by THIS docserver, so we always claim them
+/// regardless of what the host reported:
+///   * `SupportsLocks` gates the editor's save flow, `SupportsGetLock` the
+///     lock probe, and `SupportsExtendedLocks` (+ the `SupportsExtendedLock`
+///     alias seen in the wild) the RefreshLock extension.
+///   * `SupportsRename` / `SupportsSaveAs` and a false
+///     `UserCanNotWriteRelative` advertise the PutRelativeFile endpoint
+///     (`POST /wopi/files/{id}/put_relative_file`): editors may offer
+///     rename / save-as against this host.
 fn inject_lock_capabilities(info: &mut serde_json::Value) {
     if let Some(obj) = info.as_object_mut() {
-        for key in ["SupportsLocks", "SupportsGetLock", "SupportsExtendedLocks", "SupportsExtendedLock"] {
+        for key in [
+            "SupportsLocks",
+            "SupportsGetLock",
+            "SupportsExtendedLocks",
+            "SupportsExtendedLock",
+            "SupportsRename",
+            "SupportsSaveAs",
+        ] {
             obj.insert(key.to_string(), serde_json::Value::Bool(true));
         }
+        // We DO implement PutRelativeFile now — clear the host's "no
+        // write-relative" flag if it set one.
+        obj.insert(
+            "UserCanNotWriteRelative".to_string(),
+            serde_json::Value::Bool(false),
+        );
     }
 }
 
@@ -1257,8 +1281,20 @@ pub(crate) async fn wopi_get_file(
 
 /// POST /wopi/files/:file_id/contents  →  proxy PutFile to OCIS
 ///
-/// Forwards WOPI headers (X-WOPI-Override, X-WOPI-Lock, If-Match) from the
-/// browser request to the upstream OCIS collaboration service. OpenCloud's
+/// Spec-shaped per MS-WOPI PutFile:
+///   * When THIS docserver holds a lock for the file (we are the lock
+///     authority — see `WopiLockStore`), the upload MUST present the
+///     matching `X-WOPI-Lock`; anything else is rejected with
+///     `409 Conflict` + `X-WOPI-Lock` (current holder) +
+///     `X-WOPI-LockFailureReason`. Unlocked files accept the save without
+///     a lock header, matching the pre-lock-proxy behaviour.
+///   * On success the response is `200 OK` carrying the new file size in
+///     `X-WOPI-FileSize` and a strong `ETag` over the saved bytes, plus a
+///     small JSON body (`Size` / `ETag`) so browser callers can read the
+///     result without sniffing headers.
+///
+/// Forwards WOPI headers (X-WOPI-Override, If-Match) from the browser
+/// request to the upstream OCIS collaboration service. OpenCloud's
 /// collaboration server requires X-WOPI-Override: PUT to identify this as
 /// a WOPI PutFile operation rather than a plain POST.
 pub(crate) async fn wopi_put_file(
@@ -1267,7 +1303,7 @@ pub(crate) async fn wopi_put_file(
     Query(params): Query<TokenQuery>,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> Result<(), AppError> {
+) -> Result<axum::response::Response, AppError> {
     if !state.config.is_passthrough_mode() {
         let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
             .map_err(|e| AppError::Unauthorized(e.to_string()))?;
@@ -1278,15 +1314,28 @@ pub(crate) async fn wopi_put_file(
         .get("x-wopi-override")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    let wopi_lock = headers
-        .get("x-wopi-lock")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+    let wopi_lock = header_value(&headers, "x-wopi-lock");
     let if_match = headers
         .get("if-match")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
+    // ── Lock validation against the local authority (MS-WOPI PutFile) ──
+    if let Some(holder) = state.wopi_locks.current(&file_id) {
+        if wopi_lock != holder {
+            return Ok(axum::http::Response::builder()
+                .status(axum::http::StatusCode::CONFLICT)
+                .header("X-WOPI-Lock", holder)
+                .header(
+                    "X-WOPI-LockFailureReason",
+                    "lock mismatch: the presented X-WOPI-Lock does not hold the file",
+                )
+                .body(axum::body::Body::empty())
+                .unwrap());
+        }
+    }
+
+    let size = body.len();
     state
         .wopi_client
         .put_file(
@@ -1294,11 +1343,155 @@ pub(crate) async fn wopi_put_file(
             &params.access_token,
             body.to_vec(),
             wopi_override,
-            wopi_lock,
+            Some(wopi_lock),
             if_match,
         )
         .await?;
-    Ok(())
+
+    // ── 200 + the new size/etag contract ──
+    let etag = content_etag(&body);
+    Ok(axum::http::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header("X-WOPI-FileSize", size.to_string())
+        .header(axum::http::header::ETAG, etag.clone())
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({ "Size": size, "ETag": etag }).to_string(),
+        ))
+        .unwrap())
+}
+
+/// Strong etag over saved file bytes (sha256, hex, quoted).
+fn content_etag(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+/// POST /wopi/files/:file_id/put_relative_file  →  WOPI PutRelativeFile
+/// (save-as / rename target, MS-WOPI §PutRelativeFile).
+///
+/// Stores the uploaded bytes under `X-WOPI-FileName` in this docserver's
+/// local document store (colliding ids get a numeric suffix — the response
+/// reports the FINAL name) and returns the MS-WOPI PutRelativeFile payload:
+/// `Name`, `Url` / `HostEditUrl` / `HostViewUrl` plus a freshly minted
+/// `AccessToken`/`AccessTokenTtl` so the editor can immediately open the
+/// new file through the WOPI routes above.
+///
+/// Unsafe names are rejected with 400 (MS-WOPI §2.3 name rules): empty,
+/// path separators (`/` or `\`), traversal components (`.` / `..`),
+/// control characters, and Windows-reserved characters — a file can never
+/// escape the store's docs directory through this endpoint.
+pub(crate) async fn wopi_put_relative_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<(axum::http::StatusCode, axum::response::Response), AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+    let _ = file_id; // the new file is anchored beside the source in the store
+
+    let requested = headers.get("x-wopi-file-name").and_then(|v| v.to_str().ok());
+    let name = sanitize_relative_file_name(requested.unwrap_or_default())
+        .map_err(AppError::BadRequest)?;
+
+    // Derive a filesystem-safe, unique doc id from the vetted name.
+    let doc_id = unique_doc_id(&state.store, &name).await?;
+    state.store.init(&doc_id, &name).await?;
+    state.store.put_content(&doc_id, &body).await?;
+    let size = body.len();
+
+    // Mint a real access token for the new file (1 hour TTL) so the
+    // returned URLs are directly usable through the WOPI proxy routes.
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize + 3600)
+        .unwrap_or(0);
+    let token = WopiClient::encode_token(
+        &Claims {
+            sub: doc_id.clone(),
+            exp,
+            iat: None,
+            user_id: None,
+        },
+        &state.config.jwt_secret,
+    )?;
+    let base = state.config.public_url.trim_end_matches('/');
+    let url = format!("{base}/wopi/files/{doc_id}");
+    let payload = serde_json::json!({
+        "Name": name,
+        "BaseFileName": name,
+        "Size": size,
+        "Url": url,
+        "HostEditUrl": url,
+        "HostViewUrl": url,
+        "AccessToken": token,
+        "AccessTokenTtl": exp as u128 * 1000, // unix ms per MS-WOPI
+    });
+    Ok((
+        axum::http::StatusCode::OK,
+        axum::response::IntoResponse::into_response((
+            [("X-WOPI-FileSize", size.to_string())],
+            axum::Json(payload),
+        )),
+    ))
+}
+
+/// Vet a client-supplied `X-WOPI-FileName` for PutRelativeFile.
+///
+/// Returns the trimmed file name, or a rejection reason. Anything that
+/// could escape the store (separators, traversal components, control or
+/// Windows-reserved characters) or that is empty is refused.
+fn sanitize_relative_file_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("X-WOPI-FileName is required for PutRelativeFile".into());
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(format!("X-WOPI-FileName must not contain path separators: {raw:?}"));
+    }
+    if name == "." || name == ".." {
+        return Err(format!("X-WOPI-FileName must not be a traversal path: {raw:?}"));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(format!("X-WOPI-FileName must not contain control characters: {raw:?}"));
+    }
+    const WINDOWS_RESERVED: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
+    if name.chars().any(|c| WINDOWS_RESERVED.contains(&c)) {
+        return Err(format!("X-WOPI-FileName contains a reserved character: {raw:?}"));
+    }
+    Ok(name.to_string())
+}
+
+/// Derive a filesystem-safe doc id for `name`, appending `-2`, `-3`, …
+/// before the extension until the id is free in the store.
+async fn unique_doc_id(store: &crate::store::DocStore, name: &str) -> Result<String, AppError> {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_' // spaces and everything else exotic become path-safe
+            }
+        })
+        .collect();
+    let (stem, ext) = match safe.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (safe.clone(), String::new()),
+    };
+    let mut candidate = safe.clone();
+    let mut n = 1;
+    while store.get(&candidate).await?.is_some() || store.has_content(&candidate).await {
+        n += 1;
+        candidate = format!("{stem}-{n}{ext}");
+    }
+    Ok(candidate)
 }
 
 // ── WOPI lock store + Lock / Unlock / RefreshLock / GetLock endpoints ───

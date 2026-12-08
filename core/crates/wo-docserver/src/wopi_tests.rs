@@ -635,6 +635,7 @@ const PINNED_ROUTES: &[&str] = &[
     "/hosting/wopi/{*path}",
     "/wopi/files/{file_id}",
     "/wopi/files/{file_id}/contents",
+    "/wopi/files/{file_id}/put_relative_file",
     "/api/conversion/convert",
     "/api/conversion/formats",
     "/ai/config",
@@ -730,7 +731,7 @@ async fn test_editor_route_table_pinned() {
 
     assert_eq!(
         PINNED_ROUTES.len(),
-        61,
+        62,
         "route count drifted — update PINNED_ROUTES together with create_app"
     );
 
@@ -1832,7 +1833,7 @@ fn lib_rs_is_router_shell_and_core_routes_still_serve() {
 /// must not grow or shrink silently.
 #[test]
 fn test_route_table_inventory_count() {
-    assert_eq!(PINNED_ROUTES.len(), 61);
+    assert_eq!(PINNED_ROUTES.len(), 62);
     assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
     assert!(
         PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
@@ -2219,4 +2220,299 @@ async fn wopi_lock_store_expires_stale_locks() {
         store.release("g", "lock-A"),
         LockOutcome::Conflict { current: None, .. }
     ));
+}
+
+// ── PutFile save contract + PutRelativeFile rename/save-as (WH-RENAME-PUTFILE) ──
+
+/// Spec-shaped PutFile: while THIS docserver holds a lock for the file, an
+/// upload without (or with a wrong) X-WOPI-Lock is 409 + the current holder
+/// and a failure reason; the matching lock lets the save through, and the
+/// 200 answer carries the new size (X-WOPI-FileSize) and a strong ETag.
+#[tokio::test]
+async fn wopi_put_file_validates_lock_and_reports_size_and_etag() {
+    let (url, upstream) =
+        wopi::mock_upstream::spawn(vec![wopi::Script::bytes("/contents", 200, b"")]).await;
+    let app = create_app(wopi_config(&url, "jwt"));
+    let fid = "sized.docx";
+
+    // Lock the file through the docserver's own lock authority.
+    let (status, echo, _) = wopi_lock_call(&app, fid, "LOCK", "browser-lock-9").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(echo.as_deref(), Some("browser-lock-9"));
+
+    let post = |lock: Option<&str>| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/wopi/files/{fid}/contents?access_token={}", valid_jwt()))
+            .header("x-wopi-override", "PUT");
+        if let Some(l) = lock {
+            req = req.header("x-wopi-lock", l);
+        }
+        req.body(Body::from(b"0123456789".to_vec())).unwrap()
+    };
+
+    // No lock header while locked → 409 + the holder id + a reason.
+    let resp = app.clone().oneshot(post(None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        resp.headers().get("x-wopi-lock").and_then(|v| v.to_str().ok()),
+        Some("browser-lock-9"),
+        "conflict must report the CURRENT holder"
+    );
+    assert!(resp.headers().contains_key("x-wopi-lockfailurereason"));
+
+    // A mismatched lock id → 409 as well.
+    let resp = app
+        .clone()
+        .oneshot(post(Some("someone-elses-lock")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+    // The matching lock → 200 with the new size/etag contract.
+    let resp = app
+        .clone()
+        .oneshot(post(Some("browser-lock-9")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("x-wopi-filesize").and_then(|v| v.to_str().ok()),
+        Some("10"),
+        "PutFile 200 must report the new file size"
+    );
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .expect("PutFile 200 must carry an ETag");
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "etag must be quoted: {etag}");
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(payload["Size"], 10);
+    assert_eq!(payload["ETag"], etag);
+
+    // The upload really went upstream (proxy-managed lock dance intact).
+    // NOTE: scope the guard — holding it across the requests below would
+    // deadlock the mock's recorder.
+    {
+        let reqs = upstream.requests.lock().unwrap();
+        assert!(reqs.iter().any(|r| r.path.ends_with("/contents") && r.body == b"0123456789"));
+    }
+
+    // Release the lock: saves are accepted without a lock header again.
+    let (status, _, _) = wopi_lock_call(&app, fid, "UNLOCK", "browser-lock-9").await;
+    assert_eq!(status, StatusCode::OK);
+    let resp = app.oneshot(post(None)).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "unlocked files still save without a lock header"
+    );
+}
+
+/// PutRelativeFile stores the upload under the vetted X-WOPI-FileName in
+/// the local store and returns the MS-WOPI payload (Name/Url/AccessToken…);
+/// the minted AccessToken really opens the new file through CheckFileInfo,
+/// and a name collision gets a fresh doc id instead of clobbering.
+#[tokio::test]
+async fn wopi_put_relative_file_saves_as_under_a_vetted_name() {
+    let dir = std::env::temp_dir().join(format!("wo-prf-{}-{}", std::process::id(), rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, _upstream) = wopi::mock_upstream::spawn(vec![]).await;
+    let mut cfg = wopi_config(&url, "jwt");
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    let post_prf = |name: &str, body: &'static [u8]| {
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/wopi/files/source.docx/put_relative_file?access_token={}",
+                valid_jwt()
+            ))
+            .header("x-wopi-file-name", name)
+            .body(Body::from(body.to_vec()))
+            .unwrap()
+    };
+
+    let resp = app
+        .clone()
+        .oneshot(post_prf("Report Copy.docx", b"save-as payload"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().contains_key("x-wopi-filesize"));
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(payload["Name"], "Report Copy.docx");
+    let new_id = payload["Url"]
+        .as_str()
+        .and_then(|u| u.rsplit('/').next())
+        .expect("Url must end in the new doc id")
+        .to_string();
+    assert_eq!(new_id, "Report_Copy.docx", "spaces are made path-safe in the id");
+    assert!(!payload["AccessToken"].as_str().unwrap_or("").is_empty());
+
+    // The bytes really landed in the store under the new id.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{new_id}/contents"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let stored = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(&stored[..], b"save-as payload");
+
+    // The minted AccessToken is real: it opens the new file via CheckFileInfo.
+    let token = payload["AccessToken"].as_str().unwrap().to_string();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wopi/files/{new_id}?access_token={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "minted token must authenticate CheckFileInfo");
+    let info: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(info["SupportsRename"], serde_json::Value::Bool(true));
+    assert_eq!(info["UserCanNotWriteRelative"], serde_json::Value::Bool(false));
+
+    // Same name again → a NEW doc id (never a silent overwrite).
+    let resp = app
+        .clone()
+        .oneshot(post_prf("Report Copy.docx", b"second"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let second: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let second_id = second["Url"].as_str().unwrap().rsplit('/').next().unwrap();
+    assert_ne!(second_id, new_id, "collision must not clobber the first save-as");
+    assert_eq!(second["Name"], "Report Copy.docx");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Unsafe X-WOPI-FileName values are refused with 400 before anything is
+/// written: traversal, separators, traversal components, control chars,
+/// Windows-reserved characters, and empty names.
+#[tokio::test]
+async fn wopi_put_relative_file_rejects_unsafe_names() {
+    let dir = std::env::temp_dir().join(format!("wo-prf-bad-{}-{}", std::process::id(), rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (url, _upstream) = wopi::mock_upstream::spawn(vec![]).await;
+    let mut cfg = wopi_config(&url, "jwt");
+    cfg.data_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    for bad in [
+        "../escape.docx",
+        "sub/dir.docx",
+        "back\\slash.docx",
+        "..",
+        ".",
+        "",
+        "trailing../dots.docx",
+        "bad<name>.docx",
+        "colon:name.docx",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/wopi/files/source.docx/put_relative_file?access_token={}",
+                        valid_jwt()
+                    ))
+                    .header("x-wopi-file-name", bad)
+                    .body(Body::from(b"x".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "name {bad:?} must be refused");
+    }
+
+    // Nothing leaked into the store.
+    let listing = std::fs::read_dir(dir.join("docs"));
+    match listing {
+        Ok(entries) => assert_eq!(
+            entries.count(),
+            0,
+            "rejected PutRelativeFile calls must not write files"
+        ),
+        Err(_) => {} // docs dir never created — also fine
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Discovery + CheckFileInfo advertise the new rename/save-as contract:
+/// the policy block carries SupportsRename/SupportsSaveAs (and no longer
+/// UserCanNotWriteRelative), matching the injected CheckFileInfo flags.
+#[tokio::test]
+async fn wopi_discovery_and_check_file_info_advertise_rename_save_as() {
+    let (url, _upstream) = wopi::mock_upstream::spawn(vec![wopi::Script::json(
+        "/wopi/files/cap.docx",
+        200,
+        serde_json::json!({"BaseFileName": "cap.docx", "UserCanNotWriteRelative": true}),
+    )])
+    .await;
+    let app = create_app(wopi_config(&url, "jwt"));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/hosting/discovery")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let xml = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let xml = String::from_utf8(xml.to_vec()).unwrap();
+    assert!(xml.contains("<SupportsRename/>"), "discovery must advertise rename");
+    assert!(xml.contains("<SupportsSaveAs/>"), "discovery must advertise save-as");
+    assert!(
+        !xml.contains("UserCanNotWriteRelative"),
+        "PutRelativeFile is implemented — the cannot-write-relative flag must be gone"
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wopi/files/cap.docx?access_token={}", valid_jwt()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(info["SupportsRename"], serde_json::Value::Bool(true));
+    assert_eq!(info["SupportsSaveAs"], serde_json::Value::Bool(true));
+    assert_eq!(
+        info["UserCanNotWriteRelative"],
+        serde_json::Value::Bool(false),
+        "host's no-write-relative flag must be overridden"
+    );
 }
