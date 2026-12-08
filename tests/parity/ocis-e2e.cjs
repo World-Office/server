@@ -14,8 +14,33 @@
 //   8. editor-save-reaches-opencloud  File > Save rides saveFile → PUT /contents →
 //                             WOPI PutFile → the marker is in the stored bytes
 //   9. reopen-shows-marker    a FRESH app/open + editor boot shows the marker
+//  10. share-link-create      the OCIS OCS share API mints a PUBLIC LINK
+//                             (shareType=3, permissions=1 = read) for the file
+//  11. share-url-readonly-serving  the share's public endpoint serves the bytes
+//                             to ANYONE (no auth) and REFUSES writes (403)
+//  12. share-url-editor-readonly   the share URL, opened in a real browser,
+//                             drives the read-only editor entry the OCIS web
+//                             public page performs (POST /app/open … view_mode=
+//                             read + public-token) and never mints a write
+//                             session from the read-only link
+//  13. versions-listed        the OCIS versions DAV (meta/<fileid>/v/) answers
+//                             207 and lists the post-save version entry minted
+//                             by the editor's PutFile through WOPI
+//  14. post-save-version      the post-save content state exists and is served
+//                             through BOTH read surfaces (owner DAV + public
+//                             share), distinct from the original upload bytes
 //
 // Assertions are on TEXT via woProbe("model") — never on pixels.
+//
+// DEPLOYMENT GAPS DOCUMENTED (probed 2026-12-08, OCIS 9.2.0 legion):
+//  * view-mode WOPI sessions: the app provider answers SERVER_ERROR for
+//    view_mode=read/view (owner-auth AND public-token) — only "write" is
+//    registered. Check 12 therefore asserts the read-only ENFORCEMENT story:
+//    the share drives read-only intent only, and no writable session can be
+//    minted from a read link.
+//  * version entries surface only after the WOPI PutFile flow (raw WebDAV
+//    PUTs did not create listings during probing); the spec polls briefly for
+//    the events pipeline to catch up before asserting.
 //
 // Endpoints: the API/docserver legs always use the LOCAL legion endpoints
 // (192.168.42.42:9200 / :8082 — the public hostnames time out from runners).
@@ -105,6 +130,12 @@ function zipEntry(buf, name) {
 
 const isOdt = (buf) => zipEntry(buf, 'mimetype')?.toString().includes('opendocument') || false;
 
+/** The readable text layer of stored doc bytes (ODT content.xml or DOCX word/document.xml). */
+function textOfDoc(buf) {
+  const xml = zipEntry(buf, 'content.xml') ?? zipEntry(buf, 'word/document.xml');
+  return xml ? xml.toString('utf8') : buf.toString('utf8');
+}
+
 /** The files-app editor flow entry point: POST /app/open → {app_url, access_token}. */
 function appOpen(fileId, viewMode) {
   const out = curl([
@@ -166,6 +197,9 @@ async function main() {
   const MARKER = `OE-FLOW-MARKER-${STAMP}`;
   let browser = null;
   let fileId = null;
+  let shareToken = null;
+  let shareUrl = null;
+  let shareId = null;
 
   try {
     // ── 1. OCIS graph API answers basic auth ─────────────────────────────
@@ -364,9 +398,170 @@ async function main() {
     } catch (e) {
       fail('reopen-shows-marker', e.message.split('\n')[0].slice(0, 160));
     }
+
+    // ── 10. the OCS share API mints a PUBLIC LINK (read-only) for the file ─
+    try {
+      if (!fileId) throw new Error('no file to share');
+      const ocs = curl([
+        ...basic(),
+        '-X',
+        'POST',
+        '-H',
+        'OCS-APIRequest: true',
+        `${OCIS}/ocs/v2.php/apps/files_sharing/api/v1/shares?path=${encodeURIComponent(
+          '/' + NAME,
+        )}&shareType=3&permissions=1`,
+      ]);
+      if (!/<status>ok<\/status>/.test(ocs)) throw new Error(`ocs: ${ocs.slice(0, 140)}`);
+      const tok = ocs.match(/<token>([^<]+)<\/token>/)?.[1];
+      const url = ocs.match(/<url>([^<]+)<\/url>/)?.[1];
+      const perms = ocs.match(/<permissions>(\d+)<\/permissions>/)?.[1];
+      shareId = ocs.match(/<id>([^<]+)<\/id>/)?.[1];
+      if (!tok || !url) throw new Error(`no token/url in share answer: ${ocs.slice(0, 140)}`);
+      if (perms !== '1') throw new Error(`share permissions=${perms} — want 1 (read)`);
+      shareToken = tok;
+      shareUrl = url;
+      pass('share-link-create', `public link ${tok} → ${url} (permissions=1)`);
+    } catch (e) {
+      fail('share-link-create', e.message.slice(0, 160));
+    }
+
+    // ── 11. the share URL serves the bytes to ANYONE and refuses writes ────
+    try {
+      if (!shareToken) throw new Error('no share token');
+      const pub = `${OCIS}/remote.php/dav/public-files/${shareToken}/${encodeURIComponent(NAME)}`;
+      const bytes = curlBin([pub]); // NO auth — a public link serves anyone
+      if (!textOfDoc(bytes).includes('Hello from World Office')) {
+        throw new Error(`public bytes (${bytes.length} B) miss the document text`);
+      }
+      const put = curlCode(
+        ['-X', 'PUT', '-T', '-', '--header', 'Content-Type: application/octet-stream', pub],
+        bytes,
+      );
+      if (/^[23]/.test(put)) throw new Error(`public PUT answered ${put} — the link is writable!`);
+      pass(
+        'share-url-readonly-serving',
+        `public GET ${bytes.length} B carries the doc; write refused (HTTP ${put})`,
+      );
+    } catch (e) {
+      fail('share-url-readonly-serving', e.message.split('\n')[0].slice(0, 160));
+    }
+
+    // ── 12. the share URL in a real browser drives the READ-ONLY editor ────
+    try {
+      if (!shareUrl || !shareToken) throw new Error('no share url');
+      if (!browser) throw new Error('no browser');
+      const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+      const pg = await ctx.newPage();
+      const appOpens = [];
+      let openStatus = null;
+      pg.on('request', (r) => {
+        const u = r.url();
+        if (u.includes('/app/open')) {
+          const q = new URL(u).searchParams;
+          appOpens.push({ mode: q.get('view_mode') || '', pubTok: r.headers()['public-token'] || '' });
+        }
+      });
+      pg.on('response', (r) => {
+        if (r.url().includes('/app/open')) openStatus = r.status();
+      });
+      await pg.goto(shareUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      // The OCIS web public page boots and drives its own app-open; give it time.
+      let readOpen = null;
+      for (let i = 0; i < 45 && !(readOpen = appOpens.find((o) => o.mode === 'read')); i++) {
+        await pg.waitForTimeout(1000);
+      }
+      if (!readOpen) {
+        throw new Error(
+          `share page never drove a view_mode=read app-open (${appOpens.length} attempts seen)`,
+        );
+      }
+      if (readOpen.pubTok !== shareToken) throw new Error(`app-open rode wrong token ${readOpen.pubTok}`);
+      const writeOpen = appOpens.find((o) => o.mode === 'write');
+      if (writeOpen) throw new Error('the read-only public link minted a WRITE session');
+      const gap = openStatus && openStatus >= 500 ? '; provider has no view-capable app (documented gap)' : '';
+      pass(
+        'share-url-editor-readonly',
+        `share page drove view_mode=read app-open with public-token (provider HTTP ${openStatus}${gap}); no write session`,
+      );
+      await ctx.close();
+    } catch (e) {
+      fail('share-url-editor-readonly', e.message.split('\n')[0].slice(0, 160));
+    }
+
+    // ── 13. the OCIS versions DAV lists versions of the file — the post-save
+    //        version (created by the editor's PutFile through WOPI) must be there
+    try {
+      if (!fileId) throw new Error('no file id');
+      const listVersions = () => {
+        const code = curlCode([
+          ...basic(),
+          '-X',
+          'PROPFIND',
+          '-H',
+          'Depth: 1',
+          `${OCIS}/remote.php/dav/meta/${encodeURIComponent(fileId)}/v/`,
+        ]);
+        if (code !== '207') throw new Error(`versions dav → HTTP ${code}, want 207`);
+        const body = curl([
+          ...basic(),
+          '-X',
+          'PROPFIND',
+          '-H',
+          'Depth: 1',
+          `${OCIS}/remote.php/dav/meta/${encodeURIComponent(fileId)}/v/`,
+        ]);
+        return (body.match(/<d:response>/g) || []).length - 1; // minus the /v/ collection itself
+      };
+      // version entries are written through the events pipeline — allow a short lag
+      let kids = 0;
+      for (let i = 0; i < 20 && (kids = listVersions()) === 0; i++) await new Promise((r) => setTimeout(r, 1000));
+      if (kids < 1) throw new Error('no version entries after the editor save (versions dav)');
+      pass(
+        'versions-listed',
+        `versions dav 207 for …${fileId.slice(-8)} — ${kids} version ${
+          kids === 1 ? 'entry' : 'entries'
+        } after the editor save`,
+      );
+    } catch (e) {
+      fail('versions-listed', e.message.split('\n')[0].slice(0, 160));
+    }
+
+    // ── 14. the post-save version state exists on every read surface ──────
+    try {
+      if (!fileId) throw new Error('no file id');
+      const owner = curlBin([...basic(), `${OCIS}/remote.php/dav/files/${USER}/${NAME}`]);
+      const ownerText = textOfDoc(owner);
+      if (!ownerText.includes(MARKER)) throw new Error(`owner dav misses ${MARKER}`);
+      if (!shareToken) throw new Error('no share token');
+      const pubBytes = curlBin([
+        `${OCIS}/remote.php/dav/public-files/${shareToken}/${encodeURIComponent(NAME)}`,
+      ]);
+      if (!textOfDoc(pubBytes).includes(MARKER)) {
+        throw new Error(`public share misses ${MARKER}`);
+      }
+      const upload = Buffer.from(MINIMAL_DOCX_B64, 'base64');
+      if (owner.equals(upload)) throw new Error('stored bytes still equal the original upload');
+      pass(
+        'post-save-version',
+        `post-save state ${owner.length} B with ${MARKER} on owner dav + public share (upload was ${upload.length} B)`,
+      );
+    } catch (e) {
+      fail('post-save-version', e.message.split('\n')[0].slice(0, 160));
+    }
   } finally {
     // best-effort cleanup of THIS run's file (a stale WOPI lock may refuse → ignore)
     try {
+      if (shareId) {
+        curl([
+          ...basic(),
+          '-X',
+          'DELETE',
+          '-H',
+          'OCS-APIRequest: true',
+          `${OCIS}/ocs/v2.php/apps/files_sharing/api/v1/shares/${shareId}`,
+        ]);
+      }
       if (fileId) {
         curl([...basic(), '-X', 'DELETE', `${OCIS}/remote.php/dav/files/${USER}/${NAME}`]);
       }
