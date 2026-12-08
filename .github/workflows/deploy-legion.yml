@@ -22,6 +22,11 @@ on:
         default: "9.2.0"
         required: true
 
+# Serialise with every other workflow that touches legion production (see ocis-e2e.yml).
+concurrency:
+  group: legion-prod
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to legion
