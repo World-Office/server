@@ -55,11 +55,11 @@ pub const MAX_ZOOM: f64 = 5.0;
 pub const STEP: f64 = 0.10;
 /// Room the fit modes leave around the page (all sides together), in CSS px.
 pub const FIT_MARGIN: f64 = 48.0;
-/// The DEFAULT open view's gutter. OO's "fit to window" leaves ~57px on each side (its
-/// golden shows the page at x59-772 in an 827px frame, i.e. ~114px total), far more than the
-/// 48px the explicit fit-to-width command uses. The autofit (not the user's fit command) targets
-/// this so a fresh open matches OO's resting view.
-pub const AUTOFIT_MARGIN: f64 = 114.0;
+/// The DEFAULT open view's gutter, all sides together. OO's measured rule (DocumentServer 9.4,
+/// same fixture, 827..1920px): zoom = min(100%, fit), where fit leaves just 20px total around
+/// the page — it NEVER scales above 100%, and only shrinks when the page would overflow. At
+/// 1600px the page is a 100% 816px sheet centred in the viewer; at 827px it is 85%.
+pub const AUTOFIT_MARGIN: f64 = 20.0;
 /// The custom property `styles/ops-view.css` binds `.page { zoom: var(--wo-zoom, 1) }` to.
 const ZOOM_PROPERTY: &str = "--wo-zoom";
 /// Body class of the dark document (styles in `styles/ops-view.css`).
@@ -437,11 +437,16 @@ fn write_dom_zoom(z: f64) -> Result<(), String> {
     document_root()?
         .style()
         .set_property(ZOOM_PROPERTY, &css_zoom(z))
-        .map_err(|e| format!("the browser refused the zoom property: {e:?}"))
+        .map_err(|e| format!("the browser refused the zoom property: {e:?}"))?;
+    // The rulers (ribbon::sidebar) and the status bar's % show the same zoom the page does —
+    // every zoom path comes through here, so this is the one place they hear about it.
+    crate::ribbon::sidebar::zoom_changed();
+    Ok(())
 }
 
 /// The factor currently applied to the document root (1.0 when none was set).
-fn dom_zoom() -> f64 {
+/// The zoom the DOM currently carries (the `--wo-zoom` inline style on `<html>`), clamped.
+pub(crate) fn dom_zoom() -> f64 {
     document_root()
         .ok()
         .and_then(|r| r.style().get_property_value(ZOOM_PROPERTY).ok())
@@ -518,11 +523,10 @@ fn do_fit(zoom: RwSignal<f64>) -> bool {
     if a.container_w <= 0.0 || a.page_w <= 0.0 {
         return false;
     }
-    // Fit leaving the OO default gutter (per side, since the page is centered) — not the
-    // explicit fit-to-width command's 48px total.
+    // OO's default view: never above 100%; below that, fit leaving the small default gutter.
     let avail = a.container_w - AUTOFIT_MARGIN;
     let z = (avail / a.page_w * 100.0).floor() / 100.0;
-    let z = clamp_zoom(z);
+    let z = clamp_zoom(z.min(1.0));
     if z.is_finite() && z > 0.0 && write_dom_zoom(z).is_ok() {
         zoom.set(z);
         true

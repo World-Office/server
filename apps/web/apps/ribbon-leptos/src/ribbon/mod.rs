@@ -6,5 +6,6 @@ pub mod group;
 pub mod ops;
 pub mod overflow;
 pub mod sidebar;
+pub mod statusbar;
 pub mod spec;
 pub mod tabbar;

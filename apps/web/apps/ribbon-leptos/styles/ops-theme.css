@@ -15,6 +15,7 @@
     --wo-chrome-border: #d1d1d1;
     --wo-chrome-accent: #2f6fed;
     --wo-chrome-active-tab: #fff;
+    --wo-chrome-fg-strong: #000;
     --wo-bg-panel: #f9f9f9;
 }
 
@@ -26,6 +27,7 @@
     --wo-chrome-border: #ccc !important;
     --wo-chrome-accent: #0078d7 !important;
     --wo-chrome-active-tab: #f0f0f0 !important;
+    --wo-chrome-fg-strong: #000 !important;
     --wo-bg-panel: #f9f9f9 !important;
 }
 
@@ -37,6 +39,7 @@
     --wo-chrome-border: #3d3d3d !important;
     --wo-chrome-accent: #0078d7 !important;
     --wo-chrome-active-tab: #2d2d2d !important;
+    --wo-chrome-fg-strong: #fff !important;
     --wo-bg-panel: #2d2d2d !important;
 }
 
@@ -48,6 +51,7 @@
     --wo-chrome-border: #444 !important;
     --wo-chrome-accent: #ffff00 !important;
     --wo-chrome-active-tab: #333 !important;
+    --wo-chrome-fg-strong: #fff !important;
     --wo-bg-panel: #000 !important;
 }
 
@@ -83,9 +87,12 @@ body:not(.dark-document) .pages {
     border-color: transparent !important;
 }
 
+/* OO's active tab is NOT a boxed tab: it is transparent like the others, only the text goes
+   full-strength. (The panel below is what turns white.) The MS-Office "tab" box was removed. */
 #ribbon-tabs .tab.active {
-    background: var(--wo-chrome-active-tab) !important;
-    border-color: var(--wo-chrome-border) !important;
+    background: transparent !important;
+    border-color: transparent !important;
+    color: var(--wo-chrome-fg-strong) !important;
 }
 
 /* Panel (group body) */
@@ -157,10 +164,25 @@ body:not(.dark-document) .pages {
     color: var(--wo-chrome-muted) !important;
 }
 
-/* Status bar */
-#status {
-    color: var(--wo-chrome-fg) !important;
+/* Status bar: the bar AND its status line follow the chrome colour (the theme gate reads
+   #status's own background), the counters are transparent segments inside it. */
+#statusbar, #status {
     background: var(--wo-chrome-bg) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+#statusbar {
+    border-color: var(--wo-chrome-border) !important;
+}
+.sb-item {
+    color: var(--wo-chrome-fg) !important;
+    background: transparent !important;
+}
+.sb-btn {
+    color: var(--wo-chrome-fg) !important;
+}
+.sb-btn:hover {
+    background: var(--wo-chrome-bg) !important;
+    border-color: var(--wo-chrome-border) !important;
 }
 
 /* Ops panels (dropdowns/popups from modules). Module CSS hard-codes light
@@ -189,9 +211,24 @@ body:not(.dark-document) .pages {
     background: var(--wo-chrome-bg) !important;
 }
 
-/* Context sidebar follows the theme too. */
-#ctx-sidebar {
+/* Left rail + the left panel it opens follow the theme too. OO's panel body is the PAGE
+   colour (white in light themes), the rail is the chrome colour. */
+#wo-left-rail, #wo-right-rail {
     background: var(--wo-chrome-bg) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+#wo-right-rail button:disabled {
+    color: var(--wo-chrome-fg-muted, #b5b5b5) !important;
+}
+#wo-left-rail button.active {
+    background: var(--wo-chrome-active-tab) !important;
+}
+#wo-ruler-h, #wo-ruler-v {
+    background: var(--wo-chrome-bg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+#ctx-sidebar {
+    background: var(--wo-chrome-active-tab) !important;
     color: var(--wo-chrome-fg) !important;
     border-color: var(--wo-chrome-border) !important;
 }

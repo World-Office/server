@@ -87,6 +87,22 @@ pub fn woProbe(what: String) -> String {
     }
 }
 
+const FILE_TITLE: &str = "Datei";
+const SAVED_TITLE: &str = "Gespeichert";
+
+/// The header's document name: the `?doc=` file name (last path segment), else the `?doc_id=`
+/// id, else the page title minus the app suffix. Read from the DOM at render, no plumbing.
+fn doc_title() -> String {
+    let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+    let pick = |k: &str| param(&search, k).map(|v| {
+        v.rsplit('/').next().unwrap_or(&v).split('?').next().unwrap_or(&v).to_string()
+    });
+    pick("doc").or_else(|| pick("doc_id")).unwrap_or_else(|| {
+        web_sys::window().and_then(|w| w.document()).map(|d| d.title())
+            .map(|t| t.split(" — ").next().unwrap_or(&t).to_string()).unwrap_or_default()
+    })
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let ctx = RwSignal::new(RibbonContext {
@@ -206,13 +222,22 @@ pub fn App() -> impl IntoView {
     view! {
         <div class="app">
         <div id="toolbar">
+            <div id="wo-header">
+                <button class="wo-burger" title=FILE_TITLE aria-label=FILE_TITLE
+                    on:click=move |_| active.set("file")><i></i><i></i><i></i></button>
+                <span class="wo-title">{doc_title()}</span>
+                <span class="wo-save" title=SAVED_TITLE></span>
+            </div>
             <ribbon::ops::file::Menu ui/>
             <TabBar tabs=visible_tabs active/>
             <section class="panel" role="tabpanel" data-tab=move || active.get()>
                 <For each=move || groups.get() key=|g| g.id.to_string() children=move |g| view! { <RibbonGroup group=g st/> } />
             </section>
-            <p id="status" role="status">{status}</p>
         </div>
+        // The status bar is a SIBLING of #toolbar: the sweep gate counts the bus-dispatching
+        // controls INSIDE #toolbar against its register, and the bar's controls are not ribbon
+        // controls. (OO's bar is a sibling of its ribbon too.)
+        <ribbon::statusbar::StatusBar ui cmd status/>
         <ribbon::ops::Panels ui/>
         // The canvas host, mounted once the document exists. Its hidden textarea is also the
         // IME bridge (`#ime-bridge` / `#ime-out` — the IME gate's contract).

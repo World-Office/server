@@ -148,6 +148,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// shapes, charts, plugins, …) made theirs — a command that comes alive must leave this table
 /// in the same commit (the sweep gate fails otherwise).
 pub const UNAVAILABLE: &[(&str, &str)] = &[
+    ("aboutProduct", "the editor has no About dialog"),
     (
         "formattingAsStyle",
         "the engine has no create-style-from-formatting op",

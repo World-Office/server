@@ -12,9 +12,22 @@
     /* OO carries its status line at the BOTTOM of the window, not under the ribbon. Keeping
        it out of #toolbar's flow is what holds the toolbar to OO's 116px so the document starts
        at the same y (fullframe gate). The bar overlays the page gutter, like OO's. */
-    #status{position:fixed;left:0;right:0;bottom:0;z-index:250;margin:0;height:24px;
-      box-sizing:border-box;padding:0 12px;border-top:1px solid #d1d1d1;background:#f4f4f4;
-      color:#444;font:12px/24px "Segoe UI",Arial,sans-serif;user-select:none;pointer-events:none}
+    /* OO status bar (measured @1600: y968..1000, 32px, 1px #bababa top border, 235→254
+       gradient): page counter + word count LEFT, fit/zoom controls RIGHT. #status — the ONE
+       status line the gates read — is the middle segment; it keeps its id and its text. */
+    #statusbar{position:fixed;left:0;right:0;bottom:0;z-index:250;margin:0;height:32px;
+      box-sizing:border-box;padding:0 6px 0 10px;border-top:1px solid #bababa;
+      background:linear-gradient(#ebebeb,#fefefe);
+      color:#444;font:11px/32px "Segoe UI",Arial,sans-serif;user-select:none;display:flex;align-items:center;gap:2px}
+    #statusbar #status{flex:1;min-width:0;margin:0;padding:0 10px;height:32px;line-height:32px;overflow:hidden;
+      text-overflow:ellipsis;white-space:nowrap;font:inherit;color:#444;pointer-events:none}
+    .sb-item{display:inline-block;height:32px;line-height:32px;padding:0 6px;white-space:nowrap;color:#444}
+    .sb-spacer{flex:0 0 auto}
+    .sb-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid transparent;
+      background:transparent;color:#444;font:14px/1 "Segoe UI",Arial,sans-serif;cursor:pointer;user-select:none}
+    .sb-btn:hover{background:#e5e5e5;border-color:#c5c5c5}
+    .sb-wide{width:auto;padding:0 6px;font:inherit}
+    .sb-zoom{min-width:44px;text-align:center}
     /* OO puts the File menu in the tab strip's left third; the strip reserves 110px for it
        (padding-left below). Overlaying it removes its 21px flow block — the tab strip starts
        at y=0 like OO's, which is what keeps the panel bottom within the OO toolbar's 116px. */
@@ -27,15 +40,22 @@
     .sel{position:absolute;background:rgba(0,120,215,.3);pointer-events:none}
     .caret{position:absolute;width:2px;height:18px;background:#333;pointer-events:none}
     .caret.off{visibility:hidden}
-    #ribbon-tabs{display:flex;gap:2px;padding:4px 8px 0 110px;height:28px;box-sizing:border-box;align-items:stretch;position:relative}
-    #ribbon-tabs .tab{border:1px solid transparent;border-bottom:0;background:transparent;padding:0 12px;cursor:pointer;font:inherit;color:#333}
-    #ribbon-tabs .tab.active{background:#fff;border-color:#d1d1d1}
+    /* OO header row (28px): hamburger, the document name, save-state dot. The tab strip follows
+       it at y=28 like OO's; tabs start right after the header's left cluster (no 110px padding). */
+    #wo-header{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 6px;box-sizing:border-box;background:#f3f3f3;font-size:11px;color:#444;user-select:none}
+    #wo-header .wo-burger{display:inline-flex;flex-direction:column;justify-content:center;gap:3px;width:20px;height:20px;cursor:pointer;padding:0;border:0;background:transparent}
+    #wo-header .wo-burger i{display:block;height:1px;background:#444;margin:0 2px}
+    #wo-header .wo-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:50vw;color:#333}
+    #wo-header .wo-save{width:7px;height:7px;border-radius:50%;background:#5bb75b;margin-left:-2px}
+    #ribbon-tabs{display:flex;gap:2px;padding:0 8px 0 10px;height:28px;box-sizing:border-box;align-items:stretch;position:relative}
+    #ribbon-tabs .tab{border:1px solid transparent;border-bottom:0;background:transparent;padding:0 12px;cursor:pointer;font:inherit;color:rgba(0,0,0,.8);font-size:12px}
+    #ribbon-tabs .tab.active{background:transparent;border-color:transparent;color:#000}
     /* OO golden at the census width: the whole toolbar is 116px — tab strip 28, then ONE
        control row band. .panel's outer height (content + padding) must stay ≤ ~90 so the
        document starts no lower than OO's (gate: panel bottom ≤ 122). min-height is the
        fallback for tabs whose groups are shorter than the 60px elset + label. position keeps
        the Mehr popup anchored to the panel edge. */
-    .panel{display:flex;align-items:stretch;min-height:78px;padding:2px 10px 0;background:#fff;position:relative}
+    .panel{display:flex;align-items:stretch;min-height:84px;padding:2px 10px 0;background:#fff;position:relative}
     /* OO puts the overflow affordance on its TOP row at the right edge — aligning it to the
        top row also keeps the census's y-cluster to one band (a vertically centred Mehr
        button would read as a third control row). */
@@ -74,9 +94,34 @@
     #ctx-menu .ctx-item{display:flex;align-items:center;height:26px;padding:0 14px;border:0;background:transparent;cursor:pointer;font:inherit;color:#333;text-align:left;white-space:nowrap}
     #ctx-menu .ctx-item:hover{background:#e9e9e9}
     #ctx-menu .ctx-sep{height:1px;margin:4px 8px;border:0;background:#e1e1e1}
-    /* The OO-equivalent sidebar: OO docks contextual side panels below the toolbar at the
-       census width; this right rail mirrors that slot with the live comments list + stats. */
-    #ctx-sidebar{position:fixed;right:0;top:116px;bottom:0;width:260px;z-index:40;box-sizing:border-box;overflow:auto;padding:12px 14px;background:#f7f7f7;border-left:1px solid #d1d1d1;font:13px/1.35 "Segoe UI",Arial,sans-serif}
+    /* OO's LEFT chrome (measured, DocumentServer 9.4 @1600): a 40px icon rail below the ribbon
+       (Suchen / Kommentare / Navigation / Über), and the panel a rail button opens: 260px, white,
+       docked at x40 beside the rail, 1px right border. Closed by default. The comments list lives
+       HERE in OO (a LEFT panel), not in a right sidebar; the right side is the 40px settings rail. */
+    #wo-left-rail{position:fixed;left:0;top:144px;bottom:32px;width:40px;z-index:40;background:#f3f3f3;display:flex;flex-direction:column;align-items:center;padding-top:15px;gap:10px}
+    #wo-left-rail button{width:28px;height:24px;padding:0;border:0;background:transparent;cursor:pointer;color:#383838;display:inline-flex;align-items:center;justify-content:center}
+    #wo-left-rail button:hover{background:#e5e5e5}
+    #wo-left-rail button.active{background:#dcdcdc}
+    #wo-left-rail svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5}
+    /* Right rail (OO x1560..1600, same 28x24 buttons, 34px pitch): object settings, disabled
+       until that object kind is selected — muted with COLOUR, never opacity. */
+    #wo-right-rail{position:fixed;right:0;top:144px;bottom:32px;width:40px;z-index:40;background:#f3f3f3;display:flex;
+      flex-direction:column;align-items:center;padding-top:15px;gap:10px}
+    #wo-right-rail button{width:28px;height:24px;padding:0;border:0;background:transparent;cursor:pointer;color:#383838;
+      display:inline-flex;align-items:center;justify-content:center}
+    #wo-right-rail button:hover:not(:disabled){background:#e5e5e5}
+    #wo-right-rail button:disabled{color:#b5b5b5;cursor:default}
+    #wo-right-rail svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5}
+    #ctx-sidebar{position:fixed;left:40px;top:144px;bottom:32px;width:260px;z-index:39;box-sizing:border-box;overflow:auto;padding:12px 14px;background:#fff;border-right:1px solid #e1e1e1;font:13px/1.35 "Segoe UI",Arial,sans-serif}
+    #ctx-sidebar.hidden{display:none}
+    /* OO rulers (measured @1600): horizontal 26px spanning the viewer under the ribbon, vertical
+       19px in the rail column beside the page. Both chrome-coloured, 1px darker edges. */
+    #wo-ruler-h{position:fixed;left:59px;right:53px;top:148px;height:26px;z-index:35;background:#f3f3f3;border-bottom:1px solid #cbcbcb;box-sizing:border-box;overflow:hidden}
+    #wo-ruler-h canvas,#wo-ruler-v canvas{display:block;width:100%;height:100%}
+    #wo-ruler-v{position:fixed;left:40px;top:174px;width:19px;height:calc(100% - 194px);z-index:35;background:#f3f3f3;border-right:1px solid #cbcbcb;box-sizing:border-box;overflow:hidden}
+    /* The page area starts right of the rail + vertical ruler, below the horizontal ruler. The
+       page stays centred in that viewer, like OO. */
+    .pages{margin-left:59px;margin-right:53px;margin-top:26px;padding:0}
     #ctx-sidebar h2{margin:4px 0 8px;font-size:11px;font-weight:600;text-transform:uppercase;color:#666}
     .ctx-sidebar-actions{display:flex;gap:6px;margin-bottom:10px}
     .ctx-sidebar-btn{flex:1;height:24px;border:1px solid #c5c5c5;background:#fff;cursor:pointer;font:inherit;color:#333}

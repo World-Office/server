@@ -99,10 +99,27 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   await fresh.goto(url, { waitUntil: 'networkidle' });
   await fresh.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', { timeout: 20000 });
   await fresh.waitForTimeout(400);
-  const fitW = await fresh.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
-  // The default open view leaves OO's ~114px total gutter (view.rs AUTOFIT_MARGIN),
-  // not the explicit fit-to-width command's 48px.
-  check('OO default: page auto-fits with the OO gutter on open (±8)', Math.abs(fitW.page - (fitW.pages - 114)) <= 8, `page ${fitW.page} vs container ${fitW.pages}`);
+  // The default open view is OO's rule (view.rs AUTOFIT_MARGIN): zoom = min(100%, fit) —
+  // it NEVER scales above 100%, and only shrinks when the page would overflow (then leaving
+  // the 20px default gutter). 1600px: the 793px A4 fits → exactly 100%. 900px (viewer 788px
+  // with the left rail + rulers): it does not → shrinks to viewer − 20. Both are OO's measured
+  // behaviour at the same widths (DocumentServer 9.4, same fixture).
+  const wide = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage();
+  await wide.goto(url, { waitUntil: 'networkidle' });
+  await wide.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', { timeout: 20000 });
+  await wide.waitForTimeout(400);
+  const fitW = await wide.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
+  check('OO default: opens at 100% when the page fits (never scaled up)', Math.abs(fitW.page - 793) <= 1, `page ${fitW.page} vs 793 @100% in viewer ${fitW.pages}`);
+  await wide.close();
+  const fitN = await fresh.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
+  check('OO default: shrinks to fit with the 20px gutter when the page overflows (±8)', fitN.page < 793 && Math.abs(fitN.page - (fitN.pages - 20)) <= 8, `page ${fitN.page} vs container ${fitN.pages}`);
+  const narrow = await (await browser.newContext({ viewport: { width: 760, height: 700 } })).newPage();
+  await narrow.goto(url, { waitUntil: 'networkidle' });
+  await narrow.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', { timeout: 20000 });
+  await narrow.waitForTimeout(400);
+  const fitN2 = await narrow.evaluate(() => ({ page: document.querySelector('.page').getBoundingClientRect().width, pages: document.querySelector('.pages').clientWidth }));
+  check('OO default: narrower still, same rule (page = container − 20, ±8)', fitN2.page < fitN.page && Math.abs(fitN2.page - (fitN2.pages - 20)) <= 8, `page ${fitN2.page} vs container ${fitN2.pages}`);
+  await narrow.close();
   await fresh.close();
 
   // ── 4. click mapping at 200% ──
