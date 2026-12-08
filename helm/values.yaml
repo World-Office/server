@@ -69,6 +69,15 @@ config:
   authEnabled: false
   # Shared API token enforced on /api/* when authEnabled is true (empty = none).
   apiToken: ""
+  # AI provider gateway (OpenAI-compatible litellm) behind POST /ai/generate.
+  # Empty aiBaseUrl = the docserver's built-in default (http://192.168.42.20:4000/v1).
+  aiBaseUrl: ""
+  # Key forwarded as the bearer to the AI provider. NEVER commit a real key —
+  # set it via `--set-file config.aiApiKey=...` or use aiExistingSecret below.
+  aiApiKey: ""
+  # Alternative to aiApiKey: inject every key of this existing Secret into the
+  # pod env (it must then define AI_API_KEY, optionally AI_BASE_URL).
+  aiExistingSecret: ""
 
 # Persistence for saved documents (DOCSERVER_DATA_DIR=/app/data).
 persistence:

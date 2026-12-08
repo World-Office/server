@@ -15,3 +15,6 @@ data:
   {{- if .Values.config.authEnabled }}
   DOCSERVER_AUTH_ENABLED: "true"
   {{- end }}
+  {{- if .Values.config.aiBaseUrl }}
+  AI_BASE_URL: {{ .Values.config.aiBaseUrl | quote }}
+  {{- end }}
