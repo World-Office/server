@@ -21,6 +21,14 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# The live stack is shared state: deploy-legion restarts the docserver, and this spec
+# types into a running editor. Serialise every workflow that touches legion production
+# so an e2e never races a redeploy (seen 2026-12-08: both triggered by one push, the
+# restart killed the run's editor session mid-round-trip).
+concurrency:
+  group: legion-prod
+  cancel-in-progress: false
+
 jobs:
   ocis-e2e:
     name: OCIS → WOPI live round-trip
