@@ -2516,3 +2516,275 @@ async fn wopi_discovery_and_check_file_info_advertise_rename_save_as() {
         "host's no-write-relative flag must be overridden"
     );
 }
+
+// ── Concurrent sessions on one file: read-only vs 409 (WH-CONCURRENCY) ──
+//
+// The docserver's chosen WOPI-spec behaviour for two editors on the same
+// file (documented in wopi.rs::inject_concurrency_read_only):
+//   * CheckFileInfo always advertises SupportsReadOnly; while a live lock
+//     exists and the caller is not the holder, the payload carries the
+//     MS-WOPI read-only contract (ReadOnly: true, UserCanWrite: false,
+//     UserCanNotWriteRelative: true).
+//   * PutFile stays enforced at the bytes level: a write without the
+//     holder's X-WOPI-Lock is 409 + the current holder + a failure reason.
+//   * After the holder UNLOCKs, the second session sees a writable file
+//     again and can lock + save.
+
+/// GET /wopi/files/{id} proxy call with an optional X-WOPI-Lock (the
+/// holder-identification extension). Returns (status, CheckFileInfo JSON).
+async fn wopi_check_info_call(
+    app: &Router,
+    file_id: &str,
+    lock: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut req = Request::builder().uri(format!(
+        "/wopi/files/{file_id}?access_token={}",
+        valid_jwt()
+    ));
+    if let Some(l) = lock {
+        req = req.header("x-wopi-lock", l);
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let info: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    (status, info)
+}
+
+/// POST /wopi/files/{id}/contents (PutFile) with an optional lock header.
+async fn wopi_put_contents_call(
+    app: &Router,
+    file_id: &str,
+    lock: Option<&str>,
+) -> axum::http::Response<axum::body::Body> {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/wopi/files/{file_id}/contents?access_token={}",
+            valid_jwt()
+        ))
+        .header("x-wopi-override", "PUT");
+    if let Some(l) = lock {
+        req = req.header("x-wopi-lock", l);
+    }
+    app.clone()
+        .oneshot(req.body(Body::from(b"edited bytes".to_vec())).unwrap())
+        .await
+        .unwrap()
+}
+
+/// The full concurrent-sessions lifecycle: session A locks + edits, session
+/// B opens the file and sees the read-only contract while its write attempt
+/// 409s, A unlocks, and B can then lock + edit.
+#[tokio::test]
+async fn wopi_concurrent_second_session_read_only_then_409_until_unlock() {
+    let fid = "concurrent.docx";
+    // Script budget: every upstream request whose path ends with the file id
+    // consumes one json script — 3 CheckFileInfo reads (B while locked, A
+    // re-check, B after unlock) PLUS the 4 lock-dance POSTs that
+    // WopiClient::put_file wraps around each of the two successful uploads
+    // (LOCK + best-effort UNLOCK, proxy-managed "wo-docserver-lock" id).
+    // The two successful uploads themselves consume the /contents scripts.
+    let info_body =
+        serde_json::json!({"BaseFileName": fid, "Size": 12, "UserCanWrite": true});
+    let mut scripts = vec![
+        wopi::Script::bytes("/contents", 200, b""),
+        wopi::Script::bytes("/contents", 200, b""),
+    ];
+    for _ in 0..7 {
+        scripts.push(wopi::Script::json(
+            "/wopi/files/concurrent.docx",
+            200,
+            info_body.clone(),
+        ));
+    }
+    let (url, upstream) = wopi::mock_upstream::spawn(scripts).await;
+    // One shared router = one shared lock store across the whole lifecycle.
+    let app = create_app(wopi_config(&url, "jwt"));
+
+    // ── Session A takes the lock. ──
+    let (status, _, _) = wopi_lock_call(&app, fid, "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // ── Session B opens the file while A holds it: read-only contract. ──
+    let (status, info) = wopi_check_info_call(&app, fid, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        info["SupportsReadOnly"],
+        serde_json::Value::Bool(true),
+        "the proxy must advertise read-only support"
+    );
+    assert_eq!(info["ReadOnly"], serde_json::Value::Bool(true));
+    assert_eq!(
+        info["UserCanWrite"],
+        serde_json::Value::Bool(false),
+        "second session must see UserCanWrite: false while A holds the lock"
+    );
+    assert_eq!(
+        info["UserCanNotWriteRelative"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        info["BaseFileName"], fid,
+        "host fields must survive the concurrency injection"
+    );
+
+    // ── A re-checking WITH its lock header is recognized as the holder. ──
+    let (status, info) = wopi_check_info_call(&app, fid, Some("lock-A")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        info.get("ReadOnly"),
+        None,
+        "the lock holder must not see the read-only flags"
+    );
+    assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(true));
+
+    // ── A edits: the matching lock lets the save through. ──
+    let resp = wopi_put_contents_call(&app, fid, Some("lock-A")).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "the lock holder must be able to save"
+    );
+
+    // ── Session B's write attempts are refused with 409 + the holder. ──
+    let resp = wopi_put_contents_call(&app, fid, Some("lock-B")).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "a mismatched lock must not be able to save"
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-wopi-lock")
+            .and_then(|v| v.to_str().ok()),
+        Some("lock-A"),
+        "409 must report the current holder so B can see who owns the file"
+    );
+    assert!(resp.headers().contains_key("x-wopi-lockfailurereason"));
+    // Even a lock-less save is a conflict while A holds the file.
+    let resp = wopi_put_contents_call(&app, fid, None).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    // ... and B cannot take the lock over either.
+    let (status, holder, _) = wopi_lock_call(&app, fid, "LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(holder.as_deref(), Some("lock-A"));
+
+    // ── A unlocks. ──
+    let (status, _, _) = wopi_lock_call(&app, fid, "UNLOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // ── B now sees a writable file again … ──
+    let (status, info) = wopi_check_info_call(&app, fid, None).await;
+    {
+        let reqs = upstream.requests.lock().unwrap();
+        for r in reqs.iter() {
+            eprintln!(
+                "DBG {} {} lock={:?} body={}",
+                r.method,
+                r.path,
+                r.header("x-wopi-lock"),
+                String::from_utf8_lossy(&r.body)
+            );
+        }
+    }
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        info.get("ReadOnly"),
+        None,
+        "after the unlock no session may see read-only flags"
+    );
+    assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(true));
+    // … takes the lock over …
+    let (status, echo, _) = wopi_lock_call(&app, fid, "LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(echo.as_deref(), Some("lock-B"));
+    // … and edits successfully.
+    let resp = wopi_put_contents_call(&app, fid, Some("lock-B")).await;
+    assert_eq!(resp.status(), StatusCode::OK, "B must be able to edit now");
+
+    // Both saves really went upstream (proxy-managed lock dance intact: the
+    // upload carries the docserver's stable proxy lock id, while the
+    // per-session ids govern the local 409 gate).
+    {
+        let reqs = upstream.requests.lock().unwrap();
+        let uploads: Vec<_> = reqs
+            .iter()
+            .filter(|r| r.path.ends_with("/contents"))
+            .collect();
+        assert_eq!(uploads.len(), 2, "A's and B's saves must both reach upstream");
+        assert_eq!(uploads[0].header("x-wopi-lock"), Some("wo-docserver-lock"));
+        assert_eq!(uploads[1].header("x-wopi-lock"), Some("wo-docserver-lock"));
+    }
+}
+
+/// An unlocked file must NOT flip read-only: CheckFileInfo only gains
+/// SupportsReadOnly (honest advertisement), keeping the host's writable
+/// flags — the read-only contract appears the moment another session
+/// locks the file.
+#[tokio::test]
+async fn wopi_check_file_info_unlocked_file_stays_writable_until_second_session_locks() {
+    let fid = "solo.docx";
+    let (url, _upstream) = wopi::mock_upstream::spawn(vec![
+        wopi::Script::json(
+            "/wopi/files/solo.docx",
+            200,
+            serde_json::json!({"BaseFileName": fid, "UserCanWrite": true}),
+        ),
+        wopi::Script::json(
+            "/wopi/files/solo.docx",
+            200,
+            serde_json::json!({"BaseFileName": fid, "UserCanWrite": true}),
+        ),
+    ])
+    .await;
+    let app = create_app(wopi_config(&url, "jwt"));
+
+    // Nobody holds the file: writable contract, honest capability flag.
+    let (status, info) = wopi_check_info_call(&app, fid, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["SupportsReadOnly"], serde_json::Value::Bool(true));
+    assert_eq!(info.get("ReadOnly"), None, "unlocked file must stay writable");
+    assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(true));
+    assert_eq!(
+        info["UserCanNotWriteRelative"],
+        serde_json::Value::Bool(false)
+    );
+
+    // A second session locks it: the same read now flips read-only.
+    let (status, _, _) = wopi_lock_call(&app, fid, "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, info) = wopi_check_info_call(&app, fid, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["ReadOnly"], serde_json::Value::Bool(true));
+    assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(false));
+}
+
+/// A foreign X-WOPI-Lock on CheckFileInfo does NOT grant writability: only
+/// the holder's own id is exempt from the read-only contract.
+#[tokio::test]
+async fn wopi_check_file_info_wrong_lock_header_still_sees_read_only() {
+    let fid = "spoof.docx";
+    let (url, _upstream) = wopi::mock_upstream::spawn(vec![wopi::Script::json(
+        "/wopi/files/spoof.docx",
+        200,
+        serde_json::json!({"BaseFileName": fid, "UserCanWrite": true}),
+    )])
+    .await;
+    let app = create_app(wopi_config(&url, "jwt"));
+    let (status, _, _) = wopi_lock_call(&app, fid, "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, info) = wopi_check_info_call(&app, fid, Some("not-the-holder")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["ReadOnly"], serde_json::Value::Bool(true));
+    assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(false));
+}

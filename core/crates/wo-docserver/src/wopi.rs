@@ -1209,10 +1209,17 @@ pub(crate) struct TokenQuery {
 }
 
 /// GET /wopi/files/:file_id  →  proxy CheckFileInfo to OCIS
+///
+/// Besides the host's answer, the proxy injects the docserver's own
+/// capabilities (see [`inject_lock_capabilities`]) and the concurrent-
+/// session visibility contract (see [`inject_concurrency_read_only`]):
+/// when another session currently holds the file's WOPI lock, this
+/// caller sees the MS-WOPI read-only contract instead of a writable one.
 pub(crate) async fn wopi_check_file_info(
     State(state): State<AppState>,
     Path(file_id): Path<String>,
     Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     if !state.config.is_passthrough_mode() {
         let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
@@ -1224,6 +1231,8 @@ pub(crate) async fn wopi_check_file_info(
         .check_file_info(&file_id, &params.access_token)
         .await?;
     inject_lock_capabilities(&mut info);
+    let presented_lock = header_value(&headers, "x-wopi-lock");
+    inject_concurrency_read_only(&state, &file_id, &presented_lock, &mut info);
     Ok(Json(info))
 }
 
@@ -1257,6 +1266,71 @@ fn inject_lock_capabilities(info: &mut serde_json::Value) {
         obj.insert(
             "UserCanNotWriteRelative".to_string(),
             serde_json::Value::Bool(false),
+        );
+    }
+}
+
+/// Concurrent sessions on one file — read-only vs 409 (WH-CONCURRENCY).
+///
+/// THE CHOICE (WOPI-spec behaviour, not "either/or"): MS-WOPI handles the
+/// two-editors-one-file case with BOTH a view-level signal and a bytes-level
+/// enforcement, and we implement the pair because the spec's lock contract
+/// only works when they agree:
+///
+///   1. *Read-only view* (CheckFileInfo, this function): the proxy always
+///      advertises `SupportsReadOnly: true`. When the file is currently
+///      held by a LIVE lock in [`WopiLockStore`] and the caller is NOT that
+///      holder, the CheckFileInfo payload flips to the MS-WOPI read-only
+///      contract — `ReadOnly: true`, `UserCanWrite: false`,
+///      `UserCanNotWriteRelative: true` — so the second session's editor
+///      renders a read-only view from the start instead of a doomed
+///      writable one.
+///   2. *409 Conflict* (PutFile, see [`wopi_put_file`]): enforcement stays
+///      at the bytes level regardless of what the client believed — an
+///      upload without the holder's `X-WOPI-Lock` is answered `409` with
+///      the current holder id in `X-WOPI-Lock` and a human reason in
+///      `X-WOPI-LockFailureReason` (MS-WOPI PutFile/Lock conflict
+///      semantics). The read-only signal is advisory; the 409 is the law.
+///
+/// On `UNLOCK` by the holder the file is writable again: the next
+/// CheckFileInfo carries no read-only flags and the second session can
+/// LOCK and save (unit-tested as both sessions' full lifecycle in
+/// `wopi_tests.rs`).
+///
+/// Holder identification: CheckFileInfo carries no lock header per spec,
+/// so by default ANY caller sees read-only while the file is locked —
+/// including a holder that re-checks mid-session (harmless: the editor's
+/// writes are gated by the lock, not by CheckFileInfo, and the holder's
+/// `LOCK`/`REFRESH_LOCK` with its id keeps succeeding). For callers that
+/// want an exact answer, the proxy honours an OPTIONAL `X-WOPI-Lock`
+/// request header: a caller presenting the holder's id is recognized and
+/// stays `UserCanWrite: true`.
+fn inject_concurrency_read_only(
+    state: &AppState,
+    file_id: &str,
+    presented_lock: &str,
+    info: &mut serde_json::Value,
+) {
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert(
+            "SupportsReadOnly".to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    // No live lock → everybody sees the file as the host described it.
+    let Some(holder) = state.wopi_locks.current(file_id) else {
+        return;
+    };
+    // The lock holder re-checking its own file stays writable.
+    if !presented_lock.is_empty() && presented_lock == holder {
+        return;
+    }
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert("ReadOnly".to_string(), serde_json::Value::Bool(true));
+        obj.insert("UserCanWrite".to_string(), serde_json::Value::Bool(false));
+        obj.insert(
+            "UserCanNotWriteRelative".to_string(),
+            serde_json::Value::Bool(true),
         );
     }
 }
