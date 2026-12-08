@@ -1,8 +1,92 @@
 //! Real tab strip implementation following WAI-ARIA tabs pattern.
 //! Features: role=tablist/tab, aria-selected, roving tabindex, arrow-key navigation.
-use crate::types::Tab;
+use crate::types::{Cond, Control, Group, Kind, Tab};
 use leptos::prelude::*;
 use web_sys::wasm_bindgen::JsCast;
+
+/// CR-CONTEXT: the WOPI Cloud tab — the Rust port of
+/// `packages/editor-common/src/ribbon/specs/cloud-spec.ts` (`cloudTab`): same tab id/label,
+/// same control ids/labels/tooltips/commands, same `visible: ctx.isWopi` gate. It is
+/// deliberately NOT part of the generated spec (`spec::tabs()`): tabbar.rs hand-owns it and
+/// `App` merges it into the tab strip only when the boot detected a WOPI session
+/// (`RibbonContext::is_wopi`, see `lib.rs::wopi_from_query`), so a plain boot renders no
+/// Cloud tab and the parity capture (default index.html boot) never sees it.
+///
+/// Deviation from cloud-spec.ts, recorded: the spec's `cloud-info` group (`cloud-user`,
+/// `cloud-collab-count` — empty labels, empty commands) is not ported; the module contract
+/// (`ops`) demands every dispatched command be answered and a label-less button dispatches
+/// nothing. Icons map onto the generated `icons.rs` set (no Save/Share2/Download/Clock in
+/// the Lucide table the generator baked): save→FileText (the file tab's save icon),
+/// share→Users, download→Copy, history→Timer. The spec's `enabled` predicates
+/// (`isModified`/`isSaving`) have no Rust context field yet — the controls stay clickable.
+pub(crate) fn cloud_tab() -> Tab {
+    let wopi = Cond::Ctx {
+        field: "isWopi",
+        default: false,
+    };
+    let btn = |id: &'static str,
+               label: &'static str,
+               tooltip: &'static str,
+               icon: &'static str,
+               command: &'static str,
+               shortcut: Option<&'static str>| Control {
+        id,
+        label: Some(label),
+        tooltip: Some(tooltip),
+        when: Some(wopi),
+        kind: Kind::Button {
+            command,
+            icon,
+            shortcut,
+            value: None,
+            toggleable: false,
+        },
+    };
+    Tab {
+        id: "cloud",
+        label: "Online",
+        when: Some(wopi),
+        groups: vec![Group {
+            id: "cloud-file",
+            label: "Cloud",
+            when: Some(wopi),
+            controls: vec![
+                btn(
+                    "cloud-save",
+                    "Save",
+                    "Save to cloud (Ctrl+S)",
+                    "FileText",
+                    "save",
+                    Some("Ctrl+S"),
+                ),
+                btn(
+                    "cloud-share",
+                    "Share",
+                    "Share this document",
+                    "Users",
+                    "share",
+                    None,
+                ),
+                btn(
+                    "cloud-download",
+                    "Download",
+                    "Download document",
+                    "Copy",
+                    "download",
+                    None,
+                ),
+                btn(
+                    "cloud-history",
+                    "History",
+                    "Version history",
+                    "Timer",
+                    "openHistory",
+                    None,
+                ),
+            ],
+        }],
+    }
+}
 
 #[component]
 pub fn TabBar(tabs: Memo<Vec<Tab>>, active: RwSignal<&'static str>) -> impl IntoView {
@@ -597,5 +681,62 @@ mod tests {
     #[test]
     fn ai_tab_labels_survive_parity_capture() {
         assert_ai_labels_survive_capture();
+    }
+
+    /// CR-CONTEXT regression: the Cloud tab is tabbar.rs's hand-owned port of
+    /// packages/editor-common/src/ribbon/specs/cloud-spec.ts (`cloudTab`) and must stay
+    /// WOPI-only. It is NOT in the generated spec (a plain boot — the parity capture's
+    /// default index.html — renders no cloud tab), its tab-level `when` is `ctx.isWopi`
+    /// (false on every plain context), and its four controls keep the spec's ids and
+    /// commands with icons the generated icons.rs actually carries.
+    #[test]
+    fn cloud_tab_is_wopi_only_with_spec_controls() {
+        let t = super::cloud_tab();
+        assert_eq!(t.id, "cloud");
+        assert_eq!(t.label, "Online", "cloud-spec.ts labels the tab Online");
+        assert!(
+            spec::tabs().iter().all(|t| t.id != "cloud"),
+            "the cloud tab is hand-owned by tabbar.rs, not the generated spec"
+        );
+        let wopi = RibbonContext {
+            is_wopi: true,
+            ..Default::default()
+        };
+        let plain = RibbonContext {
+            is_edit_mode: true,
+            ..Default::default()
+        };
+        let when = t
+            .when
+            .expect("cloud tab must be contextual (when: ctx.isWopi)");
+        assert!(when.eval(&wopi));
+        assert!(
+            !when.eval(&plain),
+            "a plain (non-WOPI) boot must not show the Cloud tab"
+        );
+        let controls: Vec<_> = t.groups.iter().flat_map(|g| &g.controls).collect();
+        for (id, command, icon) in [
+            ("cloud-save", "save", "FileText"),
+            ("cloud-share", "share", "Users"),
+            ("cloud-download", "download", "Copy"),
+            ("cloud-history", "openHistory", "Timer"),
+        ] {
+            let c = controls
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("cloud tab keeps {id} (cloud-spec.ts)"));
+            let crate::types::Kind::Button {
+                command: cmd,
+                icon: ic,
+                ..
+            } = &c.kind
+            else {
+                panic!("{id} must stay a button");
+            };
+            assert_eq!(*cmd, command, "{id} dispatches the cloud-spec.ts command");
+            assert_eq!(*ic, icon, "{id} carries an icon icons.rs can render");
+            let cw = c.when.expect("control-level isWopi gate");
+            assert!(cw.eval(&wopi) && !cw.eval(&plain), "{id} is WOPI-gated");
+        }
     }
 }

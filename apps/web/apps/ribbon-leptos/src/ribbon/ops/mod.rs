@@ -16,6 +16,7 @@
 pub mod ai;
 pub mod chart;
 pub mod clipboard;
+pub mod cloud;
 pub mod comments;
 pub mod docclient;
 pub mod fields;
@@ -122,6 +123,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (shapes::OWNED, shapes::exec),
     (spell::OWNED, spell::exec),
     (file::OWNED, file::exec),
+    (cloud::OWNED, cloud::exec),
 ];
 
 /// First module whose OWNED lists the command wins — a lookup over [`MODULES`] in table order.
@@ -204,6 +206,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <shapes::Panel ui/>
         <spell::Panel ui/>
         <file::Panel ui/>
+        <cloud::Panel ui/>
         // The OO-equivalent surfaces (PARITY-CONTEXT-SIDEBAR): the document right-click menu
         // and the comments/stats sidebar, both fixed-position — DOM order is irrelevant.
         <context_menu::ContextMenu ui/>
@@ -273,6 +276,7 @@ mod tests {
             ("shapes", shapes::OWNED),
             ("spell", spell::OWNED),
             ("file", file::OWNED),
+            ("cloud", cloud::OWNED),
         ]
     }
 
