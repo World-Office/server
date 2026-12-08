@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use ribbon::control::RibbonState;
 use ribbon::engine::Doc;
 use ribbon::group::RibbonGroup;
-use ribbon::{spec, tabbar::TabBar};
+use ribbon::{spec, tabbar, tabbar::TabBar};
 use types::RibbonContext;
 use wasm_bindgen::JsCast;
 
@@ -90,6 +90,38 @@ pub fn woProbe(what: String) -> String {
 const FILE_TITLE: &str = "Datei";
 const SAVED_TITLE: &str = "Gespeichert";
 
+/// True when this wasm boot is a WOPI session. Pure over the query string so the host
+/// `cargo test --lib` can pin it. Two shapes exist (the wo-docserver hosting bridge):
+/// (a) the WOPI-backed doc session — hosting.rs mints the doc id `wopi_<file_id>` and
+///     lands the editor on `?doc_id=wopi_…`; the `wopi_` prefix is the docserver's own
+///     WOPI flag (`wopi_doc::DOC_ID_PREFIX`);
+/// (b) the legacy hosting pass-through, which keeps the raw `access_token`/`file_id`
+///     in the query. A plain boot (`?doc=…` fixture, plain `?doc_id=…`, bare index.html)
+///     matches none of these — no Cloud tab there.
+fn wopi_from_query(q: &str) -> bool {
+    let get = |name: &str| -> Option<String> {
+        for pair in q.trim_start_matches('?').split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == name {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    };
+    get("doc_id").is_some_and(|d| d.starts_with("wopi_"))
+        || get("access_token").is_some()
+        || get("file_id").is_some()
+}
+
+/// The boot's WOPI state, read from the page location once at mount (`App`'s context).
+fn is_wopi_boot() -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .map(|q| wopi_from_query(&q))
+        .unwrap_or(false)
+}
+
 /// The header's document name: the `?doc=` file name (last path segment), else the `?doc_id=`
 /// id, else the page title minus the app suffix. Read from the DOM at render, no plumbing.
 fn doc_title() -> String {
@@ -107,6 +139,7 @@ fn doc_title() -> String {
 pub fn App() -> impl IntoView {
     let ctx = RwSignal::new(RibbonContext {
         is_edit_mode: true,
+        is_wopi: is_wopi_boot(),
         ..Default::default()
     });
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
@@ -119,17 +152,24 @@ pub fn App() -> impl IntoView {
     };
     let active = RwSignal::new("home");
 
-    // Tabs whose `when` is false right now are hidden (Insert/Draw need edit mode).
-    let visible_tabs: Memo<Vec<types::Tab>> = Memo::new(move |_| {
-        let c = ctx.get();
-        spec::tabs()
+    // Tabs whose `when` is false right now are hidden (Insert/Draw need edit mode). A WOPI
+    // boot (CR-CONTEXT) additionally gets the Cloud tab — `tabbar::cloud_tab`, the port of
+    // editor-common's cloud-spec.ts — whose own `when: ctx.isWopi` keeps it out of every
+    // plain boot (the parity capture boots the default page and must never see it).
+    fn visible_tabs_for(c: RibbonContext) -> Vec<types::Tab> {
+        let mut tabs: Vec<types::Tab> = spec::tabs()
             .into_iter()
             .filter(|t| t.when.is_none_or(|w| w.eval(&c)))
-            .collect()
-    });
+            .collect();
+        if c.is_wopi {
+            tabs.push(tabbar::cloud_tab());
+        }
+        tabs
+    }
+    let visible_tabs: Memo<Vec<types::Tab>> = Memo::new(move |_| visible_tabs_for(ctx.get()));
     let groups: Memo<Vec<types::Group>> = Memo::new(move |_| {
         let c = ctx.get();
-        spec::tabs()
+        visible_tabs_for(c)
             .into_iter()
             .find(|t| t.id == active.get())
             .map(|t| {
@@ -441,5 +481,31 @@ pub fn start() {
             }),
             None => mount(),
         },
+    }
+}
+
+#[cfg(test)]
+mod wopi_tests {
+    use super::*;
+
+    /// CR-CONTEXT: the WOPI detection contract — the docserver's WOPI-backed doc session
+    /// (`wopi_`-prefixed doc_id, hosting.rs) and the legacy token/file_id pass-through are
+    /// WOPI boots; every plain boot (sweep fixtures, docserver docs, bare index.html) is not.
+    #[test]
+    fn wopi_detection_matches_the_docserver_contract() {
+        assert!(
+            wopi_from_query("?doc_id=wopi_28"),
+            "minted WOPI doc session"
+        );
+        assert!(wopi_from_query("?doc_id=wopi_28&embedded=1"));
+        assert!(
+            wopi_from_query("?doc_id=d1&access_token=t"),
+            "legacy token pass-through"
+        );
+        assert!(wopi_from_query("?file_id=42"));
+        assert!(!wopi_from_query(""));
+        assert!(!wopi_from_query("?doc=tests/fixture/rich-fixture.docx"));
+        assert!(!wopi_from_query("?doc_id=doc-abc"));
+        assert!(!wopi_from_query("?doc_id=doc-abc&embedded=1"));
     }
 }
