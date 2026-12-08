@@ -3,7 +3,8 @@
 // Production hardening: timeouts, retry with exponential backoff,
 // and discovery response caching.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -1210,11 +1211,30 @@ pub(crate) async fn wopi_check_file_info(
             .map_err(|e| AppError::Unauthorized(e.to_string()))?;
     }
 
-    let info = state
+    let mut info = state
         .wopi_client
         .check_file_info(&file_id, &params.access_token)
         .await?;
+    inject_lock_capabilities(&mut info);
     Ok(Json(info))
+}
+
+/// Advertise this docserver's lock capabilities in the CheckFileInfo payload
+/// we hand back to the WOPI client (MS-WOPI CheckFileInfo contract).
+///
+/// The upstream host's answer describes the HOST's capabilities; the lock
+/// verbs below (`POST /wopi/files/{id}` with X-WOPI-Override LOCK / UNLOCK /
+/// REFRESH_LOCK / GET_LOCK) are implemented by THIS docserver, so we always
+/// claim them regardless of what the host reported. `SupportsLocks` gates
+/// the editor's save flow, `SupportsGetLock` the lock probe, and
+/// `SupportsExtendedLocks` (+ the `SupportsExtendedLock` alias seen in the
+/// wild) the RefreshLock extension.
+fn inject_lock_capabilities(info: &mut serde_json::Value) {
+    if let Some(obj) = info.as_object_mut() {
+        for key in ["SupportsLocks", "SupportsGetLock", "SupportsExtendedLocks", "SupportsExtendedLock"] {
+            obj.insert(key.to_string(), serde_json::Value::Bool(true));
+        }
+    }
 }
 
 /// GET /wopi/files/:file_id/contents  →  proxy GetFile to OCIS
@@ -1279,4 +1299,252 @@ pub(crate) async fn wopi_put_file(
         )
         .await?;
     Ok(())
+}
+
+// ── WOPI lock store + Lock / Unlock / RefreshLock / GetLock endpoints ───
+
+/// How long a WOPI lock lives before it expires (MS-WOPI leaves the TTL to
+/// the host; editors renew via RefreshLock long before this passes).
+const WOPI_LOCK_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// A held WOPI lock: the lock id plus its expiry.
+#[derive(Debug, Clone)]
+struct WopiLock {
+    lock_id: String,
+    expires_at: Instant,
+}
+
+/// Outcome of a lock operation against [`WopiLockStore`].
+#[derive(Debug, PartialEq)]
+pub(crate) enum LockOutcome {
+    /// Succeeded (acquired / reaffirmed / released / refreshed).
+    Ok,
+    /// 409 Conflict. `current` is the live lock id the file is held by
+    /// (`None` when the file is not locked) — it goes into the X-WOPI-Lock
+    /// response header so the editor can take the lock over; `reason` goes
+    /// into X-WOPI-LockFailureReason.
+    Conflict {
+        current: Option<String>,
+        reason: &'static str,
+    },
+}
+
+/// In-memory WOPI lock registry, keyed by file id, with expiry.
+///
+/// This docserver acts as the lock authority for the files it serves: the
+/// editor's Lock/Unlock/RefreshLock calls land here instead of round-tripping
+/// to the OCIS collaboration service (which only knows the proxy's own
+/// PutFile lock dance). Expired locks are dropped lazily on every access, so
+/// a stale holder cannot block a new editor forever.
+#[derive(Clone)]
+pub struct WopiLockStore {
+    locks: Arc<Mutex<HashMap<String, WopiLock>>>,
+    ttl: Duration,
+}
+
+impl Default for WopiLockStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WopiLockStore {
+    /// A fresh lock registry with the default 15-minute TTL.
+    pub fn new() -> Self {
+        Self::with_ttl(WOPI_LOCK_TTL)
+    }
+
+    /// A registry with a custom TTL (unit tests use a tiny one to exercise
+    /// expiry without sleeping minutes).
+    pub(crate) fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            locks: Arc::new(Mutex::new(HashMap::new())),
+            ttl,
+        }
+    }
+
+    /// Drop expired locks, then return the live lock for `file_id` if any.
+    fn live(&self, file_id: &str) -> Option<WopiLock> {
+        let mut guard = self.locks.lock().unwrap();
+        guard.retain(|_, lock| lock.expires_at > Instant::now());
+        guard.get(file_id).cloned()
+    }
+
+    /// True when `file_id` currently holds exactly `lock_id`.
+    fn holds(&self, file_id: &str, lock_id: &str) -> bool {
+        self.live(file_id)
+            .is_some_and(|lock| lock.lock_id == lock_id)
+    }
+
+    /// POST X-WOPI-Override: LOCK — acquire the lock, or reaffirm it when
+    /// the same id already holds it. A different live id → conflict.
+    pub(crate) fn acquire(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        let existing = self.live(file_id);
+        let mut guard = self.locks.lock().unwrap();
+        match existing {
+            Some(lock) if lock.lock_id == lock_id => {
+                guard.insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "file is locked by another holder",
+            },
+            None => {
+                guard.insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+        }
+    }
+
+    /// POST X-WOPI-Override: UNLOCK — release the lock, but only when the
+    /// presented id is the holder. Unlocking an unlocked file is a conflict.
+    pub(crate) fn release(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        match self.live(file_id) {
+            Some(lock) if lock.lock_id == lock_id => {
+                self.locks.lock().unwrap().remove(file_id);
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "lock mismatch: presented id does not hold the lock",
+            },
+            None => LockOutcome::Conflict {
+                current: None,
+                reason: "file is not locked",
+            },
+        }
+    }
+
+    /// POST X-WOPI-Override: REFRESH_LOCK — extend the expiry of the lock,
+    /// but only for the current holder (extended-lock semantics: unlike
+    /// LOCK, a stale/expired or foreign id never takes the lock over).
+    pub(crate) fn refresh(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        match self.live(file_id) {
+            Some(lock) if lock.lock_id == lock_id => {
+                self.locks
+                    .lock()
+                    .unwrap()
+                    .insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "lock mismatch: presented id does not hold the lock",
+            },
+            None => LockOutcome::Conflict {
+                current: None,
+                reason: "file is not locked",
+            },
+        }
+    }
+
+    /// The live lock id for `file_id`, if any (`GET_LOCK` reports it).
+    pub(crate) fn current(&self, file_id: &str) -> Option<String> {
+        self.live(file_id).map(|lock| lock.lock_id)
+    }
+
+    fn fresh_lock(&self, lock_id: &str) -> WopiLock {
+        WopiLock {
+            lock_id: lock_id.to_string(),
+            expires_at: Instant::now() + self.ttl,
+        }
+    }
+}
+
+/// POST /wopi/files/:file_id  →  WOPI lock operations (MS-WOPI §2.3)
+///
+/// Dispatches on `X-WOPI-Override`:
+///   LOCK         → acquire/reaffirm (200 + echo X-WOPI-Lock)
+///   UNLOCK       → release (validates the presented lock id)
+///   REFRESH_LOCK → extend expiry (validates the presented lock id)
+///   GET_LOCK     → report the current lock id in X-WOPI-Lock (always 200)
+///
+/// A mismatched or missing lock on LOCK/UNLOCK/REFRESH_LOCK answers
+/// `409 Conflict` with the CURRENT lock id in `X-WOPI-Lock` and a
+/// human-readable `X-WOPI-LockFailureReason`.
+pub(crate) async fn wopi_file_lock(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let override_op = headers
+        .get("x-wopi-override")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_default();
+    let presented = header_value(&headers, "x-wopi-lock");
+
+    match override_op.as_str() {
+        "LOCK" => {
+            if presented.is_empty() {
+                return Err(AppError::BadRequest(
+                    "X-WOPI-Lock header is required for LOCK".into(),
+                ));
+            }
+            Ok(lock_response(
+                state.wopi_locks.acquire(&file_id, &presented),
+                &presented,
+            ))
+        }
+        "UNLOCK" => Ok(lock_response(
+            state.wopi_locks.release(&file_id, &presented),
+            &presented,
+        )),
+        "REFRESH_LOCK" => Ok(lock_response(
+            state.wopi_locks.refresh(&file_id, &presented),
+            &presented,
+        )),
+        "GET_LOCK" => {
+            let current = state.wopi_locks.current(&file_id).unwrap_or_default();
+            Ok(lock_response(
+                LockOutcome::Ok,
+                // Report what ACTUALLY holds the file, never what the caller asked.
+                &current,
+            ))
+        }
+        other => Err(AppError::BadRequest(format!(
+            "unsupported X-WOPI-Override for the lock endpoint: {other:?}"
+        ))),
+    }
+}
+
+/// Build the WOPI lock response: 200 on success, 409 on conflict, always
+/// carrying `X-WOPI-Lock` (the live holder on conflict, the echoed id on
+/// success) and `X-WOPI-LockFailureReason` on conflict.
+fn lock_response(outcome: LockOutcome, presented: &str) -> axum::response::Response {
+    match outcome {
+        LockOutcome::Ok => {
+            let mut builder = axum::http::Response::builder().status(axum::http::StatusCode::OK);
+            // Echo the lock id on Lock/Unlock/RefreshLock; GET_LOCK on an
+            // unlocked file legitimately has nothing to echo (empty header).
+            if !presented.is_empty() {
+                builder = builder.header("X-WOPI-Lock", presented);
+            }
+            builder.body(axum::body::Body::empty()).unwrap()
+        }
+        LockOutcome::Conflict { current, reason } => axum::http::Response::builder()
+            .status(axum::http::StatusCode::CONFLICT)
+            // The live holder's id (empty when the file is not locked) so
+            // the editor can take the lock over per MS-WOPI §2.3.
+            .header("X-WOPI-Lock", current.as_deref().unwrap_or(""))
+            .header("X-WOPI-LockFailureReason", reason)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    }
+}
+
+/// Read a header value (ASCII), defaulting to "".
+fn header_value(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
 }

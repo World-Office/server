@@ -1982,3 +1982,241 @@ async fn test_auth_login_mints_session_token_for_api() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+// ── WOPI lock endpoints (LOCK / UNLOCK / REFRESH_LOCK / GET_LOCK) ───────
+//
+// The docserver is the lock authority for the files it serves: `POST
+// /wopi/files/{id}` with X-WOPI-Override dispatches to the in-memory
+// WopiLockStore. Contract per MS-WOPI §2.3: success = 200 + echoed
+// X-WOPI-Lock; mismatched/missing lock = 409 + the CURRENT holder's id in
+// X-WOPI-Lock + X-WOPI-LockFailureReason.
+
+/// One lock-verb call against the router. Returns (status,
+/// X-WOPI-Lock response header, X-WOPI-LockFailureReason response header).
+///
+/// Takes the SHARED router so sequential lock verbs in one test act on the
+/// same AppState/lock store (a fresh `create_app` would be an empty server).
+async fn wopi_lock_call(
+    app: &Router,
+    file_id: &str,
+    op: &str,
+    lock: &str,
+) -> (StatusCode, Option<String>, Option<String>) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/wopi/files/{file_id}?access_token={}", valid_jwt()))
+                .header("x-wopi-override", op)
+                .header("x-wopi-lock", lock)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let hdr = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    };
+    (status, hdr("x-wopi-lock"), hdr("x-wopi-lockfailurereason"))
+}
+
+#[tokio::test]
+async fn wopi_lock_acquire_returns_200_and_echoes_lock_id() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    let (status, lock_hdr, reason) = wopi_lock_call(&app, "lock-doc-1", "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+    assert!(reason.is_none(), "success carries no failure reason");
+
+    // Re-locking with the SAME id reaffirms it (MS-WOPI: idempotent).
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-1", "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+}
+
+#[tokio::test]
+async fn wopi_lock_conflicting_lock_is_409_with_failure_reason() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    wopi_lock_call(&app, "lock-doc-2", "LOCK", "lock-A").await;
+    let (status, lock_hdr, reason) = wopi_lock_call(&app, "lock-doc-2", "LOCK", "lock-B").await;
+    assert_eq!(status.as_u16(), 409, "mismatched lock must conflict");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        lock_hdr.as_deref(),
+        Some("lock-A"),
+        "409 must carry the CURRENT holder's lock id so the editor can take over"
+    );
+    assert!(
+        reason.is_some_and(|r| !r.is_empty()),
+        "409 must carry X-WOPI-LockFailureReason"
+    );
+}
+
+#[tokio::test]
+async fn wopi_unlock_validates_the_lock_id() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    wopi_lock_call(&app, "lock-doc-3", "LOCK", "lock-A").await;
+    // Wrong id must NOT release the lock (409 + current holder echoed).
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-3", "UNLOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+    // The right id releases it.
+    let (status, _, _) = wopi_lock_call(&app, "lock-doc-3", "UNLOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    // Unlocking an unlocked file is a conflict (nothing to release).
+    let (status, _, reason) = wopi_lock_call(&app, "lock-doc-3", "UNLOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(reason.is_some());
+    // ... and the file really is free: a different id may now lock it.
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-3", "LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-B"));
+}
+
+#[tokio::test]
+async fn wopi_refresh_lock_extends_but_never_takes_over() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    wopi_lock_call(&app, "lock-doc-4", "LOCK", "lock-A").await;
+    // The holder extends its own lock.
+    let (status, lock_hdr, _) =
+        wopi_lock_call(&app, "lock-doc-4", "REFRESH_LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+    // A foreign id may NOT extend someone else's lock.
+    let (status, lock_hdr, _) =
+        wopi_lock_call(&app, "lock-doc-4", "REFRESH_LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+    // Refresh on an unlocked file is a conflict too.
+    let (status, _, _) = wopi_lock_call(&app, "lock-doc-5", "REFRESH_LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn wopi_get_lock_reports_current_holder() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    // Unlocked file: 200 with no lock id.
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-6", "GET_LOCK", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr, None, "unlocked file must carry no lock id");
+    // Locked file: GET_LOCK reports the REAL holder, not the presented id.
+    wopi_lock_call(&app, "lock-doc-6", "LOCK", "lock-A").await;
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-6", "GET_LOCK", "lock-B").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+}
+
+#[tokio::test]
+async fn wopi_lock_endpoint_rejects_invalid_jwt_before_touching_the_store() {
+    let app = create_app(wopi_config("http://localhost:9999", "jwt"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/wopi/files/lock-doc-7?access_token=bogus-token")
+                .header("x-wopi-override", "LOCK")
+                .header("x-wopi-lock", "lock-A")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // Passthrough mode (opaque collaboration tokens) still locks.
+    let app = create_app(wopi_config("http://localhost:9999", "passthrough"));
+    let (status, lock_hdr, _) = wopi_lock_call(&app, "lock-doc-7", "LOCK", "lock-A").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock_hdr.as_deref(), Some("lock-A"));
+}
+
+#[tokio::test]
+async fn wopi_lock_endpoint_rejects_unknown_override() {
+    let app = create_app(wopi_config("http://localhost:9999", "passthrough"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/wopi/files/lock-doc-8?access_token=opaque")
+                .header("x-wopi-override", "PUT")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// CheckFileInfo must advertise the lock contract this docserver implements
+/// (SupportsLocks / SupportsGetLock / SupportsExtendedLocks), regardless of
+/// what the upstream host reported, while keeping the host's own fields.
+#[tokio::test]
+async fn wopi_check_file_info_advertises_lock_capabilities() {
+    let (url, _state) = wopi::mock_upstream::spawn(vec![wopi::Script::json(
+        "/wopi/files/cap.docx",
+        200,
+        serde_json::json!({"BaseFileName": "cap.docx", "Size": 7}),
+    )])
+    .await;
+    let app = create_app(wopi_config(&url, "jwt"));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/wopi/files/cap.docx?access_token={}", valid_jwt()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(info["SupportsLocks"], serde_json::Value::Bool(true));
+    assert_eq!(info["SupportsGetLock"], serde_json::Value::Bool(true));
+    assert_eq!(info["SupportsExtendedLocks"], serde_json::Value::Bool(true));
+    assert_eq!(info["SupportsExtendedLock"], serde_json::Value::Bool(true));
+    assert_eq!(
+        info["BaseFileName"], "cap.docx",
+        "host fields must survive the capability injection"
+    );
+}
+
+/// Locks expire: a stale holder cannot block a new editor forever, and an
+/// expired lock can no longer be refreshed or released with its old id.
+#[tokio::test]
+async fn wopi_lock_store_expires_stale_locks() {
+    use std::time::Duration;
+    use wopi::LockOutcome;
+
+    let store = wopi::WopiLockStore::with_ttl(Duration::from_millis(30));
+    assert_eq!(store.acquire("f", "lock-A"), LockOutcome::Ok);
+    assert_eq!(store.current("f").as_deref(), Some("lock-A"));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(store.current("f"), None, "expired lock must vanish");
+    // Freed file accepts a different id; the stale id no longer holds.
+    assert_eq!(store.acquire("f", "lock-B"), LockOutcome::Ok);
+    assert_eq!(
+        store.acquire("f", "lock-A"),
+        LockOutcome::Conflict {
+            current: Some("lock-B".into()),
+            reason: "file is locked by another holder"
+        }
+    );
+
+    // An expired lock cannot be refreshed or unlocked with its old id.
+    let store = wopi::WopiLockStore::with_ttl(Duration::from_millis(30));
+    store.acquire("g", "lock-A");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(matches!(
+        store.refresh("g", "lock-A"),
+        LockOutcome::Conflict { current: None, .. }
+    ));
+    assert!(matches!(
+        store.release("g", "lock-A"),
+        LockOutcome::Conflict { current: None, .. }
+    ));
+}
