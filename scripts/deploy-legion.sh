@@ -103,6 +103,32 @@ open(path, "w").write("".join(out))
 PY
 fi
 
+# ── 2c. Wire the WOPI dataprovider URL into the compose opencloud service ───
+# The collaboration container dials the dataprovider URL the storage registry
+# advertises. The default (http://localhost:9158) is loopback INSIDE the
+# opencloud container — cross-container GetFile/PutFile dial nothing and the
+# WOPI contents read/write seam 500s (ocis-e2e check editor-save / editor-load).
+# Bind the dataprovider on all interfaces and advertise the compose-net name.
+# Idempotent, same pattern as 2b.
+if ! grep -q 'STORAGE_USERS_DATA_SERVER_URL:' "$COMPOSE"; then
+  cp -a "$COMPOSE" "$COMPOSE.bak-dataprovider-$SHA-$(date +%Y%m%d%H%M%S)"
+  /usr/bin/python3 - "$COMPOSE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "      NATS_NATS_HOST: 0.0.0.0\n"
+if anchor not in text:
+    sys.exit("opencloud environment anchor (NATS_NATS_HOST) not found in compose")
+add = anchor + (
+    "      # WOPI GetFile/PutFile: the collaboration container dials the dataprovider\n"
+    "      # URL the storage registry advertises (see scripts/deploy-legion.sh 2c).\n"
+    "      STORAGE_USERS_HTTP_ADDR: \"0.0.0.0:9158\"\n"
+    "      STORAGE_USERS_DATA_SERVER_URL: \"http://opencloud:9158/data\"\n"
+)
+open(path, "w").write(text.replace(anchor, add, 1))
+PY
+fi
+
 # ── 3. Pin OpenCloud rolling version and recreate the stack ───────────────
 if ! grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE"; then
   cp -a "$COMPOSE" "$COMPOSE.bak-deploy-$SHA-$(date +%Y%m%d%H%M%S)"
