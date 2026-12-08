@@ -48,7 +48,7 @@ use core_routes::{discovery_handler, health_handler};
 use demo::{demo_document_handler, demo_info_handler};
 use editor_serve::{serve_dictionary, serve_editor_assets, serve_editor_index, serve_ui_fallback};
 use hosting::hosting_wopi_handler;
-use wopi::{wopi_check_file_info, wopi_file_lock, wopi_get_file, wopi_put_file};
+use wopi::{wopi_check_file_info, wopi_file_lock, wopi_get_file, wopi_put_file, wopi_put_relative_file};
 
 use crate::config::DocServerConfig;
 use crate::store::DocStore;
@@ -229,6 +229,10 @@ pub fn create_app(config: DocServerConfig) -> Router {
         .route(
             "/wopi/files/{file_id}/contents",
             get(wopi_get_file).post(wopi_put_file),
+        )
+        .route(
+            "/wopi/files/{file_id}/put_relative_file",
+            post(wopi_put_relative_file),
         )
         .route("/api/conversion/convert", post(conversion_convert))
         .route("/api/conversion/formats", get(conversion_formats))
