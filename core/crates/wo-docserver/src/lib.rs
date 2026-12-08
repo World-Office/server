@@ -48,7 +48,7 @@ use core_routes::{discovery_handler, health_handler};
 use demo::{demo_document_handler, demo_info_handler};
 use editor_serve::{serve_dictionary, serve_editor_assets, serve_editor_index, serve_ui_fallback};
 use hosting::hosting_wopi_handler;
-use wopi::{wopi_check_file_info, wopi_get_file, wopi_put_file};
+use wopi::{wopi_check_file_info, wopi_file_lock, wopi_get_file, wopi_put_file};
 
 use crate::config::DocServerConfig;
 use crate::store::DocStore;
@@ -72,6 +72,9 @@ pub struct AppState {
     /// WOPI-backed document sessions (minted doc_id -> OpenCloud session),
     /// so the editor's `/api/documents/{id}` contract round-trips to OCIS.
     pub wopi_docs: wopi_doc::WopiDocStore,
+    /// In-memory WOPI lock registry backing the Lock/Unlock/RefreshLock
+    /// endpoints on `/wopi/files/{id}` (this docserver is the lock authority).
+    pub wopi_locks: wopi::WopiLockStore,
 }
 
 impl AppState {
@@ -90,6 +93,7 @@ impl AppState {
                 std::path::Path::new(&config.data_dir),
             )),
             wopi_docs: wopi_doc::WopiDocStore::new(),
+            wopi_locks: wopi::WopiLockStore::new(),
             config,
             wopi_client,
             conversion_router: Arc::new(ConversionRouter::new()),
@@ -218,7 +222,10 @@ pub fn create_app(config: DocServerConfig) -> Router {
         .route("/health", get(health_handler))
         .route("/hosting/discovery", get(discovery_handler))
         .route("/hosting/wopi/{*path}", any(hosting_wopi_handler))
-        .route("/wopi/files/{file_id}", get(wopi_check_file_info))
+        .route(
+            "/wopi/files/{file_id}",
+            get(wopi_check_file_info).post(wopi_file_lock),
+        )
         .route(
             "/wopi/files/{file_id}/contents",
             get(wopi_get_file).post(wopi_put_file),
