@@ -4,7 +4,9 @@
 # This closes the test blind spot: the live OCIS specs assert a canvas and 200s,
 # and a blank mount also renders a canvas. This job boots the docserver with the
 # tree-built wasm editor and asserts the LOADED DOCUMENT TEXT via the editor's
-# window.woProbe('model') hook, then proves a save round-trips.
+# window.woProbe('model') hook, then proves a save round-trips. The same spec
+# covers the WOPI write-path contract on the local endpoints: lock → edit →
+# 409 conflict → unlock → edit, and the PutRelativeFile rename (save-as) case.
 #
 # It does not need OCIS: DOCSERVER_URL defaults to the local docserver.
 name: WOPI e2e (docserver content)
@@ -45,7 +47,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libxml2-dev
+            pkg-config libssl-dev libxml2-dev libxmlsec1-dev
           rustup target add wasm32-unknown-unknown
           cargo install trunk --locked
           cargo install wasm-pack --locked || true
@@ -86,6 +88,9 @@ jobs:
         working-directory: tests
         env:
           DOCSERVER_URL: http://127.0.0.1:8082
+          # The spec's put_relative_file case mints a WOPI access_token as an
+          # HS256 JWT — it must match the docserver's boot JWT_SECRET above.
+          WOPI_JWT_SECRET: ci-secret
         run: |
           npx playwright test -c playwright.wopi-ci.config.js \
             tests/e2e/documents/wopi-docserver-content.spec.js
