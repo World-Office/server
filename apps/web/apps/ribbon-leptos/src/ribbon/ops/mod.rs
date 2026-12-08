@@ -161,6 +161,15 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "the editor has no paragraph settings dialog",
     ),
     ("printSelection", "the engine has no print op"),
+    // The cloud-spec `share` (CR-COMMANDS): the editor cannot share — the docserver exposes
+    // no share endpoint (core/crates/wo-docserver has none) and sharing belongs to the WOPI
+    // host. cloud::OWNED answers the dispatch with this honest Err; the row keeps the reason
+    // on the register so the fallback says the same thing (the alive commands save/download/
+    // openHistory are NOT here — an alive command must leave UNAVAILABLE).
+    (
+        "share",
+        "sharing belongs to the WOPI host (OpenCloud) — the editor and the docserver have no share endpoint",
+    ),
 ];
 
 pub fn reason(command: &str) -> Option<&'static str> {

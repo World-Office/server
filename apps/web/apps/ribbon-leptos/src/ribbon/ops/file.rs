@@ -307,9 +307,10 @@ fn save_file(ui: &Ui, bytes: &[u8]) -> Result<String, String> {
 
 /// Drive a docserver future to completion on a thread with no async runtime. The docclient
 /// futures are ready on the first poll (stand-in or honest host refusal — nothing parks), so
-/// a bare poll is the whole executor, the same trick as `docclient`'s own tests.
+/// a bare poll is the whole executor, the same trick as `docclient`'s own tests. Crate-shared
+/// with cloud.rs (the cloud `openHistory` GET).
 #[cfg(not(target_arch = "wasm32"))]
-fn first_poll<F: std::future::Future>(f: F) -> F::Output {
+pub(crate) fn first_poll<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
@@ -478,6 +479,21 @@ fn download_as_file(file_name: &str, mime: &str, bytes: &[u8]) -> Result<(), Str
         .call1(&opts, &JsValue::UNDEFINED)
         .map_err(|e| format!("download: {e:?}"))?;
     Ok(())
+}
+
+/// Cloud `download`'s hand-off: the serialized document bytes as a REAL browser download
+/// (Blob → object URL → anchor click, [`download_as_file`]) — a download is the user's local
+/// copy, not a save: no docserver PUT. Host twin (`cargo test`): no browser to click the
+/// anchor; the bytes' provenance is the caller's serialization and the sentence names the
+/// package and the size (the same host convention exportDoc's landed status uses).
+/// Crate-shared with cloud.rs.
+pub(crate) fn download_bytes(file_name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+    let n = bytes.len();
+    #[cfg(target_arch = "wasm32")]
+    download_as_file(file_name, mime, bytes)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = mime;
+    Ok(format!("download ok ({file_name}, {n} bytes)"))
 }
 
 // ── textFromFile: picked text file → insert at the caret ────────────────────────────────────
