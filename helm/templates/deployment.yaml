@@ -41,6 +41,10 @@ spec:
                 name: {{ include "world-office.fullname" . }}
             - secretRef:
                 name: {{ include "world-office.fullname" . }}
+            {{- if .Values.config.aiExistingSecret }}
+            - secretRef:
+                name: {{ .Values.config.aiExistingSecret }}
+            {{- end }}
           {{- with .Values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}

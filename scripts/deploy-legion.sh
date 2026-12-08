@@ -7,6 +7,13 @@
 # recreates the opencloud-compose containers. Verifies the live endpoints.
 #
 # Usage: OPENCLOUD_VERSION=9.2.0 scripts/deploy-legion.sh
+#
+# AI gateway wiring: the docserver's POST /ai/generate calls the litellm
+# gateway (AI_BASE_URL, default http://192.168.42.20:4000/v1) and forwards
+# AI_API_KEY as the bearer. The key never lives in this repo or in the compose
+# file: it is resolved from the environment or from the ansible-managed secret
+# file on legion (~/secrets/ai-api-key, 0600), then handed to docker compose
+# as an interpolation variable for the docserver service.
 set -euo pipefail
 
 REPO="$(git rev-parse --show-toplevel)"
@@ -20,6 +27,32 @@ PUBLIC_URL="${PUBLIC_URL:-http://192.168.42.42:8082}"
 CLOUD_URL="${CLOUD_URL:-http://192.168.42.42:9200}"
 
 export PATH="$HOME/.cargo/bin:$PATH"
+
+# ── AI gateway env (docserver /ai/generate) ─────────────────────────────────
+# Resolution order: AI_API_KEY env → ansible-managed secret file → legacy
+# LITELLM_API_KEY env → empty (docserver then calls the gateway anonymously,
+# exactly as before this wiring existed). The secret file is provisioned by
+# ansible from the vault; this script only reads it, never writes keys.
+AI_SECRET_FILE="${AI_SECRET_FILE:-$HOME/secrets/ai-api-key}"
+AI_API_KEY="${AI_API_KEY:-}"
+if [ -z "$AI_API_KEY" ] && [ -r "$AI_SECRET_FILE" ]; then
+  AI_API_KEY="$(tr -d '\r\n' < "$AI_SECRET_FILE")"
+fi
+if [ -z "$AI_API_KEY" ] && [ -n "${LITELLM_API_KEY:-}" ]; then
+  AI_API_KEY="$LITELLM_API_KEY"
+fi
+# AI_BASE_URL defaults to the docserver's built-in VPS gateway; a
+# companion ansible-managed file can override it the same way.
+AI_BASE_URL="${AI_BASE_URL:-}"
+if [ -z "$AI_BASE_URL" ] && [ -r "$AI_SECRET_FILE.base_url" ]; then
+  AI_BASE_URL="$(tr -d '\r\n' < "$AI_SECRET_FILE.base_url")"
+fi
+export AI_API_KEY AI_BASE_URL
+if [ -n "$AI_API_KEY" ]; then
+  echo "ai gateway: AI_API_KEY resolved (${#AI_API_KEY} chars), base ${AI_BASE_URL:-<docserver default>}"
+else
+  echo "ai gateway: no key yet (env/ansible-managed $AI_SECRET_FILE unset) — /ai/generate stays anonymous" >&2
+fi
 
 # ── 1. Stage the five wasm editors fresh from the tree ──────────────────────
 bash "$REPO/tests/parity/make-editor-ui.sh" "$SHA" >/tmp/editor-ui-stage.log 2>&1
@@ -39,6 +72,36 @@ docker build -t worldoffice/documentserver:latest \
   -f core/crates/wo-docserver/Dockerfile . >/tmp/docserver-build.log 2>&1
 rm -rf frontend-dist
 echo "docserver image: $(docker images worldoffice/documentserver --format '{{.ID}} {{.CreatedSince}}')"
+
+# ── 2b. Wire the AI env into the compose docserver service ──────────────────
+# The compose file gets interpolation placeholders ("${AI_API_KEY:-}") only —
+# docker compose substitutes the resolved values from the environment above at
+# `up` time, so no secret is ever written into the compose file. Idempotent.
+if ! grep -q 'AI_API_KEY:' "$COMPOSE"; then
+  cp -a "$COMPOSE" "$COMPOSE.bak-ai-$SHA-$(date +%Y%m%d%H%M%S)"
+  /usr/bin/python3 - "$COMPOSE" <<'PY'
+import re, sys
+path = sys.argv[1]
+lines = open(path).read().splitlines(True)
+out, in_docserver, inserted = [], False, False
+for line in lines:
+    out.append(line)
+    if re.match(r"^  docserver:\s*$", line):
+        in_docserver = True
+    elif re.match(r"^  \S", line):
+        in_docserver = False
+    elif in_docserver and not inserted and re.match(r"^(\s+)environment:\s*$", line):
+        ind = line[: -len(line.lstrip())]
+        out.append(ind + "  # AI gateway — values are interpolated by docker compose from\n")
+        out.append(ind + "  # scripts/deploy-legion.sh; the key itself never lands in this file.\n")
+        out.append(ind + '  AI_API_KEY: "${AI_API_KEY:-}"\n')
+        out.append(ind + '  AI_BASE_URL: "${AI_BASE_URL:-}"\n')
+        inserted = True
+if not inserted:
+    sys.exit("docserver environment block not found in compose")
+open(path, "w").write("".join(out))
+PY
+fi
 
 # ── 3. Pin OpenCloud rolling version and recreate the stack ───────────────
 if ! grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE"; then
@@ -62,6 +125,17 @@ if curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -q 'id="root"'; then
   exit 1
 fi
 curl -fsS --max-time 10 "$PUBLIC_URL/word/build-info.json" | grep -q "\"sha\":\"$SHA\""
+# AI gateway: POST /ai/generate must answer 200 end-to-end (real litellm call).
+# Warn-only so a provisioned-but-down upstream never blocks the stack deploy.
+ai_status="$(curl -sS -o /tmp/deploy-ai.out -w '%{http_code}' --max-time 60 \
+  -X POST -H 'Content-Type: application/json' \
+  -d '{"prompt":"Reply with the single word: ok","format":"markdown"}' \
+  "$PUBLIC_URL/ai/generate" 2>/dev/null || true)"
+if [ "$ai_status" = "200" ]; then
+  echo "ai/generate: 200 ($(head -c 60 /tmp/deploy-ai.out | tr -d '\n')…)"
+else
+  echo "ai/generate: HTTP ${ai_status:-none} — key $([ -n "$AI_API_KEY" ] && echo 'set, upstream failing' || echo "missing (provision $AI_SECRET_FILE)")" >&2
+fi
 curl -fsS --max-time 15 "$PUBLIC_URL/demo/document" -o /tmp/deploy-demo.docx
 /usr/bin/python3 - <<'PY'
 import zipfile, sys

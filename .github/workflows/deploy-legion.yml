@@ -37,5 +37,11 @@ jobs:
       - name: Deploy and verify
         env:
           OPENCLOUD_VERSION: ${{ inputs.opencloud_version || '9.2.0' }}
+          # AI gateway (docserver POST /ai/generate): key + base URL travel as
+          # secrets/vars — never as committed plaintext. When unset on GitHub,
+          # scripts/deploy-legion.sh falls back to the ansible-managed secret
+          # file on the legion runner (~/secrets/ai-api-key).
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL }}
         run: bash scripts/deploy-legion.sh
         timeout-minutes: 35

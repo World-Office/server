@@ -36,6 +36,9 @@ See [values.yaml](./values.yaml) for the full surface. Key settings (mirroring
 | `config.wopiInsecure` | Accept self-signed TLS to the WOPI host | `false` |
 | `config.authEnabled` | Enforce API auth on `/api/*` routes | `false` |
 | `config.apiToken` | Shared `Bearer`/`X-API-Key` token (when auth enabled) | empty |
+| `config.aiBaseUrl` | AI provider base URL (`AI_BASE_URL`; empty = built-in litellm default) | empty |
+| `config.aiApiKey` | Bearer key forwarded to the AI provider (`AI_API_KEY`) | empty |
+| `config.aiExistingSecret` | Existing Secret injected via `envFrom` (defines `AI_API_KEY`) | empty |
 | `persistence.enabled` | PVC for saved documents (`/app/data`) | `true` |
 | `service.port` / `ingress` | Service / ingress exposure | `80` / disabled |
 

@@ -23,6 +23,29 @@ use serde_json::{json, Value};
 use crate::AppError;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
+/// The single existing litellm gateway (no new instance; z.ai remains an
+/// upstream fallback configured on that gateway, never a primary here).
+pub const DEFAULT_AI_BASE_URL: &str = "http://192.168.42.20:4000/v1";
+pub const DEFAULT_AI_MODEL: &str = "glm-4.7";
+
+/// `AI_BASE_URL` override, else the litellm gateway default. Wired through
+/// deploy-legion.sh / the helm chart so prod can answer POST /ai/generate.
+fn ai_base_url() -> String {
+    std::env::var("AI_BASE_URL").unwrap_or_else(|_| DEFAULT_AI_BASE_URL.into())
+}
+
+fn ai_model() -> String {
+    std::env::var("AI_MODEL").unwrap_or_else(|_| DEFAULT_AI_MODEL.into())
+}
+
+/// Bearer key forwarded to the provider: `AI_API_KEY`, then the legacy
+/// `LITELLM_API_KEY`, else empty (empty = call the gateway anonymously).
+fn ai_api_key() -> String {
+    std::env::var("AI_API_KEY")
+        .or_else(|_| std::env::var("LITELLM_API_KEY"))
+        .unwrap_or_default()
+}
+
 /// Server-side mirror of the ribbon command bus, exported as JSON-schema tools
 /// (OnlyOffice RegisteredFunction pattern). Kept here so the contract probe
 /// (F-150) has a shape to check; the editor's command bus is the live source.
@@ -162,11 +185,9 @@ fn inline_md(s: &str) -> String {
 
 /// OpenAI-compatible chat completion against the configured provider.
 async fn chat(system: &str, prompt: &str) -> Result<String, AppError> {
-    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://192.168.42.20:4000/v1".into());
-    let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
-    let key = std::env::var("AI_API_KEY")
-        .or_else(|_| std::env::var("LITELLM_API_KEY"))
-        .unwrap_or_default();
+    let base = ai_base_url();
+    let model = ai_model();
+    let key = ai_api_key();
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
@@ -216,10 +237,9 @@ async fn chat(system: &str, prompt: &str) -> Result<String, AppError> {
 }
 
 fn provider() -> Value {
-    let base = std::env::var("AI_BASE_URL").unwrap_or_else(|_| "http://192.168.42.20:4000/v1".into());
-    let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
-    let key_set =
-        std::env::var_os("AI_API_KEY").is_some() || std::env::var_os("LITELLM_API_KEY").is_some();
+    let base = ai_base_url();
+    let model = ai_model();
+    let key_set = !ai_api_key().is_empty();
     json!({
         "base_url": base,
         "model": model,
@@ -259,7 +279,7 @@ pub async fn ai_generate(
     State(state): State<crate::AppState>,
     Json(req): Json<AiGenerateReq>,
 ) -> Result<Json<Value>, AppError> {
-    let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
+    let model = ai_model();
     let prompt = if req.prompt.trim().is_empty() {
         "Write a short markdown document describing World-Office.".to_string()
     } else {
@@ -344,7 +364,7 @@ pub async fn ai_propose(
     Path(doc_id): Path<String>,
     Json(req): Json<AiProposeReq>,
 ) -> Result<Json<Value>, AppError> {
-    let model = std::env::var("AI_MODEL").unwrap_or_else(|_| "glm-4.7".into());
+    let model = ai_model();
     let instruction = if req.instruction.trim().is_empty() {
         "Improve the document's clarity.".to_string()
     } else {
@@ -494,6 +514,66 @@ mod tests {
     fn markdown_to_html_ordered_list() {
         let html = markdown_to_html("1. first\n2. second\n");
         assert!(html.contains("<ol>"), "ol list: {html}");
-        assert!(html.contains("<li>first</li>"), "li: {html}");
+        assert!(html.contains("<li>first</li>"), "li list: {html}");
+    }
+
+    // Deploy wiring (AI-LEGION-WIRE): ai.rs must read AI_BASE_URL and forward
+    // AI_API_KEY / LITELLM_API_KEY — deploy-legion.sh and the helm chart inject
+    // exactly those variables into the docserver container env.
+    #[test]
+    fn ai_env_defaults_and_overrides() {
+        // Serialize env mutation; the harness runs tests on parallel threads.
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _g = ENV_LOCK.lock().unwrap();
+
+        let saved = (
+            std::env::var("AI_BASE_URL").ok(),
+            std::env::var("AI_MODEL").ok(),
+            std::env::var("AI_API_KEY").ok(),
+            std::env::var("LITELLM_API_KEY").ok(),
+        );
+        for v in ["AI_BASE_URL", "AI_MODEL", "AI_API_KEY", "LITELLM_API_KEY"] {
+            std::env::remove_var(v);
+        }
+
+        // Defaults: the single litellm gateway, no key (anonymous call).
+        assert_eq!(ai_base_url(), DEFAULT_AI_BASE_URL);
+        assert_eq!(ai_model(), DEFAULT_AI_MODEL);
+        assert_eq!(ai_api_key(), "", "no key env -> anonymous");
+
+        // AI_BASE_URL / AI_MODEL / AI_API_KEY overrides (what deploy injects).
+        std::env::set_var("AI_BASE_URL", "http://litellm.example:4000/v1");
+        std::env::set_var("AI_MODEL", "glm-x");
+        std::env::set_var("AI_API_KEY", "sk-wo-test");
+        assert_eq!(ai_base_url(), "http://litellm.example:4000/v1");
+        assert_eq!(ai_model(), "glm-x");
+        assert_eq!(ai_api_key(), "sk-wo-test");
+        let cfg = provider();
+        assert_eq!(cfg["base_url"], "http://litellm.example:4000/v1");
+        assert_eq!(cfg["key_set"], true);
+
+        // Legacy fallback: LITELLM_API_KEY when AI_API_KEY is absent.
+        std::env::remove_var("AI_API_KEY");
+        std::env::set_var("LITELLM_API_KEY", "sk-legacy");
+        assert_eq!(ai_api_key(), "sk-legacy");
+
+        // An EMPTY key (compose "${AI_API_KEY:-}" with nothing to interpolate)
+        // must report key_set=false, not pretend a key exists.
+        std::env::remove_var("LITELLM_API_KEY");
+        std::env::set_var("AI_API_KEY", "");
+        assert_eq!(ai_api_key(), "");
+        assert_eq!(provider()["key_set"], false);
+
+        for (k, v) in [
+            ("AI_BASE_URL", &saved.0),
+            ("AI_MODEL", &saved.1),
+            ("AI_API_KEY", &saved.2),
+            ("LITELLM_API_KEY", &saved.3),
+        ] {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 }
