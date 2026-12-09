@@ -5,6 +5,7 @@
 //! Rust Canvas objects. Each canvas is assigned a unique integer handle.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use wasm_bindgen::prelude::*;
@@ -28,18 +29,12 @@ pub const LIBERATION_FONTS: &[&[u8]] = &[
 /// and a Mutex to provide interior mutability for WASM.
 static CANVAS_STORE: OnceLock<Mutex<HashMap<u32, Canvas>>> = OnceLock::new();
 
-/// Next available canvas handle.
-static mut NEXT_HANDLE: u32 = 1;
+/// Next available canvas handle. Atomic because host tests run in parallel.
+static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 
 /// Generate a new unique canvas handle.
-///
-/// # Safety
-/// This function uses a mutable static variable, which is safe in WASM
-/// because WASM is single-threaded (no shared memory across threads).
-unsafe fn next_handle() -> u32 {
-    let handle = NEXT_HANDLE;
-    NEXT_HANDLE += 1;
-    handle
+fn next_handle() -> u32 {
+    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Create a new offscreen canvas with the given dimensions.
@@ -75,7 +70,7 @@ pub fn create_canvas(width: u32, height: u32) -> u32 {
     {
         canvas.set_font_library(FontLibrary::new());
     }
-    let handle = unsafe { next_handle() };
+    let handle = next_handle();
 
     let store = CANVAS_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut store = store.lock().unwrap();

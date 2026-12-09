@@ -95,7 +95,7 @@ static ENGINE_STORE: OnceLock<Mutex<HashMap<u32, LayoutEngine>>> = OnceLock::new
 static CURSOR_STORE: OnceLock<Mutex<HashMap<u32, CursorPos>>> = OnceLock::new();
 
 /// Document handles. Atomic: `create_document` runs on every host thread (the ribbon's
-/// host tests run in parallel) and a raced `static mut` increment handed the same handle to
+/// host tests run in parallel) and a raced mutable-static increment handed the same handle to
 /// two documents — one Drop then released the other's document.
 static NEXT_DOC_HANDLE: AtomicU32 = AtomicU32::new(1000);
 
@@ -122,8 +122,8 @@ static PDF_STORE: OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = OnceLock::new();
 static PDF_INFO_STORE: OnceLock<Mutex<HashMap<u32, PdfDocInfo>>> = OnceLock::new();
 
 /// Next available PDF handle (separate namespace starting at 2000
-/// to avoid collisions with other stores).
-static mut NEXT_PDF_HANDLE: u32 = 2000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_PDF_HANDLE: AtomicU32 = AtomicU32::new(2000);
 
 /// PDF document information.
 #[derive(Debug, Clone)]
@@ -167,12 +167,9 @@ fn default_dpi() -> f32 {
 
 /// Allocate the next PDF handle.
 ///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_pdf_handle() -> u32 {
-    let h = NEXT_PDF_HANDLE;
-    NEXT_PDF_HANDLE += 1;
-    h
+/// Atomic because host tests run in parallel.
+fn next_pdf_handle() -> u32 {
+    NEXT_PDF_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Check if bytes represent a valid PDF file.
@@ -206,7 +203,7 @@ fn create_pdf_model(bytes: &[u8]) -> Result<u32, String> {
         return Err("Invalid PDF header: does not start with %PDF-".to_string());
     }
 
-    let handle = unsafe { next_pdf_handle() };
+    let handle = next_pdf_handle();
 
     // Store raw bytes
     let store = PDF_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -312,17 +309,12 @@ fn layout_pdf_document(handle: u32, opts: &PdfLayoutOpts, canvas: u32) -> Result
 static PPTX_STORE: OnceLock<Mutex<HashMap<u32, PptxPresentation>>> = OnceLock::new();
 
 /// Next available PPTX handle (separate namespace starting at 3000
-/// to avoid collisions with other stores).
-static mut NEXT_PPTX_HANDLE: u32 = 3000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_PPTX_HANDLE: AtomicU32 = AtomicU32::new(3000);
 
 /// Allocate the next PPTX handle.
-///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_pptx_handle() -> u32 {
-    let h = NEXT_PPTX_HANDLE;
-    NEXT_PPTX_HANDLE += 1;
-    h
+fn next_pptx_handle() -> u32 {
+    NEXT_PPTX_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Check if bytes represent a valid PPTX file by checking for the PPTX content type marker.
@@ -356,7 +348,7 @@ fn create_pptx_model(bytes: &[u8]) -> Result<u32, String> {
         .map_err(|e| format!("Failed to parse PPTX: {}", e))?
         .ok_or_else(|| "No presentation found in PPTX file".to_string())?;
 
-    let handle = unsafe { next_pptx_handle() };
+    let handle = next_pptx_handle();
 
     // Store the parsed presentation
     let store = PPTX_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -574,17 +566,12 @@ fn layout_pptx_presentation(_handle: u32, _opts_json: &str) -> Result<String, St
 static XLSX_STORE: OnceLock<Mutex<HashMap<u32, EditableXlsxWorkbook>>> = OnceLock::new();
 
 /// Next available XLSX handle (separate namespace starting at 6000
-/// to avoid collisions with other stores).
-static mut NEXT_XLSX_HANDLE: u32 = 6000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_XLSX_HANDLE: AtomicU32 = AtomicU32::new(6000);
 
 /// Allocate the next XLSX handle.
-///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_xlsx_handle() -> u32 {
-    let h = NEXT_XLSX_HANDLE;
-    NEXT_XLSX_HANDLE += 1;
-    h
+fn next_xlsx_handle() -> u32 {
+    NEXT_XLSX_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Error type for XlsxWorkbook model operations.
@@ -855,7 +842,7 @@ fn create_xlsx_model(bytes: &[u8]) -> Result<u32, String> {
         .xlsx_workbook
         .ok_or_else(|| "No workbook found in XLSX file".to_string())?;
 
-    let handle = unsafe { next_xlsx_handle() };
+    let handle = next_xlsx_handle();
 
     let store = XLSX_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut store = store.lock().unwrap();
@@ -4728,7 +4715,7 @@ pub fn create_model(bytes: &[u8], fmt: &str) -> Result<u32, String> {
             let paragraphs: Vec<String> = serde_json::from_slice(bytes)
                 .map_err(|e| format!("Invalid stub model JSON: {}", e))?;
             let model = stub_model::StubModel::new(paragraphs);
-            let handle = unsafe { stub_model::next_stub_handle() };
+            let handle = stub_model::next_stub_handle();
             let store = stub_model::STUB_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
             let mut store = store.lock().unwrap();
             store.insert(handle, model);

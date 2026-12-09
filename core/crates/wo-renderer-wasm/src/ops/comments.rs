@@ -261,7 +261,7 @@ mod comments_tests {
     use wo_ooxml::serializer::OoxmlSerializer;
 
     /// A leaked body with one paragraph carrying `text`.
-    fn body(text: &str) -> &'static mut DocxBody {
+    fn body<'a>(text: &str) -> &'a mut DocxBody {
         Box::leak(Box::new(DocxBody {
             blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                 runs: vec![DocxRun {
@@ -276,7 +276,7 @@ mod comments_tests {
 
     /// The op context over `body`: the caret at `char_idx`, a selection `[char_idx, to)` when
     /// `to` is given.
-    fn ctx(body: &'static mut DocxBody, char_idx: usize, to: Option<usize>) -> OpCtx<'static> {
+    fn ctx<'a>(body: &'a mut DocxBody, char_idx: usize, to: Option<usize>) -> OpCtx<'a> {
         let at = |char_idx| CursorPos {
             para: 0,
             char_idx,
