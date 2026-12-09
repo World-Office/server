@@ -563,6 +563,103 @@ impl CoEdit {
 }
 
 // ---------------------------------------------------------------------------
+// The WebSocket transport (browser-only; the app drives it)
+// ---------------------------------------------------------------------------
+
+/// A live co-edit socket: `send_text` ships wire frames; received frames arrive through
+/// the `on_frame` callback given to [`connect`]; a failed or dropped socket fires
+/// `on_down` (once per event — the caller degrades idempotently).
+pub struct WsSender {
+    #[cfg(target_arch = "wasm32")]
+    socket: web_sys::WebSocket,
+}
+
+impl WsSender {
+    /// Ship one text frame (a `document_op` or `cursor_update` Json). `Err` means the
+    /// socket refused the write — the caller degrades to solo.
+    pub fn send_text(&self, text: &str) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.socket
+                .send_with_str(text)
+                .map_err(|_| "socket send failed".to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = text;
+            Err("no socket on the host".to_string())
+        }
+    }
+
+    /// True while the socket is OPEN (the only state that accepts sends).
+    pub fn is_open(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.socket.ready_state() == web_sys::WebSocket::OPEN
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+}
+
+/// Open the co-edit WebSocket. The handlers are page-lifetime (`forget` — a co-edit
+/// socket lives as long as the page; closing it is the degrade path, not a reconnect).
+/// Host twin: `Err`, because `cargo test` has no browser (the join flow is mock-tested,
+/// the socket itself only ships in the wasm build).
+#[cfg(target_arch = "wasm32")]
+pub fn connect(
+    url: String,
+    on_frame: impl Fn(String) + 'static,
+    on_down: impl Fn(&str) + 'static,
+) -> Result<WsSender, String> {
+    use wasm_bindgen::JsCast;
+    let socket =
+        web_sys::WebSocket::new(&url).map_err(|_| format!("{url}: WebSocket rejected"))?;
+    // The service answers text frames only; ArrayBuffer framing is the honest default.
+    socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
+
+    let frame = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+        if let Some(text) = e.data().as_string() {
+            on_frame(text);
+        }
+    }) as Box<dyn Fn(web_sys::MessageEvent)>);
+    socket.set_onmessage(Some(frame.as_ref().unchecked_ref()));
+    frame.forget();
+
+    let down = std::rc::Rc::new(on_down);
+    let closed = {
+        let down = down.clone();
+        Closure::wrap(Box::new(move |_e: web_sys::CloseEvent| {
+            down("socket closed");
+        }) as Box<dyn Fn(web_sys::CloseEvent)>)
+    };
+    socket.set_onclose(Some(closed.as_ref().unchecked_ref()));
+    closed.forget();
+    let failed = Closure::wrap(Box::new(move |_e: web_sys::ErrorEvent| {
+        down("socket error");
+    }) as Box<dyn Fn(web_sys::ErrorEvent)>);
+    socket.set_onerror(Some(failed.as_ref().unchecked_ref()));
+    failed.forget();
+
+    Ok(WsSender { socket })
+}
+
+/// Host twin — see [`connect`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connect(
+    url: String,
+    on_frame: impl Fn(String) + 'static,
+    on_down: impl Fn(&str) + 'static,
+) -> Result<WsSender, String> {
+    let _ = (on_frame, on_down);
+    Err(format!(
+        "{url}: no WebSocket on the host — the co-edit client only ships in the wasm build"
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Tests — the wire contract, pinned against the service's shapes
 // ---------------------------------------------------------------------------
 

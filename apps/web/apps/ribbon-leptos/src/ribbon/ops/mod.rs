@@ -17,6 +17,7 @@ pub mod ai;
 pub mod chart;
 pub mod clipboard;
 pub mod cloud;
+pub mod coedit;
 pub mod comments;
 pub mod docclient;
 pub mod fields;
