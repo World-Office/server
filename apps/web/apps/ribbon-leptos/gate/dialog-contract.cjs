@@ -269,6 +269,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runParagraphBehaviour();
       return;
     }
+    if (DIALOG === 'link') {
+      await runLinkBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -455,6 +459,137 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       laid.count >= 2 && laid.first === laid.last && laid.first >= 0,
       `pages=${laid.count} first-line page=${laid.first} last-line page=${laid.last}`,
     );
+  }
+
+  // ── the behaviour probe for `link` (DD-LINK) ──────────────────────────────────────────────
+  async function runLinkBehaviour() {
+    const selected = () => page.evaluate(() => window.woProbe('selected'));
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const runsOf = (m) => (m.blocks?.[0]?.runs || []);
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    // "the cat and the hat": Home + 4×ArrowRight + 3×Shift selects "cat"; 16 + 3 selects "hat".
+    const selectRange = async (right, shift) => {
+      await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+      await page.keyboard.press('Home');
+      for (let i = 0; i < right; i++) await page.keyboard.press('ArrowRight');
+      for (let i = 0; i < shift; i++) await page.keyboard.press('Shift+ArrowRight');
+    };
+
+    // The contract pass left the dialog open (openVia(0)) — select on the real document first.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await selectRange(4, 3);
+    check('the selection is "cat"', (await selected()) === 'cat', JSON.stringify(await selected()));
+
+    // Open through the ribbon button (open[1]; the selection survives the tab switch).
+    await openVia(1);
+    check('opens titled "Link settings"',
+      (await page.locator('#dialog-title').textContent()) === 'Link settings',
+      await page.locator('#dialog-title').textContent());
+    // "Selected text fragment": the Display field prefills with the selection; a fresh
+    // selection is edit-less (no Remove), the chooser offers the OO categories + bookmarks.
+    check('"Selected text fragment": Display prefills with the selection',
+      (await inputValue('#link-display')) === 'cat',
+      JSON.stringify(await inputValue('#link-display')));
+    check('a fresh selection shows no Remove button', (await page.locator('#link-remove').count()) === 0);
+    const opts = await page.locator('#link-place').evaluate(
+      (s) => [...s.options].map((o) => ({ v: o.value, t: o.textContent, off: o.disabled })));
+    check('the chooser offers Beginning of document / Headings / Bookmarks as categories',
+      ['Beginning of document', 'Headings', 'Bookmarks']
+        .every((t) => opts.some((o) => o.t === t)),
+      JSON.stringify(opts.map((o) => o.t)));
+    check('"Selected text fragment" is offered too', opts.some((o) => o.t === 'Selected text fragment'),
+      JSON.stringify(opts.map((o) => o.t)));
+    check('the external row is the live one (a fresh link defaults to External link)',
+      (await page.locator('#link-external').isChecked()) &&
+      (await page.locator('#link-address').isEnabled()) &&
+      !(await page.locator('#link-place').isEnabled()),
+      `external=${await page.locator('#link-external').isChecked()}`);
+
+    // Picking the fragment puts the selection into Display and reverts the chooser. The
+    // chooser is the internal row's control — flip there, pick, flip back.
+    await page.check('#link-internal');
+    await page.selectOption('#link-place', 'selection');
+    check('choosing "Selected text fragment" fills Display from the selection',
+      (await inputValue('#link-display')) === 'cat' && (await inputValue('#link-place')) === '_top',
+      `display=${JSON.stringify(await inputValue('#link-display'))} place=${JSON.stringify(await inputValue('#link-place'))}`);
+    await page.check('#link-external');
+    check('back to External link: the address row is live again',
+      (await page.locator('#link-address').isEnabled()) &&
+      !(await page.locator('#link-place').isEnabled()));
+
+    // Address + ScreenTip, OK → the engine applies: the run carries rid + tooltip, the
+    // model carries the relationship.
+    await page.fill('#link-address', 'https://example.com/cat');
+    await page.fill('#link-tooltip', 'Cat facts');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks?.[0]?.runs || []).some((r) => r.hyperlink_rid);
+    }, null, { timeout: 8000 });
+    const linked = runsOf(await model()).find((r) => r.hyperlink_rid);
+    check('OK applies: the linked run carries rid + ScreenTip, the rel the address',
+      !!linked && linked.text === 'cat' && linked.hyperlink_tooltip === 'Cat facts' &&
+        JSON.stringify(await model()).includes('"https://example.com/cat"'),
+      JSON.stringify(linked));
+
+    // Reopen (the selection survived the OK) → edit mode: prefilled, Remove visible.
+    await openVia(1);
+    check('reopen prefills the address', (await inputValue('#link-address')) === 'https://example.com/cat',
+      JSON.stringify(await inputValue('#link-address')));
+    check('reopen prefills the ScreenTip', (await inputValue('#link-tooltip')) === 'Cat facts',
+      JSON.stringify(await inputValue('#link-tooltip')));
+    check('reopen prefills the Display', (await inputValue('#link-display')) === 'cat',
+      JSON.stringify(await inputValue('#link-display')));
+    check('reopen keeps External link on (the link is external)',
+      await page.locator('#link-external').isChecked());
+    check('edit mode shows the Remove footer button', (await page.locator('#link-remove').count()) === 1);
+
+    // The ScreenTip edits round-trip through the dialog into the model.
+    await page.fill('#link-tooltip', 'Cat facts!');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks?.[0]?.runs || []).some((r) => r.hyperlink_tooltip === 'Cat facts!');
+    }, null, { timeout: 8000 });
+    check('the ScreenTip round-trips into the model', true);
+
+    // An internal link: "hat" → Place in document → Beginning of document (w:anchor "_Top").
+    await selectRange(16, 3);
+    check('the selection is "hat"', (await selected()) === 'hat', JSON.stringify(await selected()));
+    await openVia(1);
+    await page.check('#link-internal');
+    check('Place in document makes the chooser the live row',
+      (await page.locator('#link-place').isEnabled()) && !(await page.locator('#link-address').isEnabled()));
+    await page.selectOption('#link-place', '_top');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks?.[0]?.runs || []).some((r) => r.hyperlink_anchor === '_Top');
+    }, null, { timeout: 8000 });
+    check('Beginning of document lands w:anchor="_Top" on the run', true);
+
+    // Remove clears the link off "cat" and drops the now-unreferenced relationship.
+    await selectRange(4, 3);
+    await openVia(1);
+    await page.click('#link-remove');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      const runs = m.blocks?.[0]?.runs || [];
+      return runs.every((r) => !r.hyperlink_rid && !r.hyperlink_tooltip) &&
+        (m.hyperlink_rels || []).length === 0;
+    }, null, { timeout: 8000 });
+    check('Remove clears rid + ScreenTip and drops the relationship', true);
+
+    // Escape closes without touching the document.
+    await openVia(1);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
   }
 
   function writeRow(row) {

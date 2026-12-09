@@ -45,6 +45,9 @@ thread_local! {
     static BODIES: std::cell::RefCell<HashMap<&'static str, fn(Ui) -> AnyView>> = std::cell::RefCell::new(HashMap::new());
     /// id → OK hook (Enter / the OK button).
     static ON_OK: std::cell::RefCell<HashMap<&'static str, fn(&Ui)>> = std::cell::RefCell::new(HashMap::new());
+    /// id → extra footer view (a per-dialog action button, e.g. the Link dialog's Remove)
+    /// rendered between Cancel and OK. Empty map = the plain Cancel/OK footer.
+    static FOOTERS: std::cell::RefCell<HashMap<&'static str, fn(Ui) -> AnyView>> = std::cell::RefCell::new(HashMap::new());
     /// id → close hook (Escape / Cancel — the find dialog collapses the selection here).
     static ON_CLOSE: std::cell::RefCell<HashMap<&'static str, fn(&Ui)>> = std::cell::RefCell::new(HashMap::new());
     /// The host's render bump (signals need a reactive owner — created by DialogHost).
@@ -145,6 +148,13 @@ pub fn register_body(id: &'static str, body: fn(Ui) -> AnyView) {
 /// Register the OK hook (Enter / `#dialog-ok`). Without one, OK = Cancel.
 pub fn register_on_ok(id: &'static str, f: fn(&Ui)) {
     ON_OK.with(|m| m.borrow_mut().insert(id, f));
+}
+
+/// Register an extra footer view for THIS dialog (rendered between Cancel and OK — e.g. the
+/// Link dialog's Remove). `fn(Ui) -> AnyView` like the body; register once from the module's
+/// `Panel`.
+pub fn register_footer(id: &'static str, f: fn(Ui) -> AnyView) {
+    FOOTERS.with(|m| m.borrow_mut().insert(id, f));
 }
 
 /// Register the close hook (Escape / Cancel / the ✕ button).
@@ -438,6 +448,9 @@ pub fn DialogHost(ui: Ui) -> impl IntoView {
                             </Show>
                             <div class="dlg-body">{body}</div>
                             <div class="dlg-footer">
+                                {FOOTERS.with(|m| {
+                                    m.borrow().get(spec.id).map(|f| f(ui))
+                                })}
                                 <button id="dialog-cancel" on:click=move |_| close()>"Cancel"</button>
                                 <button id="dialog-ok" on:click=move |_| {
                                     let f = ON_OK.with(|m| m.borrow().get(spec.id).copied());

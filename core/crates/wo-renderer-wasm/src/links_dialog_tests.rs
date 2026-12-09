@@ -239,6 +239,7 @@ mod tests {
         let rid = runs(h)[1].1.clone().unwrap();
 
         // A bare caret is refused (nothing selected to clear).
+        clear_anchor(h);
         set_cursor(h, at(0));
         assert_eq!(
             op(h, "remove-hyperlink", ""),

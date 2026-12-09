@@ -4524,8 +4524,11 @@ pub fn apply_structure_op_with_value(
     }
 
     store_body(doc_handle, body)?;
-    // A ranged apply consumed the selection, exactly like a ranged character format.
-    if ranged.is_some() {
+    // A ranged apply consumed the selection, exactly like a ranged character format — except
+    // the two LINK ops, which are range-scoped like run formatting and leave the selection
+    // on the (un)linked text: Word keeps the hyperlink selected, so Edit Hyperlink reopens
+    // prefilled (the Link dialog's edit mode).
+    if ranged.is_some() && !matches!(op, "insert-hyperlink" | "remove-hyperlink") {
         clear_anchor(doc_handle);
     }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)

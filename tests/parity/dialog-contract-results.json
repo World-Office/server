@@ -52,6 +52,16 @@
       "behaviour": "pass",
       "checks": 34,
       "notes": ""
+    },
+    "link": {
+      "fields_total": 10,
+      "covered": 10,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 36,
+      "notes": ""
     }
   }
 }

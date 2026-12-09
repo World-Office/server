@@ -451,72 +451,81 @@
         "Insert > Link (controller/Toolbar.js)",
         "Context menu Hyperlink / Edit Hyperlink (controller/Links.js)"
       ],
-      "open": [],
+      "open": [
+        [
+          "contextmenu:.page canvas",
+          "#ctx-menu [role=menuitem]:has-text('Link')"
+        ],
+        [
+          "[role=tab]#tab-insert",
+          "#insert-link"
+        ]
+      ],
       "fields": [
         {
           "key": "textDefault",
           "label": "Selected text fragment",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-place"
         },
         {
           "key": "textDisplay",
           "label": "Display",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-display"
         },
         {
           "key": "textExternal",
           "label": "External link",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-external"
         },
         {
           "key": "textInternal",
           "label": "Place in document",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-internal"
         },
         {
           "key": "textTitle",
           "label": "Link settings",
           "kind": "choice",
-          "wo": ""
+          "wo": "#dialog-title"
         },
         {
           "key": "textTooltip",
           "label": "ScreenTip text",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-tooltip"
         },
         {
           "key": "textUrl",
           "label": "Link to",
           "kind": "choice",
-          "wo": ""
+          "wo": "#link-address"
         },
         {
           "key": "txtBeginning",
           "label": "Beginning of document",
           "kind": "text",
-          "wo": ""
+          "wo": "#link-place"
         },
         {
           "key": "txtBookmarks",
           "label": "Bookmarks",
           "kind": "text",
-          "wo": ""
+          "wo": "#link-place"
         },
         {
           "key": "txtHeadings",
           "label": "Headings",
           "kind": "text",
-          "wo": ""
+          "wo": "#link-place"
         }
       ],
       "deferred": [],
       "oo_key_count": 10,
-      "status": "pending"
+      "status": "shipped"
     },
     "margins": {
       "oo": "web-apps/documenteditor/main/app/view/PageMarginsDialog.js",
