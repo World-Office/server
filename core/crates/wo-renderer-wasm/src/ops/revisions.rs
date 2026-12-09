@@ -754,7 +754,7 @@ mod revisions_tests {
     use wo_ooxml::serializer::OoxmlSerializer;
 
     /// A leaked body whose paragraphs carry the given texts.
-    fn body(texts: &[&str]) -> &'static mut DocxBody {
+    fn body<'a>(texts: &[&str]) -> &'a mut DocxBody {
         Box::leak(Box::new(DocxBody {
             blocks: texts
                 .iter()
@@ -773,12 +773,12 @@ mod revisions_tests {
     }
 
     /// The op context over `body`: the caret at `(para, char)`, a selection to `to`.
-    fn ctx(
-        b: &'static mut DocxBody,
+    fn ctx<'a>(
+        b: &'a mut DocxBody,
         para: usize,
         char: usize,
         to: Option<usize>,
-    ) -> OpCtx<'static> {
+    ) -> OpCtx<'a> {
         let at = |para: usize, char: usize| CursorPos {
             para,
             char_idx: char,

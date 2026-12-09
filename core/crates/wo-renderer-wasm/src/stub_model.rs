@@ -9,6 +9,7 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
@@ -23,17 +24,12 @@ use wo_common::path::{Path, Range};
 pub static STUB_MODEL_STORE: OnceLock<Mutex<HashMap<u32, StubModel>>> = OnceLock::new();
 
 /// Next available stub-model handle (separate namespace starting at 5000
-/// to avoid collisions with `DOC_STORE` handles).
-static mut NEXT_STUB_HANDLE: u32 = 100; /* <2000: disjoint from pdf/pptx/xlsx handle ranges so layout_and_render routes stub models to the stub branch */
+/// to avoid collisions with `DOC_STORE` handles). Atomic because host tests run in parallel.
+static NEXT_STUB_HANDLE: AtomicU32 = AtomicU32::new(100); /* <2000: disjoint from pdf/pptx/xlsx handle ranges so layout_and_render routes stub models to the stub branch */
 
 /// Allocate the next stub-model handle.
-///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-pub unsafe fn next_stub_handle() -> u32 {
-    let h = NEXT_STUB_HANDLE;
-    NEXT_STUB_HANDLE += 1;
-    h
+pub fn next_stub_handle() -> u32 {
+    NEXT_STUB_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 // ---------------------------------------------------------------------------
