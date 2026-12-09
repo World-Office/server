@@ -32,6 +32,7 @@ members = [
     "core/crates/wo-sheet",
     "core/crates/wo-spell",
     "core/crates/wo-slide",
+    "core/crates/wo-core-math",
     "services/api-gateway",
     "services/storage-service",
     "services/conversion-service",
