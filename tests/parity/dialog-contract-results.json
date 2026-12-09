@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "dialogs": {
+    "search": {
+      "fields_total": 12,
+      "covered": 12,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 26,
+      "notes": ""
+    }
+  }
+}
