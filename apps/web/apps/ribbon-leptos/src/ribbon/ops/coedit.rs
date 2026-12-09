@@ -31,10 +31,14 @@ use crate::ribbon::control::Pressed;
 use crate::ribbon::engine::Doc;
 
 /// One remote participant's cursor, render-ready: the path Json as it arrived
-/// (`{"kind":"text","para":…,"run":…,"char":…}`).
+/// (`{"kind":"text","para":…,"run":…,"char":…}`), joined with the roster at store time —
+/// display name (roster username, else the raw user id) and color (roster color, else a
+/// stable palette pick). CE-PRESENCE renders flags straight from these.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteCursor {
     pub user_id: String,
+    pub name: String,
+    pub color: String,
     pub anchor: String,
     pub focus: Option<String>,
 }
@@ -50,6 +54,12 @@ struct Bound {
     pressed: Pressed,
     status: RwSignal<String>,
     cursors: RwSignal<Vec<RemoteCursor>>,
+    /// The live layout JSON the presence flags resolve against (`note_layout`; "" when
+    /// nothing was laid out yet). Kept only while the cursor store is non-empty — a solo
+    /// editor never pays for it.
+    layout: RwSignal<String>,
+    /// The session roster size (self included) — the cloud tab's live count.
+    count: RwSignal<usize>,
 }
 
 /// The live link, if any. Present from editor mount on every boot; on plain boots its
@@ -84,14 +94,35 @@ fn with_link<R>(f: impl FnOnce(&mut Link) -> R) -> Option<R> {
 /// store. Called from `editor.rs` once per boot. Plain boots just bind — no network.
 pub fn bind_view(view: PageView, pressed: Pressed, status: RwSignal<String>) {
     let cursors = RwSignal::new(Vec::new());
+    let layout = RwSignal::new(String::new());
+    let count = RwSignal::new(0);
     with_link(|link| {
         link.bound = Some(Bound {
             view,
             pressed,
             status,
             cursors,
+            layout,
+            count,
         });
     });
+}
+
+/// The presence render seam for the view layer: the cursor store, the layout the flags
+/// resolve against, and the live session count. `None` while the editor is not mounted
+/// (host tests, plain boots before the first render) — the UI renders nothing then.
+pub fn presence_seams() -> Option<(
+    RwSignal<Vec<RemoteCursor>>,
+    RwSignal<String>,
+    RwSignal<usize>,
+)> {
+    with_link(|l| l.bound.as_ref().map(|b| (b.cursors, b.layout, b.count))).flatten()
+}
+
+/// The live session roster size (self included) as a signal — the cloud tab's
+/// `cloud-collab-count`. `None` while the editor is not mounted.
+pub fn collab_count_signal() -> Option<RwSignal<usize>> {
+    with_link(|l| l.bound.as_ref().map(|b| b.count)).flatten()
 }
 
 /// The join hook, called from the `?doc_id=` boot path in `lib.rs` AFTER the document
@@ -119,6 +150,7 @@ pub fn maybe_join(base: &str, doc_id: &str) {
                 }
             };
         state.borrow_mut().joined(&session_id, roster);
+        note_count(&state);
         let url = coedit::ws_url(&base, &session_id, &user_id, &user);
         // The frame handler drives the pure state machine in the shell; it needs the
         // same Rc the link holds, plus the bound seam for status/cursors/view.
@@ -154,16 +186,30 @@ fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
         }
         Incoming::Cursor(c) => sync_cursors(state, &c),
         Incoming::Participant(p) => match p.event {
-            coedit::ParticipantEvent::Joined => note_status(format!(
-                "co-edit: {} joined — {} in session",
-                if p.username.is_empty() { p.user_id } else { p.username },
-                state.borrow().participants().len()
-            )),
-            coedit::ParticipantEvent::Left => note_status(format!(
-                "co-edit: {} left — {} in session",
-                if p.username.is_empty() { p.user_id } else { p.username },
-                state.borrow().participants().len()
-            )),
+            coedit::ParticipantEvent::Joined => {
+                note_count(state);
+                let who = if p.username.is_empty() {
+                    p.user_id
+                } else {
+                    p.username
+                };
+                note_status(format!(
+                    "co-edit: {who} joined — {} in session",
+                    state.borrow().participants().len()
+                ))
+            }
+            coedit::ParticipantEvent::Left => {
+                note_count(state);
+                let who = if p.username.is_empty() {
+                    p.user_id
+                } else {
+                    p.username
+                };
+                note_status(format!(
+                    "co-edit: {who} left — {} in session",
+                    state.borrow().participants().len()
+                ))
+            }
             coedit::ParticipantEvent::CursorMoved => {}
         },
         _ => {}
@@ -193,24 +239,96 @@ fn apply_remote_op(user: &str, revision: u64, op_json: &str) {
     }
 }
 
-/// The render-ready cursor store: re-read the state machine's cursors (upserted) into
-/// the signal. The triggering event arrived for `changed` — a non-empty change guard is
-/// not needed: the signal set is cheap and the overlay redraw is DOM-only.
+/// The render-ready cursor store: re-read the state machine's cursors (upserted) into the
+/// signal, JOINED with the roster (display name + color — the UI never touches a raw user
+/// id). The triggering event arrived for `changed` — a non-empty change guard is not
+/// needed: the signal set is cheap and the flag redraw is DOM-only. The first cursor that
+/// turns the store non-empty also lays the layout in (the flags need the geometry; a solo
+/// editor never stored one — see [`note_layout`]).
 fn sync_cursors(state: &Rc<RefCell<CoEdit>>, changed: &CursorEvent) {
     let _ = changed;
-    let cursors: Vec<RemoteCursor> = state
-        .borrow()
-        .remote_cursors()
-        .into_iter()
-        .map(|c| RemoteCursor {
-            user_id: c.user_id,
-            anchor: c.anchor.to_string(),
-            focus: c.focus.as_ref().map(|f| f.to_string()),
-        })
-        .collect();
+    let render: Vec<RemoteCursor> = {
+        let st = state.borrow();
+        st.remote_cursors()
+            .into_iter()
+            .map(|c| {
+                let hit = st.participants().iter().find(|p| p.user_id == c.user_id);
+                let (rname, rcolor) = hit
+                    .map(|p| (p.username.as_str(), p.color.as_str()))
+                    .unwrap_or(("", ""));
+                // Render-ready: a bare id or a roster gap never reaches the UI raw.
+                let name = if rname.is_empty() {
+                    c.user_id.clone()
+                } else {
+                    rname.to_string()
+                };
+                let color = if rcolor.is_empty() {
+                    super::presence::fallback_color(&c.user_id).to_string()
+                } else {
+                    rcolor.to_string()
+                };
+                RemoteCursor {
+                    name,
+                    color,
+                    user_id: c.user_id,
+                    anchor: c.anchor.to_string(),
+                    focus: c.focus.as_ref().map(|f| f.to_string()),
+                }
+            })
+            .collect()
+    };
+    let became_nonempty = with_link(|l| {
+        if let Some(b) = &l.bound {
+            let was = b.cursors.with(|c| c.is_empty());
+            b.cursors.set(render.clone());
+            was && !render.is_empty()
+        } else {
+            false
+        }
+    });
+    let became_nonempty = became_nonempty.unwrap_or(false);
+    if became_nonempty {
+        refresh_layout();
+    }
+}
+
+/// The presence flag layer resolves the peers' paths against the live layout: keep the
+/// latest layout JSON while peers are on the page. A cheap no-op while the store is empty
+/// (a solo editor never stores the JSON, so plain boots pay one signal read per edit).
+/// Called from `PageView::refresh` — the one place every document change lands.
+pub fn note_layout(layout_json: &str) {
     with_link(|l| {
         if let Some(b) = &l.bound {
-            b.cursors.set(cursors);
+            if !b.cursors.with(|c| c.is_empty()) {
+                b.layout.set(layout_json.to_string());
+            }
+        }
+    });
+}
+
+/// Lay the CURRENT layout into the store once (the 0→N cursor catch-up; after that
+/// [`note_layout`] keeps it fresh on every refresh). Best-effort: a handle of 0 (frames
+/// before the document opened) or a failed relayout waits for the next refresh.
+fn refresh_layout() {
+    let handle = crate::app_handle();
+    if handle == 0 {
+        return;
+    }
+    if let Ok(json) = Doc::from_handle(handle).relayout() {
+        with_link(|l| {
+            if let Some(b) = &l.bound {
+                b.layout.set(json);
+            }
+        });
+    }
+}
+
+/// The session roster size into the count signal (the cloud tab's live number).
+fn note_count(state: &Rc<RefCell<CoEdit>>) {
+    let n = state.borrow().participants().len();
+    with_link(|l| {
+        if let Some(b) = &l.bound {
+            b.count.set(n);
         }
     });
 }
@@ -238,7 +356,7 @@ pub fn publish_op(op_json: &str) {
             if ws.send_text(&wire).is_err() {
                 degrade_with(
                     &l.state,
-                    l.bound.as_ref().map(|b| b.status),
+                    l.bound.clone(),
                     "co-edit offline — solo (socket closed)",
                 );
                 l.ws = None;
@@ -315,7 +433,7 @@ pub fn publish_cursor(anchor_path_json: Option<String>, focus_path_json: Option<
             if ws.send_text(&wire).is_err() {
                 degrade_with(
                     &l.state,
-                    l.bound.as_ref().map(|b| b.status),
+                    l.bound.clone(),
                     "co-edit offline — solo (socket closed)",
                 );
                 l.ws = None;
@@ -337,27 +455,33 @@ fn note_status(text: String) {
     });
 }
 
-/// Degrade once: mark the state machine, drop the socket, say it on the status line.
+/// Degrade once: mark the state machine, drop the socket, say it on the status line, and
+/// clear the presence render (cursors + count) — a degraded link is solo, and a stale
+/// peer flag must never outlive its session.
 /// For calls OUTSIDE the LINK borrow (the join flow, the socket callbacks) — it reads
 /// the bound seam itself.
 fn degrade(state: &Rc<RefCell<CoEdit>>, sentence: &str) {
-    let status = with_link(|l| {
+    let bound = with_link(|l| {
         l.ws = None;
-        l.bound.as_ref().map(|b| b.status)
-    });
-    degrade_with(state, status.flatten(), sentence);
+        l.bound.clone()
+    })
+    .flatten();
+    degrade_with(state, bound, sentence);
 }
 
 /// The state-machine half of degrade, callable while a LINK borrow IS held (the publish
-/// paths): the status signal comes in by copy, the socket the caller clears itself.
-fn degrade_with(state: &Rc<RefCell<CoEdit>>, status: Option<RwSignal<String>>, sentence: &str) {
+/// paths): the bound seam comes in by COPY (signals and views are Copy), the socket the
+/// caller clears itself.
+fn degrade_with(state: &Rc<RefCell<CoEdit>>, bound: Option<Bound>, sentence: &str) {
     let was = state.borrow().state().clone();
     if matches!(was, LinkState::Degraded(_)) {
         return;
     }
     state.borrow_mut().degrade(sentence);
-    if let Some(s) = status {
-        s.set(sentence.to_string());
+    if let Some(b) = bound {
+        b.status.set(sentence.to_string());
+        b.cursors.set(Vec::new());
+        b.count.set(0);
     }
 }
 
@@ -393,18 +517,25 @@ pub fn probe_state() -> String {
     .to_string()
 }
 
-/// `woProbe("cursors")` — the remote cursors, render-ready: `[{user_id, anchor, focus?}]`.
+/// `woProbe("cursors")` — the remote cursors, render-ready: `[{user_id, name, color,
+/// anchor, focus?}]` (name/color joined with the roster at store time).
 pub fn probe_cursors() -> String {
     let Some(link) = with_link(|l| l.state.clone()) else {
         return "[]".to_string();
     };
-    let cursors = link.borrow().remote_cursors();
+    let state = link.borrow();
+    let cursors = state.remote_cursors();
     serde_json::to_string(
         &cursors
             .into_iter()
             .map(|c| {
+                let hit = state.participants().iter().find(|p| p.user_id == c.user_id);
+                let name = hit.map(|p| p.username.as_str()).unwrap_or("");
                 serde_json::json!({
                     "user_id": c.user_id,
+                    "name": if name.is_empty() { &c.user_id } else { name },
+                    "color": hit.map(|p| p.color.as_str()).filter(|s| !s.is_empty())
+                        .unwrap_or(super::presence::fallback_color(&c.user_id)),
                     "anchor": c.anchor,
                     "focus": c.focus,
                 })
@@ -470,5 +601,63 @@ mod tests {
         apply_remote_op("bob", 2, "{not json");
         crate::set_app_handle(0);
         let _ = wo_renderer_wasm::release_document(handle);
+    }
+
+    /// CE-PRESENCE data path, pinned pure on host: a peer join bumps the session count, a
+    /// peer cursor lands in the store RENDER-READY (roster name + color joined, bare ids
+    /// never leak), and a degraded link clears the presence render (a stale flag never
+    /// outlives its session). The frame texts are the service's real wire shapes.
+    #[test]
+    fn presence_store_joins_roster_and_clears_on_degrade() {
+        bind_view(
+            crate::editor::PageView::new(),
+            crate::ribbon::control::Pressed::default(),
+            RwSignal::new(String::new()),
+        );
+        let seams = presence_seams().expect("the seam binds");
+        let state = Rc::new(RefCell::new(CoEdit::new("doc-1", "me", "Me")));
+        with_link(|l| l.state = state.clone());
+        state.borrow_mut().joined(
+            "s-1",
+            vec![coedit::Participant {
+                user_id: "me".into(),
+                username: "Me".into(),
+                color: "#2471A3".into(),
+                cursor_position: None,
+                selection: None,
+            }],
+        );
+        on_frame(&state, &serde_json::json!({
+            "type": "participant_update",
+            "update": {"type": "joined", "user_id": "bob", "username": "Bob", "color": "#E74C3C"}
+        }).to_string());
+        assert_eq!(seams.2.get(), 2, "roster = me + Bob — the pill's number");
+        on_frame(&state, &serde_json::json!({
+            "type": "cursor_update",
+            "event": {"user_id": "bob", "anchor": {"kind": "text", "para": 0, "run": 0, "char": 4}}
+        }).to_string());
+        let cursors = seams.0.get();
+        assert_eq!(cursors.len(), 1, "one flag per peer");
+        assert_eq!(cursors[0].name, "Bob", "the roster username, not the id");
+        assert_eq!(cursors[0].color, "#E74C3C", "the roster color");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&cursors[0].anchor).unwrap()["char"],
+            4
+        );
+        // An unknown peer still renders honestly: bare id + a stable palette color.
+        on_frame(&state, &serde_json::json!({
+            "type": "cursor_update",
+            "event": {"user_id": "u-9f", "anchor": {"kind": "text", "para": 1, "run": 0, "char": 0}}
+        }).to_string());
+        let cursors = seams.0.get();
+        let stray = cursors.iter().find(|c| c.user_id == "u-9f").unwrap();
+        assert_eq!(stray.name, "u-9f");
+        assert_eq!(stray.color, super::super::presence::fallback_color("u-9f"));
+        // Degrade = solo: the presence render clears.
+        degrade(&state, "co-edit offline — solo (test)");
+        assert!(seams.0.get().is_empty(), "no stale flags after degrade");
+        assert_eq!(seams.2.get(), 0, "the pill returns to 0");
+        // Probes stay render-ready too.
+        assert_eq!(probe_cursors(), "[]");
     }
 }

@@ -94,6 +94,13 @@ fn icon(name: &'static str) -> AnyView {
 
 pub fn render_control(c: Control, st: RibbonState) -> AnyView {
     let id = c.id;
+    // CE-PRESENCE: the cloud tab's `cloud-collab-count` is LIVE — the session roster size
+    // signal (see `presence::collab_count_pill`), not a spec-shaped button. The spec's
+    // control carries an empty command, so it dispatches nothing; the pill is a span and
+    // never enters the bus register.
+    if id == "cloud-collab-count" {
+        return crate::ribbon::ops::presence::collab_count_pill();
+    }
     let title = title_of(&c);
     let label = c.label.unwrap_or(id);
     match c.kind {

@@ -41,6 +41,7 @@ pub mod para_deco;
 pub mod para_text;
 pub mod paragraph;
 pub mod plugins;
+pub mod presence;
 pub mod review;
 pub mod revisions;
 pub mod ruler;

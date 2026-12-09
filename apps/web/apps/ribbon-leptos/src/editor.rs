@@ -60,6 +60,9 @@ impl PageView {
         if !pages.is_empty() {
             self.pages.set(pages);
             self.rev.update(|r| *r += 1);
+            // CE-PRESENCE: the remote cursor flags resolve against this layout. A no-op while
+            // the co-edit cursor store is empty (solo never stores the JSON).
+            crate::ribbon::ops::coedit::note_layout(layout);
         }
         self.sync_overlay(pressed, d);
     }
@@ -430,6 +433,9 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
                     })
                 ></div>
             </Show>
+            // CE-PRESENCE: the remote participants' named cursor flags on THIS page. Mounts
+            // nothing while the co-edit cursor store is empty (solo = zero ink).
+            <crate::ribbon::ops::presence::RemoteFlags page />
         </div>
     }
 }

@@ -1,0 +1,54 @@
+/* CE-PRESENCE — remote cursor flags (OO-style: colored caret + name label on the page).
+ *
+ * Injected by `ribbon::ops::presence` (`include_str!` — the module contract, like every
+ * ops-*.css). The flags live inside `.page` (position:absolute like `.sel`/`.caret`), so
+ * they scale with the page zoom and never take clicks (`pointer-events:none`).
+ *
+ * Discipline: presence is MUTED WITH COLOR, never opacity — every ink here is a solid,
+ * fully opaque color (the caret line and the flag label keep full strength), so a remote
+ * peer can never fade into the page. Label text color comes from the theme var
+ * `--wo-presence-label` (a host page may retint it); the per-user color itself arrives
+ * from the co-edit link (the service's roster color) and is applied inline as `--rc-c`.
+ */
+:root {
+  /* Label text on the colored name flag (theme var — retintable by the host page). */
+  --wo-presence-label: #ffffff;
+  /* Border that separates a flag from a same-colored selection underneath (solid — the
+   * presence discipline mutes with color, never opacity). */
+  --wo-presence-flag-edge: #ffffff;
+}
+
+/* One remote participant's flag: anchored at the cursor spot, everything hangs off it. */
+.wo-remote-cursor {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4; /* above the selection rects (z 2) and the local caret */
+}
+
+/* The peer's caret line: the height of the line the cursor sits on (inline style). */
+.wo-remote-cursor .rc-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  background: var(--rc-c); /* per-user roster color, set inline */
+}
+
+/* The name flag above the caret line — solid background in the user's color, label text
+ * from the theme var. Small, bold, readable; clipped by `.page` (overflow:hidden) is fine. */
+.wo-remote-cursor .rc-flag {
+  position: absolute;
+  left: 0;
+  top: -16px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--wo-presence-flag-edge);
+  background: var(--rc-c); /* per-user roster color, set inline */
+  color: var(--wo-presence-label);
+  font: 600 10px/14px system-ui, sans-serif;
+  pointer-events: none;
+}

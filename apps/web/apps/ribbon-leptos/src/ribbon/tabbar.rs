@@ -19,6 +19,12 @@ use web_sys::wasm_bindgen::JsCast;
 /// the Lucide table the generator baked): save→FileText (the file tab's save icon),
 /// share→Users, download→Copy, history→Timer. The spec's `enabled` predicates
 /// (`isModified`/`isSaving`) have no Rust context field yet — the controls stay clickable.
+///
+/// CE-PRESENCE: the `cloud-info` group IS ported now — as the recorded deviation says, it
+/// was held back because an empty-command button dispatches nothing, so `cloud-collab-count`
+/// renders as the LIVE session count (`presence::collab_count_pill` — a non-dispatching
+/// span, driven by the co-edit link's roster signal). `cloud-user` stays unported: the
+/// current user is already shown by the host chrome (`data-wo-user` on `.app`).
 pub(crate) fn cloud_tab() -> Tab {
     let wopi = Cond::Ctx {
         field: "isWopi",
@@ -46,45 +52,67 @@ pub(crate) fn cloud_tab() -> Tab {
         id: "cloud",
         label: "Online",
         when: Some(wopi),
-        groups: vec![Group {
-            id: "cloud-file",
-            label: "Cloud",
-            when: Some(wopi),
-            controls: vec![
-                btn(
-                    "cloud-save",
-                    "Save",
-                    "Save to cloud (Ctrl+S)",
-                    "FileText",
-                    "save",
-                    Some("Ctrl+S"),
-                ),
-                btn(
-                    "cloud-share",
-                    "Share",
-                    "Share this document",
-                    "Users",
-                    "share",
-                    None,
-                ),
-                btn(
-                    "cloud-download",
-                    "Download",
-                    "Download document",
-                    "Copy",
-                    "download",
-                    None,
-                ),
-                btn(
-                    "cloud-history",
-                    "History",
-                    "Version history",
-                    "Timer",
-                    "openHistory",
-                    None,
-                ),
-            ],
-        }],
+        groups: vec![
+            Group {
+                id: "cloud-file",
+                label: "Cloud",
+                when: Some(wopi),
+                controls: vec![
+                    btn(
+                        "cloud-save",
+                        "Save",
+                        "Save to cloud (Ctrl+S)",
+                        "FileText",
+                        "save",
+                        Some("Ctrl+S"),
+                    ),
+                    btn(
+                        "cloud-share",
+                        "Share",
+                        "Share this document",
+                        "Users",
+                        "share",
+                        None,
+                    ),
+                    btn(
+                        "cloud-download",
+                        "Download",
+                        "Download document",
+                        "Copy",
+                        "download",
+                        None,
+                    ),
+                    btn(
+                        "cloud-history",
+                        "History",
+                        "Version history",
+                        "Timer",
+                        "openHistory",
+                        None,
+                    ),
+                ],
+            },
+            // The spec's `cloud-info` group ("Session"): the live participant count only.
+            // `cloud-user` stays unported (the host chrome already carries the user).
+            Group {
+                id: "cloud-info",
+                label: "Session",
+                when: Some(wopi),
+                controls: vec![Control {
+                    id: "cloud-collab-count",
+                    label: None,
+                    tooltip: Some("Connected users"),
+                    when: Some(wopi),
+                    kind: Kind::Button {
+                        command: "",
+                        icon: "Users",
+                        shortcut: None,
+                        value: None,
+                        toggleable: false,
+                    },
+                }],
+            },
+        ],
     }
 }
 
@@ -738,5 +766,57 @@ mod tests {
             let cw = c.when.expect("control-level isWopi gate");
             assert!(cw.eval(&wopi) && !cw.eval(&plain), "{id} is WOPI-gated");
         }
+    }
+
+    /// CE-PRESENCE: the spec's `cloud-info` group is ported as the LIVE participant count
+    /// (`cloud-collab-count` — the recorded deviation, now live). The control stays
+    /// WOPI-gated, carries the spec's tooltip and icon, and dispatches NOTHING (the pill
+    /// is rendered by `presence::collab_count_pill`, not the bus).
+    #[test]
+    fn cloud_info_group_carries_the_live_collab_count() {
+        let t = super::cloud_tab();
+        let info = t
+            .groups
+            .iter()
+            .find(|g| g.id == "cloud-info")
+            .expect("the cloud-info group is ported (CE-PRESENCE)");
+        assert_eq!(
+            info.label, "Session",
+            "cloud-spec.ts labels the group Session"
+        );
+        let wopi = RibbonContext {
+            is_wopi: true,
+            ..Default::default()
+        };
+        let plain = RibbonContext {
+            is_edit_mode: true,
+            ..Default::default()
+        };
+        let gw = info.when.expect("group-level isWopi gate");
+        assert!(
+            gw.eval(&wopi) && !gw.eval(&plain),
+            "cloud-info is WOPI-gated"
+        );
+        assert_eq!(
+            info.controls.len(),
+            1,
+            "cloud-user stays unported (host chrome shows it)"
+        );
+        let c = &info.controls[0];
+        assert_eq!(c.id, "cloud-collab-count");
+        assert_eq!(c.tooltip, Some("Connected users"), "the spec's tooltip");
+        let crate::types::Kind::Button { command, icon, .. } = &c.kind else {
+            panic!("cloud-collab-count stays a spec-shaped control");
+        };
+        assert_eq!(
+            *command, "",
+            "the spec's empty command — the pill dispatches nothing"
+        );
+        assert_eq!(*icon, "Users", "the spec's icon");
+        let cw = c.when.expect("control-level isWopi gate");
+        assert!(
+            cw.eval(&wopi) && !cw.eval(&plain),
+            "cloud-collab-count is WOPI-gated"
+        );
     }
 }
