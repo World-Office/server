@@ -405,6 +405,18 @@ pub enum LinkState {
 /// The client's protocol state: identity, revision counter, remote cursors and presence.
 /// Pure — the app feeds received frames into [`CoEdit::handle_message`] and pushes the
 /// wire strings it returns into the socket.
+///
+/// # Convergence (the catch-up loop)
+///
+/// The service serialises every op through the session, so clients that apply the ops
+/// in the SAME order converge. A client can still MISS ops (a dropped socket, a slow
+/// reconnect, a lagging frame), so the client keeps a revision watermark and an
+/// `(user_id, revision)` receipt set ([`CoEdit::has_op`], the client-side twin of the
+/// service's `Document::has_op`): on a detected gap ([`CoEdit::missed`]) or a reconnect
+/// it fetches the ops after its watermark — `ops_since(last_rev)` on the service's
+/// op-log — and replays them in the received (causal) order through
+/// [`CoEdit::catch_up`], which drops duplicates by `(user_id, revision)` so a live op
+/// that also shows up in the fetch batch is applied exactly once.
 #[derive(Debug, Clone)]
 pub struct CoEdit {
     doc_id: String,
@@ -417,6 +429,14 @@ pub struct CoEdit {
     /// The session roster (join response + presence updates).
     participants: Vec<Participant>,
     state: LinkState,
+    /// Receipts of every op this client has taken (live, own echo, catch-up replay),
+    /// keyed `(user_id, revision)` — the dedup set behind [`CoEdit::has_op`].
+    received: std::collections::BTreeSet<(String, u64)>,
+    /// Per-user highest revision received — the gap detector's reference heads.
+    heads: std::collections::BTreeMap<String, u64>,
+    /// The global revision watermark: the highest revision seen on ANY user's stream.
+    /// The `since` argument of the catch-up fetch (`ops_since(last_rev)`).
+    head: u64,
 }
 
 impl CoEdit {
@@ -430,6 +450,9 @@ impl CoEdit {
             cursors: Default::default(),
             participants: Vec::new(),
             state: LinkState::Solo,
+            received: Default::default(),
+            heads: Default::default(),
+            head: 0,
         }
     }
 
@@ -450,6 +473,42 @@ impl CoEdit {
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The global revision watermark: the highest revision received on ANY user's
+    /// stream — the `since` argument of the catch-up fetch (`ops_since(last_rev)`).
+    pub fn last_rev(&self) -> u64 {
+        self.head
+    }
+
+    /// The client-side twin of the service's `Document::has_op`: has an op from this
+    /// user at this revision already been received (live, echoed, or replayed)? The
+    /// dedup gate of the convergence loop — an op received twice is applied once.
+    pub fn has_op(&self, user_id: &str, revision: u64) -> bool {
+        self.received.contains(&(user_id.to_string(), revision))
+    }
+
+    /// A gap on `user_id`'s stream: `revision` is past the next expected op (some ops
+    /// between this client's head for the user and `revision` were lost — a dropped
+    /// socket, a slow reconnect). The caller's cue to run the catch-up fetch; the op
+    /// itself still applies (the service rebroadcasts in causal order, so what did
+    /// arrive is well-formed), the FETCH heals what did not.
+    pub fn missed(&self, user_id: &str, revision: u64) -> bool {
+        revision > self.heads.get(user_id).copied().unwrap_or(0) + 1
+    }
+
+    /// One received op is taken: record the `(user_id, revision)` receipt and advance
+    /// both the per-user head and the global watermark. Idempotent — a duplicate
+    /// receipt changes nothing.
+    fn take_received(&mut self, user_id: &str, revision: u64) {
+        self.received.insert((user_id.to_string(), revision));
+        let slot = self.heads.entry(user_id.to_string()).or_insert(0);
+        if revision > *slot {
+            *slot = revision;
+        }
+        if revision > self.head {
+            self.head = revision;
+        }
     }
 
     /// The remote cursors, user id order — the render-ready store.
@@ -475,7 +534,10 @@ impl CoEdit {
     }
 
     /// A local op is about to be shipped: build the envelope (next revision) and the
-    /// `document_op` wire message. `Err` carries the sentence for the status line.
+    /// `document_op` wire message. The client's OWN op is applied locally by
+    /// definition, so the `(user_id, revision)` receipt is taken here — a later
+    /// catch-up batch that still carries this op must not re-apply it.
+    /// `Err` carries the sentence for the status line.
     pub fn note_local_op(&mut self, op_json: &str) -> Result<String, String> {
         let session_id = match self.state {
             LinkState::Joined => self
@@ -491,6 +553,8 @@ impl CoEdit {
             self.revision,
             op_json,
         )?;
+        let (user, rev) = (self.user_id.clone(), self.revision);
+        self.take_received(&user, rev);
         envelope.to_document_op()
     }
 
@@ -516,10 +580,19 @@ impl CoEdit {
 
     /// One received frame. Own echoes (the service rebroadcasts `document_op` and
     /// `cursor_update` to the sender too) are filtered by user id; cursors and presence
-    /// are stored; ops are handed back for the engine's `apply_op` path.
+    /// are stored; ops are handed back for the engine's `apply_op` path. Every op
+    /// receipt (own echo included — the op is already in the local model) is recorded
+    /// so the convergence loop can dedup it against a later catch-up batch.
     pub fn handle_message(&mut self, json: &str) -> Incoming {
         match parse_server_message(json) {
-            Incoming::RemoteOp { user_id, .. } if user_id == self.user_id => Incoming::SelfEcho,
+            Incoming::RemoteOp { op_json: _, user_id, revision } if user_id == self.user_id => {
+                self.take_received(&user_id, revision);
+                Incoming::SelfEcho
+            }
+            Incoming::RemoteOp { op_json, user_id, revision } => {
+                self.take_received(&user_id, revision);
+                Incoming::RemoteOp { op_json, user_id, revision }
+            }
             Incoming::Cursor(c) if c.user_id == self.user_id => Incoming::SelfEcho,
             Incoming::Cursor(c) => {
                 self.cursors.insert(c.user_id.clone(), c.clone());
@@ -560,6 +633,98 @@ impl CoEdit {
             other => other,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The convergence loop — catch-up after a gap or a reconnect
+// ---------------------------------------------------------------------------
+
+/// What one catch-up batch did: the ops to apply, in the received (causal) order,
+/// plus what was dropped as a duplicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatchUp {
+    /// The op payloads (the exact `apply_op` Json), in the batch's causal order.
+    pub ops: Vec<String>,
+    /// Envelopes skipped: their `(user_id, revision)` was already received live.
+    pub duplicates: usize,
+    /// The watermark after the batch — the next fetch's `since`.
+    pub head: u64,
+}
+
+impl CatchUp {
+    /// True when nothing new came out of the batch (the client was already caught up).
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+}
+
+/// Replay one fetched `ops_since` batch into the client state: ops already received
+/// (live frames and own echoes) are dropped via [`CoEdit::has_op`], the rest are
+/// returned IN THE RECEIVED ORDER — the service's op-log order, which is what makes
+/// every client converge. Applying is the caller's job (the engine's `apply_op` path);
+/// the receipts are taken here, so a second identical batch replays nothing.
+pub fn catch_up(client: &mut CoEdit, batch: Vec<ModelOpEnvelope>) -> CatchUp {
+    let mut ops = Vec::new();
+    let mut duplicates = 0usize;
+    for envelope in batch {
+        if client.has_op(&envelope.user_id, envelope.revision) {
+            duplicates += 1;
+            continue;
+        }
+        client.take_received(&envelope.user_id, envelope.revision);
+        ops.push(envelope.op_json());
+    }
+    CatchUp { ops, duplicates, head: client.last_rev() }
+}
+
+/// Parse an `ops_since` payload into envelopes. Two shapes are accepted so either
+/// backend serves the loop: the service's bare envelope array, or the docserver-style
+/// object `{"ops": […], "rev": N}` (the envelope array under `"ops"`; `rev` is read
+/// but the client's own watermark stays authoritative — the dedup makes re-fetches
+/// safe either way).
+pub fn parse_ops_since(body: &[u8]) -> Result<Vec<ModelOpEnvelope>, String> {
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| format!("ops payload is not Json: {e}"))?;
+    let items = match &v {
+        serde_json::Value::Array(items) => items.clone(),
+        serde_json::Value::Object(_) => v
+            .get("ops")
+            .and_then(|o| o.as_array())
+            .cloned()
+            .ok_or_else(|| "ops payload is neither an array nor an {\"ops\":[…]} object".to_string())?,
+        _ => return Err("ops payload is neither an array nor an {\"ops\":[…]} object".to_string()),
+    };
+    items
+        .into_iter()
+        .map(|item| serde_json::from_value::<ModelOpEnvelope>(item).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// The catch-up fetch: `GET {base}/sessions/{id}/ops?since={rev}` — the ops the
+/// client is missing, in the service's causal (op-log) order. `Err` is a sentence for
+/// the status line; a failed catch-up leaves the editor functional solo on what it
+/// already has (the degrade contract).
+pub async fn fetch_ops_since(
+    base: &str,
+    session_id: &str,
+    since: u64,
+) -> Result<Vec<ModelOpEnvelope>, String> {
+    let url = format!("{base}/sessions/{session_id}/ops?since={since}");
+    let (status, body) = send("GET", url.clone(), None).await?;
+    ensure_ok(status, &url)?;
+    parse_ops_since(&body).map_err(|e| format!("{url}: {e}"))
+}
+
+/// One full convergence step — the reconnect/miss path: fetch the ops after the
+/// client's watermark, then replay them (dedup'd, in order) through [`catch_up`].
+pub async fn converge_once(
+    base: &str,
+    session_id: &str,
+    client: &mut CoEdit,
+) -> Result<CatchUp, String> {
+    let since = client.last_rev();
+    let batch = fetch_ops_since(base, session_id, since).await?;
+    Ok(catch_up(client, batch))
 }
 
 // ---------------------------------------------------------------------------
