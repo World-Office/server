@@ -55,6 +55,65 @@ thread_local! {
     static APP_HANDLE: std::cell::RefCell<u32> = const { std::cell::RefCell::new(0) };
 }
 
+// ── WOPI user identity (CE-IDENTITY) ────────────────────────────────────
+//
+// The docserver resolves the WOPI host's CheckFileInfo identity
+// (UserId / UserFriendlyName / IsAnonymousUser — `editor_docs.rs`
+// `document_user`, GET /api/documents/{id}/user) and the boot for a
+// WOPI-backed doc (`?doc_id=wopi_…`, the wo-cloudwopi W1 path) fetches it
+// BEFORE mount so the ribbon already carries the presence name at first
+// render. Everything here is fail-safe: a plain boot (`?doc=`, plain
+// `?doc_id=`, bare index.html) does NO network for identity at all, and any
+// fetch/parse failure plus every anonymous/demo boot keeps the default name.
+
+/// The default presence name: an anonymous (public-link), demo or offline
+/// boot has no named WOPI user — say so instead of inventing one.
+const DEMO_USER: &str = "Demo User";
+
+thread_local! {
+    /// The boot's user, set once before mount (WOPI `?doc_id=` boot) and read
+    /// everywhere through [`current_user`] — the ribbon DOM attribute and the
+    /// `woProbe("user")` gate hook. One global, like `BOOT`/`APP_HANDLE`.
+    #[allow(non_upper_case_globals)]
+    static wo_user: std::cell::RefCell<String> =
+        std::cell::RefCell::new(DEMO_USER.to_string());
+}
+
+/// The presence name of the user this editor session belongs to: the WOPI
+/// host's `UserFriendlyName`, falling back to its raw `UserId`; "Demo User"
+/// when the boot is anonymous/demo or the identity could not be resolved.
+/// One accessor on purpose (CE-IDENTITY keeps the surface small) — CE-PRESENCE
+/// binds to exactly this.
+pub fn current_user() -> String {
+    wo_user.with(|u| u.borrow().clone())
+}
+
+/// The display name out of the docserver's `/api/documents/{id}/user` Json
+/// (the WOPI host's CheckFileInfo fields, see `editor_docs.rs`). `user_name`
+/// (UserFriendlyName) wins, the raw `user_id` is the fallback, and an
+/// anonymous boot or a missing/blank name is the demo boot. Pure so the host
+/// tests pin every branch.
+fn user_display_name(identity: &serde_json::Value) -> String {
+    let field = |k: &str| {
+        identity
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if identity
+        .get("is_anonymous")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return DEMO_USER.to_string();
+    }
+    field("user_name")
+        .or_else(|| field("user_id"))
+        .unwrap_or_else(|| DEMO_USER.to_string())
+}
+
 /// Gate hook: inspect the APP's document through the engine — `runfmt` (formatting at the caret,
 /// as the engine reports it), `selected` (selection text), `dark` (ink on page 0), `bookmarks`
 /// (the engine's bookmark catalogue). What the
@@ -83,6 +142,10 @@ pub fn woProbe(what: String) -> String {
             .page_rgba(0, 793, 1123)
             .map(|px| px.chunks(4).filter(|p| p[0] < 128).count().to_string())
             .unwrap_or_else(|e| e),
+        // CE-IDENTITY: the boot's WOPI user (the presence name) — the browser
+        // gate checks `window.woProbe('user')` on the `?doc` boot ("Demo User")
+        // and on a WOPI boot (the host's UserFriendlyName).
+        "user" => current_user(),
         _ => format!("unknown probe {what}"),
     }
 }
@@ -260,7 +323,9 @@ pub fn App() -> impl IntoView {
     });
 
     view! {
-        <div class="app">
+        // data-wo-user: the boot's WOPI identity as a DOM attribute (CE-IDENTITY) —
+        // the browser gate may read it instead of `woProbe('user')`.
+        <div class="app" data-wo-user=current_user()>
         <div id="toolbar">
             <div id="wo-header">
                 <button class="wo-burger" title=FILE_TITLE aria-label=FILE_TITLE
@@ -439,6 +504,11 @@ pub fn start() {
     } else {
         search.as_deref().and_then(|q| param(q, "doc_id"))
     };
+    // CE-IDENTITY: a WOPI boot (the minted `wopi_` doc_id or the legacy
+    // token/file_id pass-through) resolves the user identity from the
+    // docserver BEFORE mount; a plain boot never fetches identity (no
+    // network) and keeps the default "Demo User".
+    let wopi_boot = search.as_deref().map(wopi_from_query).unwrap_or(false);
     let mount = || leptos::mount::mount_to_body(App);
     match doc_url {
         Some(u) => wasm_bindgen_futures::spawn_local(async move {
@@ -477,6 +547,21 @@ pub fn start() {
                     },
                 };
                 BOOT.with(|b| *b.borrow_mut() = boot);
+                // CE-IDENTITY: the WOPI boot's user, read before the ribbon
+                // mounts so the first render already carries the presence
+                // name. Any failure keeps "Demo User" — never fatal, the
+                // editor boots regardless of what the identity call does.
+                if wopi_boot {
+                    let url = format!(
+                        "{}/api/documents/{id}/user",
+                        ribbon::ops::docclient::base_url()
+                    );
+                    if let Ok(bytes) = fetch_doc(&url).await {
+                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            wo_user.with(|u| *u.borrow_mut() = user_display_name(&v));
+                        }
+                    }
+                }
                 mount();
             }),
             None => mount(),
@@ -507,5 +592,48 @@ mod wopi_tests {
         assert!(!wopi_from_query("?doc=tests/fixture/rich-fixture.docx"));
         assert!(!wopi_from_query("?doc_id=doc-abc"));
         assert!(!wopi_from_query("?doc_id=doc-abc&embedded=1"));
+    }
+
+    /// CE-IDENTITY: the boot's display name out of the docserver's `/user`
+    /// Json — the WOPI host's UserFriendlyName wins, the raw UserId is the
+    /// fallback, an anonymous (public link) or unnamed boot is "Demo User".
+    /// Every branch, pinned pure.
+    #[test]
+    fn user_display_name_prefers_the_wopi_friendly_name() {
+        let alice = serde_json::json!({
+            "wopi": true,
+            "user_id": "alice",
+            "user_name": "Alice Weiss",
+            "is_anonymous": false,
+        });
+        assert_eq!(user_display_name(&alice), "Alice Weiss");
+        // A host carrying only the raw id (no friendly name) still names the user.
+        let id_only = serde_json::json!({
+            "wopi": true,
+            "user_id": "u-42",
+            "user_name": serde_json::Value::Null,
+            "is_anonymous": false,
+        });
+        assert_eq!(user_display_name(&id_only), "u-42");
+        // A blank name is no name — fall through to the id.
+        let blank = serde_json::json!({ "user_name": "   ", "user_id": "u9" });
+        assert_eq!(user_display_name(&blank), "u9");
+        // Anonymous (public link) and empty/missing fields are the demo boot.
+        let anon = serde_json::json!({
+            "wopi": true,
+            "user_id": "anon",
+            "user_name": "Anon",
+            "is_anonymous": true,
+        });
+        assert_eq!(user_display_name(&anon), "Demo User");
+        assert_eq!(user_display_name(&serde_json::json!({})), "Demo User");
+    }
+
+    /// CE-IDENTITY: the accessor's default on a plain boot — no network was
+    /// made, nothing was fetched, and the presence name is still a usable
+    /// string ("Demo User"). This is what CE-PRESENCE binds to.
+    #[test]
+    fn current_user_defaults_to_the_demo_user() {
+        assert_eq!(current_user(), "Demo User");
     }
 }

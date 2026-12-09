@@ -659,6 +659,13 @@ pub async fn document_meta(
             "wopi": true,
             "file_id": session.file_id,
             "owner_id": info.get("OwnerId").cloned().unwrap_or(serde_json::Value::Null),
+            // CE-IDENTITY: the boot payload carries the WOPI user identity
+            // (UserId / UserFriendlyName / IsAnonymousUser) the same way /info
+            // does, so an editor booting on this meta has the presence name
+            // without a second CheckFileInfo round-trip.
+            "user_id": info.get("UserId").cloned().unwrap_or(serde_json::Value::Null),
+            "user_name": info.get("UserFriendlyName").cloned().unwrap_or(serde_json::Value::Null),
+            "is_anonymous": info.get("IsAnonymousUser").cloned().unwrap_or(serde_json::Value::Bool(false)),
             "contents_url": format!("/api/documents/{id}/contents"),
         })));
     }
