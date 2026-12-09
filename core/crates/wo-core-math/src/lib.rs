@@ -42,11 +42,20 @@ pub const AUTOFIT_MARGIN_PX: f64 = 20.0;
 /// The explicit fit gutter, all sides together, in CSS px.
 pub const FIT_MARGIN_PX: f64 = 48.0;
 
+/// The degenerate branch of the fit rule, hoisted as its own scalar fn: an
+/// unmeasurable page (zero width, or a non-finite raw scale) resets the zoom
+/// to 100% — never scale. `fit_pct` returns this on `!raw_pct.is_finite()` and
+/// `autofit_pct` on a zero-width page. Zero-arity and scalar-only so the
+/// formal-verification profile can capture it (see anneal/README.md).
+pub fn fit_zoom_empty_page() -> u32 {
+    100
+}
+
 /// One fit zoom as a whole percent: floor the raw scale percent into `[min, max]`.
 /// A non-finite raw (an unmeasurable page or container) falls back to 100 — never scale.
 pub fn fit_pct(raw_pct: f64, min_pct: u32, max_pct: u32) -> u32 {
     if !raw_pct.is_finite() {
-        return 100;
+        return fit_zoom_empty_page();
     }
     let pct = raw_pct.floor();
     if pct < f64::from(min_pct) {
@@ -189,6 +198,14 @@ mod tests {
     #[test]
     fn autofit_pct_degenerate_page_is_100() {
         assert_eq!(autofit_pct(1600.0, 0.0), 100);
+    }
+
+    #[test]
+    fn fit_zoom_empty_page_is_the_shared_degenerate_percent() {
+        // the hoisted degenerate branch itself, and the two callers that share it
+        assert_eq!(fit_zoom_empty_page(), 100);
+        assert_eq!(fit_pct(f64::NAN, 25, 500), fit_zoom_empty_page());
+        assert_eq!(autofit_pct(1600.0, 0.0), fit_zoom_empty_page());
     }
 
     #[test]
