@@ -10,9 +10,21 @@
 //! both neighbours of a match to be non-alphanumeric (paragraph edges count as boundaries).
 
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
+use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::layout::flat_paragraphs;
 use crate::{paragraph_at, paragraph_at_mut};
+
+/// Collapse the active selection to its head (the caret stays where it is, the anchor is
+/// dropped) — the find dialog's Escape. VISUAL ONLY: no text is deleted. It lives here, not
+/// in lib.rs, because the crate-internal `collapse_selection(doc_handle, &mut body)` of the
+/// EDIT path already owns that name there (it deletes the selected range).
+#[wasm_bindgen]
+pub fn collapse_selection(doc_handle: u32) {
+    if crate::selection_active(doc_handle) {
+        crate::clear_anchor(doc_handle);
+    }
+}
 
 /// One hit: flat paragraph `para`, char offsets `[start, end)` in the paragraph's
 /// concatenated run text (the caret's indexing unit).

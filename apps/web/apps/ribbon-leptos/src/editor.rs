@@ -38,6 +38,9 @@ pub struct Overlay {
     /// `(page, x, y)` in canvas px. `page` is the page of the last click — see `Doc::caret_xy`.
     pub caret: Option<(usize, f32, f32)>,
     pub selection: Vec<Vec<Rect>>,
+    /// The find dialog's match highlights (light yellow), per page — `ops::find_replace`
+    /// sets them from `Doc::range_rects` while Highlight results is on; cleared on close.
+    pub find_highlights: Vec<Vec<Rect>>,
 }
 
 impl PageView {
@@ -69,11 +72,17 @@ impl PageView {
 
     /// Caret + selection from the engine, ribbon toggles from the formatting at the caret.
     /// For moves that change no pixels (click, drag-select): the overlay is DOM, the canvas stays.
+    /// The find dialog's match highlights are KEPT (they are this module's own state, and a
+    /// sync must not silently drop them).
     pub fn sync_overlay(&self, pressed: &Pressed, d: &Doc) {
         let page = self
             .overlay
             .try_with(|o| o.caret.map_or(0, |c| c.0))
             .unwrap_or(0);
+        let find_highlights = self
+            .overlay
+            .try_with(|o| o.find_highlights.clone())
+            .unwrap_or_default();
         let selection = d.selection_rects();
         let selecting = selection.iter().flatten().next().is_some();
         self.overlay.set(Overlay {
@@ -84,6 +93,7 @@ impl PageView {
                 d.caret_xy().map(|(x, y)| (page, x, y))
             },
             selection,
+            find_highlights,
         });
         if let Ok(f) = d.run_formatting() {
             pressed.set(pressed_from_formatting(&f));
@@ -92,6 +102,11 @@ impl PageView {
         // no-op when not in a session). The engine's cursor JSON has no selection end,
         // so the frame is a collapsed caret — best-effort, like the rest of the link.
         crate::ribbon::ops::coedit::publish_cursor(d.cursor_path_json(), None);
+    }
+
+    /// The find dialog's match highlights, per page (light yellow). Empty = cleared.
+    pub fn set_find_highlights(&self, rects: Vec<Vec<Rect>>) {
+        self.overlay.update(|o| o.find_highlights = rects);
     }
 }
 
@@ -413,6 +428,20 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
             <Show when=move || host.view.gridlines.get()>
                 <div class="gridlines" style=grid_style()></div>
             </Show>
+            // The find dialog's match highlights (light yellow) — under the selection so a
+            // selected match still reads as selected.
+            <For
+                each=move || {
+                    host.view.overlay.with(|o| o.find_highlights.get(page).cloned().unwrap_or_default())
+                        .into_iter()
+                        .enumerate()
+                        .collect::<Vec<_>>()
+                }
+                key=|(i, r)| (*i, rect_style(*r))
+                children=move |(_, r)| view! {
+                    <div class="find-hl" style=rect_style(r)></div>
+                }
+            />
             <For
                 each=move || {
                     host.view.overlay.with(|o| o.selection.get(page).cloned().unwrap_or_default())
