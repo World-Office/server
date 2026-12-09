@@ -186,6 +186,10 @@ pub fn woProbe(what: String) -> String {
         // The whole model (`DocxBody`) as JSON: every family gate's model truth (comments,
         // revisions, fields, headers, footnotes, …) — no probe mode per feature.
         "model" => d.model().unwrap_or_else(|e| e),
+        // The LIVE layout JSON (top-level array of pages) of the EDITED model, without
+        // changing anything (`Doc::relayout`) — the dialog gates read where a paragraph's
+        // lines landed (keep-with-next / keep-lines behaviour) as laid out right now.
+        "layout" => d.relayout().unwrap_or_else(|e| e),
         // Line count via a probe that does NOT disturb the layout: insert-nothing style would
         // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
         // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.

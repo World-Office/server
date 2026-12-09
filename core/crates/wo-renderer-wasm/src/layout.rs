@@ -1570,7 +1570,8 @@ impl LayoutEngine {
                     // widow control hold by construction — the engine never splits a body
                     // paragraph across pages (an overflowing paragraph moves whole, the
                     // flush below), so its lines are always together (≥2 at a break).
-                    let overflows = cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0;
+                    let overflows =
+                        cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0;
                     let breaks_next = para.properties.keep_next
                         && cursor_y > pl.content_y + 5.0
                         && next_paragraph_first_line_h(body, bi)
@@ -5061,9 +5062,7 @@ mod tests {
         plain.blocks.push(DocxBlock::Paragraph(para(None)));
         let plain_pages = lay(&plain);
         let mut indented = DocxBody::default();
-        indented
-            .blocks
-            .push(DocxBlock::Paragraph(para(Some(5670)))); // 10 cm
+        indented.blocks.push(DocxBlock::Paragraph(para(Some(5670)))); // 10 cm
         let ind_pages = lay(&indented);
 
         let plain_lines = &plain_pages[0].paragraphs[0].lines;
@@ -5193,7 +5192,10 @@ mod tests {
             if pages.len() != 2 {
                 continue;
             }
-            let (fp, lp) = (word_pages(&pages, "Kalpha").0, word_pages(&pages, "Klambda").1);
+            let (fp, lp) = (
+                word_pages(&pages, "Kalpha").0,
+                word_pages(&pages, "Klambda").1,
+            );
             if fp == 1 && lp == 1 {
                 repeats = Some(r);
                 break;
@@ -5206,7 +5208,10 @@ mod tests {
         for (keep, widow) in [(true, false), (false, true), (true, true)] {
             let pages = lay(r, keep, widow);
             assert_eq!(pages.len(), 2, "fixture: two pages at {} repeats", r);
-            let (fp, lp) = (word_pages(&pages, "Kalpha").0, word_pages(&pages, "Klambda").1);
+            let (fp, lp) = (
+                word_pages(&pages, "Kalpha").0,
+                word_pages(&pages, "Klambda").1,
+            );
             assert_eq!(
                 fp, lp,
                 "keep_lines={} widow_control={}: every line of the target on ONE page",
@@ -5235,8 +5240,7 @@ mod tests {
                 &"filler line ".repeat(repeats),
                 false,
             )));
-            body.blocks
-                .push(DocxBlock::Paragraph(mk("Amark", keep)));
+            body.blocks.push(DocxBlock::Paragraph(mk("Amark", keep)));
             body.blocks.push(DocxBlock::Paragraph(mk("Bmark", false)));
             engine.layout_document(&body, "A4", "portrait", 72.0)
         };

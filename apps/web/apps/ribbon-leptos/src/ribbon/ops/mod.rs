@@ -157,11 +157,6 @@ pub const UNAVAILABLE: &[(&str, &str)] = &[
         "formattingAsStyle",
         "the engine has no create-style-from-formatting op",
     ),
-    ("keepLines", "the engine has no keep-lines paragraph op"),
-    (
-        "paragraphSettings",
-        "the editor has no paragraph settings dialog",
-    ),
     ("printSelection", "the engine has no print op"),
     // The cloud-spec `share` (CR-COMMANDS): the editor cannot share — the docserver exposes
     // no share endpoint (core/crates/wo-docserver has none) and sharing belongs to the WOPI

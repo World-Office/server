@@ -417,7 +417,7 @@ pub fn DialogHost(ui: Ui) -> impl IntoView {
                     <div id="dialog-overlay">
                         <div id=id.clone() role="dialog" aria-modal="true" aria-labelledby="dialog-title">
                             <div class="dlg-titlebar">
-                                <span id="dialog-title">{spec.title}</span>
+                                <span id="dialog-title" aria-label={spec.title}>{spec.title}</span>
                                 <button class="dlg-close" title="Close" aria-label="Close"
                                     on:click=move |_| close()>"✕"</button>
                             </div>

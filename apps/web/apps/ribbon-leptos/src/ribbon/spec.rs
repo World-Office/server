@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 206 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 207 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -667,6 +667,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "borders",
                                 icon: "Square",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "para-settings",
+                            label: Some("Paragraph ..."),
+                            tooltip: Some("Paragraph ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "paragraphSettings",
+                                icon: "Settings",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -3403,7 +3416,7 @@ mod tests {
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 206);
+        assert_eq!(controls, 207);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {

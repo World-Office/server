@@ -215,6 +215,30 @@ impl Doc {
             .and_then(|j| serde_json::from_str(&j).map_err(|e| e.to_string()))
     }
 
+    /// A COMPOSED paragraph-format JSON (the Paragraph dialog's OK): the same path
+    /// `exec` takes for command formats — one `apply_formatting` call, one undo step,
+    /// the selection semantics included — with the coedit publish and the viewing-mode
+    /// refusal of every edit.
+    pub fn apply_format_raw(&self, fmt_json: &str) -> Result<String, String> {
+        if !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
+        let (s, o, m) = self.page();
+        let layout = wo_renderer_wasm::apply_formatting(self.0, fmt_json, s, o, m)?;
+        super::ops::coedit::publish_format(self.0, fmt_json);
+        Ok(layout)
+    }
+
+    /// The paragraph index the caret sits in (the model's flat paragraph sequence —
+    /// `dump_model`'s paragraph `blocks` for a plain body). The Paragraph dialog prefills
+    /// from it and `keepLines` toggles on it.
+    pub fn cursor_para(&self) -> usize {
+        serde_json::from_str::<serde_json::Value>(&wo_renderer_wasm::get_cursor_position(self.0))
+            .ok()
+            .and_then(|v| v["para"].as_u64())
+            .unwrap_or(0) as usize
+    }
+
     /// A structure op by its ENGINE name (`apply_structure_op`): "bullet-list", "ordered-list",
     /// "task-list", "insert-table", "page-break", "horizontal-rule", … (see the engine's op
     /// list). Returns the new layout JSON like every mutating call. The engine-mapped ribbon

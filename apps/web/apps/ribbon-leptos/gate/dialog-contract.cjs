@@ -114,13 +114,21 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   const overlay = () => page.locator('#dialog-overlay');
   const dialogBox = () => page.locator(`#dialog-${DIALOG}`);
 
-  // Open the dialog the way a user does: the contract's REAL-click steps.
+  // Open the dialog the way a user does: the contract's REAL-click steps. A step prefixed
+  // `contextmenu:` is a RIGHT-click on the selector (the context menu's opener); the step
+  // after it clicks the menu row.
   const openVia = async (i) => {
     if ((await overlay().count()) > 0) {
       await page.keyboard.press('Escape');
       await overlay().waitFor({ state: 'detached', timeout: 8000 });
     }
-    for (const step of spec.open[i]) await page.click(step);
+    for (const step of spec.open[i]) {
+      if (step.startsWith('contextmenu:')) {
+        await page.click(step.slice('contextmenu:'.length), { button: 'right' });
+      } else {
+        await page.click(step);
+      }
+    }
     await overlay().waitFor({ state: 'visible', timeout: 8000 });
     await dialogBox().waitFor({ state: 'visible', timeout: 8000 });
   };
@@ -182,8 +190,12 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await openVia(0); // back to the full dialog for the behaviour probe
 
     // No undeclared form fields: every input/select/textarea inside the dialog must be one
-    // of the contract's wo selectors (a dead field cannot sneak in).
-    const declared = new Set(fields.map((f) => f.wo));
+    // of the contract's wo selectors (a dead field cannot sneak in). `extra_inputs` names
+    // the alive inputs OO labels from its HTML template (no locale key to map them to).
+    const declared = new Set([
+      ...fields.map((f) => f.wo),
+      ...((spec.extra_inputs || [])),
+    ]);
     const dom = await dialogBox().evaluate((box) => {
       const ids = [];
       for (const el of box.querySelectorAll('input, select, textarea')) {
@@ -202,6 +214,11 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   }
 
   async function checkField(f) {
+    // A tabbed dialog renders only the ACTIVE tab's fields — a field entry carries the
+    // `tab` to click first (the OO dialog's own tablist, driven by real clicks).
+    if (typeof f.tab === 'number') {
+      await page.click(`[role=tab]#dialog-${DIALOG}-tab-${f.tab}`);
+    }
     const el = page.locator(f.wo);
     const n = await el.count();
     if (n !== 1 || !(await el.first().isVisible())) {
@@ -233,13 +250,28 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     out.push(await el.getAttribute('aria-label'));
     const info = await el.evaluate((e) => ({ tag: e.tagName, type: e.getAttribute('type') }));
     if (info.tag === 'BUTTON' || info.tag === 'OPTION') out.push(await el.textContent());
-    if (info.tag === 'SELECT') out.push(await el.evaluate((s) => s.selectedOptions[0]?.textContent || ''));
+    if (info.tag === 'SELECT') {
+      // A dropdown FIELD is its options: every option's text counts as the field's label
+      // (OO's combos are read by their entries — "At least", "Multiple", "Exactly" …).
+      const opts = await el.evaluate((s) => [...s.options].map((o) => o.textContent));
+      out.push(...opts);
+    }
     return out;
   }
 
   // ── the behaviour probe for `search` ──────────────────────────────────────────────────────
   async function runBehaviour() {
-    if (DIALOG !== 'search') return; // later dialog tasks add their probes here
+    if (DIALOG === 'search') {
+      await runSearchBehaviour();
+      return;
+    }
+    if (DIALOG === 'paragraph') {
+      await runParagraphBehaviour();
+      return;
+    }
+  }
+
+  async function runSearchBehaviour() {
     const count = () => page.textContent('#find-count');
     const selected = () => page.evaluate(() => window.woProbe('selected'));
     const waitCount = (t) =>
@@ -314,6 +346,115 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await overlay().waitFor({ state: 'visible', timeout: 8000 });
     const kept = await page.locator('#find-what').inputValue();
     check(`reopening keeps the previous term`, kept === 'the', JSON.stringify(kept));
+  }
+
+  // ── the behaviour probe for `paragraph` ───────────────────────────────────────────────────
+  async function runParagraphBehaviour() {
+    const selected = () => page.evaluate(() => window.woProbe('selected'));
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const paragraphs = (m) =>
+      (m.blocks || []).filter((b) => b.kind === 'paragraph' || b.runs);
+
+    // The dialog is open (via the context menu, open[0]). OK applies the composed format
+    // to the caret paragraph: indent left 2 cm → 1134 twips in the MODEL, the selection
+    // untouched.
+    const beforeSelected = await selected();
+    await page.fill('#para-indent-left', '2');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const afterSelected = await selected();
+    check('OK leaves the selection unchanged', beforeSelected === afterSelected,
+      `${JSON.stringify(beforeSelected)} -> ${JSON.stringify(afterSelected)}`);
+    await page.waitForFunction(
+      () => {
+        const m = JSON.parse(window.woProbe('model'));
+        return (m.blocks || []).some(
+          (b) => b.properties && b.properties.indent_left === 1134,
+        );
+      },
+      null,
+      { timeout: 8000 },
+    );
+    const m1 = await model();
+    const indented = paragraphs(m1).filter(
+      (b) => b.properties && b.properties.indent_left === 1134,
+    );
+    check('OK applies: the caret paragraph carries indent_left 1134 twips (2 cm)',
+      indented.length === 1, `${indented.length} paragraph(s) at 1134`);
+
+    // Escape closes without applying (reopen through the RIBBON button, open[1]).
+    await openVia(1);
+    check('the ribbon button opens the same dialog', (await overlay().count()) === 1);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const m2 = await model();
+    check('Escape closes without applying', !paragraphs(m2).some(
+      (b) => b.properties && b.properties.indent_left === 1701,
+    ), 'no paragraph at 3 cm');
+
+    // Cancel does not apply either.
+    await openVia(0);
+    await page.fill('#para-indent-left', '3');
+    await page.click('#dialog-cancel');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const m3 = await model();
+    check('Cancel does not apply', !paragraphs(m3).some(
+      (b) => b.properties && b.properties.indent_left === 1701,
+    ), 'no paragraph at 3 cm');
+
+    // Keep lines together: a long document, the target paragraph parked across the page
+    // break — it stays WHOLE on one page (the layout JSON via woProbe('layout')).
+    await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+    // ~46 one-line paragraphs fill a page (11 pt template text) — 44 fillers park the
+    // target ON the break.
+    for (let i = 0; i < 44; i++) {
+      await page.keyboard.type('filler');
+      await page.keyboard.press('Enter');
+    }
+    // The caret paragraph sits at the page break now (2 boot + 44 filler paragraphs ≈
+    // one page). Type the multi-line target paragraph.
+    await page.waitForFunction(
+      (n) => {
+        const m = JSON.parse(window.woProbe('model'));
+        return (m.blocks || []).filter((b) => b.kind === 'paragraph' || b.runs).length >= n;
+      },
+      45,
+      { timeout: 20000 },
+    );
+    await page.keyboard.type('Kalpha Kbeta Kgamma Kdelta Kepsilon Kzeta Keta Ktheta Kiota Klambda');
+    await page.waitForFunction(
+      () => document.querySelector('#status')?.textContent === 'insert ok',
+      null,
+      { timeout: 8000 },
+    );
+    await openVia(1);
+    await page.click('[role=tab]#dialog-paragraph-tab-1');
+    await page.check('#para-keep-lines');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const pagesOf = () =>
+      page.evaluate(() => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        const needlePage = (needle) => {
+          let found = -1;
+          pages.forEach((pg, i) => {
+            for (const p of pg.paragraphs || []) {
+              for (const l of p.lines || []) {
+                const t = (l.chars || []).map((c) => c.ch).join('');
+                if (t.includes(needle)) found = i;
+              }
+            }
+          });
+          return found;
+        };
+        return { count: pages.length, first: needlePage('Kalpha'), last: needlePage('Klambda') };
+      });
+    const laid = await pagesOf();
+    check(
+      'keep lines together: the paragraph lands WHOLE on one page',
+      laid.count >= 2 && laid.first === laid.last && laid.first >= 0,
+      `pages=${laid.count} first-line page=${laid.first} last-line page=${laid.last}`,
+    );
   }
 
   function writeRow(row) {
