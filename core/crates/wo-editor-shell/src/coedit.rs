@@ -38,6 +38,8 @@ use crate::docclient::{ensure_ok, send, send_json};
 
 /// The pure scalar core, compiled in by path — the shell is a standalone workspace (own
 /// lockfile), so the zero-dependency crate rides in as a module instead of a dep.
+/// `allow`: the shell consumes the co-edit half; the zoom/fit half is the ribbon's.
+#[allow(dead_code)]
 #[path = "../../../crates/wo-core-math/src/lib.rs"]
 mod wo_core_math;
 
