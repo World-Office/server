@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -131,3 +132,52 @@ jobs:
           name: wo-renderer-wasm-pkg-${{ github.sha }}
           path: core/crates/wo-renderer-wasm/pkg/
           retention-days: 7
+
+  # Manual-only formal-verification receipt for the pure scalar core (VA-ANNEAL).
+  # workflow_dispatch only — never runs on push/PR, so it cannot block deploys
+  # (and deliberately NOT in deploy-legion/ocis-e2e/wopi-e2e: they share the
+  # legion-prod concurrency group). A failed verify FAILS this job: no
+  # continue-on-error may hide a broken proof.
+  anneal-verify-core-math:
+    name: Anneal proof (wo-core-math)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+        timeout-minutes: 10
+
+      - name: Install cargo-anneal
+        run: cargo install --locked cargo-anneal@0.2.0-alpha.16
+        timeout-minutes: 15
+
+      - name: Anneal setup (pinned Lean toolchain, non-interactive)
+        run: cargo anneal setup --clear-old </dev/null
+        timeout-minutes: 30
+
+      - name: Verify the scoped proof
+        run: |
+          cd core/crates/wo-core-math
+          cargo anneal verify \
+            --request anneal/request.json \
+            --receipt-out anneal/receipt.json
+        timeout-minutes: 30
+
+      - name: Assert receipt is a clean selected-unit verification
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import json
+          r = json.load(open('core/crates/wo-core-math/anneal/receipt.json'))
+          s = r.get('status')
+          assert s == 'selected_unit_verified', f'receipt status {s!r} != selected_unit_verified'
+          taint = r.get('taint_reasons')
+          assert not taint, f'tainted receipt: {taint}'
+          print('anneal receipt OK:', s)
+          PY
+        timeout-minutes: 5
