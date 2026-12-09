@@ -5674,6 +5674,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-core-math"
+version = "0.1.0"
+
+[[package]]
 name = "wo-djvu"
 version = "0.1.0"
 dependencies = [
