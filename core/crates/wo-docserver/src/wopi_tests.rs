@@ -404,6 +404,13 @@ async fn test_wopi_backed_doc_load_save_round_trip() {
             200,
             serde_json::json!({ "BaseFileName": "parity-files.docx", "Size": 42, "Version": "v9", "UserId": "alice", "UserFriendlyName": "Alice Weiss", "IsAnonymousUser": false }),
         ),
+        // CE-IDENTITY: the boot meta (GET /api/documents/{id}) also proxies
+        // CheckFileInfo for the user identity fields.
+        wopi::Script::json(
+            "/wopi/files/parity$doc",
+            200,
+            serde_json::json!({ "BaseFileName": "parity-files.docx", "Size": 42, "Version": "v9", "UserId": "alice", "UserFriendlyName": "Alice Weiss", "IsAnonymousUser": false }),
+        ),
         // the editor's load: GetFile returns the proxied bytes
         wopi::Script::bytes("/contents", 200, file_bytes),
     ])
@@ -517,6 +524,35 @@ async fn test_wopi_backed_doc_load_save_round_trip() {
     assert_eq!(info["name"], "parity-files.docx", "info must show the OCIS file name");
     assert_eq!(info["size"], 42);
     assert_eq!(info["wopi"], true);
+
+    // CE-IDENTITY: the boot meta carries the WOPI user identity too, so an
+    // editor booting on this payload has the presence name without a second
+    // dedicated /user call.
+    let meta_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/documents/{doc_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_resp.status(), StatusCode::OK);
+    let meta: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(meta_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta["wopi"], true);
+    assert_eq!(meta["user_id"], "alice", "boot meta must carry UserId");
+    assert_eq!(
+        meta["user_name"],
+        "Alice Weiss",
+        "boot meta must carry UserFriendlyName"
+    );
+    assert_eq!(meta["is_anonymous"], false);
 
     let user_resp = app
         .clone()
