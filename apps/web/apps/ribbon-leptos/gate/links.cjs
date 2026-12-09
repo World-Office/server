@@ -1,8 +1,8 @@
-// Gate probe for LINKS: Insert > Link and References > Bookmark (ops/links.rs on the engine's
-// insert-hyperlink / insert-bookmark). What is DRAWN decides: the linked word turns the
-// Hyperlink blue and underlined while the rest stays black; the bookmark lands in the engine's
-// catalogue (spans the selection, a point at a bare caret) and refuses what Word refuses.
-// Exit code is the gate result; every check asserts.
+// Gate probe for LINKS: Insert > Link (DD-LINK's dialog) and References > Bookmark
+// (ops/links.rs on the engine's insert-hyperlink / insert-bookmark). What is DRAWN decides:
+// the linked word turns the Hyperlink blue and underlined while the rest stays black; the
+// bookmark lands in the engine's catalogue (spans the selection, a point at a bare caret)
+// and refuses what Word refuses. Exit code is the gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -28,19 +28,39 @@ const url = process.argv[2];
   const shown = () =>
     page.evaluate(() => getComputedStyle(document.querySelector('#ops-links')).display !== 'none');
   const mode = () => page.evaluate(() => document.querySelector('#ops-links').dataset.mode);
+  const dialogOpen = async () => (await page.locator('#dialog-overlay').count()) > 0;
   const clickStatus = async (sel) => {
     const prev = await status();
     await page.click(sel);
     await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
     return status();
   };
-  // The buttons live on different tabs: Link on Insert, Bookmark on References (Captions).
-  const TAB_OF = { '#insert-link': '[role=tab]#tab-insert', '#insert-bookmark': '[role=tab]#tab-references' };
+  // The bookmark button lives on the References tab (Captions); the LINK button now opens
+  // the modal "Link settings" dialog (DD-LINK) from the Insert tab.
+  const TAB_OF = { '#insert-bookmark': '[role=tab]#tab-references' };
   const openButton = async (sel) => {
     await page.click(TAB_OF[sel]);
     // A re-open repeats the status — wait for the panel, not a status change.
     await page.click(sel);
     await page.waitForSelector('#ops-links.open');
+    return status();
+  };
+  // The Link dialog: the Insert tab's button opens the modal; wait for the window.
+  const openLinkDialog = async () => {
+    await page.click('[role=tab]#tab-insert');
+    const prev = await status();
+    await page.click('#insert-link');
+    await page.waitForSelector('#dialog-overlay');
+    await page.waitForSelector('#dialog-link');
+    return prev;
+  };
+  // Fill the dialog's fields and OK it; returns the status after the close.
+  const submitLink = async (address, tooltip) => {
+    await page.fill('#link-address', address);
+    if (tooltip !== undefined) await page.fill('#link-tooltip', tooltip);
+    const prev = await status();
+    await page.click('#dialog-ok');
+    await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
     return status();
   };
   // Type into the panel's input and submit with Enter.
@@ -100,34 +120,49 @@ const url = process.argv[2];
   await page.keyboard.type('abc def');
   check('typing works', (await status()) === 'insert ok', await status());
 
-  // ── 2. The bare buttons open the panel in their mode; Escape closes it
-  let s = await openButton('#insert-link');
-  check('the link button opens the panel', s === 'link ok (type the link address)' && (await shown()) && (await mode()) === 'link', s);
+  // ── 2. The bare buttons: Link opens the modal "Link settings" dialog, Bookmark the panel;
+  // Escape closes either
+  let s = await openLinkDialog();
+  check('the link button opens the Link settings dialog',
+    (await page.textContent('#dialog-title')) === 'Link settings' && (await dialogOpen()), s);
+  check('the dialog carries the contract fields',
+    (await page.locator('#link-external').count()) === 1 &&
+    (await page.locator('#link-internal').count()) === 1 &&
+    (await page.locator('#link-address').count()) === 1 &&
+    (await page.locator('#link-place').count()) === 1 &&
+    (await page.locator('#link-display').count()) === 1 &&
+    (await page.locator('#link-tooltip').count()) === 1);
   await page.keyboard.press('Escape');
-  check('Escape closes the panel', !(await shown()));
+  await page.waitForSelector('#dialog-overlay', { state: 'detached' });
+  check('Escape closes the dialog', !(await dialogOpen()));
   s = await openButton('#insert-bookmark');
   check('the bookmark button opens the panel as a bookmark', s === 'insertBookmark ok (type a bookmark name)' && (await mode()) === 'bookmark', s);
   await page.keyboard.press('Escape');
 
-  // ── 3. Link a bare caret: refused, honestly, and the panel stays for the fix
+  // ── 3. Link a bare caret: refused, honestly, and the dialog stays for the fix
   await focusEditor();
   await page.keyboard.press('Home');
-  await openButton('#insert-link');
-  s = await submit('https://example.com');
+  await openLinkDialog();
+  s = await submitLink('https://example.com');
   check('a bare caret is refused', s === 'link failed — select the text to link first', s);
-  check('the panel stays open after a refusal', await shown());
+  check('the dialog stays open after a refusal', await dialogOpen());
   await page.keyboard.press('Escape');
+  await page.waitForSelector('#dialog-overlay', { state: 'detached' });
 
   // ── 4. Link "def": drawn blue and underlined, "abc " stays black
   await selectDef();
   check('the selection is "def"', (await probe('selected')) === 'def', await probe('selected'));
-  await openButton('#insert-link');
-  s = await submit('   ');
+  await openLinkDialog();
+  // The fresh selection shows up as the Display text (OO's "Selected text fragment").
+  check('the Display prefills with the selected text fragment',
+    (await page.inputValue('#link-display')) === 'def',
+    JSON.stringify(await page.inputValue('#link-display')));
+  s = await submitLink('   ');
   check('a blank address is refused', s === 'link failed — the link needs an address', s);
-  check('the panel stays open after the refusal', await shown());
-  s = await submit('  https://example.com  ');
+  check('the dialog stays open after the refusal', await dialogOpen());
+  s = await submitLink('  https://example.com  ');
   check('the link lands with an exact status', s === 'link ok (linked "def" → https://example.com)', s);
-  check('the panel closed', !(await shown()));
+  check('the dialog closed', !(await dialogOpen()));
   let k = await ink();
   check('"abc " is still black', k.black.n > 20, `black px ${k.black.n}`);
   check('"def" is link blue', k.blue.n > 20, `blue px ${k.blue.n}`);
@@ -156,10 +191,15 @@ const url = process.argv[2];
   check('a duplicate name is refused', s === 'insertBookmark failed — a bookmark named `bm1` already exists', s);
   await page.keyboard.press('Escape');
 
-  // ── 7. A click outside closes the panel; typing works after
-  await openButton('#insert-link');
-  await page.locator('.page').first().click();
-  check('a click outside closes the panel', !(await shown()));
+  // ── 7. The Link dialog is MODAL: a click outside does not close it, Escape does; the
+  // bookmark panel still closes on an outside click; typing works after
+  await openLinkDialog();
+  // The dimmed overlay IS the outside: a click on it must not close the modal.
+  await page.locator('#dialog-overlay').click({ position: { x: 8, y: 8 } });
+  check('a click outside does not close the modal dialog', await dialogOpen());
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#dialog-overlay', { state: 'detached' });
+  check('Escape closes the dialog', !(await dialogOpen()));
   const before = await status();
   await page.keyboard.type(' ghi');
   await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, before);

@@ -4278,7 +4278,8 @@ pub fn apply_structure_op(
     apply_structure_op_with_value(doc_handle, op, "", page_size, orientation, margin_pt)
 }
 
-/// [`apply_structure_op`] for the ops that take a value: `insert-hyperlink` (the address) and
+/// [`apply_structure_op`] for the ops that take a value: `insert-hyperlink` (the address, or
+/// the JSON `{address, anchor, display, tooltip}` link spec) and
 /// `insert-bookmark` (the name). Every other op ignores `value`.
 #[wasm_bindgen]
 pub fn apply_structure_op_with_value(
@@ -4495,6 +4496,7 @@ pub fn apply_structure_op_with_value(
             }
         }
         "insert-hyperlink" => insert_hyperlink(doc_handle, &mut body, ranged, cursor, value)?,
+        "remove-hyperlink" => remove_hyperlink(doc_handle, &mut body, ranged, cursor)?,
         "insert-bookmark" => insert_bookmark(&mut body, ranged, cursor, value)?,
         "set-text-direction-ltr" => {
             if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
@@ -4522,8 +4524,11 @@ pub fn apply_structure_op_with_value(
     }
 
     store_body(doc_handle, body)?;
-    // A ranged apply consumed the selection, exactly like a ranged character format.
-    if ranged.is_some() {
+    // A ranged apply consumed the selection, exactly like a ranged character format — except
+    // the two LINK ops, which are range-scoped like run formatting and leave the selection
+    // on the (un)linked text: Word keeps the hyperlink selected, so Edit Hyperlink reopens
+    // prefilled (the Link dialog's edit mode).
+    if ranged.is_some() && !matches!(op, "insert-hyperlink" | "remove-hyperlink") {
         clear_anchor(doc_handle);
     }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -4577,9 +4582,53 @@ pub(crate) fn change_case(text: &str, kind: &str) -> String {
     out
 }
 
-/// Mark the selected chars as an external hyperlink to `value` — runs split at the selection
-/// edges, like run formatting — and keep the relationship in `body.hyperlink_rels` (one per
-/// target). The selection must be real: a bare caret has nothing to link.
+/// One link's target and extras — the widened `insert-hyperlink` value. A plain string is
+/// still an address (the old contract); the JSON form carries `{"address"?, "anchor"?,
+/// "display"?, "tooltip"?}` — an address XOR a bookmark anchor (external vs place in
+/// document), an optional ScreenTip, and an optional display text that replaces the linked
+/// text.
+#[derive(Debug, Default, Clone)]
+struct LinkSpec {
+    address: Option<String>,
+    anchor: Option<String>,
+    display: Option<String>,
+    tooltip: Option<String>,
+}
+
+impl LinkSpec {
+    /// Parse the op value. Empty strings mean absent — the dialog sends what its fields
+    /// carry and an emptied target is the caller's explicit remove.
+    fn parse(value: &str) -> Result<Self, String> {
+        let t = value.trim();
+        if !t.starts_with('{') {
+            return Ok(Self {
+                address: (!t.is_empty()).then(|| t.to_string()),
+                ..Default::default()
+            });
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(t).map_err(|_| "the link value is not valid JSON".to_string())?;
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        Ok(Self {
+            address: field("address"),
+            anchor: field("anchor"),
+            display: field("display"),
+            tooltip: field("tooltip"),
+        })
+    }
+}
+
+/// Mark the selected chars as a hyperlink — runs split at the selection edges, like run
+/// formatting — and keep the relationship in `body.hyperlink_rels` (one per target). The
+/// selection must be real: a bare caret has nothing to link. A plain-string value is the
+/// old external-address contract; the JSON form adds internal anchors (bookmark targets),
+/// a ScreenTip and a display text. Runs in the range take `hyperlink_rid` (external) or
+/// `hyperlink_anchor` (internal) plus `hyperlink_tooltip`.
 pub(crate) fn insert_hyperlink(
     doc_handle: u32,
     body: &mut DocxBody,
@@ -4587,29 +4636,36 @@ pub(crate) fn insert_hyperlink(
     cursor: CursorPos,
     value: &str,
 ) -> Result<(), String> {
-    let url = value.trim();
-    let Some(anchor) = ranged else {
+    let Some(anchor_pos) = ranged else {
         return Err("select the text to link first".to_string());
     };
-    if url.is_empty() {
+    let spec = LinkSpec::parse(value)?;
+    if spec.address.is_none() && spec.anchor.is_none() {
         return Err("the link needs an address".to_string());
     }
-    let rid = match body.hyperlink_rels.iter().find(|r| r.target == url) {
-        Some(rel) => rel.id.clone(),
-        None => {
-            let id = format!("rId{}", next_rel_id(doc_handle, body));
-            body.hyperlink_rels.push(Relationship {
-                id: id.clone(),
-                rel_type:
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
-                        .to_string(),
-                target: url.to_string(),
-                target_mode: Some("External".to_string()),
-            });
-            id
-        }
+    if spec.address.is_some() && spec.anchor.is_some() {
+        return Err("a link goes to an address or a place in the document, not both".to_string());
+    }
+    // EXTERNAL: one relationship per target, deduped by target.
+    let rid = match spec.address.as_deref() {
+        None => None,
+        Some(url) => match body.hyperlink_rels.iter().find(|r| r.target == url) {
+            Some(rel) => Some(rel.id.clone()),
+            None => {
+                let id = format!("rId{}", next_rel_id(doc_handle, body));
+                body.hyperlink_rels.push(Relationship {
+                    id: id.clone(),
+                    rel_type:
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                            .to_string(),
+                    target: url.to_string(),
+                    target_mode: Some("External".to_string()),
+                });
+                Some(id)
+            }
+        },
     };
-    let (sp, sc, ep, ec) = selection_bounds(anchor, cursor);
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
     let flat = flat_paragraphs(body);
     let last = ep.min(flat.len().saturating_sub(1));
     for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
@@ -4630,12 +4686,143 @@ pub(crate) fn insert_hyperlink(
         for run in para.runs.iter_mut() {
             let len = run.text.chars().count();
             if pos < re && pos + len > rs {
-                run.hyperlink_rid = Some(rid.clone());
-                run.hyperlink_anchor = None;
+                run.hyperlink_rid = rid.clone();
+                run.hyperlink_anchor = spec.anchor.clone();
+                run.hyperlink_tooltip = spec.tooltip.clone();
             }
             pos += len;
         }
     }
+    // The display text: when the caller carries one that differs from the linked text, the
+    // first linked run takes it and the others go — they carried only the selection.
+    if let Some(display) = spec.display.as_deref() {
+        rewrite_link_display(body, sp, sc, ep, ec, display);
+    }
+    Ok(())
+}
+
+/// Replace the linked range's text with `display` (the dialog's Display field): the first
+/// linked run takes the text, later linked runs are dropped unless they carry a marker
+/// (bookmarks, fields, … survive with their text cleared).
+fn rewrite_link_display(
+    body: &mut DocxBody,
+    sp: usize,
+    sc: usize,
+    ep: usize,
+    ec: usize,
+    display: &str,
+) {
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    let mut placed = false;
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        let mut linked: Vec<usize> = Vec::new();
+        let mut text = String::new();
+        for (ri, run) in para.runs.iter().enumerate() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                linked.push(ri);
+                text.push_str(&run.text);
+            }
+            pos += len;
+        }
+        if text == display {
+            continue; // nothing to rewrite
+        }
+        let mut dropped: Vec<usize> = Vec::new();
+        for (k, ri) in linked.iter().enumerate() {
+            if k == 0 {
+                para.runs[*ri].text = display.to_string();
+            } else if run_carries_marker(&para.runs[*ri]) {
+                para.runs[*ri].text.clear();
+            } else {
+                dropped.push(*ri);
+            }
+        }
+        if !dropped.is_empty() {
+            let mut keep = Vec::with_capacity(para.runs.len() - dropped.len());
+            for (ri, run) in para.runs.drain(..).enumerate() {
+                if !dropped.contains(&ri) {
+                    keep.push(run);
+                }
+            }
+            para.runs = keep;
+        }
+        placed = true;
+    }
+    let _ = placed;
+}
+
+/// Does this run carry anything but text and formatting? Markers (bookmarks, fields,
+/// comments, revisions, drawings, math, content controls) must survive a display rewrite.
+fn run_carries_marker(run: &DocxRun) -> bool {
+    run.drawing.is_some()
+        || run.image_rid.is_some()
+        || run.footnote_rid.is_some()
+        || run.comment_anchor.is_some()
+        || run.field.is_some()
+        || run.bookmark.is_some()
+        || run.sdt.is_some()
+        || run.revision.is_some()
+        || run.pict.is_some()
+        || run.math.is_some()
+}
+
+/// Clear the link off the selected runs (rid, anchor and ScreenTip) and drop the
+/// relationship when no run references it any more. The selection must be real.
+pub(crate) fn remove_hyperlink(
+    doc_handle: u32,
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+) -> Result<(), String> {
+    let Some(anchor_pos) = ranged else {
+        return Err("select the linked text to remove its link".to_string());
+    };
+    let _ = doc_handle;
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        if rs > 0 {
+            split_run_at(para, rs, false);
+        }
+        if re < usize::MAX {
+            split_run_at(para, re, false);
+        }
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                run.hyperlink_rid = None;
+                run.hyperlink_anchor = None;
+                run.hyperlink_tooltip = None;
+            }
+            pos += len;
+        }
+    }
+    // A relationship no run references any more goes with the link.
+    let referenced: std::collections::HashSet<String> = flat_paragraphs(body)
+        .iter()
+        .filter_map(|path| paragraph_at(body, *path))
+        .flat_map(|para| para.runs.iter().filter_map(|r| r.hyperlink_rid.clone()))
+        .collect();
+    body.hyperlink_rels.retain(|r| referenced.contains(&r.id));
     Ok(())
 }
 
@@ -4822,6 +5009,81 @@ pub fn get_bookmarks(doc_handle: u32) -> Result<String, String> {
         .map(|b| serde_json::json!({ "id": b.id, "name": b.name }))
         .collect();
     serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+/// The hyperlink under the current selection — the Link dialog's read side (prefill and
+/// edit mode). One JSON object: `{"kind":"external"|"anchor"|"none", "address"?, "anchor"?,
+/// "display"?, "tooltip"?}`. The linked range's runs carry the model's fields; `display` is
+/// the linked text (OO's "Selected text fragment").
+#[wasm_bindgen]
+pub fn get_selection_link(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let Some(anchor_pos) = get_anchor(doc_handle)
+        .filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx))
+    else {
+        return Ok(r#"{"kind":"none"}"#.to_string());
+    };
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
+    let flat = flat_paragraphs(&body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    let mut rid: Option<String> = None;
+    let mut anchor_name: Option<String> = None;
+    let mut tooltip: Option<String> = None;
+    let mut display = String::new();
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at(&body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        for run in &para.runs {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                if rid.is_none() {
+                    rid = run.hyperlink_rid.clone();
+                }
+                if anchor_name.is_none() {
+                    anchor_name = run.hyperlink_anchor.clone();
+                }
+                if tooltip.is_none() {
+                    tooltip = run.hyperlink_tooltip.clone();
+                }
+                // The run may extend past the selection (runs only split when a link is
+                // APPLIED) — the display is the selected slice of it.
+                let (s, e) = (rs.max(pos), re.min(pos + len));
+                display.extend(run.text.chars().skip(s - pos).take(e - s));
+            }
+            pos += len;
+        }
+    }
+    let address = rid
+        .as_deref()
+        .and_then(|id| body.hyperlink_rels.iter().find(|r| r.id == id))
+        .map(|r| r.target.clone());
+    let kind = if rid.is_some() {
+        "external"
+    } else if anchor_name.is_some() {
+        "anchor"
+    } else {
+        "none"
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("kind".into(), serde_json::json!(kind));
+    if let Some(a) = address {
+        out.insert("address".into(), serde_json::json!(a));
+    }
+    if let Some(a) = anchor_name {
+        out.insert("anchor".into(), serde_json::json!(a));
+    }
+    out.insert("display".into(), serde_json::json!(display));
+    if let Some(t) = tooltip {
+        out.insert("tooltip".into(), serde_json::json!(t));
+    }
+    Ok(serde_json::Value::Object(out).to_string())
 }
 
 /// Change the case of chars `[start_char, end_char)` of paragraph `first` and up to the end
@@ -6345,6 +6607,8 @@ mod collab_tests;
 mod events_tests;
 #[cfg(test)]
 mod image_render_tests;
+#[cfg(test)]
+mod links_dialog_tests;
 #[cfg(test)]
 mod links_tests;
 #[cfg(test)]

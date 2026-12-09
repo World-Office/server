@@ -1697,6 +1697,12 @@ pub struct DocxRun {
     /// `<a href="#…">`.
     #[serde(default)]
     pub hyperlink_anchor: Option<String>,
+    /// ScreenTip (`w:hyperlink w:tooltip`) of the enclosing hyperlink, set on
+    /// every inner run at parse time; the serializer re-groups consecutive
+    /// runs sharing a target into one `<w:hyperlink …>` wrapper and emits the
+    /// tooltip on it, so the hover text survives a round trip.
+    #[serde(default)]
+    pub hyperlink_tooltip: Option<String>,
 }
 
 /// Which comment-range marker a run carries (F-102). The id is the numeric
