@@ -36,6 +36,11 @@ use serde::{Deserialize, Serialize};
 /// The one HTTP/WebSocket transport of the shell (crate-private, mock-seamed on the host).
 use crate::docclient::{ensure_ok, send, send_json};
 
+/// The pure scalar core, compiled in by path — the shell is a standalone workspace (own
+/// lockfile), so the zero-dependency crate rides in as a module instead of a dep.
+#[path = "../../../crates/wo-core-math/src/lib.rs"]
+mod wo_core_math;
+
 // ---------------------------------------------------------------------------
 // Wire schema
 // ---------------------------------------------------------------------------
@@ -494,7 +499,7 @@ impl CoEdit {
     /// itself still applies (the service rebroadcasts in causal order, so what did
     /// arrive is well-formed), the FETCH heals what did not.
     pub fn missed(&self, user_id: &str, revision: u64) -> bool {
-        revision > self.heads.get(user_id).copied().unwrap_or(0) + 1
+        wo_core_math::missed(self.heads.get(user_id).copied().unwrap_or(0), revision)
     }
 
     /// One received op is taken: record the `(user_id, revision)` receipt and advance
@@ -503,12 +508,9 @@ impl CoEdit {
     fn take_received(&mut self, user_id: &str, revision: u64) {
         self.received.insert((user_id.to_string(), revision));
         let slot = self.heads.entry(user_id.to_string()).or_insert(0);
-        if revision > *slot {
-            *slot = revision;
-        }
-        if revision > self.head {
-            self.head = revision;
-        }
+        // The scalar max behind both watermark advances lives in wo-core-math.
+        *slot = wo_core_math::advance(*slot, revision);
+        self.head = wo_core_math::advance(self.head, revision);
     }
 
     /// The remote cursors, user id order — the render-ready store.
@@ -722,7 +724,9 @@ pub async fn converge_once(
     session_id: &str,
     client: &mut CoEdit,
 ) -> Result<CatchUp, String> {
-    let since = client.last_rev();
+    // No newer target revision is known on a bare reconnect — the hoisted scalar rule
+    // (wo-core-math `catch_up_range`) answers `(since, since)` here, same fetch as before.
+    let (since, _top) = wo_core_math::catch_up_range(client.last_rev(), client.last_rev());
     let batch = fetch_ops_since(base, session_id, since).await?;
     Ok(catch_up(client, batch))
 }
