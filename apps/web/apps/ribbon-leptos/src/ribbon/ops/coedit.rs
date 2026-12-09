@@ -42,7 +42,9 @@ pub struct RemoteCursor {
 /// The editor seam the link drives once bound: the view (page pixels + overlay), the
 /// ribbon's pressed set, the status line, and the render-ready remote cursors. Filled at
 /// editor mount (`bind_view`); a remote frame that arrives before the mount still lands
-/// in the MODEL (the handle exists from boot) — only the view refresh waits.
+/// in the MODEL (the handle exists from boot) — only the view refresh waits. Clone so a
+/// handler can take its copy OUTSIDE the LINK borrow (the WS callbacks re-enter).
+#[derive(Clone)]
 struct Bound {
     view: PageView,
     pressed: Pressed,
@@ -170,7 +172,9 @@ fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
 
 /// A remote op lands in the model through the EXISTING engine op path (`apply_op` — the
 /// engine invalidates undo/selection itself for collab edits), then the view re-lays out.
-/// A handle of 0 (remote frame before the document opened) is dropped silently.
+/// A handle of 0 (remote frame before the document opened) is dropped silently. The bound
+/// seam is taken by COPY before the refresh: the refresh re-enters the link (the overlay
+/// sync publishes the caret), and the LINK borrow must never be held across it.
 fn apply_remote_op(user: &str, revision: u64, op_json: &str) {
     let handle = crate::app_handle();
     if handle == 0 {
@@ -180,12 +184,9 @@ fn apply_remote_op(user: &str, revision: u64, op_json: &str) {
         Ok(()) => {
             let d = Doc::from_handle(handle);
             if let Ok(layout) = d.relayout() {
-                with_link(|l| {
-                    if let Some(b) = &l.bound {
-                        b.view.refresh(&b.pressed, &d, &layout);
-                    }
-                });
-            }
+                if let Some(bound) = with_link(|l| l.bound.clone()).flatten() {
+                    bound.view.refresh(&bound.pressed, &d, &layout);
+                }            }
             note_status(format!("co-edit: applied {user}'s edit (rev {revision})"));
         }
         Err(e) => note_status(format!("co-edit: {user}'s edit failed — {e}")),
@@ -235,7 +236,11 @@ pub fn publish_op(op_json: &str) {
         };
         if let Some(ws) = &l.ws {
             if ws.send_text(&wire).is_err() {
-                degrade(&l.state.clone(), "co-edit offline — solo (socket closed)");
+                degrade_with(
+                    &l.state,
+                    l.bound.as_ref().map(|b| b.status),
+                    "co-edit offline — solo (socket closed)",
+                );
                 l.ws = None;
             }
         }
@@ -261,14 +266,13 @@ pub fn publish_format(handle: u32, fmt_json: &str) {
     publish_op(&coedit::format_op_json(coedit::collapsed_range(at), attrs));
 }
 
-/// A typed-text insert at the pre-insert caret path.
+/// A typed-text insert at the pre-insert caret path. The FIRST insert of a boot has no
+/// caret yet (nothing was ever clicked/typed) — the engine itself defaults to para 0,
+/// so that is the address shipped (best-effort, like the whole link).
 pub fn publish_insert(at_path_json: Option<String>, text: &str) {
-    let Some(at) = at_path_json else {
-        return;
-    };
-    let Ok(at) = serde_json::from_str::<Value>(&at) else {
-        return;
-    };
+    let at = at_path_json
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| coedit_path(0, 0));
     publish_op(&coedit::insert_op_json(at, text));
 }
 
@@ -309,7 +313,11 @@ pub fn publish_cursor(anchor_path_json: Option<String>, focus_path_json: Option<
     with_link(|l| {
         if let Some(ws) = &l.ws {
             if ws.send_text(&wire).is_err() {
-                degrade(&l.state.clone(), "co-edit offline — solo (socket closed)");
+                degrade_with(
+                    &l.state,
+                    l.bound.as_ref().map(|b| b.status),
+                    "co-edit offline — solo (socket closed)",
+                );
                 l.ws = None;
             }
         }
@@ -330,18 +338,27 @@ fn note_status(text: String) {
 }
 
 /// Degrade once: mark the state machine, drop the socket, say it on the status line.
+/// For calls OUTSIDE the LINK borrow (the join flow, the socket callbacks) — it reads
+/// the bound seam itself.
 fn degrade(state: &Rc<RefCell<CoEdit>>, sentence: &str) {
+    let status = with_link(|l| {
+        l.ws = None;
+        l.bound.as_ref().map(|b| b.status)
+    });
+    degrade_with(state, status.flatten(), sentence);
+}
+
+/// The state-machine half of degrade, callable while a LINK borrow IS held (the publish
+/// paths): the status signal comes in by copy, the socket the caller clears itself.
+fn degrade_with(state: &Rc<RefCell<CoEdit>>, status: Option<RwSignal<String>>, sentence: &str) {
     let was = state.borrow().state().clone();
     if matches!(was, LinkState::Degraded(_)) {
         return;
     }
     state.borrow_mut().degrade(sentence);
-    with_link(|l| {
-        l.ws = None;
-        if let Some(b) = &l.bound {
-            b.status.set(sentence.to_string());
-        }
-    });
+    if let Some(s) = status {
+        s.set(sentence.to_string());
+    }
 }
 
 /// Pre-join sentences also go to the status line when bound (they only ever run on WOPI

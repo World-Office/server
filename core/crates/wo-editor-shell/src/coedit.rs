@@ -34,7 +34,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The one HTTP/WebSocket transport of the shell (crate-private, mock-seamed on the host).
-use crate::docclient::{ensure_ok, send};
+use crate::docclient::{ensure_ok, send, send_json};
 
 // ---------------------------------------------------------------------------
 // Wire schema
@@ -282,7 +282,7 @@ pub async fn list_sessions(base: &str) -> Result<Vec<SessionSummary>, String> {
 pub async fn create_session(base: &str, doc_id: &str) -> Result<String, String> {
     let url = format!("{base}/sessions");
     let body = serde_json::json!({ "document_id": doc_id }).to_string();
-    let (status, resp) = send("POST", url.clone(), Some(body.into_bytes())).await?;
+    let (status, resp) = send_json("POST", url.clone(), body.into_bytes()).await?;
     ensure_ok(status, &url)?;
     let json: serde_json::Value = serde_json::from_slice(&resp)
         .map_err(|e| format!("{url}: response is not Json ({e})"))?;
@@ -312,7 +312,7 @@ pub async fn join_session(
 ) -> Result<Vec<Participant>, String> {
     let url = format!("{base}/sessions/{session_id}/join");
     let body = serde_json::json!({ "user_id": user_id, "username": username }).to_string();
-    let (status, resp) = send("POST", url.clone(), Some(body.into_bytes())).await?;
+    let (status, resp) = send_json("POST", url.clone(), body.into_bytes()).await?;
     ensure_ok(status, &url)?;
     let json: serde_json::Value = serde_json::from_slice(&resp)
         .map_err(|e| format!("{url}: response is not Json ({e})"))?;
@@ -371,7 +371,7 @@ fn now_iso() -> String {
     {
         js_sys::Date::new_0()
             .to_iso_string()
-            .into_string()
+            .as_string()
             .unwrap_or_default()
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -614,7 +614,7 @@ pub fn connect(
     on_frame: impl Fn(String) + 'static,
     on_down: impl Fn(&str) + 'static,
 ) -> Result<WsSender, String> {
-    use wasm_bindgen::JsCast;
+    use wasm_bindgen::{closure::Closure, JsCast};
     let socket =
         web_sys::WebSocket::new(&url).map_err(|_| format!("{url}: WebSocket rejected"))?;
     // The service answers text frames only; ArrayBuffer framing is the honest default.
