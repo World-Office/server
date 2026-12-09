@@ -1,0 +1,1092 @@
+{
+  "version": 1,
+  "dialogs": {
+    "search": {
+      "oo": "web-apps/common/main/lib/view/SearchDialog.js",
+      "locale": "Common.UI.SearchDialog",
+      "title": "Find and replace",
+      "entries": [
+        "Toolbar Find button (Common.Controllers.Find, Ctrl+F)",
+        "Toolbar Replace button (Common.Controllers.Find, Ctrl+H)"
+      ],
+      "open": [
+        [
+          "#replace"
+        ],
+        [
+          "#find"
+        ]
+      ],
+      "fields": [
+        {
+          "key": "textHighlight",
+          "label": "Highlight results",
+          "kind": "choice",
+          "wo": "#find-highlight"
+        },
+        {
+          "key": "textMatchCase",
+          "label": "Case sensitive",
+          "kind": "bool",
+          "wo": "#find-case"
+        },
+        {
+          "key": "textReplaceDef",
+          "label": "Enter the replacement text",
+          "kind": "text",
+          "wo": "#replace-with",
+          "via": "placeholder"
+        },
+        {
+          "key": "textSearchStart",
+          "label": "Enter your text here",
+          "kind": "text",
+          "wo": "#find-what",
+          "via": "placeholder"
+        },
+        {
+          "key": "textTitle",
+          "label": "Find and replace",
+          "kind": "text",
+          "wo": "#dialog-title",
+          "via": "title:0"
+        },
+        {
+          "key": "textTitle2",
+          "label": "Find",
+          "kind": "text",
+          "wo": "#dialog-title",
+          "via": "title:1"
+        },
+        {
+          "key": "textWholeWords",
+          "label": "Whole words only",
+          "kind": "bool",
+          "wo": "#find-whole"
+        },
+        {
+          "key": "txtBtnHideReplace",
+          "label": "Hide Replace",
+          "kind": "button",
+          "wo": "#find-hide-replace"
+        },
+        {
+          "key": "txtBtnReplace",
+          "label": "Replace",
+          "kind": "button",
+          "wo": "#replace-once"
+        },
+        {
+          "key": "txtBtnReplaceAll",
+          "label": "Replace all",
+          "kind": "button",
+          "wo": "#replace-all"
+        },
+        {
+          "key": "txtReplace",
+          "label": "Replace",
+          "kind": "text",
+          "wo": "#replace-with"
+        },
+        {
+          "key": "txtSearch",
+          "label": "Search",
+          "kind": "text",
+          "wo": "#find-what"
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 12,
+      "status": "shipped"
+    },
+    "paragraph": {
+      "oo": "web-apps/documenteditor/main/app/view/ParagraphSettingsAdvanced.js",
+      "locale": "DE.Views.ParagraphSettingsAdvanced",
+      "title": "Paragraph - advanced settings",
+      "entries": [
+        "Right panel 'Show advanced settings' (view/ParagraphSettings.js)",
+        "Context menu 'Advanced settings' (controller/DocumentHolderExt.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "strAllCaps",
+          "label": "All caps",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strBorders",
+          "label": "Borders & Fill",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strBreakBefore",
+          "label": "Page break before",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strDoubleStrike",
+          "label": "Double strikethrough",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strIndentsLeftText",
+          "label": "Left",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strIndentsRightText",
+          "label": "Right",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strIndentsSpacingAfter",
+          "label": "After",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strIndentsSpacingBefore",
+          "label": "Before",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strKeepLines",
+          "label": "Keep lines together",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strKeepNext",
+          "label": "Keep with next",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strMargins",
+          "label": "Paddings",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strOrphan",
+          "label": "Orphan control",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strParagraphFont",
+          "label": "Font",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strParagraphIndents",
+          "label": "Indents & spacing",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strParagraphLine",
+          "label": "Line & page breaks",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strSmallCaps",
+          "label": "Small caps",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strSomeParagraphSpace",
+          "label": "Don't add interval between paragraphs of the same style",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strStrike",
+          "label": "Strikethrough",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strSubscript",
+          "label": "Subscript",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strSuperscript",
+          "label": "Superscript",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strSuppressLineNumbers",
+          "label": "Suppress line numbers",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strTabs",
+          "label": "Tabs",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "textAll",
+          "label": "All",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textAtLeast",
+          "label": "At least",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textAuto",
+          "label": "Multiple",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textBodyText",
+          "label": "Basic text",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textContext",
+          "label": "Contextual",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textContextDiscret",
+          "label": "Contextual and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textContextHistDiscret",
+          "label": "Contextual, historical and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textContextHistorical",
+          "label": "Contextual and historical",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textDirLtr",
+          "label": "Left-to-right",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textDirRtl",
+          "label": "Right-to-left",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textDiscret",
+          "label": "Discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textExact",
+          "label": "Exactly",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textFirstLine",
+          "label": "First line",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textHanging",
+          "label": "Hanging",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textHistorical",
+          "label": "Historical",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textHistoricalDiscret",
+          "label": "Historical and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textJustified",
+          "label": "Justified",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textLevel",
+          "label": "Level",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textNone",
+          "label": "None",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textNoneSpecial",
+          "label": "(none)",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandard",
+          "label": "Standard only",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardContext",
+          "label": "Standard and contextual",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardContextDiscret",
+          "label": "Standard, contextual and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardContextHist",
+          "label": "Standard, contextual and historical",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardDiscret",
+          "label": "Standard and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardHistDiscret",
+          "label": "Standard, historical and discretionary",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textStandardHistorical",
+          "label": "Standard and historical",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTabCenter",
+          "label": "Center",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTabLeft",
+          "label": "Left",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTabRight",
+          "label": "Right",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Paragraph - advanced settings",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtAutoText",
+          "label": "Auto",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 54,
+      "status": "pending"
+    },
+    "link": {
+      "oo": "web-apps/documenteditor/main/app/view/HyperlinkSettingsDialog.js",
+      "locale": "DE.Views.HyperlinkSettingsDialog",
+      "title": "Link settings",
+      "entries": [
+        "Insert > Link (controller/Toolbar.js)",
+        "Context menu Hyperlink / Edit Hyperlink (controller/Links.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "textDefault",
+          "label": "Selected text fragment",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textDisplay",
+          "label": "Display",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textExternal",
+          "label": "External link",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textInternal",
+          "label": "Place in document",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Link settings",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTooltip",
+          "label": "ScreenTip text",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textUrl",
+          "label": "Link to",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtBeginning",
+          "label": "Beginning of document",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtBookmarks",
+          "label": "Bookmarks",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtHeadings",
+          "label": "Headings",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 10,
+      "status": "pending"
+    },
+    "margins": {
+      "oo": "web-apps/documenteditor/main/app/view/PageMarginsDialog.js",
+      "locale": "DE.Views.PageMarginsDialog",
+      "title": "Margins",
+      "entries": [
+        "Layout > Margins dropdown, last item (controller/Toolbar.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "textBottom",
+          "label": "Bottom",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textGutterPosition",
+          "label": "Gutter position",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textInside",
+          "label": "Inside",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textLandscape",
+          "label": "Landscape",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textLeft",
+          "label": "Left",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textMirrorMargins",
+          "label": "Mirror margins",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textMultiplePages",
+          "label": "Multiple pages",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textNormal",
+          "label": "Normal",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textOrientation",
+          "label": "Orientation",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textOutside",
+          "label": "Outside",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textPortrait",
+          "label": "Portrait",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textPreview",
+          "label": "Preview",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRight",
+          "label": "Right",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Margins",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTop",
+          "label": "Top",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtMarginsH",
+          "label": "Top and bottom margins are too high for a given page height",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtMarginsW",
+          "label": "Left and right margins are too wide for a given page width",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 17,
+      "status": "pending"
+    },
+    "size": {
+      "oo": "web-apps/documenteditor/main/app/view/PageSizeDialog.js",
+      "locale": "DE.Views.PageSizeDialog",
+      "title": "Page size",
+      "entries": [
+        "Layout > Page Size dropdown, custom item (controller/Toolbar.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "textHeight",
+          "label": "Height",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textPreset",
+          "label": "Preset",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Page size",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textWidth",
+          "label": "Width",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtCustom",
+          "label": "Custom",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 5,
+      "status": "pending"
+    },
+    "list": {
+      "oo": "web-apps/documenteditor/main/app/view/ListSettingsDialog.js",
+      "locale": "DE.Views.ListSettingsDialog",
+      "title": "List settings",
+      "entries": [
+        "Home > Bullets/Numbering dropdown > List settings (controller/Toolbar.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "textAuto",
+          "label": "Automatic",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textBold",
+          "label": "Bold",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textCenter",
+          "label": "Center",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textHide",
+          "label": "Hide settings",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textItalic",
+          "label": "Italic",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textLeft",
+          "label": "Left",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textMore",
+          "label": "Show more settings",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textPreview",
+          "label": "Preview",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRight",
+          "label": "Right",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textSelectLevel",
+          "label": "Select level",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textSpace",
+          "label": "Space",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTab",
+          "label": "Tab character",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtAlign",
+          "label": "Alignment",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtAlignAt",
+          "label": "at",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtColor",
+          "label": "Color",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtFollow",
+          "label": "Follow number with",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtFontName",
+          "label": "Font",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtInclcudeLevel",
+          "label": "Include level number",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtIndent",
+          "label": "Text indent",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtLikeText",
+          "label": "Like a text",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtMoreTypes",
+          "label": "More types",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtNewBullet",
+          "label": "New bullet",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtNone",
+          "label": "None",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtNumFormat",
+          "label": "txtNumFormat",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtNumFormatString",
+          "label": "Number format",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtRestart",
+          "label": "Restart list",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtSize",
+          "label": "Size",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtStart",
+          "label": "Start at",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtSymbol",
+          "label": "Symbol",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtTabStop",
+          "label": "Add tab stop at",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtTitle",
+          "label": "List settings",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtType",
+          "label": "Type",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 32,
+      "status": "pending"
+    },
+    "toc": {
+      "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js",
+      "locale": "DE.Views.TableOfContentsSettings",
+      "title": "Table of contents",
+      "entries": [
+        "References > Table of Contents (controller/Links.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "strAlign",
+          "label": "Right align page numbers",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strFullCaption",
+          "label": "Include label and number",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strLinks",
+          "label": "Format table of contents as links",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strLinksOF",
+          "label": "Format table of figures as links",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "strShowPages",
+          "label": "Show page numbers",
+          "kind": "bool",
+          "wo": ""
+        },
+        {
+          "key": "textEquation",
+          "label": "Equation",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textFigure",
+          "label": "Figure",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textNone",
+          "label": "None",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRadioCaption",
+          "label": "Caption",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRadioLevels",
+          "label": "Outline levels",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRadioStyle",
+          "label": "Style",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textRadioStyles",
+          "label": "Selected styles",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTable",
+          "label": "Table",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Table of contents",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitleTOF",
+          "label": "Table of figures",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "txtCentered",
+          "label": "Centered",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtClassic",
+          "label": "Classic",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtCurrent",
+          "label": "Current",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtDistinctive",
+          "label": "Distinctive",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtFormal",
+          "label": "Formal",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtModern",
+          "label": "Modern",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtOnline",
+          "label": "Online",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtSimple",
+          "label": "Simple",
+          "kind": "text",
+          "wo": ""
+        },
+        {
+          "key": "txtStandard",
+          "label": "Standard",
+          "kind": "text",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 24,
+      "status": "pending"
+    },
+    "columns": {
+      "oo": "web-apps/documenteditor/main/app/view/CustomColumnsDialog.js",
+      "locale": "DE.Views.CustomColumnsDialog",
+      "title": "Columns",
+      "entries": [
+        "Layout > Columns (controller/Toolbar.js)",
+        "Context menu Columns (DocumentHolderExt.js)"
+      ],
+      "open": [],
+      "fields": [
+        {
+          "key": "textColumns",
+          "label": "Number of columns",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textEqualWidth",
+          "label": "Equal column width",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textSeparator",
+          "label": "Column divider",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitle",
+          "label": "Columns",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textTitleSpacing",
+          "label": "Spacing",
+          "kind": "choice",
+          "wo": ""
+        },
+        {
+          "key": "textWidth",
+          "label": "Width",
+          "kind": "choice",
+          "wo": ""
+        }
+      ],
+      "deferred": [],
+      "oo_key_count": 6,
+      "status": "pending"
+    }
+  }
+}

@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod context_menu;
+pub mod dialog;
 pub mod control;
 pub mod engine;
 pub mod group;

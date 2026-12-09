@@ -13,6 +13,7 @@ pub mod layout;
 pub mod odt_bridge;
 pub mod ops;
 pub mod props;
+pub mod search;
 pub mod session;
 pub mod stub_model;
 pub mod theme;
@@ -3221,6 +3222,166 @@ pub fn delete_selection(
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
 }
 
+// ── Text search & replace (DD-SEARCH, dialog D1) ─────────────────────
+//
+// The caret's indexing unit everywhere: flat paragraph index + char offsets over the
+// paragraph's concatenated run texts (`search::find_matches` is the one search).
+
+/// All non-overlapping matches of `query` as JSON `{"matches":[{"para":p,"start":s,"end":e},…]}`.
+#[wasm_bindgen]
+pub fn search_document(
+    doc_handle: u32,
+    query: &str,
+    case_sensitive: bool,
+    whole_words: bool,
+) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let matches = search::find_matches(&body, query, case_sensitive, whole_words);
+    let arr: Vec<serde_json::Value> = matches
+        .iter()
+        .map(|m| serde_json::json!({"para": m.para, "start": m.start, "end": m.end}))
+        .collect();
+    Ok(serde_json::json!({ "matches": arr }).to_string())
+}
+
+/// Make `[start, end)` of flat paragraph `para` the real selection (anchor at `start`, caret at
+/// `end`) and re-layout — the find dialog's Next/Previous jump.
+#[wasm_bindgen]
+pub fn select_range(
+    doc_handle: u32,
+    para: u32,
+    start: u32,
+    end: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let paras = flat_paragraphs(&extract_body(doc_handle)?).len();
+    if para as usize >= paras {
+        return Err(format!("no paragraph {para}"));
+    }
+    let cursor = get_cursor(doc_handle);
+    set_anchor(
+        doc_handle,
+        CursorPos {
+            page: 0,
+            para: para as usize,
+            line: 0,
+            char_idx: start as usize,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para: para as usize,
+            char_idx: end as usize,
+            ..cursor
+        },
+    );
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// Selection-like highlight rectangles for an EXPLICIT range (a match), as per-page JSON
+/// arrays of `{x,y,w,h}` — same shape as [`get_selection_rects`]. The find dialog draws them.
+#[wasm_bindgen]
+pub fn get_range_rects(doc_handle: u32, para: u32, start: u32, end: u32) -> Result<String, String> {
+    let pages = {
+        let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let layout_store = layout_store.lock().unwrap();
+        layout_store
+            .get(&doc_handle)
+            .cloned()
+            .ok_or_else(|| format!("Document handle {} not found", doc_handle))?
+    };
+    let rects_per_page: Vec<Vec<SelectionRect>> = if pages.is_empty() {
+        Vec::new()
+    } else {
+        compute_selection_rects(
+            &pages,
+            (0, para as usize, start as usize),
+            (0, para as usize, end as usize),
+        )
+    };
+    let json: Vec<serde_json::Value> = rects_per_page
+        .iter()
+        .map(|rects| serde_json::Value::Array(selection_rects_json(rects)))
+        .collect();
+    serde_json::to_string(&json).map_err(|e| format!("JSON serialization failed: {}", e))
+}
+
+/// Replace matches of `query` with `replacement`.
+///
+/// * `all = false` replaces the match that equals the CURRENT selection (anchor..caret); anything
+///   else is the honest Err `"no match selected"`.
+/// * `all = true` replaces every match, left-to-right, re-searching after each replacement and
+///   resuming PAST the inserted text (a replacement containing the query cannot loop).
+///
+/// One undo step per call. The layout JSON comes back like every mutating call.
+#[wasm_bindgen]
+pub fn replace_matches(
+    doc_handle: u32,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_words: bool,
+    all: bool,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let mut body = extract_body(doc_handle)?;
+    let mut matches = search::find_matches(&body, query, case_sensitive, whole_words);
+    if query.is_empty() || matches.is_empty() {
+        return Err("no matches".to_string());
+    }
+    let rep_len = replacement.chars().count();
+
+    // The caret lands past the (last) replacement — (flat paragraph, char offset) in the
+    // coordinates of the body AFTER that replacement.
+    let mut caret_to: Option<(usize, usize)> = None;
+
+    if all {
+        push_history(doc_handle);
+        let mut resume: (usize, usize) = (0, 0); // (flat para, char offset) to search from
+        loop {
+            let Some(m) = matches
+                .iter()
+                .find(|m| (m.para, m.start as usize) >= resume)
+                .copied()
+            else {
+                break;
+            };
+            search::replace_match_in_body(&mut body, m.para, m.start, m.end, replacement);
+            resume = (m.para, m.start as usize + rep_len);
+            caret_to = Some((m.para, m.start as usize + rep_len));
+            matches = search::find_matches(&body, query, case_sensitive, whole_words);
+        }
+    } else {
+        let cursor = get_cursor(doc_handle);
+        let Some(anchor) = get_anchor(doc_handle) else {
+            return Err("no match selected".to_string());
+        };
+        let (sp, sc, _ep, ec) = selection_bounds(anchor, cursor);
+        let is_selected_match = matches
+            .iter()
+            .any(|m| m.para == sp && m.start == sc as u32 && m.end == ec as u32);
+        if !is_selected_match {
+            return Err("no match selected".to_string());
+        }
+        push_history(doc_handle);
+        search::replace_match_in_body(&mut body, sp, sc as u32, ec as u32, replacement);
+        caret_to = Some((sp, sc + rep_len));
+    }
+
+    store_body(doc_handle, body)?;
+    if let Some((p, c)) = caret_to {
+        advance_cursor(doc_handle, p, c);
+    }
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
 /// Snapshot the current body+cursor onto the undo stack (call BEFORE a mutation).
 pub(crate) fn push_history(doc_handle: u32) {
     let body = extract_body(doc_handle).unwrap_or_default();
@@ -6142,6 +6303,8 @@ mod odt_save_tests;
 mod selection_rects_tests;
 #[cfg(test)]
 mod selection_undo_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod serialize_merge_tests;
 #[cfg(test)]

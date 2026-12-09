@@ -307,6 +307,67 @@ impl Doc {
         wo_renderer_wasm::delete_selection(self.0, s, o, m)
     }
 
+    // ── Text search & replace (DD-SEARCH, dialog D1) ────────────────────────────────────────
+
+    /// All non-overlapping matches of `query` (flat paragraph + char offsets). Pure: the
+    /// document, the caret and the pixels are untouched.
+    pub fn search_document(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+    ) -> Result<Vec<SearchMatch>, String> {
+        let j = wo_renderer_wasm::search_document(self.0, query, case_sensitive, whole_words)?;
+        let v: serde_json::Value = serde_json::from_str(&j).map_err(|e| e.to_string())?;
+        let empty = Vec::new();
+        Ok(v["matches"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter_map(|m| serde_json::from_value(m.clone()).ok())
+            .collect())
+    }
+
+    /// Make `[start, end)` of flat paragraph `para` the real selection and re-layout. The
+    /// layout JSON comes back like every mutating call.
+    pub fn select_range(&self, para: usize, start: u32, end: u32) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::select_range(self.0, para as u32, start, end, s, o, m)
+    }
+
+    /// Highlight rectangles for an explicit range (a match), per page — what the find dialog
+    /// draws when Highlight results is on.
+    pub fn range_rects(&self, para: usize, start: u32, end: u32) -> Vec<Vec<Rect>> {
+        wo_renderer_wasm::get_range_rects(self.0, para as u32, start, end)
+            .ok()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    /// Replace matches of `query` with `replacement`. `all = false` replaces the match that
+    /// equals the CURRENT selection; `all = true` replaces every match. One undo step. The
+    /// engine's Err ("no match selected" / "no matches") surfaces verbatim.
+    pub fn replace_matches(
+        &self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+        all: bool,
+    ) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::replace_matches(
+            self.0, query, replacement, case_sensitive, whole_words, all, s, o, m,
+        )
+    }
+
+    /// Collapse the active selection to its head (the caret stays where the match ended) —
+    /// the find dialog's Escape. Visual only: no text is deleted (the crate-internal
+    /// `collapse_selection` of the EDIT path is a different animal).
+    pub fn collapse_selection(&self) {
+        wo_renderer_wasm::search::collapse_selection(self.0);
+    }
+
     /// Rasterize page `i` at `w×h` px as RGBA bytes. Runs on the host too (fonts only load
     /// under wasm32), so the pixel path is unit-tested without a browser.
     pub fn page_rgba(&self, i: u32, w: u32, h: u32) -> Result<Vec<u8>, String> {
@@ -344,6 +405,14 @@ pub struct Rect {
     pub w: f32,
     #[serde(default)]
     pub h: f32,
+}
+
+/// One text-search hit: flat paragraph + char offsets (the caret's indexing unit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SearchMatch {
+    pub para: usize,
+    pub start: u32,
+    pub end: u32,
 }
 
 /** `(width, height)` in canvas px of every page, from the layout JSON every mutating engine

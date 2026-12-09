@@ -222,6 +222,8 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         // and the comments/stats sidebar, both fixed-position — DOM order is irrelevant.
         <context_menu::ContextMenu ui/>
         <sidebar::SidebarPanel ui/>
+        // The ONE modal dialog host (ribbon::dialog) — every depth dialog renders through it.
+        <crate::ribbon::dialog::DialogHost ui/>
     }
 }
 
