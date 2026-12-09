@@ -194,7 +194,8 @@ const url = process.argv[2];
   // ── 7. The Link dialog is MODAL: a click outside does not close it, Escape does; the
   // bookmark panel still closes on an outside click; typing works after
   await openLinkDialog();
-  await page.locator('.page').first().click();
+  // The dimmed overlay IS the outside: a click on it must not close the modal.
+  await page.locator('#dialog-overlay').click({ position: { x: 8, y: 8 } });
   check('a click outside does not close the modal dialog', await dialogOpen());
   await page.keyboard.press('Escape');
   await page.waitForSelector('#dialog-overlay', { state: 'detached' });
