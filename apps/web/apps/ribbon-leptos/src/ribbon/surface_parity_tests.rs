@@ -25,8 +25,10 @@ fn items_are_the_oo_text_menu_in_oo_order() {
     assert_eq!(shape, ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd"]);
 }
 
-/// Every item routes somewhere honest — a module, an engine op, or UNAVAILABLE; the four
-/// commands OO owns but WO lacks REALLY answer `(not available — …)`.
+/// Every item routes somewhere honest — a module, an engine op, or UNAVAILABLE; the two
+/// commands OO owns but WO still lacks REALLY answer `(not available — …)`. `keepLines`
+/// and `paragraphSettings` came alive with DD-PARAGRAPH (they MUST NOT be back on the
+/// register — a command that comes alive leaves UNAVAILABLE in the same commit).
 #[test]
 fn every_item_dispatches_to_an_answer() {
     for it in ITEMS {
@@ -39,13 +41,24 @@ fn every_item_dispatches_to_an_answer() {
                 || crate::ribbon::ops::clipboard::OWNED.contains(&c)
                 || crate::ribbon::ops::links::OWNED.contains(&c)
                 || crate::ribbon::ops::ai::OWNED.contains(&c)
+                || crate::ribbon::ops::paragraph::OWNED.contains(&c)
                 || crate::ribbon::commands::structure_op_for_command(c).is_some()
                 || reason(c).is_some(),
             "`{c}` routes nowhere — own it, map it, or register it"
         );
     }
-    for c in ["printSelection", "keepLines", "paragraphSettings", "formattingAsStyle"] {
+    for c in ["printSelection", "formattingAsStyle"] {
         assert!(reason(c).is_some(), "`{c}` must answer `(not available — …)`");
+    }
+    for c in ["keepLines", "paragraphSettings"] {
+        assert!(
+            crate::ribbon::ops::paragraph::OWNED.contains(&c),
+            "`{c}` came alive with DD-PARAGRAPH — it is owned by ops::paragraph"
+        );
+        assert!(
+            reason(c).is_none(),
+            "`{c}` must NOT sit on the UNAVAILABLE register any more"
+        );
     }
 }
 

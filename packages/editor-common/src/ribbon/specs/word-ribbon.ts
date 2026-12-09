@@ -500,6 +500,13 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Borders",
               command: "borders",
             },
+            {
+              id: "para-settings",
+              type: "button",
+              icon: "Settings",
+              label: "Paragraph ...",
+              command: "paragraphSettings",
+            },
           ],
         },
         {

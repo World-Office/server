@@ -10,6 +10,48 @@
       "behaviour": "pass",
       "checks": 26,
       "notes": ""
+    },
+    "paragraph": {
+      "fields_total": 54,
+      "covered": 23,
+      "deferred": [
+        "strAllCaps",
+        "strBorders",
+        "strDoubleStrike",
+        "strMargins",
+        "strParagraphFont",
+        "strSmallCaps",
+        "strStrike",
+        "strSubscript",
+        "strSuperscript",
+        "strSuppressLineNumbers",
+        "strTabs",
+        "textAll",
+        "textBodyText",
+        "textContext",
+        "textContextDiscret",
+        "textContextHistDiscret",
+        "textContextHistorical",
+        "textDirLtr",
+        "textDirRtl",
+        "textDiscret",
+        "textHistorical",
+        "textHistoricalDiscret",
+        "textLevel",
+        "textNone",
+        "textStandard",
+        "textStandardContext",
+        "textStandardContextDiscret",
+        "textStandardContextHist",
+        "textStandardDiscret",
+        "textStandardHistDiscret",
+        "textStandardHistorical"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 34,
+      "notes": ""
     }
   }
 }

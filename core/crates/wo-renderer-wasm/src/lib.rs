@@ -3878,7 +3878,7 @@ pub(crate) fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value
 /// Apply paragraph-level formatting based on the format JSON.
 /// Returns true if paragraph-level formatting keys are present.
 pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
-    const PARA_FMT_KEYS: [&str; 7] = [
+    const PARA_FMT_KEYS: [&str; 17] = [
         "align",
         "heading",
         "lineSpacing",
@@ -3886,6 +3886,20 @@ pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_jso
         "spacingAfter",
         "shading",
         "borders",
+        // DD-PARAGRAPH: the Paragraph dialog's keys. Indents and the keep
+        // flags arrive as the MODEL's own twips/bools (the dialog converts
+        // cm → twips on the ribbon side); `spacingRule` picks how
+        // `lineSpacing` reads (the LineSpacingRule of `w:spacing/@lineRule`).
+        "indLeft",
+        "indRight",
+        "firstLine",
+        "hanging",
+        "spacingRule",
+        "keepNext",
+        "keepLines",
+        "widowControl",
+        "contextualSpacing",
+        "pageBreakBefore",
     ];
 
     let has_para_fmt = PARA_FMT_KEYS.iter().any(|k| format.get(*k).is_some());
@@ -3907,14 +3921,56 @@ pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_jso
     if let Some(heading) = format.get("heading").and_then(|v| v.as_u64()) {
         para.properties.outline_level = Some(heading as u32);
     }
-    if let Some(line_spacing) = format.get("lineSpacing").and_then(|v| v.as_u64()) {
+    if let Some(line_spacing) = format.get("lineSpacing").and_then(|v| v.as_i64()) {
         para.properties.spacing_line = Some(line_spacing as i32);
     }
-    if let Some(spacing_before) = format.get("spacingBefore").and_then(|v| v.as_u64()) {
+    // The Line spacing rule (`w:spacing/@w:lineRule`): how `lineSpacing` reads —
+    // "auto" (a 240ths factor), "exact" or "atLeast" (twips).
+    if let Some(rule) = format.get("spacingRule").and_then(|v| v.as_str()) {
+        use wo_ooxml::model::LineSpacingRule;
+        para.properties.spacing_line_rule = Some(match rule {
+            "exact" => LineSpacingRule::Exact,
+            "atLeast" => LineSpacingRule::AtLeast,
+            _ => LineSpacingRule::Auto,
+        });
+    }
+    if let Some(spacing_before) = format.get("spacingBefore").and_then(|v| v.as_i64()) {
         para.properties.spacing_before = Some(spacing_before as i32);
     }
-    if let Some(spacing_after) = format.get("spacingAfter").and_then(|v| v.as_u64()) {
+    if let Some(spacing_after) = format.get("spacingAfter").and_then(|v| v.as_i64()) {
         para.properties.spacing_after = Some(spacing_after as i32);
+    }
+    // DD-PARAGRAPH: indents (model twips), the special indent (`hanging` wins
+    // over `firstLine` in OOXML, so only one is carried), the keep flags and
+    // orphan/contextual control — the Paragraph dialog's fields.
+    if let Some(v) = format.get("indLeft").and_then(|v| v.as_i64()) {
+        para.properties.indent_left = Some(v as i32);
+    }
+    if let Some(v) = format.get("indRight").and_then(|v| v.as_i64()) {
+        para.properties.indent_right = Some(v as i32);
+    }
+    if let Some(v) = format.get("firstLine").and_then(|v| v.as_i64()) {
+        para.properties.indent_first_line = Some(v as i32);
+        para.properties.indent_hanging = None;
+    }
+    if let Some(v) = format.get("hanging").and_then(|v| v.as_i64()) {
+        para.properties.indent_hanging = Some(v as i32);
+        para.properties.indent_first_line = None;
+    }
+    if let Some(v) = format.get("keepNext").and_then(|v| v.as_bool()) {
+        para.properties.keep_next = v;
+    }
+    if let Some(v) = format.get("keepLines").and_then(|v| v.as_bool()) {
+        para.properties.keep_lines = v;
+    }
+    if let Some(v) = format.get("widowControl").and_then(|v| v.as_bool()) {
+        para.properties.widow_control = Some(v);
+    }
+    if let Some(v) = format.get("contextualSpacing").and_then(|v| v.as_bool()) {
+        para.properties.contextual_spacing = v;
+    }
+    if let Some(v) = format.get("pageBreakBefore").and_then(|v| v.as_bool()) {
+        para.properties.page_break_before = v;
     }
     // Paragraph shading: `w:shd w:fill`, a hex colour with or without `#`, stored uppercase
     // without `#`; `none` removes it.
@@ -6899,6 +6955,103 @@ mod tests {
             true,
             "the character typed after bold is bold"
         );
+        release_document(h).ok();
+    }
+
+    /// One body, one paragraph, one run — the smallest document the dialog formats.
+    fn body_with_paragraph() -> DocxBody {
+        let mut body = DocxBody::default();
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            text: "paragraph dialog fmt".to_string(),
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Paragraph(para));
+        body
+    }
+
+    /// DD-PARAGRAPH: the Paragraph dialog's fmt JSON lands on the model — indents
+    /// (twips), the special indent, the keep flags, orphan/contextual control, the
+    /// line rule — and clears the verbatim pPr capture so a serialize keeps them.
+    #[test]
+    fn paragraph_dialog_fmt_keys_land_on_the_model_and_survive_a_roundtrip() {
+        let h = next_doc_handle();
+        let doc = OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Unknown,
+            version: "1.0".to_string(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(body_with_paragraph()),
+            xlsx_workbook: None,
+        };
+        let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        model_store.lock().unwrap().insert(h, doc);
+        drop(model_store);
+        set_cursor(h, CursorPos::default());
+
+        apply_formatting(
+            h,
+            r#"{"indLeft":1134,"indRight":567,"hanging":567,
+                "spacingBefore":113,"spacingAfter":170,
+                "lineSpacing":480,"spacingRule":"atLeast",
+                "keepNext":true,"keepLines":true,"widowControl":true,
+                "contextualSpacing":true,"pageBreakBefore":false,
+                "align":"justify"}"#,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("apply");
+        let body = extract_body(h).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph block");
+        };
+        let pr = &p.properties;
+        assert_eq!(pr.indent_left, Some(1134));
+        assert_eq!(pr.indent_right, Some(567));
+        assert_eq!(pr.indent_hanging, Some(567), "hanging wins, firstLine cleared");
+        assert_eq!(pr.indent_first_line, None);
+        assert_eq!(pr.spacing_before, Some(113));
+        assert_eq!(pr.spacing_after, Some(170));
+        assert_eq!(pr.spacing_line, Some(480));
+        assert_eq!(pr.spacing_line_rule, Some(wo_ooxml::model::LineSpacingRule::AtLeast));
+        assert!(pr.keep_next && pr.keep_lines);
+        assert_eq!(pr.widow_control, Some(true));
+        assert!(pr.contextual_spacing);
+        assert_eq!(pr.alignment, Some(wo_ooxml::model::TextAlignment::Both));
+        assert!(p.raw_ppr.is_none(), "a typed pPr edit clears the capture");
+
+        // The serializer writes what the dialog set (raw_ppr is gone, typed wins):
+        // a parse of the re-serialized bytes carries the same typed properties.
+        let bytes = wo_ooxml::OoxmlSerializer::new()
+            .serialize(&wo_ooxml::model::OoxmlDocument {
+                format: wo_ooxml::model::OoxmlFormat::Unknown,
+                version: "1.0".to_string(),
+                content_types: Vec::new(),
+                main_part: None,
+                shared_strings: Vec::new(),
+                part_count: 0,
+                core_properties: Default::default(),
+                relationships: Vec::new(),
+                docx_body: Some(extract_body(h).unwrap()),
+                xlsx_workbook: None,
+            })
+            .expect("serialize");
+        let back = wo_ooxml::OoxmlParser::new().parse(&bytes).expect("re-parse");
+        let pr2 = &back.docx_body.as_ref().expect("body").blocks[0];
+        let DocxBlock::Paragraph(p2) = pr2 else {
+            panic!("paragraph block");
+        };
+        let q = &p2.properties;
+        assert_eq!(q.indent_right, Some(567), "the right indent survives a roundtrip");
+        assert_eq!(q.indent_hanging, Some(567), "the hanging indent survives");
+        assert!(q.keep_next && q.keep_lines);
+        assert_eq!(q.widow_control, Some(true));
+        assert!(q.contextual_spacing);
         release_document(h).ok();
     }
 

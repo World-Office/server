@@ -107,336 +107,341 @@
         "Right panel 'Show advanced settings' (view/ParagraphSettings.js)",
         "Context menu 'Advanced settings' (controller/DocumentHolderExt.js)"
       ],
-      "open": [],
+      "open": [
+        [
+          "contextmenu:.page canvas",
+          "#ctx-menu [role=menuitem]:has-text('Paragraph advanced settings')"
+        ],
+        [
+          "[role=tab]#tab-home",
+          "#para-settings"
+        ]
+      ],
       "fields": [
-        {
-          "key": "strAllCaps",
-          "label": "All caps",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strBorders",
-          "label": "Borders & Fill",
-          "kind": "bool",
-          "wo": ""
-        },
         {
           "key": "strBreakBefore",
           "label": "Page break before",
           "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strDoubleStrike",
-          "label": "Double strikethrough",
-          "kind": "bool",
-          "wo": ""
+          "wo": "#para-page-break-before",
+          "tab": 1
         },
         {
           "key": "strIndentsLeftText",
           "label": "Left",
           "kind": "bool",
-          "wo": ""
+          "wo": "#para-indent-left",
+          "tab": 0
         },
         {
           "key": "strIndentsRightText",
           "label": "Right",
           "kind": "bool",
-          "wo": ""
+          "wo": "#para-indent-right",
+          "tab": 0
         },
         {
           "key": "strIndentsSpacingAfter",
           "label": "After",
           "kind": "bool",
-          "wo": ""
+          "wo": "#para-space-after",
+          "tab": 0
         },
         {
           "key": "strIndentsSpacingBefore",
           "label": "Before",
           "kind": "bool",
-          "wo": ""
+          "wo": "#para-space-before",
+          "tab": 0
         },
         {
           "key": "strKeepLines",
           "label": "Keep lines together",
           "kind": "bool",
-          "wo": ""
+          "wo": "#para-keep-lines",
+          "tab": 1
         },
         {
           "key": "strKeepNext",
           "label": "Keep with next",
           "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strMargins",
-          "label": "Paddings",
-          "kind": "bool",
-          "wo": ""
+          "wo": "#para-keep-next",
+          "tab": 1
         },
         {
           "key": "strOrphan",
           "label": "Orphan control",
           "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strParagraphFont",
-          "label": "Font",
-          "kind": "bool",
-          "wo": ""
+          "wo": "#para-orphan-control",
+          "tab": 1
         },
         {
           "key": "strParagraphIndents",
           "label": "Indents & spacing",
           "kind": "bool",
-          "wo": ""
+          "wo": "#dialog-paragraph-tab-0"
         },
         {
           "key": "strParagraphLine",
           "label": "Line & page breaks",
           "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strSmallCaps",
-          "label": "Small caps",
-          "kind": "bool",
-          "wo": ""
+          "wo": "#dialog-paragraph-tab-1"
         },
         {
           "key": "strSomeParagraphSpace",
           "label": "Don't add interval between paragraphs of the same style",
           "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strStrike",
-          "label": "Strikethrough",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strSubscript",
-          "label": "Subscript",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strSuperscript",
-          "label": "Superscript",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strSuppressLineNumbers",
-          "label": "Suppress line numbers",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "strTabs",
-          "label": "Tabs",
-          "kind": "bool",
-          "wo": ""
-        },
-        {
-          "key": "textAll",
-          "label": "All",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#para-no-interval",
+          "tab": 0
         },
         {
           "key": "textAtLeast",
           "label": "At least",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-line-rule",
+          "tab": 0
         },
         {
           "key": "textAuto",
           "label": "Multiple",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textBodyText",
-          "label": "Basic text",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textContext",
-          "label": "Contextual",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textContextDiscret",
-          "label": "Contextual and discretionary",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textContextHistDiscret",
-          "label": "Contextual, historical and discretionary",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textContextHistorical",
-          "label": "Contextual and historical",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textDirLtr",
-          "label": "Left-to-right",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textDirRtl",
-          "label": "Right-to-left",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textDiscret",
-          "label": "Discretionary",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#para-line-rule",
+          "tab": 0
         },
         {
           "key": "textExact",
           "label": "Exactly",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-line-rule",
+          "tab": 0
         },
         {
           "key": "textFirstLine",
           "label": "First line",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-special",
+          "tab": 0
         },
         {
           "key": "textHanging",
           "label": "Hanging",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textHistorical",
-          "label": "Historical",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textHistoricalDiscret",
-          "label": "Historical and discretionary",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#para-special",
+          "tab": 0
         },
         {
           "key": "textJustified",
           "label": "Justified",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textLevel",
-          "label": "Level",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textNone",
-          "label": "None",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#para-align",
+          "tab": 0
         },
         {
           "key": "textNoneSpecial",
           "label": "(none)",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandard",
-          "label": "Standard only",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardContext",
-          "label": "Standard and contextual",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardContextDiscret",
-          "label": "Standard, contextual and discretionary",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardContextHist",
-          "label": "Standard, contextual and historical",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardDiscret",
-          "label": "Standard and discretionary",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardHistDiscret",
-          "label": "Standard, historical and discretionary",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textStandardHistorical",
-          "label": "Standard and historical",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#para-special",
+          "tab": 0
         },
         {
           "key": "textTabCenter",
           "label": "Center",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-align",
+          "tab": 0
         },
         {
           "key": "textTabLeft",
           "label": "Left",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-align",
+          "tab": 0
         },
         {
           "key": "textTabRight",
           "label": "Right",
           "kind": "choice",
-          "wo": ""
+          "wo": "#para-align",
+          "tab": 0
         },
         {
           "key": "textTitle",
           "label": "Paragraph - advanced settings",
           "kind": "choice",
-          "wo": ""
+          "wo": "#dialog-title"
         },
         {
           "key": "txtAutoText",
           "label": "Auto",
           "kind": "text",
-          "wo": ""
+          "wo": "#para-space-before",
+          "tab": 0,
+          "via": "placeholder"
         }
       ],
-      "deferred": [],
+      "deferred": [
+        {
+          "key": "strAllCaps",
+          "label": "All caps",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strBorders",
+          "label": "Borders & Fill",
+          "reason": "the Borders & Fill tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+        },
+        {
+          "key": "strDoubleStrike",
+          "label": "Double strikethrough",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strMargins",
+          "label": "Paddings",
+          "reason": "the Paddings tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+        },
+        {
+          "key": "strParagraphFont",
+          "label": "Font",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+        },
+        {
+          "key": "strSmallCaps",
+          "label": "Small caps",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strStrike",
+          "label": "Strikethrough",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strSubscript",
+          "label": "Subscript",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strSuperscript",
+          "label": "Superscript",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "strSuppressLineNumbers",
+          "label": "Suppress line numbers",
+          "reason": "the layout has no line numbering to suppress, so a field would be ignored (honesty rule)"
+        },
+        {
+          "key": "strTabs",
+          "label": "Tabs",
+          "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+        },
+        {
+          "key": "textAll",
+          "label": "All",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textBodyText",
+          "label": "Basic text",
+          "reason": "Outline level: the model carries outline_level but neither the paragraph serializer (w:outlineLvl) nor the layout consume it, so a field would be ignored (honesty rule)"
+        },
+        {
+          "key": "textContext",
+          "label": "Contextual",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textContextDiscret",
+          "label": "Contextual and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textContextHistDiscret",
+          "label": "Contextual, historical and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textContextHistorical",
+          "label": "Contextual and historical",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textDirLtr",
+          "label": "Left-to-right",
+          "reason": "Text direction: the engine parses w:bidi but the line breaker renders no RTL direction, so a field would be ignored (honesty rule)"
+        },
+        {
+          "key": "textDirRtl",
+          "label": "Right-to-left",
+          "reason": "Text direction: the engine parses w:bidi but the line breaker renders no RTL direction, so a field would be ignored (honesty rule)"
+        },
+        {
+          "key": "textDiscret",
+          "label": "Discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textHistorical",
+          "label": "Historical",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textHistoricalDiscret",
+          "label": "Historical and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textLevel",
+          "label": "Level",
+          "reason": "Outline level: the model carries outline_level but neither the paragraph serializer (w:outlineLvl) nor the layout consume it, so a field would be ignored (honesty rule)"
+        },
+        {
+          "key": "textNone",
+          "label": "None",
+          "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+        },
+        {
+          "key": "textStandard",
+          "label": "Standard only",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardContext",
+          "label": "Standard and contextual",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardContextDiscret",
+          "label": "Standard, contextual and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardContextHist",
+          "label": "Standard, contextual and historical",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardDiscret",
+          "label": "Standard and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardHistDiscret",
+          "label": "Standard, historical and discretionary",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        },
+        {
+          "key": "textStandardHistorical",
+          "label": "Standard and historical",
+          "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+        }
+      ],
       "oo_key_count": 54,
-      "status": "pending"
+      "status": "shipped",
+      "extra_inputs": [
+        "#para-special-by",
+        "#para-line-value"
+      ],
+      "extra_inputs_note": "OO labels these two spinners from its HTML template (numSpecialBy, the line-rule value) — they carry no DE.Views.ParagraphSettingsAdvanced locale key, so they are declared here instead of in fields."
     },
     "link": {
       "oo": "web-apps/documenteditor/main/app/view/HyperlinkSettingsDialog.js",

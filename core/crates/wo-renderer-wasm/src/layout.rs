@@ -9,7 +9,7 @@ use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
     CommentAnchor, DocxBlock, DocxBody, DocxParagraph, DocxShape, FieldMarker, HeaderFooter,
-    RevisionKind, RevisionMarker, VerticalAlignment,
+    LineSpacingRule, RevisionKind, RevisionMarker, VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -961,6 +961,55 @@ fn merge<T: Clone>(slot: &mut Option<T>, value: &Option<T>) {
     }
 }
 
+/// Is the block adjacent to `bi` (the one before it, or the one after it, per `after`) a
+/// paragraph of the SAME style as the block at `bi`? `w:contextualSpacing` ("Don't add
+/// interval between paragraphs of the same style") suppresses this paragraph's space
+/// before/after only against such an adjacent same-style paragraph; a table, an image or a
+/// different style in between restores the spacing. Two paragraphs with no style carry the
+/// same (absent) style — Word's Normal.
+fn contextual_adjacent_same_style(body: &DocxBody, bi: usize, after: bool) -> bool {
+    let DocxBlock::Paragraph(para) = &body.blocks[bi] else {
+        return false;
+    };
+    let other = if after {
+        body.blocks.get(bi + 1)
+    } else {
+        bi.checked_sub(1).and_then(|i| body.blocks.get(i))
+    };
+    match other {
+        Some(DocxBlock::Paragraph(p)) => p.style_id == para.style_id,
+        _ => false,
+    }
+}
+
+/// The height the paragraph AFTER block `bi` needs for its first line (its spacing before
+/// plus one line's pitch) — what "keep with next" reserves below this paragraph. `None`
+/// when the next block is not a paragraph (a keep-with-next before a table or an image
+/// stays where it is).
+fn next_paragraph_first_line_h(body: &DocxBody, bi: usize) -> Option<f32> {
+    let DocxBlock::Paragraph(next) = body.blocks.get(bi + 1)? else {
+        return None;
+    };
+    let fs = next
+        .runs
+        .first()
+        .and_then(|r| r.font_size)
+        .map(|s| s as f32 / 2.0)
+        .unwrap_or(12.0)
+        .max(6.0);
+    let factor = next
+        .properties
+        .spacing_line
+        .map(|v| v as f32 / 240.0)
+        .unwrap_or(1.15);
+    let before = next
+        .properties
+        .spacing_before
+        .map(|v| v as f32 * PT_TO_PX / 20.0)
+        .unwrap_or(0.0);
+    Some(before + fs * factor * PT_TO_PX)
+}
+
 /// The section's first/even slots ([`SectionSlots`]) read off the body's blocks.
 fn section_slots(body: &DocxBody) -> SectionSlots {
     let mut slots = SectionSlots::default();
@@ -1306,12 +1355,19 @@ impl LayoutEngine {
                         active_floats.clear();
                     }
 
-                    // Spacing before
-                    cursor_y += para
-                        .properties
-                        .spacing_before
-                        .map(|v| v as f32 * PT_TO_PX / 20.0)
-                        .unwrap_or(0.0);
+                    // Spacing before — suppressed when this paragraph asks for it and the
+                    // previous block is a paragraph of the SAME style (`w:contextualSpacing`,
+                    // the dialog's "Don't add interval between paragraphs of the same style").
+                    let contextual_prev = para.properties.contextual_spacing
+                        && contextual_adjacent_same_style(body, bi, false);
+                    cursor_y += if contextual_prev {
+                        0.0
+                    } else {
+                        para.properties
+                            .spacing_before
+                            .map(|v| v as f32 * PT_TO_PX / 20.0)
+                            .unwrap_or(0.0)
+                    };
 
                     let default_fs = para
                         .runs
@@ -1325,7 +1381,22 @@ impl LayoutEngine {
                         .spacing_line
                         .map(|v| v as f32 / 240.0)
                         .unwrap_or(1.15);
-                    let line_h_pt = default_fs * spacing_line_factor;
+                    // The line rule (`w:spacing/@w:lineRule`) turns the raw `w:line` value
+                    // into the line pitch: `auto` reads it in 240ths (a factor), `exact` and
+                    // `atLeast` read it in twips — exact fixes the pitch, atLeast floors it.
+                    let line_h_pt = match para.properties.spacing_line_rule {
+                        Some(LineSpacingRule::Exact) => para
+                            .properties
+                            .spacing_line
+                            .map(|v| v as f32 / 20.0)
+                            .unwrap_or(default_fs * spacing_line_factor),
+                        Some(LineSpacingRule::AtLeast) => para
+                            .properties
+                            .spacing_line
+                            .map(|v| (v as f32 / 20.0).max(default_fs * spacing_line_factor))
+                            .unwrap_or(default_fs * spacing_line_factor),
+                        _ => default_fs * spacing_line_factor,
+                    };
 
                     // Check if we've passed any floats (clear them when cursor goes below —
                     // a rect whose bottom sits above the current line wraps no further line).
@@ -1447,15 +1518,29 @@ impl LayoutEngine {
                                 .indent_left
                                 .map(|v| v as f32 * PT_TO_PX / 20.0)
                                 .unwrap_or(0.0);
-                            let indent_first = para
+                            // The special indent: `w:hanging` (first line LEFT of the body
+                            // lines) wins over `w:firstLine` when a document carries both —
+                            // laid out as a negative first-line offset.
+                            let indent_first = if let Some(h) = para.properties.indent_hanging {
+                                Some(-(h as f32) * PT_TO_PX / 20.0)
+                            } else {
+                                para.properties
+                                    .indent_first_line
+                                    .map(|v| v as f32 * PT_TO_PX / 20.0)
+                            };
+                            // The right indent shrinks the text block: every line stops
+                            // `w:right` short of the content box's right edge.
+                            let indent_right = para
                                 .properties
-                                .indent_first_line
-                                .map(|v| v as f32 * PT_TO_PX / 20.0);
+                                .indent_right
+                                .map(|v| v as f32 * PT_TO_PX / 20.0)
+                                .unwrap_or(0.0);
 
                             // already px (twips / 20 = pt, × PT_TO_PX) — never scale again
                             let indent_left_px = indent_left;
                             let indent_first_px = indent_first.unwrap_or(0.0);
-                            let max_row_w = pl.content_width - indent_left_px;
+                            let max_row_w =
+                                (pl.content_width - indent_left_px - indent_right).max(0.0);
 
                             let (laid_paras, para_h) = self.layout_paragraph(
                                 para,
@@ -1479,8 +1564,19 @@ impl LayoutEngine {
                             )
                         };
 
-                    // Check if paragraph fits on current page
-                    if cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0 {
+                    // Check if paragraph fits on current page. `keep_next` adds "and the
+                    // next paragraph's first line still fits below it": a paragraph with
+                    // keep-with-next is never the LAST thing on a page. `keep_lines` and
+                    // widow control hold by construction — the engine never splits a body
+                    // paragraph across pages (an overflowing paragraph moves whole, the
+                    // flush below), so its lines are always together (≥2 at a break).
+                    let overflows =
+                        cursor_y + para_h > max_content_y && cursor_y > pl.content_y + 5.0;
+                    let breaks_next = para.properties.keep_next
+                        && cursor_y > pl.content_y + 5.0
+                        && next_paragraph_first_line_h(body, bi)
+                            .is_some_and(|h| cursor_y + para_h + h > max_content_y);
+                    if overflows || breaks_next {
                         pages_notes.push(notes_area_for(body, &note_texts, &page));
                         pages.push(LaidOutPage {
                             layout: pl.clone(),
@@ -1540,11 +1636,18 @@ impl LayoutEngine {
                         page.paragraphs.extend(laid_paras);
                     }
 
-                    cursor_y += para
-                        .properties
-                        .spacing_after
-                        .map(|v| v as f32 * PT_TO_PX / 20.0)
-                        .unwrap_or(0.0);
+                    // Spacing after — suppressed the same way against a following
+                    // same-style paragraph when this one asks for it.
+                    let contextual_next = para.properties.contextual_spacing
+                        && contextual_adjacent_same_style(body, bi, true);
+                    cursor_y += if contextual_next {
+                        0.0
+                    } else {
+                        para.properties
+                            .spacing_after
+                            .map(|v| v as f32 * PT_TO_PX / 20.0)
+                            .unwrap_or(0.0)
+                    };
                     cursor_y += default_fs * PT_TO_PX * 0.3;
                     // Inline pictures of this paragraph (image-bearing runs), after its text.
                     self.place_inline_images(
@@ -4935,5 +5038,348 @@ mod tests {
                 last.x
             );
         }
+    }
+
+    // ── DD-PARAGRAPH: the Paragraph dialog's honored layout ─────────────────────────────────
+
+    /// `w:ind w:right` shrinks the text block: the same text wraps to MORE lines, and no
+    /// laid line runs past the content box's right edge minus the right indent.
+    #[test]
+    fn indent_right_shrinks_the_text_block() {
+        let para = |right: Option<i32>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "the quick brown fox jumps over the lazy dog again and again".into(),
+                ..Default::default()
+            });
+            p.properties.indent_right = right;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |body: &DocxBody| engine.layout_document(body, "A4", "portrait", 72.0);
+
+        let mut plain = DocxBody::default();
+        plain.blocks.push(DocxBlock::Paragraph(para(None)));
+        let plain_pages = lay(&plain);
+        let mut indented = DocxBody::default();
+        indented.blocks.push(DocxBlock::Paragraph(para(Some(5670)))); // 10 cm
+        let ind_pages = lay(&indented);
+
+        let plain_lines = &plain_pages[0].paragraphs[0].lines;
+        let ind_lines = &ind_pages[0].paragraphs[0].lines;
+        assert!(
+            ind_lines.len() > plain_lines.len(),
+            "a right indent must wrap earlier: {} lines vs {}",
+            ind_lines.len(),
+            plain_lines.len()
+        );
+        // 10 cm = 378 px; the content box starts at the 1" margin (96 px).
+        let right_edge = 96.0 + plain_pages[0].layout.content_width - 378.0;
+        for l in ind_lines {
+            let last = l.chars.last().expect("chars on a laid line");
+            let line_right = last.x + 8.0; // one glyph box of slack
+            assert!(
+                line_right <= right_edge + 1.0,
+                "line runs to x {} past the indented right edge {}",
+                line_right,
+                right_edge
+            );
+        }
+    }
+
+    /// `w:ind w:hanging`: the FIRST line starts LEFT of the paragraph's body lines —
+    /// laid out as a negative first-line offset, with the body lines at the left indent.
+    #[test]
+    fn indent_hanging_pulls_the_first_line_left_of_the_body_lines() {
+        let para = |hanging: Option<i32>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "alpha beta gamma delta epsilon zeta eta theta iota kappa \
+                       lambda mu nu xi omicron pi rho sigma tau upsilon"
+                    .into(),
+                ..Default::default()
+            });
+            p.properties.indent_left = Some(1134); // 2 cm body indent
+            p.properties.indent_hanging = hanging;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |body: &DocxBody| engine.layout_document(body, "A4", "portrait", 72.0);
+
+        let mut with = DocxBody::default();
+        with.blocks.push(DocxBlock::Paragraph(para(Some(567)))); // 1 cm hanging
+        let pages = lay(&with);
+        let lines = &pages[0].paragraphs[0].lines;
+        assert!(lines.len() >= 2, "the sample text must wrap to >= 2 lines");
+        let cm = |tw: f32| tw * PT_TO_PX / 20.0;
+        let body_x = 96.0 + cm(1134.0);
+        assert!(
+            (lines[0].x - (body_x - cm(567.0))).abs() < 1.0,
+            "first line sits 1 cm left of the body indent: x {} vs {}",
+            lines[0].x,
+            body_x - cm(567.0)
+        );
+        for l in &lines[1..] {
+            assert!(
+                (l.x - body_x).abs() < 1.0,
+                "body lines sit at the 2 cm indent: x {} vs {}",
+                l.x,
+                body_x
+            );
+        }
+    }
+
+    /// Which pages carry the laid LINES containing `needle` — (first, last) page index.
+    /// Line text is reconstructed from the laid chars, so a whole WORD (never split across
+    /// lines by the breaker) identifies a paragraph unambiguously.
+    fn word_pages(pages: &[LaidOutPage], needle: &str) -> (usize, usize) {
+        let mut first_page = None;
+        let mut last_page = None;
+        for (pi, page) in pages.iter().enumerate() {
+            for para in &page.paragraphs {
+                for line in &para.lines {
+                    let t: String = line.chars.iter().map(|c| c.ch).collect();
+                    if t.contains(needle) {
+                        if first_page.is_none() {
+                            first_page = Some(pi);
+                        }
+                        last_page = Some(pi);
+                    }
+                }
+            }
+        }
+        (
+            first_page.unwrap_or_else(|| panic!("needle {needle:?} not laid")),
+            last_page.unwrap_or_else(|| panic!("needle {needle:?} not laid")),
+        )
+    }
+
+    /// `w:keepLines` / orphan control: a multi-line paragraph parked across the page break
+    /// moves WHOLE to the next page — its first and last chars share a page (the engine
+    /// never splits a body paragraph, which is exactly the guarantee both flags ask for).
+    #[test]
+    fn keep_lines_and_widow_control_keep_every_line_on_one_page() {
+        let mk = |text: &str, keep: bool, widow: bool| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: text.into(),
+                ..Default::default()
+            });
+            p.properties.keep_lines = keep;
+            p.properties.widow_control = Some(widow);
+            p
+        };
+        let target = "Kalpha Kbeta Kgamma Kdelta Kepsilon Kzeta Keta Ktheta Kiota Klambda";
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |repeats: usize, keep: bool, widow: bool| {
+            let mut body = DocxBody::default();
+            body.blocks.push(DocxBlock::Paragraph(mk(
+                &"filler line ".repeat(repeats),
+                false,
+                false,
+            )));
+            body.blocks
+                .push(DocxBlock::Paragraph(mk(target, keep, widow)));
+            engine.layout_document(&body, "A4", "portrait", 72.0)
+        };
+        // Sweep the filler until the target parks ON the page break: it ends up whole on
+        // page 2 (index 1) while the document stays two pages. The fixture proves the
+        // move-whole behavior the two flags need; if a split ever creeps in, the first and
+        // last char land on different pages and the assertion catches it.
+        let mut repeats = None;
+        for r in 200..600 {
+            let pages = lay(r, false, false);
+            if pages.len() != 2 {
+                continue;
+            }
+            let (fp, lp) = (
+                word_pages(&pages, "Kalpha").0,
+                word_pages(&pages, "Klambda").1,
+            );
+            if fp == 1 && lp == 1 {
+                repeats = Some(r);
+                break;
+            }
+        }
+        let Some(r) = repeats else {
+            panic!("no filler length parks the target on the page break");
+        };
+
+        for (keep, widow) in [(true, false), (false, true), (true, true)] {
+            let pages = lay(r, keep, widow);
+            assert_eq!(pages.len(), 2, "fixture: two pages at {} repeats", r);
+            let (fp, lp) = (
+                word_pages(&pages, "Kalpha").0,
+                word_pages(&pages, "Klambda").1,
+            );
+            assert_eq!(
+                fp, lp,
+                "keep_lines={} widow_control={}: every line of the target on ONE page",
+                keep, widow
+            );
+        }
+    }
+
+    /// `w:keepNext`: the paragraph never ends up as the last thing on a page — when the
+    /// next paragraph's first line would not fit below it, it moves to the next page too.
+    #[test]
+    fn keep_next_moves_the_paragraph_to_its_next_paragraphs_page() {
+        let mk = |text: &str, keep: bool| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: text.into(),
+                ..Default::default()
+            });
+            p.properties.keep_next = keep;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |repeats: usize, keep: bool| {
+            let mut body = DocxBody::default();
+            body.blocks.push(DocxBlock::Paragraph(mk(
+                &"filler line ".repeat(repeats),
+                false,
+            )));
+            body.blocks.push(DocxBlock::Paragraph(mk("Amark", keep)));
+            body.blocks.push(DocxBlock::Paragraph(mk("Bmark", false)));
+            engine.layout_document(&body, "A4", "portrait", 72.0)
+        };
+        // Find a filler length that parks A at the page bottom WITHOUT keep-with-next:
+        // A's chars on page 0, B's on page 1. With keep-with-next A must join B.
+        let mut found = None;
+        for r in 300..600 {
+            let pages = lay(r, false);
+            if pages.len() != 2 {
+                continue;
+            }
+            let (fa, _) = word_pages(&pages, "Amark");
+            let (fb2, _) = word_pages(&pages, "Bmark");
+            if fa == 0 && fb2 == 1 {
+                found = Some(r);
+                break;
+            }
+        }
+        let Some(r) = found else {
+            panic!("no filler length reproduces the page-boundary fixture");
+        };
+        let without = lay(r, false);
+        let (fa0, _) = word_pages(&without, "Amark");
+        let (fb0, _) = word_pages(&without, "Bmark");
+        assert_eq!(
+            (fa0, fb0),
+            (0, 1),
+            "fixture: A last on page 1, B first on page 2"
+        );
+
+        let with = lay(r, true);
+        let (fa1, _) = word_pages(&with, "Amark");
+        let (fb1, _) = word_pages(&with, "Bmark");
+        assert_eq!(
+            fa1, fb1,
+            "keep-with-next: A is never the last thing on a page — it joins B on {}",
+            fb1
+        );
+    }
+
+    /// `w:contextualSpacing` ("Don't add interval between paragraphs of the same style"):
+    /// the same-style pair loses the between-paragraph space; a different style in between
+    /// restores it.
+    #[test]
+    fn contextual_spacing_suppresses_interval_between_same_style_paragraphs() {
+        let mk = |text: &str, style: Option<&str>, contextual: bool| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: text.into(),
+                ..Default::default()
+            });
+            p.style_id = style.map(|s| s.to_string());
+            p.properties.spacing_after = Some(567); // 1 cm after
+            p.properties.contextual_spacing = contextual;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |blocks: Vec<DocxBlock>| {
+            let mut body = DocxBody::default();
+            body.blocks = blocks;
+            engine.layout_document(&body, "A4", "portrait", 72.0)
+        };
+        let gap = |pages: &[LaidOutPage]| {
+            let p = &pages[0].paragraphs;
+            p[1].lines[0].y - p[0].lines[0].y
+        };
+        let cm = 567.0 * PT_TO_PX / 20.0;
+
+        // Same style + contextual on the FIRST (suppresses its after against the next)…
+        let same = lay(vec![
+            DocxBlock::Paragraph(mk("one", Some("Sty"), true)),
+            DocxBlock::Paragraph(mk("two", Some("Sty"), false)),
+        ]);
+        // …and the same pair WITHOUT the flag, for the control gap.
+        let plain = lay(vec![
+            DocxBlock::Paragraph(mk("one", Some("Sty"), false)),
+            DocxBlock::Paragraph(mk("two", Some("Sty"), false)),
+        ]);
+        assert!(
+            (gap(&plain) - gap(&same) - cm).abs() < 1.0,
+            "the 1 cm after-space collapses between same-style paragraphs: plain {} vs contextual {}",
+            gap(&plain),
+            gap(&same)
+        );
+
+        // A different style in between restores the spacing even with the flag on.
+        let mixed = lay(vec![
+            DocxBlock::Paragraph(mk("one", Some("Sty"), true)),
+            DocxBlock::Paragraph(mk("two", Some("Other"), false)),
+        ]);
+        assert!(
+            (gap(&mixed) - gap(&plain)).abs() < 1.0,
+            "a different-style neighbour keeps the interval: mixed {} vs plain {}",
+            gap(&mixed),
+            gap(&plain)
+        );
+    }
+
+    /// The line rule (`w:lineRule`) turns `w:line` into the real pitch: `exact` fixes it,
+    /// `atLeast` floors it at the natural height, `auto` keeps the 240ths factor.
+    #[test]
+    fn line_rule_exact_and_at_least_set_the_line_pitch() {
+        let para = |line: Option<i32>, rule: Option<LineSpacingRule>| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: "alpha beta gamma delta epsilon zeta eta theta iota kappa \
+                       lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega"
+                    .into(),
+                ..Default::default()
+            });
+            p.properties.spacing_line = line;
+            p.properties.spacing_line_rule = rule;
+            p
+        };
+        let (mut engine, _lib) = test_fonts();
+        let mut lay = |line: Option<i32>, rule: Option<LineSpacingRule>| {
+            let mut body = DocxBody::default();
+            body.blocks.push(DocxBlock::Paragraph(para(line, rule)));
+            engine.layout_document(&body, "A4", "portrait", 72.0)
+        };
+        let pitch = |pages: &[LaidOutPage]| {
+            let l = &pages[0].paragraphs[0].lines;
+            l[1].y - l[0].y
+        };
+        let auto = lay(Some(240), Some(LineSpacingRule::Auto));
+        // exact 24pt = 32px pitch, regardless of the font's natural line
+        let exact = lay(Some(480), Some(LineSpacingRule::Exact));
+        assert!(
+            (pitch(&exact) - 24.0 * PT_TO_PX).abs() < 1.0,
+            "exact 480 twips = 24 pt pitch: {}",
+            pitch(&exact)
+        );
+        // atLeast 480 twips floors the pitch above the natural single line
+        let at_least = lay(Some(480), Some(LineSpacingRule::AtLeast));
+        assert!(
+            pitch(&at_least) > pitch(&auto),
+            "atLeast 24 pt exceeds the natural pitch: {} vs {}",
+            pitch(&at_least),
+            pitch(&auto)
+        );
     }
 }

@@ -1,11 +1,11 @@
 {
-  "note": "Re-baked 2026-12-07: File tab now carries Open/Save/Download-As (spec-driven); the floating file-menu overlay over the tab strip is gone. File:file-export is a docserver-dependent err (no session in the static sweep), registered HONEST like the other state-empty refusals.",
+  "note": "Re-baked 2026-12-07: File tab now carries Open/Save/Download-As (spec-driven); the floating file-menu overlay over the tab strip is gone. File:file-export is a docserver-dependent err (no session in the static sweep), registered HONEST like the other state-empty refusals. Re-baked 2026-12-09 (DD-PARAGRAPH): Home gains the 'Paragraph ...' launcher (paragraphSettings, ok \u2014 the dialog opens) making 197 controls; find/replace answer find ok/replace ok since the DD-SEARCH dialog replaced their old statuses (two other\u2192ok flips).",
   "counts": {
-    "controls": 196,
+    "controls": 197,
     "DEAD": 0,
     "err": 1,
-    "ok": 147,
-    "other": 48,
+    "ok": 150,
+    "other": 46,
     "NO-DISPATCH": 0
   },
   "DEAD": {},
@@ -14,10 +14,10 @@
     "File:file-export"
   ],
   "CLOUD": {
-    "note": "CR-COMMANDS classification of the four cloud commands (tabbar::cloud_tab, the Online tab). The tab renders ONLY in a WOPI boot (?doc_id=wopi_<id> — wo-docserver hosting.rs mints it), so the static sweep never censuses these control ids: counts above stay untouched and sweep.sh still matches. save/download/openHistory are ALIVE (they must not be on ops::UNAVAILABLE); share is an honest err whose reason IS on ops::UNAVAILABLE.",
-    "cloud-save": "ok — the existing doc save path (file::saveFile: ODT serialize + PUT /api/documents/{id}/contents via docclient; standalone an honest local-only ok)",
-    "cloud-share": "err — honest refusal, reason registered UNAVAILABLE (ops/mod.rs): no share endpoint on the docserver (checked core/crates/wo-docserver/src) — sharing belongs to the WOPI host (OpenCloud)",
-    "cloud-download": "ok — real blob download of the docx (engine to_docx → Blob → object URL → anchor click, file::download_bytes)",
-    "cloud-history": "ok — the docserver's REAL snapshot endpoint GET /api/documents/{id}/versions (editor_docs::document_versions); standalone an honest err (no docserver session), the same docserver-dependent shape as File:file-export"
+    "note": "CR-COMMANDS classification of the four cloud commands (tabbar::cloud_tab, the Online tab). The tab renders ONLY in a WOPI boot (?doc_id=wopi_<id> \u2014 wo-docserver hosting.rs mints it), so the static sweep never censuses these control ids: counts above stay untouched and sweep.sh still matches. save/download/openHistory are ALIVE (they must not be on ops::UNAVAILABLE); share is an honest err whose reason IS on ops::UNAVAILABLE.",
+    "cloud-save": "ok \u2014 the existing doc save path (file::saveFile: ODT serialize + PUT /api/documents/{id}/contents via docclient; standalone an honest local-only ok)",
+    "cloud-share": "err \u2014 honest refusal, reason registered UNAVAILABLE (ops/mod.rs): no share endpoint on the docserver (checked core/crates/wo-docserver/src) \u2014 sharing belongs to the WOPI host (OpenCloud)",
+    "cloud-download": "ok \u2014 real blob download of the docx (engine to_docx \u2192 Blob \u2192 object URL \u2192 anchor click, file::download_bytes)",
+    "cloud-history": "ok \u2014 the docserver's REAL snapshot endpoint GET /api/documents/{id}/versions (editor_docs::document_versions); standalone an honest err (no docserver session), the same docserver-dependent shape as File:file-export"
   }
 }
