@@ -1455,6 +1455,16 @@ pub struct DocxParagraphProperties {
     pub spacing_line_rule: Option<LineSpacingRule>,
     pub keep_lines: bool,
     pub keep_next: bool,
+    /// Orphan/widow control (`w:widowControl`): keep at least two lines of the
+    /// paragraph together at a page break. `None` = the document did not say;
+    /// `Some(false)` is the explicit off (`w:widowControl w:val="0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widow_control: Option<bool>,
+    /// "Don't add interval between paragraphs of the same style"
+    /// (`w:contextualSpacing`): the space before/after this paragraph is
+    /// suppressed against an adjacent paragraph of the same style.
+    #[serde(default)]
+    pub contextual_spacing: bool,
     pub page_break_before: bool,
     pub outline_level: Option<u32>,
     /// Tab stops for this paragraph.
@@ -1505,6 +1515,8 @@ impl DocxParagraphProperties {
             spacing_line_rule: over.spacing_line_rule.or(self.spacing_line_rule),
             keep_lines: self.keep_lines || over.keep_lines,
             keep_next: self.keep_next || over.keep_next,
+            widow_control: over.widow_control.or(self.widow_control),
+            contextual_spacing: self.contextual_spacing || over.contextual_spacing,
             page_break_before: self.page_break_before || over.page_break_before,
             outline_level: over.outline_level.or(self.outline_level),
             tab_stops: if over.tab_stops.is_empty() {

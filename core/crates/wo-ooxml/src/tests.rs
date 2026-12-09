@@ -61,3 +61,89 @@ fn parts_split_roundtrip_model_json_equal() {
     let json3 = serde_json::to_string(&doc3).expect("doc3 model JSON");
     assert_eq!(json2, json3, "parse -> serialize must reach a fixed point");
 }
+
+/// DD-PARAGRAPH: the paragraph dialog's Line & page breaks flags must survive a
+/// parse -> serialize -> parse cycle in the TYPED model: `w:widowControl`
+/// (orphan control, on and the explicit off) and `w:contextualSpacing`
+/// ("Don't add interval between paragraphs of the same style") parse, round
+/// trip and re-parse to the same values, together with the existing
+/// keepLines/keepNext.
+#[test]
+fn keep_flags_widow_and_contextual_spacing_roundtrip() {
+    let doc_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:keepLines/><w:keepNext/><w:widowControl/><w:contextualSpacing/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>
+    <w:p><w:pPr><w:widowControl w:val="0"/></w:pPr><w:r><w:t>two</w:t></w:r></w:p>
+    <w:p><w:r><w:t>three</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        zip.start_file(
+            "[Content_Types].xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#)
+        .unwrap();
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(doc_xml.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+    let seed = buf;
+    let doc = OoxmlParser::new().parse(&seed).expect("parse seed");
+    let paras: Vec<_> = doc
+        .docx_body
+        .as_ref()
+        .expect("docx body")
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::model::DocxBlock::Paragraph(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paras.len(), 3);
+    let p1 = &paras[0].properties;
+    assert!(p1.keep_lines, "w:keepLines parses");
+    assert!(p1.keep_next, "w:keepNext parses");
+    assert_eq!(p1.widow_control, Some(true), "w:widowControl parses on");
+    assert!(p1.contextual_spacing, "w:contextualSpacing parses");
+    assert_eq!(
+        paras[1].properties.widow_control,
+        Some(false),
+        "w:widowControl w:val=0 parses as the explicit off"
+    );
+    assert!(
+        !paras[2].properties.contextual_spacing,
+        "untouched paragraph stays off"
+    );
+    assert_eq!(paras[2].properties.widow_control, None, "absent stays None");
+
+    // serialize -> parse: the flags survive in the typed model.
+    let bytes = OoxmlSerializer::new().serialize(&doc).expect("serialize");
+    let doc2 = OoxmlParser::new().parse(&bytes).expect("re-parse");
+    let paras2: Vec<_> = doc2
+        .docx_body
+        .as_ref()
+        .expect("docx body")
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::model::DocxBlock::Paragraph(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paras2[0].properties.widow_control, Some(true));
+    assert!(paras2[0].properties.contextual_spacing);
+    assert_eq!(paras2[1].properties.widow_control, Some(false));
+    assert!(paras2[0].properties.keep_lines && paras2[0].properties.keep_next);
+}

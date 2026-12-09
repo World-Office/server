@@ -767,6 +767,15 @@ impl OoxmlParser {
                 "keepNext" => {
                     props.keep_next = self.attr_val(child) != Some("false");
                 }
+                // `w:widowControl`: presence = on; `w:val="false"/"0"` = the explicit off.
+                "widowControl" => {
+                    let off = matches!(self.attr_val(child), Some("false") | Some("0"));
+                    props.widow_control = Some(!off);
+                }
+                // "Don't add interval between paragraphs of the same style" (presence = on).
+                "contextualSpacing" => {
+                    props.contextual_spacing = self.attr_val(child) != Some("false");
+                }
                 "pageBreakBefore" => {
                     props.page_break_before = self.attr_val(child) != Some("false");
                 }

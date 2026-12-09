@@ -205,6 +205,8 @@ impl OoxmlSerializer {
                 || para.properties.spacing_line.is_some()
                 || para.properties.keep_lines
                 || para.properties.keep_next
+                || para.properties.widow_control.is_some()
+                || para.properties.contextual_spacing
                 || para.properties.page_break_before
                 || para.properties.bidi
                 || para.properties.num_id.is_some()
@@ -317,6 +319,19 @@ impl OoxmlSerializer {
                 }
                 if para.properties.keep_next {
                     xml.push_str("<w:keepNext/>");
+                }
+                // Orphan/widow control: `w:widowControl` (on) or the explicit
+                // `w:val="0"` off — Word writes the element in both states
+                // once the user touches the setting.
+                if let Some(on) = para.properties.widow_control {
+                    if on {
+                        xml.push_str("<w:widowControl/>");
+                    } else {
+                        xml.push_str("<w:widowControl w:val=\"0\"/>");
+                    }
+                }
+                if para.properties.contextual_spacing {
+                    xml.push_str("<w:contextualSpacing/>");
                 }
                 if para.properties.page_break_before {
                     xml.push_str("<w:pageBreakBefore/>");
