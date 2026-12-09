@@ -52,7 +52,20 @@ pub fn woProbeBold(use_app_doc: bool) -> String {
 }
 
 thread_local! {
+    /// The document handle the editor is editing — set once at open (`App`), read by the
+    /// co-edit link (`apply_remote_op`) and the probes. 0 = no document yet.
     static APP_HANDLE: std::cell::RefCell<u32> = const { std::cell::RefCell::new(0) };
+}
+
+/// The engine handle of the open document (0 = none yet). The co-edit link reads it to
+/// apply remote ops through the engine's `apply_op` path.
+pub(crate) fn app_handle() -> u32 {
+    APP_HANDLE.with(|h| *h.borrow())
+}
+
+/// Replace the app handle (the co-edit tests point the remote-op path at a fresh model).
+pub(crate) fn set_app_handle(h: u32) {
+    APP_HANDLE.with(|slot| *slot.borrow_mut() = h);
 }
 
 // ── WOPI user identity (CE-IDENTITY) ────────────────────────────────────
@@ -77,6 +90,39 @@ thread_local! {
     #[allow(non_upper_case_globals)]
     static wo_user: std::cell::RefCell<String> =
         std::cell::RefCell::new(DEMO_USER.to_string());
+}
+
+thread_local! {
+    /// The boot's raw WOPI user id (the docserver's `/user` payload `user_id`), when the
+    /// host names one. The co-edit session uses it as the participant id so the service's
+    /// self-echo filter can tell one peer from another; a boot without a named id falls
+    /// back to a per-page-load id (wasm) or the host sentinel (`coedit_user_id`).
+    #[allow(non_upper_case_globals)]
+    static wo_uid: std::cell::RefCell<String> =
+        std::cell::RefCell::new(BOOT_HOST_UID.to_string());
+}
+
+/// The sentinel user id before identity resolved (and the host twin).
+const BOOT_HOST_UID: &str = "boot-host";
+
+/// The co-edit participant id: the WOPI host's raw `UserId` when named, else a
+/// per-page-load id under wasm (two anonymous boots must not share an id — each would
+/// swallow the other's frames as self-echo). The host twin keeps the sentinel.
+pub fn coedit_user_id() -> String {
+    let stored = wo_uid.with(|u| u.borrow().clone());
+    if stored != BOOT_HOST_UID {
+        return stored;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let id = format!("boot-{}", (js_sys::Math::random() * 1.0e9) as u64);
+        wo_uid.with(|u| *u.borrow_mut() = id.clone());
+        id
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stored
+    }
 }
 
 /// The presence name of the user this editor session belongs to: the WOPI
@@ -146,6 +192,11 @@ pub fn woProbe(what: String) -> String {
         // gate checks `window.woProbe('user')` on the `?doc` boot ("Demo User")
         // and on a WOPI boot (the host's UserFriendlyName).
         "user" => current_user(),
+        // CE-CLIENT: the co-edit link — `woProbe("coedit")` is the link state (solo /
+        // joined / degraded + session id + roster size), `woProbe("cursors")` the remote
+        // cursors, render-ready.
+        "cursors" => ribbon::ops::coedit::probe_cursors(),
+        "coedit" => ribbon::ops::coedit::probe_state(),
         _ => format!("unknown probe {what}"),
     }
 }
@@ -559,8 +610,21 @@ pub fn start() {
                     if let Ok(bytes) = fetch_doc(&url).await {
                         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                             wo_user.with(|u| *u.borrow_mut() = user_display_name(&v));
+                            // CE-CLIENT: the raw user id is the co-edit participant id —
+                            // stable across the host's reloads, unique per named user.
+                            if let Some(uid) = v
+                                .get("user_id")
+                                .and_then(|x| x.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                wo_uid.with(|u| *u.borrow_mut() = uid.to_string());
+                            }
                         }
                     }
+                    // CE-CLIENT: a WOPI-backed doc joins its co-authoring session
+                    // (all best-effort — a failed join leaves the editor solo).
+                    ribbon::ops::coedit::maybe_join(&base, &id);
                 }
                 mount();
             }),

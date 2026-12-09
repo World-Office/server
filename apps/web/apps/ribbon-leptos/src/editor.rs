@@ -85,6 +85,10 @@ impl PageView {
         if let Ok(f) = d.run_formatting() {
             pressed.set(pressed_from_formatting(&f));
         }
+        // CE-CLIENT: the caret is also a co-edit cursor frame (deduped in the link; a
+        // no-op when not in a session). The engine's cursor JSON has no selection end,
+        // so the frame is a collapsed caret — best-effort, like the rest of the link.
+        crate::ribbon::ops::coedit::publish_cursor(d.cursor_path_json(), None);
     }
 }
 
@@ -193,7 +197,14 @@ impl Host {
         }
         e.prevent_default();
         let d = Doc::from_handle(self.doc);
-        self.apply(d.key(&key, ctrl, e.shift_key()), &format!("key {key}"));
+        let at = d.cursor_path_json();
+        let result = d.key(&key, ctrl, e.shift_key());
+        // CE-CLIENT: Backspace/Delete are model deletions — ship them (a no-op when not
+        // in a session). Everything else (navigation, undo/redo) stays local.
+        if result.is_ok() {
+            crate::ribbon::ops::coedit::publish_key_delete(&key, at);
+        }
+        self.apply(result, &format!("key {key}"));
     }
 
     /// Text the browser put into the textarea: typed characters, mobile keyboards, dictation,
@@ -237,7 +248,13 @@ impl Host {
             return;
         }
         self.committed.update(|c| c.push_str(text));
-        self.apply(Doc::from_handle(self.doc).insert_text(text), what);
+        let d = Doc::from_handle(self.doc);
+        let at = d.cursor_path_json(); // the PRE-insert caret: where the text lands
+        let result = d.insert_text(text);
+        if result.is_ok() {
+            crate::ribbon::ops::coedit::publish_insert(at, text);
+        }
+        self.apply(result, what);
     }
 
     /// `(x, y)` in canvas px: CSS px corrected for any CSS scaling of the canvas.
@@ -439,6 +456,9 @@ pub fn Editor(
     pressed: Pressed,
     status: RwSignal<String>,
 ) -> impl IntoView {
+    // CE-CLIENT: bind the view seam to the co-edit link (a no-op binding on plain boots
+    // — the link only ever joins on a WOPI boot) and the caret store for remote cursors.
+    crate::ribbon::ops::coedit::bind_view(view, pressed, status);
     let host = Host {
         doc,
         view,

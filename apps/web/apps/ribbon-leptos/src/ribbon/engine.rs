@@ -145,7 +145,11 @@ impl Doc {
         let layout = if let Some(fmt) = command_to_format(cmd.command, v) {
             // Toggle semantics: applying "bold" to an already-bold run must un-bold it.
             let fmt = toggle_off_if_pressed(cmd, fmt, pressed);
-            wo_renderer_wasm::apply_formatting(h, &fmt, s, o, m)?
+            let layout = wo_renderer_wasm::apply_formatting(h, &fmt, s, o, m)?;
+            // CE-CLIENT: the formatting is a local model op — ship it to the session
+            // (format over the caret path, same attrs; a no-op when not in a session).
+            super::ops::coedit::publish_format(h, &fmt);
+            layout
         } else if let Some(op) = structure_op_for_command(cmd.command) {
             let layout = wo_renderer_wasm::apply_structure_op(h, op, s, o, m)?;
             record_macro_step(op, v);
@@ -270,6 +274,18 @@ impl Doc {
         serde_json::from_str::<Caret>(&wo_renderer_wasm::get_cursor_position(self.0))
             .ok()
             .map(|c| (c.x, c.y))
+    }
+
+    /// The caret as a co-edit path (`{"kind":"text","para":…,"run":…,"char":…}`) — the
+    /// `wo_common::Path` Json that ops and cursor events are addressed by. The engine's
+    /// cursor JSON carries no run, so run is 0 (best-effort: the remote engine locates
+    /// the run from the char offset itself). `None` before the first click/edit.
+    pub fn cursor_path_json(&self) -> Option<String> {
+        let v: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_cursor_position(self.0)).ok()?;
+        let para = v["para"].as_u64()?;
+        let char = v["charIdx"].as_u64()?;
+        Some(crate::ribbon::ops::coedit::coedit_path(para, char).to_string())
     }
 
     /// Selection highlight rectangles, per page.

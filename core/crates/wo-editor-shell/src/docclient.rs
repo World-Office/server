@@ -100,6 +100,26 @@ pub(crate) async fn send(
     url: String,
     body: Option<Vec<u8>>,
 ) -> Result<(u16, Vec<u8>), String> {
+    send_typed(method, url, body, None).await
+}
+
+/// One HTTP exchange carrying an explicit `Content-Type` — the Json posts (the co-edit
+/// join flow): the receiving axum `Json` extractor refuses a body without the header
+/// (415 Unsupported Media Type), so the co-edit session calls must speak it.
+pub(crate) async fn send_json(
+    method: &str,
+    url: String,
+    body: Vec<u8>,
+) -> Result<(u16, Vec<u8>), String> {
+    send_typed(method, url, Some(body), Some("application/json")).await
+}
+
+async fn send_typed(
+    method: &str,
+    url: String,
+    body: Option<Vec<u8>>,
+    content_type: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
     // Host-test seam: `cargo test` runs without a browser, so the tests stand in for the
     // network. Never set on a wasm32 build (the cfg makes it not exist there).
     #[cfg(test)]
@@ -113,7 +133,7 @@ pub(crate) async fn send(
             return reply;
         }
     }
-    browser_fetch(method, &url, body).await
+    browser_fetch(method, &url, body, content_type).await
 }
 
 #[cfg(test)]
@@ -142,10 +162,18 @@ async fn browser_fetch(
     method: &str,
     url: &str,
     body: Option<Vec<u8>>,
+    content_type: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
     let win = web_sys::window().ok_or("no window")?;
-    let init = web_sys::RequestInit::new();
+    let mut init = web_sys::RequestInit::new();
     init.set_method(method);
+    if let Some(ct) = content_type {
+        let headers = web_sys::Headers::new().map_err(|_| "{url}: headers rejected".to_string())?;
+        headers
+            .set("Content-Type", ct)
+            .map_err(|_| "{url}: content-type rejected".to_string())?;
+        init.headers(&headers.into());
+    }
     if let Some(bytes) = &body {
         init.set_body(&js_sys::Uint8Array::from(bytes.as_slice()).into());
     }
@@ -175,8 +203,9 @@ async fn browser_fetch(
     method: &str,
     url: &str,
     body: Option<Vec<u8>>,
+    content_type: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let _ = (method, body);
+    let _ = (method, body, content_type);
     Err(format!(
         "{url}: no browser fetch on the host — the docserver client only ships in the wasm build"
     ))

@@ -32,6 +32,7 @@
 
 pub mod app_frame;
 pub mod canvas;
+pub mod coedit;
 pub mod command_bus;
 pub mod conversion;
 pub mod docclient;
