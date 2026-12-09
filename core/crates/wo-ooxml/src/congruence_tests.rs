@@ -401,6 +401,103 @@ fn test_hyperlink_round_trip() {
     assert!(document.contains(" after"));
 }
 
+/// The ScreenTip (`w:tooltip`) and the internal anchor (`w:anchor`) ride the
+/// `<w:hyperlink>` wrapper: the parser lands them on the inner runs, the
+/// serializer re-emits them on the regrouped wrapper, and a full round trip
+/// keeps both.
+#[test]
+fn test_hyperlink_tooltip_and_anchor_round_trip() {
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+        zip.start_file(
+            "[Content_Types].xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p>
+      <w:hyperlink r:id="rId7" w:tooltip="External tip">
+        <w:r><w:t>out</w:t></w:r>
+      </w:hyperlink>
+      <w:hyperlink w:anchor="bm1" w:tooltip="Jump to bm1">
+        <w:r><w:t>in</w:t></w:r>
+      </w:hyperlink>
+    </w:p>
+  </w:body>
+</w:document>"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+    }
+    let input = buf;
+
+    // Parse: the tooltip lands on every inner run, together with its rid/anchor.
+    let parser = OoxmlParser::new();
+    let doc = parser.parse(&input).expect("parse should succeed");
+    let paras = doc
+        .docx_body
+        .as_ref()
+        .expect("docx body present")
+        .paragraphs();
+    assert_eq!(paras[0].runs.len(), 2);
+    assert_eq!(
+        (paras[0].runs[0].hyperlink_rid.as_deref(), paras[0].runs[0].hyperlink_tooltip.as_deref()),
+        (Some("rId7"), Some("External tip"))
+    );
+    assert_eq!(
+        (
+            paras[0].runs[1].hyperlink_anchor.as_deref(),
+            paras[0].runs[1].hyperlink_tooltip.as_deref()
+        ),
+        (Some("bm1"), Some("Jump to bm1"))
+    );
+
+    // Serialize: the tooltips ride the regrouped wrappers again.
+    let serializer = OoxmlSerializer::new();
+    let out = serializer
+        .serialize(&doc)
+        .expect("serialize should succeed");
+    let document = document_xml(&out);
+    assert!(
+        document.contains(r#"<w:hyperlink r:id="rId7" w:tooltip="External tip">"#),
+        "external tooltip re-emitted on the wrapper: {document}"
+    );
+    assert!(
+        document.contains(r#"<w:hyperlink w:anchor="bm1" w:tooltip="Jump to bm1">"#),
+        "internal tooltip re-emitted on the wrapper: {document}"
+    );
+
+    // And a reopen sees tooltip + anchor again (persistence).
+    let doc2 = parser.parse(&out).expect("re-parse should succeed");
+    let paras2 = doc2
+        .docx_body
+        .as_ref()
+        .expect("docx body present")
+        .paragraphs();
+    assert_eq!(paras2[0].runs[0].hyperlink_tooltip.as_deref(), Some("External tip"));
+    assert_eq!(paras2[0].runs[1].hyperlink_anchor.as_deref(), Some("bm1"));
+    assert_eq!(paras2[0].runs[1].hyperlink_tooltip.as_deref(), Some("Jump to bm1"));
+}
+
 /// Build a minimal DOCX containing a table with borders, column widths,
 /// a vertical merge, and a `tblGrid` with `gridCol` definitions.
 fn docx_with_table() -> Vec<u8> {

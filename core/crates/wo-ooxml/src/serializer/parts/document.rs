@@ -504,10 +504,17 @@ impl OoxmlSerializer {
                     }
                     // P2-06: internal (bookmark-target) hyperlinks group
                     // consecutive runs sharing w:anchor into one
-                    // <w:hyperlink w:anchor="..."> wrapper.
+                    // <w:hyperlink w:anchor="..."> wrapper. The ScreenTip
+                    // rides the wrapper (w:tooltip) — the runs of one group
+                    // carry the same one.
                     if let Some(anchor) = run.hyperlink_anchor.as_deref() {
+                        let tip = run
+                            .hyperlink_tooltip
+                            .as_deref()
+                            .map(|t| format!(" w:tooltip=\"{}\"", escape_xml(t)))
+                            .unwrap_or_default();
                         xml.push_str(&format!(
-                            r#"<w:hyperlink w:anchor="{}">"#,
+                            r#"<w:hyperlink w:anchor="{}"{tip}>"#,
                             escape_xml(anchor)
                         ));
                         while i < para.runs.len()
@@ -523,7 +530,14 @@ impl OoxmlSerializer {
                     i += 1;
                 }
                 Some(rid) => {
-                    xml.push_str(&format!("<w:hyperlink r:id=\"{}\">", escape_xml(rid)));
+                    // The ScreenTip rides the wrapper (w:tooltip) — the runs
+                    // of one group carry the same one.
+                    let tip = run
+                        .hyperlink_tooltip
+                        .as_deref()
+                        .map(|t| format!(" w:tooltip=\"{}\"", escape_xml(t)))
+                        .unwrap_or_default();
+                    xml.push_str(&format!("<w:hyperlink r:id=\"{}\"{tip}>", escape_xml(rid)));
                     while i < para.runs.len() && para.runs[i].hyperlink_rid.as_deref() == Some(rid)
                     {
                         xml.push_str(&self.serialize_run(&para.runs[i], del_depth > 0));

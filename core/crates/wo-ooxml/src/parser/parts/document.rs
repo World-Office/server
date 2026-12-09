@@ -493,6 +493,11 @@ impl OoxmlParser {
                     // P2-06: internal links carry w:anchor (a bookmark
                     // name) instead of r:id — no relationship involved.
                     let anchor = self.attr_ns(child, "anchor").map(|s| s.to_string());
+                    // The ScreenTip (`w:tooltip`) rides the wrapper too —
+                    // every inner run carries it so the serializer can
+                    // re-emit it on the regrouped `<w:hyperlink>`.
+                    let tooltip =
+                        child.attribute((Self::W_NS, "tooltip")).map(|s| s.to_string());
                     for r in child.children() {
                         if r.is_element()
                             && r.tag_name().name() == "r"
@@ -503,6 +508,7 @@ impl OoxmlParser {
                             if rid.is_none() {
                                 run.hyperlink_anchor = anchor.clone();
                             }
+                            run.hyperlink_tooltip = tooltip.clone();
                             runs.push(run);
                         }
                     }
@@ -607,6 +613,7 @@ impl OoxmlParser {
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
+                    let tooltip = c.attribute((Self::W_NS, "tooltip")).map(|s| s.to_string());
                     for r in c.children() {
                         if r.is_element()
                             && r.tag_name().name() == "r"
@@ -617,6 +624,7 @@ impl OoxmlParser {
                             if rid.is_none() {
                                 run.hyperlink_anchor = anchor.clone();
                             }
+                            run.hyperlink_tooltip = tooltip.clone();
                             runs.push(run);
                         }
                     }
@@ -658,6 +666,7 @@ impl OoxmlParser {
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
+                    let tooltip = c.attribute((Self::W_NS, "tooltip")).map(|s| s.to_string());
                     for r in c.children() {
                         if r.is_element()
                             && r.tag_name().name() == "r"
@@ -668,6 +677,7 @@ impl OoxmlParser {
                             if rid.is_none() {
                                 run.hyperlink_anchor = anchor.clone();
                             }
+                            run.hyperlink_tooltip = tooltip.clone();
                             runs.push(run);
                         }
                     }
@@ -910,6 +920,7 @@ impl OoxmlParser {
             drawing: None,
             hyperlink_rid: None,
             hyperlink_anchor: None,
+            hyperlink_tooltip: None,
             field: None,
             bookmark: None,
             sdt: None,
