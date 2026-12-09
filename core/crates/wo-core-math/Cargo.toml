@@ -1,0 +1,13 @@
+[package]
+name = "wo-core-math"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "The dependency-free scalar decision core of World-Office: co-edit revision bookkeeping and the zoom/fit rule, shared verbatim by the editor shell and the ribbon."
+
+[lib]
+
+# Deliberately empty and bottom-most: the pure core carries NO dependencies at all
+# (scalar types only — the shape formal-verification tools accept).
+[dependencies]

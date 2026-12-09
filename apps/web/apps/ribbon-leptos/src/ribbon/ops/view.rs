@@ -54,12 +54,12 @@ pub const MAX_ZOOM: f64 = 5.0;
 /// zoomIn / zoomOut move by ten percentage points.
 pub const STEP: f64 = 0.10;
 /// Room the fit modes leave around the page (all sides together), in CSS px.
-pub const FIT_MARGIN: f64 = 48.0;
-/// The DEFAULT open view's gutter, all sides together. OO's measured rule (DocumentServer 9.4,
-/// same fixture, 827..1920px): zoom = min(100%, fit), where fit leaves just 20px total around
-/// the page — it NEVER scales above 100%, and only shrinks when the page would overflow. At
-/// 1600px the page is a 100% 816px sheet centred in the viewer; at 827px it is 85%.
-pub const AUTOFIT_MARGIN: f64 = 20.0;
+/// Hoisted to wo-core-math — this alias keeps the ribbon on the single definition.
+pub const FIT_MARGIN: f64 = crate::wo_core_math::FIT_MARGIN_PX;
+/// The DEFAULT open view's gutter lives in wo-core-math too (`AUTOFIT_MARGIN_PX = 20`):
+/// `autofit_pct` below applies it with the cap-100 on-open rule; OO's measured rule
+/// (DocumentServer 9.4, same fixture, 827..1920px) is zoom = min(100%, fit) — it NEVER
+/// scales above 100% and only shrinks when the page would overflow.
 /// The custom property `styles/ops-view.css` binds `.page { zoom: var(--wo-zoom, 1) }` to.
 const ZOOM_PROPERTY: &str = "--wo-zoom";
 /// Body class of the dark document (styles in `styles/ops-view.css`).
@@ -329,9 +329,12 @@ fn fit_factor(
     if current_zoom <= 0.0 || page_w <= 0.0 || !z.is_finite() {
         return 1.0; // no page / no container measured: leave the view alone
     }
-    (z * 100.0)
-        .floor()
-        .clamp(MIN_ZOOM * 100.0, MAX_ZOOM * 100.0)
+    // The floor + clamp tail of the fit rule lives in wo-core-math.
+    crate::wo_core_math::fit_pct(
+        z * 100.0,
+        (MIN_ZOOM * 100.0) as u32,
+        (MAX_ZOOM * 100.0) as u32,
+    ) as f64
         / 100.0
 }
 
@@ -524,9 +527,8 @@ fn do_fit(zoom: RwSignal<f64>) -> bool {
         return false;
     }
     // OO's default view: never above 100%; below that, fit leaving the small default gutter.
-    let avail = a.container_w - AUTOFIT_MARGIN;
-    let z = (avail / a.page_w * 100.0).floor() / 100.0;
-    let z = clamp_zoom(z.min(1.0));
+    // The whole rule (20px gutter, cap 100, floor + [25, 100] clamp) lives in wo-core-math.
+    let z = crate::wo_core_math::autofit_pct(a.container_w, a.page_w) as f64 / 100.0;
     if z.is_finite() && z > 0.0 && write_dom_zoom(z).is_ok() {
         zoom.set(z);
         true
