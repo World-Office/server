@@ -35,6 +35,7 @@ pub mod canvas;
 pub mod coedit;
 pub mod command_bus;
 pub mod conversion;
+pub mod converge;
 pub mod docclient;
 pub mod model;
 
