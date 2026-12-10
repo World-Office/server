@@ -156,35 +156,117 @@ fn insert_page_number(ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// A caption: a new paragraph after the caret's block — the label, a `SEQ <label> \* ARABIC`
-/// field whose cached result is the caption's number, a separator and the text — exactly
-/// Word's own caption line ("Figure 1: Results"). `value` is `<label>: <text>` or just
-/// `<text>` (label defaults to `Figure`); the number is the 1-based position among the
-/// document's `SEQ <label>` paragraphs, computed by the table-of-figures engine
+/// A caption: a new paragraph after the caret's block — the label, a `SEQ <label>` field
+/// whose cached result is the caption's number, a separator and the text — exactly Word's
+/// own caption line ("Figure 1: Results"). `value` is the panel's plain string
+/// `<label>: <text>` / `<text>` (label defaults to `Figure`), or the caption dialog's JSON
+/// `{label?, text?, numbering?, includeChapter?, chapterStyle?, separator?, excludeLabel?}`:
+/// `numbering` is the SEQ ` \* ` format (ARABIC / alphabetic / ALPHABETIC / roman / ROMAN,
+/// default ARABIC), `separator` is the text between the number and the caption text
+/// (default `": "`), `excludeLabel` drops the visible label run, and `includeChapter` +
+/// `chapterStyle` compose Word's chapter-numbered ` SEQ <label> \r <n> \* <fmt> ` form —
+/// `n` is the 1-based position of the caret's block among the document's `chapterStyle`
+/// paragraphs, and a style that resolves to nothing is an honest Err rather than a field
+/// that renders nothing. The number is computed by the table-of-figures engine
 /// (`toc::number_captions`), so every earlier caption of the same label stays numbered.
 fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let value = value.trim();
-    let (label, text) = match value.split_once(':') {
-        // "Table: Prices" — a label (one word) before the colon; the rest is the text.
-        Some((l, t))
-            if !l.is_empty() && !l.contains(char::is_whitespace) && !t.trim().is_empty() =>
-        {
-            (l, t.trim())
+    // The dialog's structured form — taken ONLY when the whole value is a JSON object, so a
+    // plain caption text that happens to start with `{` stays text (the panel's string form
+    // keeps working byte-for-byte).
+    let spec = parse_caption_spec(value);
+    let (label, text, instruction, separator, exclude_label) = match &spec {
+        Some(spec) => {
+            let label = spec.label.as_deref().unwrap_or("Figure").trim();
+            if label.is_empty() {
+                return Err("the caption label must not be empty".into());
+            }
+            let text = spec.text.as_deref().unwrap_or_default().trim();
+            if text.is_empty() {
+                return Err("type the caption text (or \"Table: the text\" for another label)"
+                    .into());
+            }
+            let fmt = spec.numbering.as_deref().unwrap_or("ARABIC");
+            if !matches!(
+                fmt,
+                "ARABIC" | "alphabetic" | "ALPHABETIC" | "roman" | "ROMAN"
+            ) {
+                return Err(format!(
+                    "`{fmt}` is not a caption numbering (ARABIC, alphabetic, ALPHABETIC, roman, ROMAN)"
+                ));
+            }
+            // The chapter-numbered form: ` SEQ <label> \r <n> \* <fmt> ` — n counts the
+            // document's `chapterStyle` paragraphs up to (and including) the caret's block.
+            let instruction = if spec.include_chapter.unwrap_or(false) {
+                let style = spec.chapter_style.as_deref().unwrap_or_default().trim();
+                if style.is_empty() {
+                    return Err(
+                        "pick the chapter style to number by (\"Chapter starts with style\")"
+                            .into(),
+                    );
+                }
+                let block = ctx.cursor.para.min(ctx.body.blocks.len().saturating_sub(1));
+                let n = chapter_number(ctx.body, block, style);
+                match n {
+                    Some(n) => format!(" SEQ {label} \\r {n} \\* {fmt} "),
+                    None => {
+                        return Err(format!(
+                            "cannot resolve the chapter number — no `{style}` paragraph at or above the caret"
+                        ))
+                    }
+                }
+            } else {
+                format!(" SEQ {label} \\* {fmt} ")
+            };
+            (
+                label.to_string(),
+                text.to_string(),
+                instruction,
+                spec.separator
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_CAPTION_SEPARATOR.into()),
+                spec.exclude_label.unwrap_or(false),
+            )
         }
-        // "Note: a thing: with colons" is text that happens to contain a colon — all of it is the text.
-        Some(_) => ("Figure", value),
-        _ if !value.is_empty() => ("Figure", value),
-        _ => return Err("type the caption text (or \"Table: the text\" for another label)".into()),
+        // The panel's plain `Label: text` / `text` string — today's shape, untouched.
+        None => {
+            let (label, text) = match value.split_once(':') {
+                // "Table: Prices" — a label (one word) before the colon; the rest is the text.
+                Some((l, t))
+                    if !l.is_empty() && !l.contains(char::is_whitespace) && !t.trim().is_empty() =>
+                {
+                    (l, t.trim())
+                }
+                // "Note: a thing: with colons" is text that happens to contain a colon — all of it is the text.
+                Some(_) => ("Figure", value),
+                _ if !value.is_empty() => ("Figure", value),
+                _ => {
+                    return Err(
+                        "type the caption text (or \"Table: the text\" for another label)".into()
+                    )
+                }
+            };
+            (
+                label.to_string(),
+                text.to_string(),
+                format!(" SEQ {label} \\* ARABIC "),
+                DEFAULT_CAPTION_SEPARATOR.into(),
+                false,
+            )
+        }
     };
     let block = ctx.cursor.para.min(ctx.body.blocks.len().saturating_sub(1));
-    let field = make_field(&format!(" SEQ {label} \\* ARABIC "), "");
-    let mut runs = vec![DocxRun {
-        text: format!("{label} "),
-        ..Default::default()
-    }];
+    let field = make_field(&instruction, "");
+    let mut runs = Vec::new();
+    if !exclude_label {
+        runs.push(DocxRun {
+            text: format!("{label} "),
+            ..Default::default()
+        });
+    }
     runs.extend(field_runs(&field));
     runs.push(DocxRun {
-        text: format!(": {text}"),
+        text: format!("{separator}{text}"),
         ..Default::default()
     });
     ctx.body.blocks.insert(
@@ -195,8 +277,62 @@ fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             ..Default::default()
         }),
     );
-    super::toc::number_captions(ctx.body, label);
+    super::toc::number_captions(ctx.body, &label);
     Ok(())
+}
+
+/// The text between a caption's number and its text — today's plain-path shape, the dialog's
+/// prefill and the JSON default (Word's own "Figure 1: Results" colon).
+const DEFAULT_CAPTION_SEPARATOR: &str = ": ";
+
+/// The caption dialog's structured value, when `value` IS one: a JSON object carrying any of
+/// `label` / `text` / `numbering` / `includeChapter` / `chapterStyle` / `separator` /
+/// `excludeLabel` (unknown keys ignored). Anything else — including a plain string that
+/// merely starts with `{` — is `None` and the plain parse takes it.
+fn parse_caption_spec(value: &str) -> Option<CaptionSpec> {
+    let v: serde_json::Value = serde_json::from_str(value).ok()?;
+    let o = v.as_object()?;
+    let str_of = |k: &str| o.get(k).and_then(|x| x.as_str()).map(Into::into);
+    Some(CaptionSpec {
+        label: str_of("label"),
+        text: str_of("text"),
+        numbering: str_of("numbering"),
+        include_chapter: o.get("includeChapter").and_then(|x| x.as_bool()),
+        chapter_style: str_of("chapterStyle"),
+        separator: str_of("separator"),
+        exclude_label: o.get("excludeLabel").and_then(|x| x.as_bool()),
+    })
+}
+
+/// The caption dialog's fields (see [`parse_caption_spec`] for the wire keys).
+struct CaptionSpec {
+    label: Option<String>,
+    text: Option<String>,
+    numbering: Option<String>,
+    include_chapter: Option<bool>,
+    chapter_style: Option<String>,
+    separator: Option<String>,
+    exclude_label: Option<bool>,
+}
+
+/// Word's chapter number for a caption inserted at `block`: the 1-based count of the
+/// document's `style` paragraphs up to and including that block. `None` when the style
+/// resolves to nothing — a ` \r ` of 0 would render a caption numbered 0.
+fn chapter_number(body: &DocxBody, block: usize, style: &str) -> Option<usize> {
+    let mut n = 0usize;
+    for (bi, b) in body.blocks.iter().enumerate() {
+        if bi > block {
+            break;
+        }
+        let DocxBlock::Paragraph(p) = b else { continue };
+        if p.style_id
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(style))
+        {
+            n += 1;
+        }
+    }
+    (n > 0).then_some(n)
 }
 
 /// A cross-reference to a bookmark: a `REF <bookmark> \h` field at the caret whose cached
@@ -586,6 +722,220 @@ mod fields_tests {
             "{xml}"
         );
         assert_eq!(xml.matches("w:fldChar ").count(), 3, "one field: {xml}");
+    }
+
+    /// The caption dialog's structured JSON: label / text / numbering / separator /
+    /// excludeLabel compose the same caption paragraph the panel's plain string does, with
+    /// the ` \* ` format the dialog picked, the chosen separator and no label run when the
+    /// label is excluded. The plain path's tests above are the regression baseline.
+    #[test]
+    fn a_json_caption_carries_the_dialog_spec() {
+        let mut ctx = ctx_with("abc", 1);
+        apply(
+            "insert-caption",
+            r#"{"label":"Table","text":"Prices"}"#,
+            &mut ctx,
+        )
+        .expect("caption");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Table \\* ARABIC ");
+        assert_eq!(p.fields[0].cached_result.as_deref(), Some("1"));
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Table 1: Prices"), "{shown}");
+
+        // numbering → the ` \* ` switch, and number_captions spells it: the newest roman
+        // caption is "i" (document order), the earlier ARABIC one renumbers to "2".
+        apply(
+            "insert-caption",
+            r#"{"text":"Prices","numbering":"roman"}"#,
+            &mut ctx,
+        )
+        .expect("roman");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Figure \\* roman ");
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("i"),
+            "the newest caption is number 1, in roman"
+        );
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[2] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("1"),
+            "another label's numbering is untouched (Figure ≠ Table)"
+        );
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Figure i: Prices"), "{shown}");
+
+        // The separator is the text between the number and the text (verbatim); an
+        // excluded label leaves no "Table " run behind.
+        apply(
+            "insert-caption",
+            r#"{"label":"Table","text":"Costs","numbering":"ROMAN","separator":". ","excludeLabel":true}"#,
+            &mut ctx,
+        )
+        .expect("excluded");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Table \\* ROMAN ");
+        assert_eq!(p.fields[0].cached_result.as_deref(), Some("I"));
+        let texts: Vec<&str> = p.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            !texts.iter().any(|t| t.starts_with("Table ")),
+            "no label run: {texts:?}"
+        );
+        assert!(texts.contains(&". Costs"), "{texts:?}");
+        // The older caption OF THE SAME LABEL renumbers up: document order wins.
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[3] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("2"),
+            "the older Table caption is renumbered"
+        );
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("I. Costs"), "{shown}");
+    }
+
+    /// A chapter-numbered caption: `includeChapter` + `chapterStyle` compose
+    /// ` SEQ <label> \r <n> ` — n is the caret block's 1-based position among the
+    /// document's `chapterStyle` paragraphs (style ids case-insensitively). A style that
+    /// resolves to nothing is an honest Err — nothing lands.
+    #[test]
+    fn a_chapter_caption_composes_the_r_switch_from_the_document_styles() {
+        let body = Box::leak(Box::new(DocxBody {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "Intro".into(),
+                        ..Default::default()
+                    }],
+                    style_id: Some("Heading1".into()),
+                    ..Default::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "abc".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "Next".into(),
+                        ..Default::default()
+                    }],
+                    style_id: Some("heading1".into()),
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }));
+        let mut ctx = OpCtx {
+            doc_handle: u32::MAX,
+            body,
+            cursor: CursorPos {
+                para: 2,
+                char_idx: 0,
+                ..Default::default()
+            },
+            ranged: None,
+        };
+        apply(
+            "insert-caption",
+            r#"{"label":"Table","text":"Prices","includeChapter":true,"chapterStyle":"Heading1"}"#,
+            &mut ctx,
+        )
+        .expect("chapter caption");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[3] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Table \\r 2 \\* ARABIC ");
+        assert_eq!(p.fields[0].cached_result.as_deref(), Some("2"));
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Table 2: Prices"), "{shown}");
+        // The instruction round-trips (the complex form, `\r` switch included).
+        let xml = serialized(ctx.body).0;
+        assert!(
+            xml.contains("<w:instrText xml:space=\"preserve\"> SEQ Table \\r 2 \\* ARABIC </w:instrText>"),
+            "{xml}"
+        );
+
+        // An unresolvable chapter style is refused by name; nothing lands.
+        let n = ctx.body.blocks.len();
+        let e = apply(
+            "insert-caption",
+            r#"{"text":"Prices","includeChapter":true,"chapterStyle":"Caption"}"#,
+            &mut ctx,
+        )
+        .expect_err("no such style");
+        assert!(!e.starts_with("insert-caption"), "{e}");
+        assert!(e.contains("cannot resolve the chapter number"), "{e}");
+        assert_eq!(ctx.body.blocks.len(), n);
+        // Without includeChapter the style is irrelevant (the plain numbered form) — the
+        // label defaults apply like any other JSON caption.
+        apply(
+            "insert-caption",
+            r#"{"label":"Table","text":"Costs","chapterStyle":"Caption"}"#,
+            &mut ctx,
+        )
+        .expect("no chapter switch");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[3] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Table \\* ARABIC ");
+    }
+
+    /// The dialog's honest refusals: an unknown numbering format, a blank caption text, an
+    /// empty label — each by name, nothing landed. A value that merely OPENS with `{` (or
+    /// is any other JSON shape) is not a spec: the plain parse takes it.
+    #[test]
+    fn a_json_caption_refuses_what_it_cannot_spell() {
+        let mut ctx = ctx_with("abc", 1);
+        let n = ctx.body.blocks.len();
+        let e = apply(
+            "insert-caption",
+            r#"{"text":"Prices","numbering":"bogus"}"#,
+            &mut ctx,
+        )
+        .expect_err("numbering");
+        assert!(!e.starts_with("insert-caption"), "{e}");
+        assert!(e.contains("is not a caption numbering"), "{e}");
+        assert_eq!(ctx.body.blocks.len(), n);
+        let e = apply("insert-caption", r#"{"label":"Table"}"#, &mut ctx)
+            .expect_err("no text");
+        assert!(e.contains("type the caption text"), "{e}");
+        let e = apply(
+            "insert-caption",
+            r#"{"label":"  ","text":"x"}"#,
+            &mut ctx,
+        )
+        .expect_err("blank label");
+        assert!(e.contains("label must not be empty"), "{e}");
+        assert_eq!(ctx.body.blocks.len(), n);
+
+        // `{oops` is a caption text that starts with a brace — the plain shape, untouched.
+        apply("insert-caption", "{oops", &mut ctx).expect("text");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Figure \\* ARABIC ");
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("Figure 1: {oops"), "{shown}");
+        // Any other JSON shape is no spec either (an array parses, but is not an object).
+        apply("insert-caption", "[1,2]", &mut ctx).expect("array");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("a paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " SEQ Figure \\* ARABIC ");
     }
 
     fn the_pending_ops_stay_honest() {

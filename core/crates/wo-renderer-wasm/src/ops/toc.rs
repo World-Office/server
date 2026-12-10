@@ -277,7 +277,10 @@ pub(super) fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
 }
 
 /// [`number_captions`] with the caption paragraph's block index (the bookmark mint and
-/// the two-pass page measurement are block-indexed).
+/// the two-pass page measurement are block-indexed). The numbers follow each SEQ field's
+/// own switches: ` \r <n> ` restarts the running counter at `n` (the chapter-numbered
+/// captions the caption dialog composes) and ` \* <fmt> ` spells it (ARABIC / alphabetic /
+/// ALPHABETIC / roman / ROMAN — Word's numbering choices; missing = ARABIC).
 pub(super) fn number_captions_with_blocks(
     body: &mut DocxBody,
     label: &str,
@@ -287,6 +290,8 @@ pub(super) fn number_captions_with_blocks(
         f.kind == FieldKind::Seq && f.instruction.to_ascii_uppercase().contains(&want)
     };
     let mut captions = Vec::new();
+    // The running SEQ counter of `label` (document order), honouring ` \r ` restarts.
+    let mut counter: u32 = 0;
     for (bi, block) in body.blocks.iter_mut().enumerate() {
         let DocxBlock::Paragraph(para) = block else {
             continue;
@@ -300,7 +305,26 @@ pub(super) fn number_captions_with_blocks(
         let Some((instr, separate, end)) = span else {
             continue;
         };
-        let number = (captions.len() + 1).to_string();
+        // The instruction lives in the marker carry (marker runs carry no text) — the
+        // switches are read from there, not from the run text.
+        let instruction = match &para.runs[instr].field {
+            Some(FieldMarker::Instruction(t)) => t.clone(),
+            _ => String::new(),
+        };
+        counter = match numeric_switch(&instruction, 'r') {
+            Some(n) => n,
+            None => counter + 1,
+        };
+        let number = crate::list_settings::format_counter(
+            counter,
+            match format_switch(&instruction).unwrap_or("ARABIC") {
+                "alphabetic" => "lowerLetter",
+                "ALPHABETIC" => "upperLetter",
+                "roman" => "lowerRoman",
+                "ROMAN" => "upperRoman",
+                _ => "decimal",
+            },
+        );
         // The result run between separate and end becomes the number (a SEQ without one
         // gains it before the end marker) — the number is what renders.
         match separate {
@@ -320,6 +344,40 @@ pub(super) fn number_captions_with_blocks(
         captions.push((bi, para_text(para).trim().to_string()));
     }
     captions
+}
+
+/// The ` \<sw> <n> ` numeric switch of a field instruction (` \r 2 ` — Word's restart):
+/// the FIRST `\sw` occurrence's value, `None` when absent (or not numeric).
+fn numeric_switch(instruction: &str, sw: char) -> Option<u32> {
+    let mut rest = instruction;
+    while let Some(at) = rest.find('\\') {
+        let after = &rest[at + 1..];
+        if after.starts_with(sw) {
+            let tail = after[1..].trim_start();
+            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                return digits.parse().ok();
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// The ` \* <token> ` general-format switch of a field instruction (` \* ARABIC `),
+/// `None` when the field carries no ` \* `.
+fn format_switch(instruction: &str) -> Option<&str> {
+    let mut rest = instruction;
+    while let Some(at) = rest.find('\\') {
+        let after = &rest[at + 1..];
+        if let Some(tail) = after.strip_prefix('*') {
+            let tail = tail.trim_start();
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            return Some(&tail[..end]);
+        }
+        rest = after;
+    }
+    None
 }
 
 /// The index entries of the document, from the catalogue's `XE` fields, in document order:
@@ -1410,6 +1468,41 @@ mod toc_tests {
             "{xml}"
         );
         assert!(xml.contains(">Figure 1<"), "{xml}");
+    }
+
+    /// The caption dialog's SEQ switches: ` \r 2 ` restarts the running counter at 2 (the
+    /// next plain caption of the label continues at 3) and ` \* ` spells the number
+    /// (alphabetic a, b / ROMAN I, II / roman i, ii — missing = ARABIC).
+    #[test]
+    fn caption_seq_switches_restart_and_reformat_the_counter() {
+        let mk = |instr: &str| {
+            DocxBlock::Paragraph(DocxParagraph {
+                runs: field_runs(instr, Some("1")),
+                fields: vec![make_field(instr, "1")],
+                ..Default::default()
+            })
+        };
+        let mut body = DocxBody {
+            blocks: vec![
+                mk(" SEQ Table \\r 2 \\* alphabetic "),
+                mk(" SEQ Table \\* ARABIC "),
+                mk(" SEQ Table \\* ROMAN "),
+                mk(" SEQ Table \\* roman "),
+            ],
+            ..Default::default()
+        };
+        let got: Vec<String> = number_captions_with_blocks(&mut body, "Table")
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        // The ` \r 2 ` restarts AT 2; the plain captions continue 3, 4, 5 — each spelled
+        // by its own ` \* ` (the test paragraphs carry no label run of their own).
+        assert_eq!(got, ["b", "3", "IV", "v"], "{got:?}");
+        for (i, want) in ["b", "3", "IV", "v"].iter().enumerate() {
+            let p = para(&body, i);
+            assert_eq!(p.fields[0].cached_result.as_deref(), Some(*want));
+            assert_eq!(&p.runs[3].text, want, "{p:?}");
+        }
     }
 
     #[test]
