@@ -148,6 +148,18 @@
       "behaviour": "pass",
       "checks": 20,
       "notes": ""
+    },
+    "caption": {
+      "fields_total": 8,
+      "covered": 7,
+      "deferred": [
+        "textInsert"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 20,
+      "notes": ""
     }
   }
 }

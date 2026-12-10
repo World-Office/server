@@ -1111,6 +1111,74 @@
    "deferred": [],
    "oo_key_count": 6,
    "status": "shipped"
+  },
+  "caption": {
+   "oo": "web-apps/documenteditor/main/app/view/CaptionDialog.js",
+   "locale": "DE.Views.CaptionDialog",
+   "title": "Insert caption",
+   "entries": [
+    "References > Insert Caption (the OO dialog this golden measures, census-oo-dialogs.json)",
+    "the WO ribbon button References > Caption ... next to insertCaption"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#caption-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textCaption",
+     "label": "Caption",
+     "kind": "text",
+     "wo": "#caption-text"
+    },
+    {
+     "key": "textLabel",
+     "label": "Label",
+     "kind": "choice",
+     "wo": "#caption-label"
+    },
+    {
+     "key": "textExclude",
+     "label": "Exclude label from caption",
+     "kind": "bool",
+     "wo": "#caption-exclude-label"
+    },
+    {
+     "key": "textNumbering",
+     "label": "Numbering",
+     "kind": "choice",
+     "wo": "#caption-numbering"
+    },
+    {
+     "key": "textChapterInc",
+     "label": "Include chapter number",
+     "kind": "bool",
+     "wo": "#caption-include-chapter"
+    },
+    {
+     "key": "textChapter",
+     "label": "Chapter starts with style",
+     "kind": "text",
+     "wo": "#caption-chapter-style"
+    },
+    {
+     "key": "textSeparator",
+     "label": "Use separator",
+     "kind": "choice",
+     "wo": "#caption-separator"
+    }
+   ],
+   "deferred": [
+    {
+     "key": "textInsert",
+     "label": "Insert",
+     "reason": "the engine lands the caption after the caret's block (OO's 'after' position); a before-the-current-paragraph placement is not implemented"
+    }
+   ],
+   "oo_key_count": 8,
+   "status": "shipped"
   }
  }
 }
