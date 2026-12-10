@@ -39,6 +39,10 @@ pub(crate) struct RowOpts {
     pub right_align: bool,
     /// Entry runs are internal hyperlinks (` TOC \h `) to the entry's bookmark.
     pub links: bool,
+    /// The right-aligned cell carries the dot-leader band (the dialog's Leader "dots" —
+    /// the layout draws it at paint time). `false` = Leader "none": the cell still
+    /// right-aligns, no dots are painted.
+    pub leader: bool,
 }
 
 impl Default for RowOpts {
@@ -47,6 +51,8 @@ impl Default for RowOpts {
             pages: false,
             right_align: false,
             links: false,
+            // The default look is Word's: the right tab draws dots.
+            leader: true,
         }
     }
 }
@@ -414,6 +420,7 @@ mod tests {
                 pages: true,
                 right_align: true,
                 links: true,
+                ..Default::default()
             },
         );
         assert_eq!(text, "Alpha\t1\n  Beta\t2");
@@ -431,6 +438,7 @@ mod tests {
                 pages: true,
                 right_align: false,
                 links: false,
+                ..Default::default()
             },
         );
         assert_eq!(text, "Alpha  1\n  Beta  2");
@@ -451,7 +459,7 @@ mod tests {
             RowOpts {
                 pages: true,
                 right_align: true,
-                links: false
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -459,7 +467,7 @@ mod tests {
             RowOpts {
                 pages: true,
                 right_align: false,
-                links: false
+                ..Default::default()
             }
         );
         // A heading that just ENDS in digits is not a number cell.
