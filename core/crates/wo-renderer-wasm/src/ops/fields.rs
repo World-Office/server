@@ -423,7 +423,9 @@ fn cross_reference(spec: &CrossRefSpec, ctx: &mut OpCtx) -> Result<(), String> {
             );
         }
         if separate {
-            return Err("separate numbers needs a paragraph-number reference, not a heading".into());
+            return Err(
+                "separate numbers needs a paragraph-number reference, not a heading".into(),
+            );
         }
         for block in ctx.body.blocks.iter() {
             let DocxBlock::Paragraph(p) = block else {
