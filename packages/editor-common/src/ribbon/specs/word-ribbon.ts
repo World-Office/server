@@ -1313,6 +1313,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "insertCaption",
             },
             {
+              id: "caption-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Caption ...",
+              command: "captionDialog",
+            },
+            {
               id: "insert-cross-reference",
               type: "button",
               icon: "ArrowLeftRight",
