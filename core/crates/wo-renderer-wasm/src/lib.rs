@@ -32,7 +32,7 @@ use wo_common::path::{Path, Range};
 use wo_ooxml::model::{
     BookmarkMarker, CoreProperties, DocxBlock, DocxBody, DocxBookmark, DocxParagraph,
     DocxParagraphProperties, DocxRun, DocxTable, OoxmlDocument, OoxmlFormat, PptxPresentation,
-    Relationship, XlsxWorkbook,
+    Relationship, SectPrGeometry, XlsxWorkbook,
 };
 use wo_ooxml::parser::OoxmlParser;
 use wo_ooxml::serializer::OoxmlSerializer;
@@ -46,7 +46,7 @@ pub use canvas_bridge::{create_canvas, flush_to_canvas, get_pixel_data, release_
 pub use events::{emit_event, push, set_event_sink, WsEvent};
 pub use layout::{
     compute_selection_rects, flat_paragraphs, BlockPath, LaidOutChar, LaidOutLine, LaidOutPage,
-    LaidOutParagraph, LayoutEngine, PageLayout, SelectionRect,
+    LaidOutParagraph, LayoutEngine, PageGeometry, PageLayout, SelectionRect,
 };
 pub use props::{get_property, set_property};
 pub use session::{
@@ -62,6 +62,12 @@ static DOC_STORE: OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = OnceLock::new();
 static DOC_MODEL_STORE: OnceLock<Mutex<HashMap<u32, OoxmlDocument>>> = OnceLock::new();
 /// Global store of layout results (handle → laid-out pages).
 static LAYOUT_STORE: OnceLock<Mutex<HashMap<u32, Vec<LaidOutPage>>>> = OnceLock::new();
+/// Per-handle page geometry (DD-PAGE, points): the page box + the four margins a
+/// page-setup dialog applied. Present only after an apply — a freshly opened document
+/// keeps the legacy `(page_size, orientation, margin_pt)` default (the boot layout of
+/// the app's fixtures is pinned A4), while `get_page_geometry` still reports what the
+/// file's own sectPr carries. Every layout of the handle prefers this record.
+static PAGE_GEOMETRY: OnceLock<Mutex<HashMap<u32, PageGeometry>>> = OnceLock::new();
 
 /// Text selection: anchor position. The head of the selection is the cursor.
 /// The selection is active while the anchor is stored and differs from the
@@ -1396,6 +1402,131 @@ pub fn relayout(
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
 }
 
+// ── Page geometry (DD-PAGE): the per-handle record a page-setup dialog applies ───────────────
+
+/// Read the handle's geometry record — `None` when none was applied this session, in
+/// which case every layout falls back to the legacy `(page_size, orientation,
+/// margin_pt)` tuple.
+fn geometry_of(doc_handle: u32) -> Option<PageGeometry> {
+    PAGE_GEOMETRY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .copied()
+}
+
+/// The layout pages for `body`: the per-handle geometry record when one exists, the
+/// legacy `(page_size, orientation, margin_pt)` args otherwise (the legacy default is
+/// what keeps every existing layout green).
+fn layout_pages_with_geometry(
+    engine: &mut LayoutEngine,
+    body: &DocxBody,
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Vec<LaidOutPage> {
+    match geometry_of(doc_handle) {
+        Some(g) => engine.layout_document_geometry(body, &g),
+        None => engine.layout_document(body, page_size, orientation, margin_pt),
+    }
+}
+
+/// pt → twips (20 per point), rounded — the sectPr attributes' unit.
+fn pt_to_twips(pt: f32) -> i32 {
+    (pt * 20.0).round() as i32
+}
+
+/// A geometry record as the probe/dialog JSON: points, rounded to 2 decimals (f64 math —
+/// an f32's 85.05 is 85.050003…, and the JSON a probe parses should not carry that).
+fn page_geometry_json(g: &PageGeometry) -> Result<String, String> {
+    let r2 = |v: f32| ((v as f64) * 100.0).round() / 100.0;
+    serde_json::to_string(&serde_json::json!({
+        "w": r2(g.w),
+        "h": r2(g.h),
+        "t": r2(g.t),
+        "b": r2(g.b),
+        "l": r2(g.l),
+        "r": r2(g.r),
+        "orient": if g.is_landscape() { "landscape" } else { "portrait" },
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Apply a FULL page-geometry record (points): the page box and the four margins. The
+/// record drives every layout of this handle from now on AND is persisted into the
+/// document's `sectPr` (`w:pgSz`/`w:pgMar`, twips), so a save/reload keeps the page
+/// setup — nothing the dialogs show is ignored.
+#[wasm_bindgen]
+pub fn set_page_geometry(
+    doc_handle: u32,
+    w: f32,
+    h: f32,
+    t: f32,
+    b: f32,
+    l: f32,
+    r: f32,
+) -> Result<(), String> {
+    let g = PageGeometry { w, h, t, b, l, r };
+    PAGE_GEOMETRY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(doc_handle, g);
+    // Persist into the stored document's sectPr (the hf-refs surgery's string-level
+    // sibling, wo-ooxml `DocxBody::set_page_geometry_tw`).
+    let mut body = extract_body(doc_handle)?;
+    body.set_page_geometry_tw(&SectPrGeometry {
+        w: pt_to_twips(w),
+        h: pt_to_twips(h),
+        top: pt_to_twips(t),
+        bottom: pt_to_twips(b),
+        left: pt_to_twips(l),
+        right: pt_to_twips(r),
+        ..SectPrGeometry::default()
+    });
+    store_body(doc_handle, body)
+}
+
+/// The tuple path's persistence: derive the geometry record from the legacy
+/// `(page_size, orientation, margin_pt)` tuple (the one table, layout.rs's
+/// `PAGE_SIZES_PT`) and store + persist it exactly like [`set_page_geometry`] — the
+/// quick page-setup buttons keep the record and the sectPr in sync with the tuple.
+#[wasm_bindgen]
+pub fn set_page_geometry_for_size(
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<(), String> {
+    let (w, h) = layout::page_size_dimensions_pt(page_size, orientation);
+    set_page_geometry(doc_handle, w, h, margin_pt, margin_pt, margin_pt, margin_pt)
+}
+
+/// The handle's page geometry as JSON (`{w,h,t,b,l,r,orient}`, points): the applied
+/// record when one exists, else what the document's own `sectPr` carries (a re-opened
+/// file reports its persisted page setup). An error names the absence honestly.
+#[wasm_bindgen]
+pub fn get_page_geometry(doc_handle: u32) -> Result<String, String> {
+    if let Some(g) = geometry_of(doc_handle) {
+        return page_geometry_json(&g);
+    }
+    let body = extract_body(doc_handle)?;
+    let g = body
+        .page_geometry_tw()
+        .ok_or_else(|| format!("no page geometry for document handle {doc_handle}"))?;
+    let tw = |v: i32| v as f32 / 20.0;
+    page_geometry_json(&PageGeometry {
+        w: tw(g.w),
+        h: tw(g.h),
+        t: tw(g.top),
+        b: tw(g.bottom),
+        l: tw(g.left),
+        r: tw(g.right),
+    })
+}
+
 /// Formatting marks (Word's Show/Hide ¶): `true` paints a grey "·" in every space, a "→" in
 /// every tab and a "¶" after each paragraph — painter overlays the next render adds; the
 /// model and the layout never change.
@@ -1447,7 +1578,7 @@ pub fn layout_document(
     let body = ooxml.docx_body.unwrap_or_else(DocxBody::default);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = engine.layout_document(&body, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(&mut engine, &body, doc_handle, page_size, orientation, margin_pt);
 
     // Cache layout and engine
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1691,6 +1822,12 @@ pub fn release_document(doc_handle: u32) -> Result<(), String> {
         .remove(&doc_handle);
 
     SELECTION_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .remove(&doc_handle);
+
+    PAGE_GEOMETRY
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap()
@@ -3492,7 +3629,7 @@ pub(crate) fn layout_document_and_return_json(
     drop(model_store);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = engine.layout_document(&body, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(&mut engine, &body, doc_handle, page_size, orientation, margin_pt);
 
     // Update layout cache
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -6613,6 +6750,8 @@ mod links_dialog_tests;
 mod links_tests;
 #[cfg(test)]
 mod navigation_tests;
+#[cfg(test)]
+mod page_geometry_tests;
 #[cfg(test)]
 mod props_tests;
 #[cfg(test)]

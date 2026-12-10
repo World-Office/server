@@ -200,6 +200,14 @@ impl Doc {
             margin_pt: margin_pt.unwrap_or(cur.margin_pt),
         };
         PAGE_SETUPS.with(|m| m.borrow_mut().insert(self.0, next));
+        // DD-PAGE: the tuple stays the LEGACY fallback, but the per-handle geometry
+        // record + the document's sectPr must never go stale behind it — a REAL change
+        // derives the record from the same engine table (one truth for "Letter"). A no-op
+        // re-layout (all-`None`, the canvas readers) persists nothing: a custom record the
+        // dialogs applied must not be clobbered by the fallback it shadows.
+        if next != cur {
+            wo_renderer_wasm::set_page_geometry_for_size(self.0, next.size, next.orientation, next.margin_pt)?;
+        }
         wo_renderer_wasm::apply_formatting(
             self.0,
             "{}",
@@ -207,6 +215,33 @@ impl Doc {
             next.orientation,
             next.margin_pt,
         )
+    }
+
+    /// Apply a FULL page-geometry record (points) — the page-setup dialogs' OK (DD-PAGE):
+    /// the engine stores it per handle (every layout prefers it), persists it into the
+    /// document's `sectPr` (`w:pgSz`/`w:pgMar`), and [`PAGE_SETUPS`] is re-derived so the
+    /// legacy tuple and the record tell the same story. Returns the new layout JSON like
+    /// every mutating call.
+    pub fn set_page_geometry(
+        &self,
+        w: f32,
+        h: f32,
+        t: f32,
+        b: f32,
+        l: f32,
+        r: f32,
+    ) -> Result<String, String> {
+        wo_renderer_wasm::set_page_geometry(self.0, w, h, t, b, l, r)?;
+        let next = super::ops::page_setup::page_setup_for(w, h, l, self.page_setup());
+        PAGE_SETUPS.with(|m| m.borrow_mut().insert(self.0, next));
+        wo_renderer_wasm::apply_formatting(self.0, "{}", next.size, next.orientation, next.margin_pt)
+    }
+
+    /// The handle's page geometry as JSON (`{w,h,t,b,l,r,orient}`, points) — the applied
+    /// record, else what the document's own sectPr carries (a re-opened file's persisted
+    /// page setup). The dialogs' prefill and the `woProbe("geometry")` gate hook.
+    pub fn page_geometry(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_page_geometry(self.0)
     }
 
     /// Run formatting at the cursor, as the engine reports it (drives the toggled buttons).

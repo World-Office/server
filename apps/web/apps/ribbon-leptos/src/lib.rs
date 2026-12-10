@@ -190,6 +190,22 @@ pub fn woProbe(what: String) -> String {
         // changing anything (`Doc::relayout`) — the dialog gates read where a paragraph's
         // lines landed (keep-with-next / keep-lines behaviour) as laid out right now.
         "layout" => d.relayout().unwrap_or_else(|e| e),
+        // DD-PAGE: the page setup — `geometry` is the applied record or the document's own
+        // sectPr (`{w,h,t,b,l,r,orient}`, points); `geometry-roundtrip` saves the document
+        // to DOCX bytes, re-opens them on a fresh handle and reports THAT handle's geometry:
+        // the save/reload-keeps-it proof in one probe.
+        "geometry" => d.page_geometry().unwrap_or_else(|e| e),
+        "geometry-roundtrip" => match d.to_docx() {
+            Ok(bytes) => match wo_renderer_wasm::create_document(&bytes, "docx") {
+                Ok(h2) => {
+                    let out = wo_renderer_wasm::get_page_geometry(h2).unwrap_or_else(|e| e);
+                    let _ = wo_renderer_wasm::release_document(h2);
+                    out
+                }
+                Err(e) => e,
+            },
+            Err(e) => e,
+        },
         // Line count via a probe that does NOT disturb the layout: insert-nothing style would
         // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
         // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.

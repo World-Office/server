@@ -1,8 +1,8 @@
-//! Page-setup ops (`ribbon::ops`): pageSize, pageOrientation, pageMargins — the Layout tab's
-//! Page Setup group, all wired to the engine (ADR-F6). The page setup itself lives in
-//! `engine::Doc` (per-document, default A4/portrait/72 pt); every layout-returning engine call
-//! takes it from there, so a change here re-flows the WHOLE document — the canvas follows
-//! (`ui.refresh` sizes the pages from the layout).
+//! Page-setup ops (`ribbon::ops`): the Layout tab's Page Setup group, all wired to the
+//! engine (ADR-F6). The page setup itself lives in `engine::Doc` (per-document, default
+//! A4/portrait/72 pt); every layout-returning engine call takes it from there, so a change
+//! here re-flows the WHOLE document — the canvas follows (`ui.refresh` sizes the pages from
+//! the layout).
 //!
 //! The three ribbon controls are Buttons without a value, so:
 //! * `page-size` / `page-margins` open the panel below the toolbar — the choices are made there
@@ -12,17 +12,34 @@
 //!
 //! A choice made in the panel applies through the same [`exec_change`] path `exec` uses, so
 //! ribbon and panel cannot drift apart.
+//!
+//! # The dialogs (DD-PAGE — `marginsDialog` / `sizeDialog`)
+//!
+//! Two modal dialogs in the ONE shell (`ribbon::dialog`), titles "Margins" and "Page size" —
+//! OO's `PageMarginsDialog` / `PageSizeDialog` contract rows (gate/dialogs/oo-contract.json).
+//! Each OK composes ONE full geometry record (page w/h + the four margins, points) and applies
+//! it through [`Doc::set_page_geometry`] — the engine keeps it per handle (every layout
+//! prefers it), persists it into the document's `sectPr` (save/reload keeps it), and
+//! [`PAGE_SETUPS` in `engine`] is re-derived so the legacy tuple stays in sync. Fields the
+//! engine cannot honour (mirror margins, gutter, the OO validation warnings) are DECLERATED
+//! deferred in the contract golden, never shown dead.
+//!
+//! A choice made in the panel applies through the same [`exec_change`] path `exec` uses, so
+//! ribbon and panel cannot drift apart.
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use crate::ribbon::dialog::{self, DialogSpec};
 use leptos::prelude::*;
+use std::cell::Cell;
 use wasm_bindgen::JsCast;
 use web_sys::Event;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None`. These are the commands the generated spec dispatches for the Layout > Page Setup
-/// controls (`pageSize`, `pageOrientation`, `pageMargins` — previously all DEAD in the sweep).
-pub const OWNED: &[&str] = &["pageSize", "pageOrientation", "pageMargins"];
+/// controls (`pageSize`, `pageOrientation`, `pageMargins` — previously all DEAD in the sweep)
+/// plus the two DD-PAGE dialogs (`marginsDialog`, `sizeDialog` — free names, ADR-F3).
+pub const OWNED: &[&str] = &["pageSize", "pageOrientation", "pageMargins", "marginsDialog", "sizeDialog"];
 
 /// Paper sizes the ENGINE actually lays out (`wo-renderer-wasm/src/layout.rs`
 /// `PAGE_SIZES_PT`): A4, A3, Letter, Legal — case-insensitive. There is NO A5 in the engine
@@ -40,6 +57,39 @@ pub const MARGINS: &[(&str, f32)] = &[
     ("1.25 in", 90.0),
     ("2 in", 144.0),
 ];
+
+/// The engine's paper table (`wo-renderer-wasm/src/layout.rs` `PAGE_SIZES_PT`, points) —
+/// the one ribbon-side copy, so a geometry record can be named back (`page_setup_for`)
+/// and the Size dialog's presets are the engine's own numbers.
+pub const SIZES_PT: &[(&str, f32, f32)] = &[
+    ("A4", 595.0, 842.0),
+    ("A3", 842.0, 1191.0),
+    ("Letter", 612.0, 792.0),
+    ("Legal", 612.0, 1008.0),
+];
+
+/// The legacy [`crate::ribbon::engine::PageSetup`] a geometry record corresponds to: the
+/// size name matched within 1 pt (either orientation), portrait/landscape by width vs
+/// height, and the LEFT margin as the uniform fallback (only read when no record exists —
+/// a record with per-side margins never drives layout). An unmatched size keeps the
+/// current name (the tuple is a fallback label, never a shown claim).
+pub fn page_setup_for(w: f32, h: f32, left_pt: f32, cur: crate::ribbon::engine::PageSetup) -> crate::ribbon::engine::PageSetup {
+    let matched = || {
+        SIZES_PT.iter().copied().find(|(_, pw, ph)| {
+            (approx(*pw, w) && approx(*ph, h)) || (approx(*pw, h) && approx(*ph, w))
+        })
+    };
+    crate::ribbon::engine::PageSetup {
+        size: matched().map(|(n, _, _)| n).unwrap_or(cur.size),
+        orientation: if w > h { "landscape" } else { "portrait" },
+        margin_pt: left_pt,
+    }
+}
+
+/// Within 1 pt (the dialogs round cm → pt; the table is whole points).
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.0
+}
 
 thread_local! {
     /// The panel's open state, created at mount and read by `exec` (signals cannot exist in a
@@ -71,6 +121,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         "pageMargins" => match margin_pt(cmd.value.as_deref().unwrap_or("")) {
             Some(pt) => exec_change(ui, None, None, Some(pt)),
             None => open_panel(ui, "pick a page margin"),
+        },
+        // DD-PAGE: the two dialogs (bare dispatches — a dialog opens, nothing applies until OK).
+        "marginsDialog" => match open_margins_dialog(ui) {
+            Ok(s) => Some(Ok(s)),
+            Err(e) => Some(Err(e)),
+        },
+        "sizeDialog" => match open_size_dialog(ui) {
+            Ok(s) => Some(Ok(s)),
+            Err(e) => Some(Err(e)),
         },
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None`.
@@ -245,10 +304,421 @@ fn margin_label(pt: f32) -> &'static str {
         .unwrap_or("?")
 }
 
+// ── the DD-PAGE dialogs (margins + size) ────────────────────────────────────────────────────
+//
+// Two forms in the ONE modal shell (ribbon::dialog), registered by the module's Panel like
+// every sibling dialog. Their ids are the contract's keys (gate/dialogs/oo-contract.json),
+// their field ids the contract's `wo` selectors; every input has a real `<label for>`.
+// OK composes ONE full geometry record (page w/h + four margins, points) and applies it via
+// Doc::set_page_geometry; Escape / Cancel close without touching the document.
+
+/// The dialogs' own look — the shell's ops-dialog.css carries the window, rows, footer;
+/// these are only the bits the two dialogs add (number inputs, the preview sketch).
+/// Tokens from styles/ops-theme.css.
+const DIALOG_CSS: &str = "#dialog-margins .dlg-row input[type=number], #dialog-size .dlg-row input[type=number] { flex: 0 0 84px; min-width: 0; }\
+#dialog-margins .dlg-row select, #dialog-size .dlg-row select { flex: 1; min-width: 180px; }\
+#dialog-margins .dlg-row input[type=number], #dialog-margins .dlg-row select, #dialog-size .dlg-row input[type=number], #dialog-size .dlg-row select { height: 26px; box-sizing: border-box; padding: 0 6px; border: 1px solid #b5b5b5; border-radius: 2px; font: inherit; background: #fff; user-select: text; }\
+#margins-preview { position: relative; width: 138px; height: 178px; background: #fff; border: 1px solid #9a9a9a; margin: 4px auto 0; }\
+#margins-preview .mp-content { position: absolute; border: 1px dashed rgba(47, 111, 237, 0.75); background: rgba(47, 111, 237, 0.07); }\
+#dialog-margins .mp-note, #dialog-size .mp-note { font-size: 11px; color: #777; }";
+
+/// The margins dialog's id in the shell (the contract's key).
+const MARGINS_ID: &str = "margins";
+/// The size dialog's id in the shell (the contract's key).
+const SIZE_ID: &str = "size";
+
+type SigStr = Cell<Option<RwSignal<String>>>;
+
+thread_local! {
+    // ── the Margins dialog ──
+    /// The four margins, in cm (the number inputs' text).
+    static M_TOP: SigStr = const { Cell::new(None) };
+    static M_BOTTOM: SigStr = const { Cell::new(None) };
+    static M_LEFT: SigStr = const { Cell::new(None) };
+    static M_RIGHT: SigStr = const { Cell::new(None) };
+    /// Orientation: "portrait" | "landscape".
+    static M_ORIENT: SigStr = const { Cell::new(None) };
+    /// "Multiple pages": the engine honours uniform margins only — "normal".
+    static M_MULTIPLE: SigStr = const { Cell::new(None) };
+    /// The page dimensions behind the preview (pt, from the open-time geometry).
+    static M_PAGE: Cell<Option<RwSignal<(f32, f32)>>> = const { Cell::new(None) };
+
+    // ── the Size dialog ──
+    /// Preset: a [`SIZES_PT`] name or "custom".
+    static S_PRESET: SigStr = const { Cell::new(None) };
+    /// Width/height in cm (the number inputs' text).
+    static S_WIDTH: SigStr = const { Cell::new(None) };
+    static S_HEIGHT: SigStr = const { Cell::new(None) };
+}
+
+/// The signal behind a dialog field (created once, by [`Panel`]).
+fn sig(cell: &'static std::thread::LocalKey<SigStr>) -> RwSignal<String> {
+    cell.with(Cell::get).expect("dialog signals created by Panel")
+}
+
+/// cm → pt (1 cm = 72/2.54 pt ≈ 28.346 pt). The dialogs' fields are cm; the geometry
+/// record is points — the ONE place this conversion exists (the engine's twips math is
+/// its own, on the other side of the record).
+pub fn cm_to_pt(cm: f64) -> f32 {
+    (cm * 72.0 / 2.54) as f32
+}
+
+/// pt → cm, for the prefill (2 decimals — the number inputs' text).
+pub fn pt_to_cm(pt: f32) -> String {
+    format!("{:.2}", (pt as f64) * 2.54 / 72.0)
+}
+
+/// Snap (w, h) pt onto a [`SIZES_PT`] entry (either orientation) within 1 pt — a preset
+/// pick through the cm fields must land on the engine's exact table values, so the
+/// persisted twips are the document's canonical ones. Custom sizes pass through; the
+/// swapped branch returns the table numbers IN THE VISITOR'S orientation.
+fn snap_size(w: f32, h: f32) -> (f32, f32) {
+    for (_, pw, ph) in SIZES_PT {
+        if approx(*pw, w) && approx(*ph, h) {
+            return (*pw, *ph);
+        }
+        if approx(*pw, h) && approx(*ph, w) {
+            return (*ph, *pw);
+        }
+    }
+    (w, h)
+}
+
+/// The handle's current geometry (points), applied record or the document's own sectPr,
+/// falling back to the legacy tuple's numbers. `None` only on an engine error (a closed
+/// document) — the dialogs surface that honestly.
+fn current_geometry(ui: &Ui) -> Option<(f32, f32, f32, f32, f32, f32)> {
+    let json: serde_json::Value =
+        serde_json::from_str(&ui.doc().page_geometry().ok()?).ok()?;
+    let f = |k: &str| json[k].as_f64().unwrap_or(0.0) as f32;
+    Some((f("w"), f("h"), f("t"), f("b"), f("l"), f("r")))
+}
+
+/// Open the Margins dialog, prefilled from the current geometry.
+fn open_margins_dialog(ui: &Ui) -> Result<String, String> {
+    if M_TOP.with(Cell::get).is_none() {
+        return Err("the page-setup panel is not mounted".into());
+    }
+    let (w, h, t, b, l, r) =
+        current_geometry(ui).ok_or("the document has no page geometry")?;
+    sig(&M_TOP).set(pt_to_cm(t));
+    sig(&M_BOTTOM).set(pt_to_cm(b));
+    sig(&M_LEFT).set(pt_to_cm(l));
+    sig(&M_RIGHT).set(pt_to_cm(r));
+    sig(&M_ORIENT).set(if w > h { "landscape" } else { "portrait" }.to_string());
+    sig(&M_MULTIPLE).set("normal".to_string());
+    if let Some(p) = M_PAGE.with(Cell::get) {
+        p.set(if w > h { (w, h) } else { (h, w) });
+    }
+    dialog::open(DialogSpec {
+        id: MARGINS_ID,
+        title: "Margins",
+        tabs: &[],
+    });
+    Ok("marginsDialog ok (dialog open)".to_string())
+}
+
+/// Open the Size dialog, prefilled from the current geometry (preset matched, else Custom).
+fn open_size_dialog(ui: &Ui) -> Result<String, String> {
+    if S_PRESET.with(Cell::get).is_none() {
+        return Err("the page-setup panel is not mounted".into());
+    }
+    let (w, h, _, _, _, _) =
+        current_geometry(ui).ok_or("the document has no page geometry")?;
+    sig(&S_WIDTH).set(pt_to_cm(w));
+    sig(&S_HEIGHT).set(pt_to_cm(h));
+    let preset = SIZES_PT
+        .iter()
+        .copied()
+        .find(|(_, pw, ph)| {
+            (approx(*pw, w) && approx(*ph, h)) || (approx(*pw, h) && approx(*ph, w))
+        })
+        .map(|(n, _, _)| n)
+        .unwrap_or("custom");
+    sig(&S_PRESET).set(preset.to_string());
+    dialog::open(DialogSpec {
+        id: SIZE_ID,
+        title: "Page size",
+        tabs: &[],
+    });
+    Ok("sizeDialog ok (dialog open)".to_string())
+}
+
+/// Parse one cm field ("2", "1.9", "" = refuse — an empty margin is not 0 silently).
+fn cm_field(cell: &'static std::thread::LocalKey<SigStr>) -> Result<f64, String> {
+    let raw = sig(cell).get().trim().to_string();
+    raw.parse::<f64>()
+        .map_err(|_| format!("\"{raw}\" is not a number"))
+}
+
+/// The Margins dialog's OK: compose the geometry from the fields and apply it. The page
+/// box comes from the open-time dimensions flipped to the chosen orientation; the four
+/// margins from the cm fields. Engine errors surface and the dialog stays.
+fn margins_ok(ui: &Ui) {
+    let applied = (|| -> Result<(), String> {
+        let t = cm_to_pt(cm_field(&M_TOP)?);
+        let b = cm_to_pt(cm_field(&M_BOTTOM)?);
+        let l = cm_to_pt(cm_field(&M_LEFT)?);
+        let r = cm_to_pt(cm_field(&M_RIGHT)?);
+        let landscape = sig(&M_ORIENT).get() == "landscape";
+        let (pw, ph) = M_PAGE
+            .with(Cell::get)
+            .map(|s| s.get())
+            .unwrap_or((595.0, 842.0));
+        let (w, h) = if landscape {
+            (pw.max(ph), pw.min(ph))
+        } else {
+            (pw.min(ph), pw.max(ph))
+        };
+        let layout = ui.doc().set_page_geometry(w, h, t, b, l, r)?;
+        finish_apply(
+            ui,
+            &layout,
+            format!(
+                "marginsDialog ok ({} × {} pt, margins {} {} {} {} cm)",
+                w, h,
+                cm_field(&M_TOP).unwrap_or(0.0),
+                cm_field(&M_BOTTOM).unwrap_or(0.0),
+                cm_field(&M_LEFT).unwrap_or(0.0),
+                cm_field(&M_RIGHT).unwrap_or(0.0)
+            ),
+        );
+        Ok(())
+    })();
+    if let Err(e) = applied {
+        ui.status.set(format!("marginsDialog failed — {e}"));
+    }
+}
+
+/// The Size dialog's OK: the preset (or the cm fields) decide the page box; margins come
+/// from the current geometry (the size dialog never touches them). Custom = whatever the
+/// fields say — the engine lays out any size, so Custom is honest.
+fn size_ok(ui: &Ui) {
+    let applied = (|| -> Result<(), String> {
+        let (w, h) = match sig(&S_PRESET).get().as_str() {
+            "custom" => {
+                let w = cm_field(&S_WIDTH)?;
+                let h = cm_field(&S_HEIGHT)?;
+                (cm_to_pt(w), cm_to_pt(h))
+            }
+            name => {
+                let (_, pw, ph) = SIZES_PT
+                    .iter()
+                    .copied()
+                    .find(|(n, _, _)| *n == name)
+                    .ok_or_else(|| format!("{name} is not a preset"))?;
+                (pw, ph)
+            }
+        };
+        let (w, h) = snap_size(w, h);
+        let (_, _, t, b, l, r) =
+            current_geometry(ui).ok_or("the document has no page geometry")?;
+        let layout = ui.doc().set_page_geometry(w, h, t, b, l, r)?;
+        finish_apply(ui, &layout, format!("sizeDialog ok ({} × {} pt)", w, h));
+        Ok(())
+    })();
+    if let Err(e) = applied {
+        ui.status.set(format!("sizeDialog failed — {e}"));
+    }
+}
+
+/// The dialog's post-apply (browser): land the layout, re-mount the resized canvases,
+/// report, close. (Host twin below — the engine half is identical.)
+#[cfg(target_arch = "wasm32")]
+fn finish_apply(ui: &Ui, layout: &str, status: String) {
+    ui.refresh(layout);
+    remount_resized_pages(ui, layout);
+    ui.status.set(status);
+    dialog::close();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_apply(ui: &Ui, _layout: &str, status: String) {
+    ui.status.set(status);
+}
+
+/// A cm number field with its label (the OO spinners).
+fn cm_input(id: &'static str, label: &'static str, cell: &'static std::thread::LocalKey<SigStr>) -> impl IntoView {
+    let value = sig(cell);
+    let on_input = move |e: web_sys::Event| value.set(event_target_value(&e));
+    view! {
+        <label for=id>{label}</label>
+        <input type="number" id=id step="0.1" min="0"
+            prop:value=move || value.get()
+            on:input=on_input
+        />
+    }
+}
+
+/// A select with its label. `options` = (value, text) pairs.
+fn select_field(
+    id: &'static str,
+    label: &'static str,
+    sig: RwSignal<String>,
+    options: &[(&'static str, &'static str)],
+    on_change: impl Fn(&str) + Copy + 'static,
+) -> impl IntoView {
+    let on_input = move |e: web_sys::Event| {
+        let v = event_target_value(&e);
+        sig.set(v.clone());
+        on_change(&v);
+    };
+    view! {
+        <label for=id>{label}</label>
+        <select id=id prop:value=move || sig.get() on:input=on_input>
+            {options
+                .iter()
+                .map(|(v, text)| {
+                    view! { <option value=*v>{*text}</option> }
+                })
+                .collect_view()}
+        </select>
+    }
+}
+
+/// The Margins dialog's fields (the contract's `wo` selectors). The "Multiple pages"
+/// chooser offers the one choice the engine honours — Normal; mirror margins would be a
+/// dead field, so it is a declared deferral, not a fake option.
+fn margins_body(_ui: Ui) -> AnyView {
+    let orient = sig(&M_ORIENT);
+    let multiple = sig(&M_MULTIPLE);
+    let page = M_PAGE.with(Cell::get).expect("dialog signals created by Panel");
+    // The content box inside the preview page, in percent of the page box.
+    let content_style = move || {
+        let (w, h) = page.get();
+        let pct = |v: f64, of: f64| if of > 0.0 { (v / of * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+        let t = pct(sig(&M_TOP).get().trim().parse().unwrap_or(0.0), h as f64);
+        let b = pct(sig(&M_BOTTOM).get().trim().parse().unwrap_or(0.0), h as f64);
+        let l = pct(sig(&M_LEFT).get().trim().parse().unwrap_or(0.0), w as f64);
+        let r = pct(sig(&M_RIGHT).get().trim().parse().unwrap_or(0.0), w as f64);
+        format!(
+            "top:{t:.1}%;bottom:{b:.1}%;left:{l:.1}%;right:{r:.1}%;"
+        )
+    };
+    view! {
+        <style>{DIALOG_CSS}</style>
+        <div class="dlg-row">
+            {cm_input("margins-top", "Top", &M_TOP)}
+            {cm_input("margins-bottom", "Bottom", &M_BOTTOM)}
+            {cm_input("margins-left", "Left", &M_LEFT)}
+            {cm_input("margins-right", "Right", &M_RIGHT)}
+        </div>
+        <div class="dlg-row">
+            {select_field(
+                "margins-orientation",
+                "Orientation",
+                orient,
+                &[("portrait", "Portrait"), ("landscape", "Landscape")],
+                |_| {},
+            )}
+            {select_field(
+                "margins-multiple",
+                "Multiple pages",
+                multiple,
+                &[("normal", "Normal")],
+                |_| {},
+            )}
+        </div>
+        <div class="dlg-row">
+            <div id="margins-preview" role="img" aria-label="Preview" title="Margins preview">
+                <div class="mp-content" style=content_style></div>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// The Size dialog's fields. Width/height edits re-match the preset ("Custom" when they
+/// diverge); a preset pick fills the fields with the engine's own numbers.
+fn size_body(_ui: Ui) -> AnyView {
+    let preset = sig(&S_PRESET);
+    let width = sig(&S_WIDTH);
+    let height = sig(&S_HEIGHT);
+    let on_width = move |e: web_sys::Event| {
+        width.set(event_target_value(&e));
+        rematch_preset(&preset, &width, &height);
+    };
+    let on_height = move |e: web_sys::Event| {
+        height.set(event_target_value(&e));
+        rematch_preset(&preset, &width, &height);
+    };
+    let on_preset = move |v: &str| {
+        if let Some((_, pw, ph)) = SIZES_PT.iter().copied().find(|(n, _, _)| *n == v) {
+            width.set(pt_to_cm(pw));
+            height.set(pt_to_cm(ph));
+        }
+    };
+    view! {
+        <style>{DIALOG_CSS}</style>
+        <div class="dlg-row">
+            {select_field(
+                "size-preset",
+                "Preset",
+                preset,
+                &[
+                    ("A4", "A4"),
+                    ("A3", "A3"),
+                    ("Letter", "Letter"),
+                    ("Legal", "Legal"),
+                    ("custom", "Custom"),
+                ],
+                on_preset,
+            )}
+        </div>
+        <div class="dlg-row">
+            <label for="size-width">"Width"</label>
+            <input type="number" id="size-width" step="0.1" min="1"
+                prop:value=move || width.get()
+                on:input=on_width
+            />
+            <label for="size-height">"Height"</label>
+            <input type="number" id="size-height" step="0.1" min="1"
+                prop:value=move || height.get()
+                on:input=on_height
+            />
+        </div>
+    }
+    .into_any()
+}
+
+/// Width/height edits re-derive the preset: a table match (either orientation) names it,
+/// everything else is Custom — the state the OO dialog shows too.
+fn rematch_preset(preset: &RwSignal<String>, width: &RwSignal<String>, height: &RwSignal<String>) {
+    let w: f64 = width.get().trim().parse().unwrap_or(0.0);
+    let h: f64 = height.get().trim().parse().unwrap_or(0.0);
+    let (wp, hp) = (cm_to_pt(w), cm_to_pt(h));
+    let matched = SIZES_PT
+        .iter()
+        .copied()
+        .find(|(_, pw, ph)| {
+            (approx(*pw, wp) && approx(*ph, hp)) || (approx(*pw, hp) && approx(*ph, wp))
+        })
+        .map(|(n, _, _)| n)
+        .unwrap_or("custom");
+    preset.set(matched.to_string());
+}
+
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
     let open = RwSignal::new(false);
     OPEN.with(|c| c.set(Some(open)));
+
+    // The two DD-PAGE dialogs: signals created once, bodies + OK hooks registered with the
+    // shell (the Link/Paragraph dialog pattern).
+    M_TOP.set(Some(RwSignal::new(String::new())));
+    M_BOTTOM.set(Some(RwSignal::new(String::new())));
+    M_LEFT.set(Some(RwSignal::new(String::new())));
+    M_RIGHT.set(Some(RwSignal::new(String::new())));
+    M_ORIENT.set(Some(RwSignal::new("portrait".to_string())));
+    M_MULTIPLE.set(Some(RwSignal::new("normal".to_string())));
+    M_PAGE.set(Some(RwSignal::new((595.0, 842.0))));
+    S_PRESET.set(Some(RwSignal::new("A4".to_string())));
+    S_WIDTH.set(Some(RwSignal::new(String::new())));
+    S_HEIGHT.set(Some(RwSignal::new(String::new())));
+    dialog::register_body(MARGINS_ID, margins_body);
+    dialog::register_on_ok(MARGINS_ID, margins_ok);
+    dialog::register_body(SIZE_ID, size_body);
+    dialog::register_on_ok(SIZE_ID, size_ok);
 
     // Copy-typed closures (Ui, RwSignal, &'static str are all Copy): one per pick kind, reused
     // by every button row.
@@ -511,6 +981,7 @@ mod tests {
 #[cfg(test)]
 mod host_tests {
     use super::*;
+    use serde_json::json;
     use crate::editor::PageView;
     use crate::ribbon::control::Pressed;
     use crate::ribbon::engine::{pages_of, Doc};
@@ -684,5 +1155,97 @@ mod host_tests {
         };
         let out = exec(&cmd("pageSize", Some("Letter")), &ghost).expect("owned");
         assert!(out.is_err(), "an unknown handle cannot apply a page setup");
+    }
+    /// DD-PAGE: a geometry record names back into the legacy tuple — table sizes in either
+    /// orientation match their name; a custom size keeps the current name and only the
+    /// orientation follows width vs height.
+    #[test]
+    fn page_setup_for_names_the_record() {
+        use crate::ribbon::engine::PageSetup;
+        let cur = PageSetup::default();
+        let ps = page_setup_for(612.0, 792.0, 72.0, cur);
+        assert_eq!((ps.size, ps.orientation, ps.margin_pt), ("Letter", "portrait", 72.0));
+        let ps = page_setup_for(792.0, 612.0, 36.0, cur);
+        assert_eq!((ps.size, ps.orientation), ("Letter", "landscape"));
+        let ps = page_setup_for(700.0, 900.0, 90.0, cur);
+        assert_eq!(ps.size, "A4", "a custom size keeps the fallback name");
+        assert_eq!(ps.orientation, "portrait");
+    }
+
+    /// cm ↔ pt: 1 in = 2.54 cm = 72 pt exactly, the presets are their own numbers.
+    #[test]
+    fn cm_pt_conversion_matches_the_presets() {
+        assert_eq!(cm_to_pt(2.54), 72.0);
+        assert_eq!(cm_to_pt(1.27), 36.0);
+        assert_eq!(pt_to_cm(72.0), "2.54");
+        assert_eq!(pt_to_cm(595.0), "20.99");
+    }
+
+    /// A custom record survives a no-op re-layout (the canvas readers call
+    /// `set_page_setup(None, None, None)` — the fallback must not clobber the record).
+    #[test]
+    fn a_noop_set_page_setup_keeps_the_custom_record() {
+        let (ui, h) = ui_with_doc();
+        ui.doc()
+            .set_page_geometry(700.0, 900.0, 80.0, 70.0, 100.0, 90.0)
+            .expect("custom geometry");
+        assert_eq!(canvas(&ui), vec![(933, 1200)], "the record rules the canvas");
+        let g: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
+        assert_eq!(g["w"], json!(700.0), "the record (and sectPr) untouched");
+        assert_eq!(g["l"], json!(100.0));
+    }
+
+    /// The Size dialog's OK through the REAL engine: the preset pick lands on the exact
+    /// table values (twips stay canonical), PAGE_SETUPS is re-derived, the canvas follows.
+    #[test]
+    fn size_dialog_ok_applies_the_preset() {
+        let (ui, h) = ui_with_doc();
+        S_PRESET.set(Some(RwSignal::new("Letter".to_string())));
+        S_WIDTH.set(Some(RwSignal::new(String::new())));
+        S_HEIGHT.set(Some(RwSignal::new(String::new())));
+        size_ok(&ui);
+        assert_eq!(ui.status.get_untracked(), "sizeDialog ok (612 × 792 pt)");
+        assert_eq!(canvas(&ui), vec![(816, 1056)]);
+        let g: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
+        assert_eq!(g["w"], json!(612.0));
+        assert_eq!(Doc::from_handle(h).page_setup().size, "Letter");
+    }
+
+    /// The Margins dialog's OK: per-side margins from the cm fields, the page box kept
+    /// (portrait), and the layout's left margin moves with the record.
+    #[test]
+    fn margins_dialog_ok_applies_per_side_margins() {
+        let (ui, h) = ui_with_doc();
+        M_TOP.set(Some(RwSignal::new("2".to_string())));
+        M_BOTTOM.set(Some(RwSignal::new("2".to_string())));
+        M_LEFT.set(Some(RwSignal::new("3".to_string())));
+        M_RIGHT.set(Some(RwSignal::new("1".to_string())));
+        M_ORIENT.set(Some(RwSignal::new("portrait".to_string())));
+        M_MULTIPLE.set(Some(RwSignal::new("normal".to_string())));
+        M_PAGE.set(Some(RwSignal::new((595.0, 842.0))));
+        margins_ok(&ui);
+        let g: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
+        // cm → pt is inexact (2 cm = 56.6929… pt); the sectPr rounds to whole twips
+        // (1134 = exactly 56.7 pt), the record keeps the composed f32.
+        let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 0.05;
+        assert!(near(&g["t"], 56.7), "2 cm → {}", g["t"]);
+        assert!(near(&g["l"], 85.04), "3 cm → {}", g["l"]);
+        assert!(near(&g["r"], 28.35), "1 cm → {}", g["r"]);
+        // The layout: the page box keeps A4 (595 pt → 793 px), the left margin is the record's.
+        let pages: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::relayout(h, "A4", "portrait", 72.0).unwrap())
+                .unwrap();
+        assert_eq!(pages[0]["width"], json!(793));
+        let mx = pages[0]["marginPx"].as_f64().unwrap();
+        assert!((mx - 113.39).abs() < 0.1, "3 cm left margin, got {mx} px");
+        // And the bytes carry it: save + reload keeps the margins.
+        let bytes = ui.doc().to_docx().expect("save");
+        let h2 = wo_renderer_wasm::create_document(&bytes, "docx").expect("reload");
+        let g2: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h2).unwrap()).unwrap();
+        assert!(near(&g2["l"], 85.05), "the sectPr persisted the margins (1701 twips): {}", g2["l"]);
     }
 }

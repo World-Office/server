@@ -996,6 +996,20 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "pageMargins",
             },
             {
+              id: "page-margins-dialog",
+              type: "button",
+              icon: "File",
+              label: "Margins ...",
+              command: "marginsDialog",
+            },
+            {
+              id: "page-size-dialog",
+              type: "button",
+              icon: "File",
+              label: "Size ...",
+              command: "sizeDialog",
+            },
+            {
               id: "columns",
               type: "button",
               icon: "AlignJustify",
