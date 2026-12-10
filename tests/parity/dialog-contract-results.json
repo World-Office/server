@@ -138,6 +138,16 @@
       "behaviour": "pass",
       "checks": 31,
       "notes": ""
+    },
+    "columns": {
+      "fields_total": 6,
+      "covered": 6,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 20,
+      "notes": ""
     }
   }
 }

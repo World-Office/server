@@ -17,6 +17,7 @@ pub mod ai;
 pub mod chart;
 pub mod clipboard;
 pub mod cloud;
+pub mod columns;
 pub mod coedit;
 pub mod comments;
 pub mod docclient;
@@ -122,6 +123,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (toc::OWNED, toc::exec),
     (notes::OWNED, notes::exec),
     (headers::OWNED, headers::exec),
+    (columns::OWNED, columns::exec),
     (lang::OWNED, lang::exec),
     (page_decor::OWNED, page_decor::exec),
     (shapes::OWNED, shapes::exec),
@@ -210,6 +212,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <toc::Panel ui/>
         <notes::Panel ui/>
         <headers::Panel ui/>
+        <columns::Panel ui/>
         <lang::Panel ui/>
         <page_decor::Panel ui/>
         <shapes::Panel ui/>
@@ -283,6 +286,7 @@ mod tests {
             ("toc", toc::OWNED),
             ("notes", notes::OWNED),
             ("headers", headers::OWNED),
+            ("columns", columns::OWNED),
             ("lang", lang::OWNED),
             ("page_decor", page_decor::OWNED),
             ("shapes", shapes::OWNED),

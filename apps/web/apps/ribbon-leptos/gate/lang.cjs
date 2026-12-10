@@ -5,9 +5,10 @@
 // The document language is a DISPLAY value — the engine has no language model — so what is
 // proved is: the status is `ok` and says exactly what was stored and what it is (the wording is
 // picked by id: the Draw select keeps its own), the picker shows the value, and the MODEL and the
-// page's ink are untouched. Drop cap stays an honest refusal (a dropped capital is a frame-bound
-// run, which the run model does not have); columns, line numbers and hyphenation stay `not
-// available` with their reasons (no model, no layout for them).
+// page's ink are untouched. Drop cap, line numbers and hyphenation answer the module's honest
+// pending note (`ok (pending: …)` — the wording names exactly what the model lacks; ops/lang.rs).
+// `columns` SHIPPED (DD-COLUMNS): Layout ▸ Columns opens the Columns dialog — the engine flows
+// the columns now.
 // Exit code is the gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
@@ -162,20 +163,28 @@ const url = process.argv[2];
   const model1 = await probe('model');
   check('typing did change the model (the probe is live)', model1 !== model0);
 
-  // ── 8. Drop cap: an honest refusal — a dropped capital is a frame-bound run
+  // ── 8. Drop cap: the honest pending note — a dropped capital is a frame-bound run
   const CAP =
-    'dropCap failed — the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)';
-  check('Insert ▸ Drop Cap is refused honestly', await clickFor('#insert-drop-cap', CAP), await status());
+    'dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)';
+  check('Insert ▸ Drop Cap answers its pending note', await clickFor('#insert-drop-cap', CAP), await status());
   await sameModel(model1, 'Drop Cap');
 
-  // ── 9. Columns, line numbers, hyphenation: not available, with their reasons
+  // ── 9. Columns: the dialog opens (DD-COLUMNS — the engine flows the columns now);
+  // line numbers and hyphenation stay not available, with their reasons
+  check(
+    'Layout ▸ Columns opens the Columns dialog',
+    await clickFor('#columns', 'columnsDialog ok (dialog open)'),
+    await status(),
+  );
+  check('the Columns dialog is up', (await page.locator('#dialog-columns').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.locator('#dialog-overlay').waitFor({ state: 'detached' });
   const gaps = [
-    ['#columns', 'columns (not available — the engine has no column layout)'],
-    ['#line-numbers', 'lineNumbers (not available — the engine has no line numbering)'],
-    ['#hyphenation', 'hyphenation (not available — the engine has no hyphenation)'],
+    ['#line-numbers', 'lineNumbers ok (pending: the engine has no line numbering)'],
+    ['#hyphenation', 'hyphenation ok (pending: the engine has no hyphenation)'],
   ];
   for (const [key, expected] of gaps) {
-    check(`${key} says not available, with its reason`, await clickFor(key, expected), await status());
+    check(`${key} answers its pending note, with its reason`, await clickFor(key, expected), await status());
   }
   await sameModel(model1, 'the Layout tab');
 

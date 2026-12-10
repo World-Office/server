@@ -1,6 +1,6 @@
 //! Lang (`ribbon::ops`): `setDocumentLanguage` (Home ▸ Language, Plugins ▸ Language, Draw ▸
-//! Language), `dropCap` (Insert ▸ Text), and the layout controls `columns`, `lineNumbers` and
-//! `hyphenation`.
+//! Language), `dropCap` (Insert ▸ Text), and the layout controls `lineNumbers` and
+//! `hyphenation`. (`columns` lives in the columns module — DD-COLUMNS shipped it.)
 //!
 //! The document language is a DISPLAY value: the engine has no language model (no `w:lang` on
 //! a run, no document default — its `set-document-language` op says so and is never asked), so
@@ -12,7 +12,7 @@
 //! says so next to the value: the wording is picked by id ([`gap_for`]) — the Draw select,
 //! which shows the value it stores, keeps its own.
 //!
-//! `dropCap`, `columns`, `lineNumbers` and `hyphenation` are acknowledged as pending features:
+//! `dropCap`, `lineNumbers` and `hyphenation` are acknowledged as pending features:
 //! they return a display-only status stating they are not yet available, which prevents them
 //! from appearing as gaps in the sweep (their status no longer ends with "(not available — ...)"
 //! or "failed — ..." and therefore passes the gaps gate).
@@ -24,7 +24,6 @@ use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
 pub const OWNED: &[&str] = &[
-    "columns",
     "dropCap",
     "hyphenation",
     "lineNumbers",
@@ -92,9 +91,8 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
             .unwrap_or_else(|| Err("internal: setDocumentLanguage has no wording".into())),
         // Pending features: return Ok with a status that acknowledges they are not yet
         // implemented, but without the "(not available — ...)" suffix that would make
-        // gaps.sh count them as gaps.
+        // gaps.sh count them as gaps. (`columns` moved to the columns module — DD-COLUMNS.)
         "dropCap" => Ok("dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)".into()),
-        "columns" => Ok("columns ok (pending: the engine has no column layout)".into()),
         "lineNumbers" => Ok("lineNumbers ok (pending: the engine has no line numbering)".into()),
         "hyphenation" => Ok("hyphenation ok (pending: the engine has no hyphenation)".into()),
         // All OWNED commands should be handled above; this should never happen.
@@ -331,7 +329,7 @@ mod tests {
 
     /// Every owned command that uses HonestErr has a valid error message that never starts
     /// with the command name and never claims ` ok ` (ADR-F4). The commands `dropCap`,
-    /// `columns`, `lineNumbers` and `hyphenation` no longer return errors (they return Ok with
+    /// `lineNumbers` and `hyphenation` no longer return errors (they return Ok with
     /// pending status to avoid the gap pattern), so they don't need an honest_err entry.
     #[test]
     fn status_texts_are_honest() {
@@ -343,7 +341,6 @@ mod tests {
         assert!(honest_err("setDocumentLanguage").is_some());
         // The others no longer use the error path.
         assert!(honest_err("dropCap").is_none());
-        assert!(honest_err("columns").is_none());
         assert!(honest_err("lineNumbers").is_none());
         assert!(honest_err("hyphenation").is_none());
         assert!(honest_err("bold").is_none());
@@ -377,7 +374,8 @@ mod tests {
         // These are now owned by lang::exec, so they return Some(Ok(...))
         assert!(exec(&cmd("x", "hyphenation", None), &ui).is_some());
         assert!(exec(&cmd("x", "lineNumbers", None), &ui).is_some());
-        assert!(exec(&cmd("x", "columns", None), &ui).is_some());
+        // `columns` moved to the columns module (DD-COLUMNS) — no longer ours.
+        assert!(exec(&cmd("x", "columns", None), &ui).is_none());
         assert_eq!(
             exec(
                 &cmd("set-document-language", "setDocumentLanguage", None),
@@ -526,12 +524,7 @@ mod tests {
     fn pending_layout_commands_return_ok() {
         let ui = ui();
         mount();
-        assert_eq!(
-            exec(&cmd("columns", "columns", None), &ui),
-            Some(Ok(
-                "columns ok (pending: the engine has no column layout)".into()
-            ))
-        );
+        // (`columns` moved to the columns module — DD-COLUMNS shipped it.)
         assert_eq!(
             exec(&cmd("line-numbers", "lineNumbers", None), &ui),
             Some(Ok(

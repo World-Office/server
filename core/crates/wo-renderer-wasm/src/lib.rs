@@ -1536,6 +1536,22 @@ pub fn get_page_geometry(doc_handle: u32) -> Result<String, String> {
     })
 }
 
+/// The document's column setup (DD-COLUMNS) as JSON `{num, space, sep, width}`, twips —
+/// what its own `sectPr` carries (Word's one-column defaults when absent). The Columns
+/// dialog's prefill: a re-opened file reports the columns it persists.
+#[wasm_bindgen]
+pub fn get_columns(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let c = body.cols_tw();
+    serde_json::to_string(&serde_json::json!({
+        "num": c.num,
+        "space": c.space,
+        "sep": c.sep,
+        "width": c.width,
+    }))
+    .map_err(|e| e.to_string())
+}
+
 /// Formatting marks (Word's Show/Hide ¶): `true` paints a grey "·" in every space, a "→" in
 /// every tab and a "¶" after each paragraph — painter overlays the next render adds; the
 /// model and the layout never change.
@@ -1699,12 +1715,24 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                     })
                     .collect();
             let selection_rects: Vec<serde_json::Value> = selection_rects_json(&rects_per_page[pi]);
+            // DD-COLUMNS: the page's column flow (`{num,widths,gap,sep}`, px) — what the
+            // Columns dialog applied and the painter draws the dividers from; `null` for
+            // the single-column flow.
+            let cols = page.cols.as_ref().map(|c| {
+                serde_json::json!({
+                    "num": c.num,
+                    "widths": c.widths_px.iter().map(|w| (w * 100.0).round() / 100.0).collect::<Vec<_>>(),
+                    "gap": (c.gap_px * 100.0).round() / 100.0,
+                    "sep": c.sep,
+                })
+            });
             serde_json::json!({
                 "width": page.layout.width_px,
                 "height": page.layout.height_px,
                 "marginPx": (page.layout.margin_px * 100.0).round() / 100.0,
                 "paragraphs": paras,
                 "selection_rects": selection_rects,
+                "cols": cols,
                 // The document theme (crate::theme) — what the `set-document-colors` /
                 // `open-theme` ops set, or `null` when the document was never themed.
                 "theme": theme::theme_json(doc_handle),
@@ -6893,6 +6921,7 @@ mod tests {
                 content_width: 601.0,
                 content_height: 931.0,
             },
+            cols: None,
             paragraphs: vec![LaidOutParagraph {
                 shading: None,
                 borders: None,

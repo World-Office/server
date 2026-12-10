@@ -221,6 +221,20 @@ pub fn woProbe(what: String) -> String {
             },
             Err(e) => e,
         },
+        // DD-COLUMNS: the column setup after a save/reload — serialize the edited
+        // document, re-open the bytes on a fresh handle and read THAT handle's `w:cols`
+        // (`get_columns`, `{num,space,sep,width}` twips): the columns-keep proof.
+        "cols-roundtrip" => match d.to_docx() {
+            Ok(bytes) => match wo_renderer_wasm::create_document(&bytes, "docx") {
+                Ok(h2) => {
+                    let out = wo_renderer_wasm::get_columns(h2).unwrap_or_else(|e| e);
+                    let _ = wo_renderer_wasm::release_document(h2);
+                    out
+                }
+                Err(e) => e,
+            },
+            Err(e) => e,
+        },
         // Line count via a probe that does NOT disturb the layout: insert-nothing style would
         // still relayout; instead ask for the caret position (cheap, no-op) — no. Simplest honest
         // probe: the app-level layout JSON is kept by the editor view; recompute would clobber.

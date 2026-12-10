@@ -289,6 +289,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runTocBehaviour();
       return;
     }
+    if (DIALOG === 'columns') {
+      await runColumnsBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -1092,6 +1096,164 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog', (await overlay().count()) === 0);
+  }
+
+  async function runColumnsBehaviour() {
+    const layout = () => page.evaluate(() => JSON.parse(window.woProbe('layout')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    const isChecked = (sel) => page.locator(sel).isChecked();
+
+    // The dialog is open (the contract pass left it there). A fresh document is ONE
+    // column: count 1, Equal column width on (the Width field disabled — the layout
+    // computes the width), no divider.
+    check(
+      'a fresh document prefills 1 column / equal on / no divider',
+      (await inputValue('#columns-count')) === '1' &&
+        (await isChecked('#columns-equal')) &&
+        !(await isChecked('#columns-divider')),
+      `count=${await inputValue('#columns-count')} equal=${await isChecked('#columns-equal')} divider=${await isChecked('#columns-divider')}`,
+    );
+    check(
+      'the Width field is disabled while Equal column width is on',
+      await page.locator('#columns-width').isDisabled(),
+    );
+
+    // Unchecking Equal column width enables the Width field — the engine then applies
+    // an explicit per-column width instead of the auto-equal fill.
+    await page.uncheck('#columns-equal');
+    check(
+      'unchecking Equal column width enables the Width field',
+      !(await page.locator('#columns-width').isDisabled()),
+    );
+    await page.check('#columns-equal');
+
+    // 3 columns + a divider, Equal on: OK applies through the engine's `set-columns`
+    // op — the layout flows the body text column-wise and the model keeps the sectPr.
+    await page.selectOption('#columns-count', '3');
+    await page.check('#columns-divider');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(
+      () => {
+        try {
+          const pages = JSON.parse(window.woProbe('layout'));
+          return pages[0]?.cols?.num === 3;
+        } catch {
+          return false;
+        }
+      },
+      null,
+      { timeout: 8000 },
+    );
+    let pages = await layout();
+    const cols = pages[0]?.cols;
+    check(
+      'OK applies 3 columns + divider (the layout carries the cols)',
+      cols?.num === 3 && cols?.sep === true,
+      JSON.stringify(cols),
+    );
+    // The spacing rides too: the prefilled 0.5" gap is 720 twips = 48 px.
+    check(
+      "the column spacing honours the dialog field (0.5\" = 48 px)",
+      Math.abs((cols?.gap ?? 0) - 48) < 1.0,
+      `gap=${cols?.gap}`,
+    );
+    const rawSect = await page.evaluate(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return m.raw_sect_pr || '';
+    });
+    check(
+      "the model's sectPr carries w:cols num=3 sep=1",
+      /w:cols[^>]*w:num="3"/.test(rawSect) && /w:cols[^>]*w:sep="1"/.test(rawSect),
+      rawSect.slice(0, 140),
+    );
+
+    // Six one-line paragraphs balance 2-2-2 (Word's newspaper balance): the boot left
+    // two paragraphs, four more make six, all far short of a full column — so the
+    // section's one page balances evenly across the three columns.
+    await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+    await page.keyboard.press('End');
+    for (const t of ['one', 'two', 'three', 'four']) {
+      await page.keyboard.type(t);
+      await page.keyboard.press('Enter');
+    }
+    const perOf = (pages) => {
+      const c = pages[0]?.cols;
+      const m = pages[0]?.marginPx ?? 0;
+      const edge = (i) =>
+        m + (c?.widths || []).slice(0, i).reduce((a, b) => a + b, 0) + i * (c?.gap || 0);
+      const per = [0, 0, 0];
+      for (const para of pages[0]?.paragraphs || []) {
+        const x = para.lines[0]?.x;
+        const band = (c?.widths || []).length;
+        const ci = Array.from({ length: band }, (_, i) => i).find(
+          (i) => x >= edge(i) - 3 && x < edge(i + 1) - (c?.gap || 0) / 2,
+        );
+        if (ci !== undefined) per[ci] += 1;
+      }
+      return per;
+    };
+    const balanced = await page.waitForFunction(
+      (want) => {
+        try {
+          const pages = JSON.parse(window.woProbe('layout'));
+          if (pages.length !== 1) return false;
+          const c = pages[0]?.cols;
+          const m = pages[0]?.marginPx ?? 0;
+          const edge = (i) =>
+            m + (c?.widths || []).slice(0, i).reduce((a, b) => a + b, 0) + i * (c?.gap || 0);
+          const per = [0, 0, 0];
+          for (const para of pages[0]?.paragraphs || []) {
+            const x = para.lines[0]?.x;
+            const band = (c?.widths || []).length;
+            const ci = Array.from({ length: band }, (_, i) => i).find(
+              (i) => x >= edge(i) - 3 && x < edge(i + 1) - (c?.gap || 0) / 2,
+            );
+            if (ci === undefined) return false;
+            per[ci] += 1;
+          }
+          return per.every((n) => n >= want);
+        } catch {
+          return false;
+        }
+      },
+      1,
+      { timeout: 20000 },
+    );
+    pages = await layout();
+    const per = perOf(pages);
+    check(
+      'six paragraphs balance 2-2-2 across the three columns (one page)',
+      balanced && pages.length === 1 && per.every((n) => n >= 1),
+      `per-column=${JSON.stringify(per)} pages=${pages.length}`,
+    );
+
+    // Save/reload keeps the columns: serialize → re-open → the fresh handle's w:cols.
+    const rt = await page.evaluate(() => JSON.parse(window.woProbe('cols-roundtrip')));
+    check(
+      'save/reload keeps the columns (w:cols round-trip)',
+      rt?.num === 3 && rt?.sep === true,
+      JSON.stringify(rt),
+    );
+
+    // Back to one column: the flow collapses (the page carries no cols at all).
+    await openVia(0);
+    await page.selectOption('#columns-count', '1');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(
+      () => {
+        try {
+          const pages = JSON.parse(window.woProbe('layout'));
+          return !pages[0]?.cols;
+        } catch {
+          return false;
+        }
+      },
+      null,
+      { timeout: 8000 },
+    );
+    check('back to one column: the flow collapses', true);
   }
 
   function writeRow(row) {

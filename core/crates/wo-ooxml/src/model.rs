@@ -1460,6 +1460,47 @@ impl DocxBody {
         };
         self.raw_sect_pr = Some(next);
     }
+
+    /// The column setup the body's `sectPr` carries (`w:cols` — DD-COLUMNS), Word's
+    /// defaults when absent: one column, a 720-twip (0.5") gap, no divider. The read
+    /// half of [`Self::set_cols_tw`] — a re-opened file reports what it persists, so
+    /// the Columns dialog's prefill and the layout's column flow see the same truth.
+    pub fn cols_tw(&self) -> SectPrCols {
+        self.raw_sect_pr
+            .as_deref()
+            .and_then(parse_sect_cols)
+            .unwrap_or_default()
+    }
+
+    /// Write the column setup INTO the raw `sectPr` (DD-COLUMNS): any existing `w:cols`
+    /// is stripped and the fresh element is inserted where the schema's `CT_SectPr`
+    /// sequence wants it (after `w:pgMar`, before `w:docGrid` — the same string-level
+    /// surgery [`Self::set_page_geometry_tw`] does for the geometry, so the section's
+    /// `cols` survives save/reload without a typed body field). One column writes the
+    /// plain `<w:cols w:space>` Word writes (a count and a divider are meaningless at
+    /// one); a `width` (twips) makes the columns that wide instead of auto-equal —
+    /// spelled as `w:col` children, exactly how Word stores per-column widths.
+    pub fn set_cols_tw(&mut self, num: i32, space: i32, sep: bool, width: Option<i32>) {
+        let cols = match (num.max(1), width) {
+            (1, _) => format!(r#"<w:cols w:space="{space}"/>"#),
+            (n, None) => format!(
+                r#"<w:cols w:num="{n}" w:space="{space}"{}/>"#,
+                if sep { r#" w:sep="1""# } else { "" }
+            ),
+            (n, Some(w)) => format!(
+                r#"<w:cols w:num="{n}" w:space="{space}"{}>{}</w:cols>"#,
+                if sep { r#" w:sep="1""# } else { "" },
+                (0..n).map(|_| format!(r#"<w:col w:w="{w}" w:space="{space}"/>"#)).collect::<String>(),
+            ),
+        };
+        let raw = self
+            .raw_sect_pr
+            .clone()
+            .unwrap_or_else(|| "<w:sectPr></w:sectPr>".to_string());
+        let stripped = remove_sect_element(&raw, "cols");
+        let next = insert_sect_element(&stripped, &cols);
+        self.raw_sect_pr = Some(next);
+    }
 }
 
 /// Page geometry as the body `sectPr`'s `w:pgSz` / `w:pgMar` carry it — twips
@@ -1507,6 +1548,111 @@ impl SectPrGeometry {
     /// Landscape? (`w:pgSz/@w:orient` is a hint — the width>height test is the truth.)
     pub fn is_landscape(&self) -> bool {
         self.w > self.h
+    }
+}
+
+/// A section's column setup (`w:cols` — DD-COLUMNS): how many equal columns the body
+/// flows, the gap between them (twips), whether a divider line is drawn, and the
+/// explicit per-column width (`w:col/@w:w` children) when one was applied instead of
+/// the auto-equal fill. Twips, like [`SectPrGeometry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectPrCols {
+    /// `w:cols/@w:num` — 1 when absent (a single column; the attribute is optional).
+    pub num: i32,
+    /// `w:cols/@w:space` — the gap between neighbouring columns (Word's default 720
+    /// = 0.5" when absent).
+    pub space: i32,
+    /// `w:cols/@w:sep="1"` — a line is drawn between the columns.
+    pub sep: bool,
+    /// An explicit per-column width (`w:col/@w:w` children, all equal) — `None` when
+    /// the columns auto-equalize over the content box (the schema's equal-columns
+    /// spelling: attributes only, no children).
+    pub width: Option<i32>,
+}
+
+impl Default for SectPrCols {
+    fn default() -> Self {
+        // Word's own defaults for a section with no `w:cols` (one equal column).
+        Self {
+            num: 1,
+            space: 720,
+            sep: false,
+            width: None,
+        }
+    }
+}
+
+/// Parse [`SectPrCols`] out of a (verbatim) `<w:sectPr>` fragment: `None` when the
+/// fragment carries no `w:cols` at all (the caller falls back to Word's defaults).
+fn parse_sect_cols(raw: &str) -> Option<SectPrCols> {
+    let wrap = format!(
+        r#"<w:root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:root>"#,
+        raw
+    );
+    let doc = roxmltree::Document::parse(&wrap).ok()?;
+    let cols = doc
+        .root_element()
+        .descendants()
+        .find(|n| n.tag_name().name() == "cols" && n.tag_name().namespace().is_some())?;
+    let attr = |name: &str| -> Option<String> {
+        cols.attributes()
+            .find(|a| a.name() == name)
+            .map(|a| a.value().trim().to_string())
+    };
+    let num = attr("num")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.round() as i32)
+        .unwrap_or(1);
+    let space = attr("space")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.round() as i32)
+        .unwrap_or(720);
+    let sep = attr("sep").is_some_and(|v| v == "1" || v == "true" || v == "on");
+    // Per-column widths: `w:col/@w:w` children, all equal → the explicit width the
+    // editor applied; unequal → the first width (the layout flows each column at its
+    // own width — the parser keeps them in document order for it).
+    let widths: Vec<i32> = cols
+        .children()
+        .filter(|c| c.tag_name().name() == "col" && c.tag_name().namespace().is_some())
+        .filter_map(|c| {
+            c.attributes()
+                .find(|a| a.name() == "w")
+                .and_then(|a| a.value().trim().parse::<f32>().ok())
+                .map(|v| v.round() as i32)
+        })
+        .collect();
+    let width = widths.first().copied().filter(|_| !widths.is_empty());
+    Some(SectPrCols {
+        num: num.max(1),
+        space,
+        sep,
+        width,
+    })
+}
+
+/// Insert a fresh child element into a stripped `<w:sectPr>` fragment where the
+/// `CT_SectPr` sequence wants it: before `w:docGrid` / the other trailing elements
+/// when one is present, else before the closing tag (after everything the sequence
+/// orders earlier). The insert half of [`DocxBody::set_cols_tw`].
+fn insert_sect_element(stripped: &str, el: &str) -> String {
+    // The elements the schema orders AFTER pgSz/pgMar — anything of these present is a
+    // valid anchor (cols must sit before them).
+    for tail in ["<w:docGrid", "<w:titlePg", "<w:textDirection", "<w:vAlign", "<w:formProt"] {
+        if let Some(at) = stripped.find(tail) {
+            return format!("{}{}{}", &stripped[..at], el, &stripped[at..]);
+        }
+    }
+    match stripped.find('>') {
+        Some(gt) if stripped[..gt].ends_with('/') => {
+            // Self-closed `<w:sectPr/>` → give it children.
+            format!("{}>{}{}", &stripped[..gt - 1], el, "</w:sectPr>")
+        }
+        Some(_) => match stripped.rfind("</w:sectPr>") {
+            Some(at) => format!("{}{}{}", &stripped[..at], el, &stripped[at..]),
+            // Malformed fragment: synthesize the whole sectPr.
+            None => format!("<w:sectPr>{el}</w:sectPr>"),
+        },
+        None => format!("<w:sectPr>{el}</w:sectPr>"),
     }
 }
 
@@ -5239,6 +5385,9 @@ pub fn builtin_theme_presets() -> Vec<ThemePreset> {
 #[cfg(test)]
 mod sect_geometry_tests {
     use super::*;
+    use crate::serializer::OoxmlSerializer;
+    use crate::OoxmlParser;
+    use std::io::{Cursor, Write};
 
     #[test]
     fn parses_the_word_fixture_sectpr() {
@@ -5300,5 +5449,100 @@ mod sect_geometry_tests {
         let g = parse_sect_geometry("<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>")
             .expect("geometry");
         assert_eq!((g.top, g.left, g.header, g.gutter), (1440, 1440, 720, 0));
+    }
+
+    /// DD-COLUMNS: a section with no `w:cols` reads as Word's defaults — one column,
+    /// 0.5" gap, no divider, auto-equal widths. The read the Columns dialog prefills.
+    #[test]
+    fn missing_cols_reads_as_word_defaults() {
+        let body = DocxBody::new();
+        assert_eq!(body.cols_tw(), SectPrCols::default());
+        assert_eq!(
+            parse_sect_cols("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>"),
+            None
+        );
+        // A plain `<w:cols w:space>` (what Word writes for one column) too.
+        let c = parse_sect_cols("<w:sectPr><w:cols w:space=\"720\"/></w:sectPr>").expect("cols");
+        assert_eq!((c.num, c.space, c.sep, c.width), (1, 720, false, None));
+    }
+
+    /// `set_cols_tw` writes a sectPr the parser reads back, replaces an existing
+    /// `w:cols` in place, keeps its siblings, and honors the schema order
+    /// (cols after pgMar, before docGrid).
+    #[test]
+    fn set_cols_round_trips_through_the_sectpr() {
+        let mut body = DocxBody::new();
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#.to_string());
+        body.set_cols_tw(3, 425, true, None);
+        let raw = body.raw_sect_pr.as_deref().expect("cols written");
+        // One `w:cols` only, in schema order, siblings intact.
+        assert_eq!(raw.matches("<w:cols").count(), 1, "{raw}");
+        let mar_at = raw.find("<w:pgMar").expect("pgMar kept");
+        let cols_at = raw.find("<w:cols").expect("cols kept");
+        let grid_at = raw.find("<w:docGrid").expect("docGrid kept");
+        assert!(mar_at < cols_at && cols_at < grid_at, "{raw}");
+        let c = body.cols_tw();
+        assert_eq!((c.num, c.space, c.sep, c.width), (3, 425, true, None));
+        // Back to one column: the plain spelling, no count, no divider.
+        body.set_cols_tw(1, 720, true, None);
+        let c = body.cols_tw();
+        assert_eq!((c.num, c.space, c.sep, c.width), (1, 720, false, None));
+        // An explicit width spells `w:col` children and reads back.
+        body.set_cols_tw(2, 425, false, Some(2400));
+        let c = body.cols_tw();
+        assert_eq!((c.num, c.space, c.sep, c.width), (2, 425, false, Some(2400)));
+    }
+
+    /// The whole document round-trips: a parsed DOCX whose sectPr carries `w:cols`,
+    /// serialized and re-parsed, keeps the columns (save/reload keeps the setup).
+    #[test]
+    fn cols_survive_a_parse_serialize_parse_cycle() {
+        let bytes = docx_with_cols();
+        let doc = OoxmlParser::new().parse(&bytes).expect("parses");
+        let c = doc.docx_body.as_ref().expect("body").cols_tw();
+        assert_eq!((c.num, c.space, c.sep), (2, 425, true), "the file's own cols parse");
+
+        let out = OoxmlSerializer::new().serialize(&doc).expect("serializes");
+        let doc2 = OoxmlParser::new().parse(&out).expect("re-parses");
+        let c2 = doc2.docx_body.as_ref().expect("body").cols_tw();
+        assert_eq!((c2.num, c2.space, c2.sep, c2.width), (2, 425, true, None));
+    }
+
+    /// Build a minimal DOCX whose sectPr carries two columns with a divider
+    /// (`<w:cols w:num="2" w:space="425" w:sep="1"/>`).
+    fn docx_with_cols() -> Vec<u8> {
+        let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>two columns</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="425" w:sep="1"/></w:sectPr>
+  </w:body>
+</w:document>"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            zip.start_file(
+                "[Content_Types].xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(document.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf
     }
 }
