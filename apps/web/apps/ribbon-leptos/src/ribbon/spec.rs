@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 207 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 209 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -1590,6 +1590,32 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::Button {
                                 command: "pageMargins",
+                                icon: "File",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "page-margins-dialog",
+                            label: Some("Margins ..."),
+                            tooltip: Some("Margins ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "marginsDialog",
+                                icon: "File",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "page-size-dialog",
+                            label: Some("Size ..."),
+                            tooltip: Some("Size ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "sizeDialog",
                                 icon: "File",
                                 shortcut: None,
                                 value: None,
@@ -3416,7 +3442,7 @@ mod tests {
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 207);
+        assert_eq!(controls, 209);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
