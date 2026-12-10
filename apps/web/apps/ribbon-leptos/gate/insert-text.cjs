@@ -63,7 +63,7 @@ async function run() {
   await page.click('#it-date-iso');
   await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('insertDateTime'));
   const isoStatus = await status();
-  check('iso status (inserted as text — fields are not supported)', isoStatus === 'insertDateTime ok (inserted as text — fields are not supported)', isoStatus);
+  check('iso status (inserted as text — the dialog inserts the field)', isoStatus === 'insertDateTime ok (inserted as text — the Date & time dialog inserts the field)', isoStatus);
   check('panel closes after the insert', (await page.locator('#ops-insert-text.open').count()) === 0);
   check('focus is back in the editor after the insert', await page.evaluate(() => document.activeElement?.id) === 'ime-bridge');
   await page.keyboard.press('Control+A');
@@ -86,7 +86,7 @@ async function run() {
   await page.waitForSelector('#ops-insert-text.open');
   await page.click('#it-date-long');
   await page.waitForFunction((p) => document.querySelector('#status').textContent !== p && document.querySelector('#status').textContent.startsWith('insertDateTime'), 'insertDateTime: pick a date format');
-  check('long status is the same honest text', (await status()) === 'insertDateTime ok (inserted as text — fields are not supported)', await status());
+  check('long status is the same honest text', (await status()) === 'insertDateTime ok (inserted as text — the Date & time dialog inserts the field)', await status());
   await page.keyboard.press('Control+A');
   sel = await selected();
   check('long date appended at the caret', sel === PREFIX + t0.iso + t1.eu + t2.long, JSON.stringify(sel));

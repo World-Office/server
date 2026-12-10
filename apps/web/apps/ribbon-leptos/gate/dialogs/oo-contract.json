@@ -1340,6 +1340,39 @@
    "deferred": [],
    "oo_key_count": 2,
    "status": "shipped"
+  },
+  "datetime": {
+   "oo": "web-apps/documenteditor/main/app/view/DateTimeDialog.js (window-date-time)",
+   "locale": "DE.Views.DateTimeDialog",
+   "title": "Date & time",
+   "entries": [
+    "Insert > Text group > Date & time (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the Insert tab's 'Date and time ...' button in the Text group"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-insert",
+     "#date-time-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textFormat",
+     "label": "Formats",
+     "kind": "choice",
+     "wo": "#datetime-format"
+    },
+    {
+     "key": "textUpdate",
+     "label": "Update automatically",
+     "kind": "bool",
+     "wo": "#datetime-update"
+    }
+   ],
+   "notes": "the census records ONE key (textUpdate) — OO's format picker is a ListView whose entries are today's examples (no per-entry key), so the picker ships as the one declared WO field (textFormat, the dialog's Formats label); its option VALUES are the pictures the engine honours, its option texts the engine's own examples. WO offers OO's English list (c_oAscDateTimeFormat[0x0409]); the Language combo (textLang) is not shipped — the engine's picture rules are the English ones. 'Set as default' (#datetime-default, no locale key) is probed in the behaviour: reopening prefills it. OO persists the update flag in localStorage; WO starts each open unchecked.",
+   "deferred": [],
+   "oo_key_count": 2,
+   "status": "shipped"
   }
  }
 }

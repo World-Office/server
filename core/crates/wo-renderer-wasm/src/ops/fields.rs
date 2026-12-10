@@ -225,8 +225,8 @@ fn date_time_format(format: &str) -> Result<&'static str, String> {
 }
 
 /// ` DATE ` for the date pictures (they carry a `d` or a `y`), ` TIME ` for the time-only
-/// ones — Word's own split.
-fn date_time_field_name(format: &str) -> &'static str {
+/// ones — Word's own split. The dialog's OK status names the field it inserted.
+pub fn date_time_field_name(format: &str) -> &'static str {
     if format.chars().any(|c| c == 'd' || c == 'D' || c == 'y' || c == 'Y') {
         "DATE"
     } else {

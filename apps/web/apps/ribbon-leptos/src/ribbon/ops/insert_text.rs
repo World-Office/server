@@ -1,9 +1,12 @@
 //! Insert-tab text insertions. Date & Time and Symbol are REAL: the panel writes the current
 //! date (3 formats) or a picked symbol into the document through the engine's `insert_text`
-//! (plain text at the caret — the engine has no fields). Text-from-file reuses this very path
-//! (`ribbon::ops::file` calls [`insert`]). The remaining Insert tab text objects — drop cap,
-//! text box, WordArt, equation, field, page number — have honest `Err`s that name the gap,
-//! never a fake success.
+//! (plain text at the caret). The Date & time DIALOG (`dateTimeDialog`, R-DATETIME) is the
+//! field path — the engine's `insert-date-time` op lands a ` DATE \@ "<format>" ` (or ` TIME
+//! \@ … `) FIELD at the caret, its cached result the formatted current date/time and its
+//! `w:dirty` set from the dialog's "Update automatically". Text-from-file reuses the panel's
+//! text path (`ribbon::ops::file` calls [`insert`]). The remaining Insert tab text objects —
+//! drop cap, text box, WordArt, equation, field, page number — have honest `Err`s that name
+//! the gap, never a fake success.
 //!
 //! The ribbon button only opens the panel (`exec`); the panel's buttons insert. Both go through
 //! [`Ui::refresh`] → the new layout is painted, the overlay synced and the keyboard focus put
@@ -11,20 +14,25 @@
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use crate::ribbon::dialog::{self, DialogSpec};
 use leptos::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None`. The generated spec dispatches `dropCap` for `#insert-drop-cap` (not `insertDropCap`).
-pub const OWNED: &[&str] = &["insertDateTime", "symbol"];
+/// `dateTimeDialog` is the Date & time dialog launcher (R-DATETIME) — a free name per
+/// ADR-F3 (`insertDateTime` stays the panel's text path).
+pub const OWNED: &[&str] = &["insertDateTime", "symbol", "dateTimeDialog"];
 
 /// (command, the gap). `lib.rs` renders `<command> failed — <gap>`, so the gap must NOT start
 /// with the command name (asserted in the tests).
 const HONEST_ERRS: &[(&str, &str)] = &[];
 
-/// The status after a date format was inserted — fields are not supported, so it is text.
-pub const DATE_OK: &str = "insertDateTime ok (inserted as text — fields are not supported)";
+/// The status after a date format was inserted as TEXT (the panel's buttons — the DIALOG
+/// inserts the real field and says so through `dateTimeDialog ok …`).
+pub const DATE_OK: &str =
+    "insertDateTime ok (inserted as text — the Date & time dialog inserts the field)";
 
 /// ~30 common symbols as (glyph, slug). The slug names the button id: `it-sym-<slug>`.
 pub const SYMBOLS: &[(char, &str)] = &[
@@ -87,6 +95,7 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
                 "symbol: pick a symbol".to_string()
             }))
         }
+        "dateTimeDialog" => Some(open_datetime_dialog()),
         _ => None,
     }
 }
@@ -203,6 +212,167 @@ pub(crate) fn insert(ui: &Ui, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ── the Date & time dialog (R-DATETIME) ─────────────────────────────────────────────────────
+
+/// The dialog id this module owns in the shell (the contract's key in oo-contract.json; OO's
+/// `window-date-time`, title "Date & time").
+const DT_DIALOG_ID: &'static str = "datetime";
+
+/// The engine's format list + formatter — the dialog's picker shows EXACTLY the pictures the
+/// engine honours, with today's example as each option's text (OO's list is the examples).
+use wo_renderer_wasm::ops::fields::{date_time_field_name, format_date_time_now, DATE_TIME_FORMATS};
+
+thread_local! {
+    /// The dialog's fields, created once by the Panel (host tests run without one).
+    static DT_FORMAT: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static DT_UPDATE: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// Per picture: today's example (the option's text; the option's VALUE is the picture).
+    static DT_EXAMPLES: Cell<Option<RwSignal<Vec<(String, String)>>>> = const { Cell::new(None) };
+    /// "Set as default"'s memory — the format the picker prefills next open (OO's
+    /// de-settings-datetime-default). A plain value; no view reads it.
+    static DT_DEFAULT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The signal `cell` was given on mount (`Panel`) — none off-wasm.
+fn dt_str(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<String>>>>) -> RwSignal<String> {
+    cell.with(|c| c.get().expect("signal mounted"))
+}
+/// [`dt_str`] for a bool.
+fn dt_bool(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<bool>>>>) -> RwSignal<bool> {
+    cell.with(|c| c.get().expect("signal mounted"))
+}
+
+/// `dateTimeDialog`: open the dialog (the census's tabs are EMPTY — one panel), prefilled to
+/// the remembered default format (OO's "Set as default", else OO's first picture) and an
+/// unchecked "Update automatically" — a fresh OO window's state. Every option's text is
+/// today's example in that picture, so the picker previews before OK.
+fn open_datetime_dialog() -> Result<String, String> {
+    let Some(fmt) = DT_FORMAT.with(Cell::get) else {
+        return Err("the date & time dialog is not mounted".into());
+    };
+    let Some(examples) = DT_EXAMPLES.with(Cell::get) else {
+        return Err("the date & time dialog is not mounted".into());
+    };
+    let Some(upd) = DT_UPDATE.with(Cell::get) else {
+        return Err("the date & time dialog is not mounted".into());
+    };
+    fmt.set(DT_DEFAULT.with(|d| d.borrow().clone()).unwrap_or_else(|| DATE_TIME_FORMATS[0].to_string()));
+    upd.set(false);
+    examples.set(datetime_examples());
+    dialog::open(DialogSpec {
+        id: DT_DIALOG_ID,
+        title: "Date & time",
+        tabs: &[],
+    });
+    Ok("dateTimeDialog ok (dialog open)".into())
+}
+
+/// `(picture, today's example)` per offered format — the picker's options. The engine's own
+/// formatter produces the examples, so the picker can only offer what the engine honours.
+fn datetime_examples() -> Vec<(String, String)> {
+    DATE_TIME_FORMATS
+        .iter()
+        .map(|f| {
+            (
+                (*f).to_string(),
+                format_date_time_now(f).unwrap_or_else(|_| (*f).to_string()),
+            )
+        })
+        .collect()
+}
+
+/// The composed engine spec — the `insert-date-time` JSON. Split from the signals so host
+/// tests (no shell) can pin what OK sends.
+fn datetime_spec_json(format: &str, update_automatically: bool) -> String {
+    serde_json::json!({
+        "format": format,
+        "updateAutomatically": update_automatically,
+    })
+    .to_string()
+}
+
+/// The dialog's OK: insert the composed DATE/TIME field at the caret, refresh, close.
+/// Errors surface verbatim and the dialog STAYS open (the caption dialog's rule).
+fn on_datetime_ok(ui: &Ui) {
+    let applied = (|| -> Result<String, String> {
+        let format = dt_str(&DT_FORMAT).get_untracked();
+        let spec = datetime_spec_json(&format, dt_bool(&DT_UPDATE).get_untracked());
+        let layout = ui.doc().structure_value("insert-date-time", &spec)?;
+        ui.refresh(&layout);
+        Ok(format!(
+            "dateTimeDialog ok (inserted the {} field \\@ \"{format}\")",
+            date_time_field_name(&format)
+        ))
+    })();
+    match applied {
+        Ok(status) => {
+            ui.status.set(status);
+            dialog::close();
+        }
+        Err(e) => ui.status.set(format!("dateTimeDialog failed — {e}")),
+    }
+}
+
+/// "Set as default": remember the picked format for the next open (OO's own semantics —
+/// `de-settings-datetime-default`), keep the dialog open, say what is now the default.
+fn on_datetime_default(ui: &Ui, format: &str) {
+    DT_DEFAULT.with(|d| *d.borrow_mut() = Some(format.to_string()));
+    ui.status
+        .set(format!("dateTimeDialog ok (default format \"{format}\")"));
+}
+
+/// The dialog's look — the shell's ops-dialog.css carries the window, rows and footer; this
+/// module adds only the left-aligned footer-less default button. Tokens from
+/// styles/ops-theme.css (mirrored in styles/ops-datetime.css, linked in index.html).
+const DT_DIALOG_CSS: &str = ".dlg-footer #datetime-default { margin-right: auto; }";
+
+/// The registered form — the contract's fields, ids = the golden's `wo` selectors; every
+/// input has a real `<label for>`. The select's options carry today's example per picture
+/// (OO's list IS the examples), so the picker previews before OK.
+fn datetime_body(ui: Ui) -> AnyView {
+    let fmt = dt_str(&DT_FORMAT);
+    let on_format = move |e: web_sys::Event| fmt.set(event_target_value(&e));
+    let upd = dt_bool(&DT_UPDATE);
+    let on_update = move |e: web_sys::Event| {
+        let checked = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|i| i.checked())
+            .unwrap_or(false);
+        upd.set(checked);
+    };
+    let examples = DT_EXAMPLES.with(|c| c.get().expect("signal mounted"));
+    let set_default = move |_| {
+        let f = fmt.get_untracked();
+        on_datetime_default(&ui, &f);
+    };
+    view! {
+        <div class="dlg-row">
+            <label for="datetime-format">"Formats"</label>
+            <select id="datetime-format" prop:value=move || fmt.get() on:input=on_format>
+                {move || {
+                    examples
+                        .get()
+                        .into_iter()
+                        .map(|(v, text)| view! { <option value=v>{text}</option> })
+                        .collect_view()
+                }}
+            </select>
+        </div>
+        <div class="dlg-check">
+            <input type="checkbox" id="datetime-update" prop:checked=move || upd.get()
+                on:change=on_update />
+            <label for="datetime-update">"Update automatically"</label>
+        </div>
+        <div class="dlg-row">
+            <button type="button" id="datetime-default" on:click=set_default>
+                "Set as default"
+            </button>
+        </div>
+    }
+    .into_any()
+}
+
 // ── Panel ───────────────────────────────────────────────────────────────────────────────────
 
 /// The module's stylesheet. `index.html` links one file per module; this module ships its own
@@ -215,6 +385,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     let section = RwSignal::new("symbol");
     OPEN.with(|c| c.set(Some(open)));
     SECTION.with(|c| c.set(Some(section)));
+
+    // The Date & time dialog's signals (created once) and its form + OK hook, registered
+    // with the shared shell (the DialogHost is mounted once in ops::Panels). No footer
+    // override — the shell's Cancel/OK footer drives on_datetime_ok.
+    DT_FORMAT.set(Some(RwSignal::new(DATE_TIME_FORMATS[0].to_string())));
+    DT_UPDATE.set(Some(RwSignal::new(false)));
+    DT_EXAMPLES.set(Some(RwSignal::new(Vec::new())));
+    dialog::register_body(DT_DIALOG_ID, datetime_body);
+    dialog::register_on_ok(DT_DIALOG_ID, on_datetime_ok);
 
     // Labels show today's date in each format; the inserted text is computed again on click.
     let now = today();
@@ -266,6 +445,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
 
     view! {
         <style>{CSS}</style>
+        <style>{DT_DIALOG_CSS}</style>
         <div class="ops-panel" id="ops-insert-text" class:open=move || open.get()>
             <div class="it-head">
                 <span class="it-title">
@@ -276,7 +456,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 </button>
             </div>
             <div class="it-section" class:active=move || section.get() == "insertDateTime">
-                <div class="it-label">"Insert as text — fields are not supported"</div>
+                <div class="it-label">"Insert as text (the Date & time dialog inserts the field)"</div>
                 <div class="it-dates">
                     {dates
                         .into_iter()
@@ -440,10 +620,104 @@ mod tests {
             &dummy_ui()
         )
         .is_none());
+        // The panel inserts TEXT and says so; the DIALOG inserts the field (its own status).
         assert_eq!(
             DATE_OK,
-            "insertDateTime ok (inserted as text — fields are not supported)"
+            "insertDateTime ok (inserted as text — the Date & time dialog inserts the field)"
         );
+    }
+
+    /// The Date & time dialog: not mounted refuses honestly; the composed JSON is the
+    /// engine's `insert-date-time` spec (the dialog's OK), and the engine spells the field
+    /// ` DATE \@ "<format>" ` with the flag as `w:dirty` — the truth the browser gate
+    /// probes through `woProbe("model")`.
+    #[test]
+    fn the_datetime_dialog_composes_the_engine_spec() {        let ui = ui();
+        // Not mounted: one honest err (the Panel registers the form in the shell).
+        assert_eq!(
+            exec(
+                &Cmd {
+                    id: "x",
+                    command: "dateTimeDialog",
+                    value: None,
+                },
+                &ui,
+            ),
+            Some(Err("the date & time dialog is not mounted".into()))
+        );
+
+        // The defaults compose the picture-only field; the update flag rides `w:dirty`.
+        let spec = datetime_spec_json("d MMMM yyyy", true);
+        ui.doc()
+            .structure_value("insert-date-time", &spec)
+            .expect("field");
+        let model: serde_json::Value =
+            serde_json::from_str(&ui.doc().model().expect("model")).expect("model json");
+        let f = &model["blocks"][0]["fields"][0];
+        assert_eq!(f["instruction"], " DATE \\@ \"d MMMM yyyy\" ");
+        assert_eq!(f["kind"], "Date");
+        assert_eq!(f["dirty"], true, "Update automatically = w:dirty");
+        // The cached result is today in that picture — what renders until a consumer updates.
+        let today = wo_renderer_wasm::ops::fields::format_date_time_now("d MMMM yyyy")
+            .expect("today");
+        assert_eq!(f["cached_result"], today);
+        // The complex runs carry the same field: Begin(dirty) / Instruction / result.
+        let runs = model["blocks"][0]["runs"].as_array().expect("runs");
+        assert!(runs.iter().any(|r| r["field"]["Begin"]["dirty"] == true));
+        assert!(runs
+            .iter()
+            .any(|r| r["field"]["Instruction"] == " DATE \\@ \"d MMMM yyyy\" "));
+        assert!(runs.iter().any(|r| r["text"] == today));
+
+        // A time picture is a TIME field, not dirty by default.
+        let spec = datetime_spec_json("HH:mm", false);
+        ui.doc()
+            .structure_value("insert-date-time", &spec)
+            .expect("field");
+        let model: serde_json::Value =
+            serde_json::from_str(&ui.doc().model().expect("model")).expect("model json");
+        assert_eq!(model["blocks"][0]["fields"][1]["instruction"], " TIME \\@ \"HH:mm\" ");
+        assert_eq!(model["blocks"][0]["fields"][1]["kind"], "Time");
+        assert_eq!(model["blocks"][0]["fields"][1]["dirty"], false);
+    }
+
+    /// The picker offers exactly the engine's format list, with an example per picture;
+    /// "Set as default" remembers a format and the next open prefills it.
+    #[test]
+    fn the_picker_matches_the_engine_and_the_default_is_remembered() {
+        let examples = datetime_examples();
+        assert_eq!(examples.len(), DATE_TIME_FORMATS.len());
+        for ((picture, example), f) in examples.iter().zip(DATE_TIME_FORMATS) {
+            assert_eq!(picture, *f);
+            assert!(!example.is_empty() && !example.contains('\\'), "{f}: {example}");
+        }
+        // The default starts unset (the picker falls back to OO's first picture).
+        assert!(DT_DEFAULT.with(|d| d.borrow().is_none()));
+        let ui = dummy_ui();
+        on_datetime_default(&ui, "d MMMM yyyy");
+        assert_eq!(
+            DT_DEFAULT.with(|d| d.borrow().clone()),
+            Some("d MMMM yyyy".to_string())
+        );
+        assert!(ui
+            .status
+            .get_untracked()
+            .contains("default format \"d MMMM yyyy\""));
+    }
+
+    /// A real document under the Ui — the dialog's OK runs the engine op (host twin of the
+    /// browser flow; `doc: 0` has no document).
+    fn ui() -> Ui {
+        // The owning `Doc` releases its engine document on drop — it must outlive the `Ui`.
+        let d = Box::leak(Box::new(
+            crate::ribbon::engine::Doc::open(crate::BLANK_DOCX).expect("open"),
+        ));
+        Ui {
+            doc: d.handle(),
+            view: crate::editor::PageView::new(),
+            pressed: crate::ribbon::control::Pressed::default(),
+            status: RwSignal::new(String::new()),
+        }
     }
 
     fn dummy_ui() -> Ui {

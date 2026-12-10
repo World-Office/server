@@ -327,6 +327,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runBookmarksBehaviour();
       return;
     }
+    if (DIALOG === 'datetime') {
+      await runDatetimeBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -1484,6 +1488,154 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog again', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `datetime` (R-DATETIME) ───────────────────────────────────────
+  // OO's window-date-time: OK inserts a real ` DATE \@ "<format>" ` FIELD (not plain text)
+  // whose cached result is today in that picture; "Update automatically" is the field's
+  // w:dirty; a time-only picture is a TIME field; "Set as default" prefills the next open;
+  // Escape closes. The picker's options are the engine's own examples per picture.
+  async function runDatetimeBehaviour() {
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    const isChecked = (sel) => page.locator(sel).isChecked();
+    const status = () => page.textContent('#status');
+    const lastField = async () => {
+      const m = await page.evaluate(() => JSON.parse(window.woProbe('model')));
+      const all = (m.blocks || []).flatMap((b) => b.fields || []);
+      return { field: all[all.length - 1], count: all.length };
+    };
+    const lastRuns = async () => {
+      const m = await page.evaluate(() => JSON.parse(window.woProbe('model')));
+      const ps = (m.blocks || []).filter((b) => b.kind === 'paragraph' && (b.fields || []).length);
+      return ps[ps.length - 1].runs || [];
+    };
+    // Today in one of the engine's date pictures (the same token rules, the browser's clock
+    // — the same clock the engine's cached result formats under wasm).
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+      'August', 'September', 'October', 'November', 'December'];
+    const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const todayIn = (picture) => {
+      const n = new Date();
+      let out = '';
+      let i = 0;
+      while (i < picture.length) {
+        const rest = picture.slice(i);
+        if (rest.startsWith('dddd')) { out += DAYS[n.getDay()]; i += 4; }
+        else if (rest.startsWith('MMMM')) { out += MONTHS[n.getMonth()]; i += 4; }
+        else if (rest.startsWith('MMM')) { out += MONTHS[n.getMonth()].slice(0, 3); i += 3; }
+        else if (rest.startsWith('MM')) { out += String(n.getMonth() + 1).padStart(2, '0'); i += 2; }
+        else if (rest.startsWith('yyyy')) { out += String(n.getFullYear()); i += 4; }
+        else if (rest.startsWith('yy')) { out += String(n.getFullYear() % 100).padStart(2, '0'); i += 2; }
+        else if (rest.startsWith('dd')) { out += String(n.getDate()).padStart(2, '0'); i += 2; }
+        else if (rest[0] === 'M') { out += String(n.getMonth() + 1); i += 1; }
+        else if (rest[0] === 'd') { out += String(n.getDate()); i += 1; }
+        else { out += rest[0]; i += 1; }
+      }
+      return out;
+    };
+
+    // The contract pass left the dialog open: Escape closes it (a real modal).
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+
+    // The prefill: OO's first picture, the update flag unchecked, and the picker's options
+    // are the engine's examples (today per picture — the format list is the picker's text).
+    await openVia(0);
+    check("the picker prefills OO's first picture (M/d/yyyy)",
+      (await inputValue('#datetime-format')) === 'M/d/yyyy',
+      JSON.stringify(await inputValue('#datetime-format')));
+    check('"Update automatically" starts unchecked', !(await isChecked('#datetime-update')));
+    const options = await page.locator('#datetime-format').evaluate(
+      (s) => [...s.options].map((o) => ({ value: o.value, text: o.textContent })),
+    );
+    check('the picker offers OO\'s English list (17 pictures)', options.length === 17,
+      `options=${options.length}`);
+    // The date-only pictures are exactly today in that picture; the time-bearing ones are
+    // LIVE examples (seconds tick) — they must spell today's date part and a clock time.
+    const hasTime = (p) => /[hH]/.test(p);
+    const datePart = (p) => p.split(/ [hH]/)[0];
+    const hasDate = (p) => /[dMy]/.test(p);
+    check('each date option\'s text is today in its picture',
+      options.filter((o) => !hasTime(o.value))
+        .every((o) => o.text === todayIn(o.value)),
+      JSON.stringify(options.filter((o) => !hasTime(o.value)).slice(0, 3)));
+    check('each time-bearing option is a live example (today\'s date part + a clock time)',
+      options.filter((o) => hasTime(o.value))
+        .every((o) => {
+          const dp = datePart(o.value.replace(/AM\/PM/g, '')).trim();
+          const okDate = !hasDate(dp) || o.text.startsWith(todayIn(dp));
+          return okDate && /\d{1,2}:\d{2}/.test(o.text);
+        }),
+      JSON.stringify(options.filter((o) => hasTime(o.value)).slice(0, 2)));
+
+    // OK with the prefill: a real DATE field, cached result = today, not dirty.
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const first = await lastField();
+    check('OK inserts a DATE field (not plain text)',
+      first.field && first.field.instruction === ' DATE \\@ "M/d/yyyy" ',
+      JSON.stringify(first.field));
+    check('the cached result is today in that picture',
+      first.field && first.field.cached_result === todayIn('M/d/yyyy'),
+      JSON.stringify(first.field && first.field.cached_result));
+    check('the field is not dirty by default', first.field && first.field.dirty === false,
+      JSON.stringify(first.field && first.field.dirty));
+    check('the document shows the cached result (the runs render it)',
+      (await lastRuns()).some((r) => r.text === todayIn('M/d/yyyy')),
+      JSON.stringify((await lastRuns()).map((r) => r.text)));
+    check('OK is honest about what landed',
+      (await status()).includes('dateTimeDialog ok (inserted the DATE field'), await status());
+
+    // A picked picture + "Update automatically": the instruction spells the picture, the
+    // field carries dirty=true.
+    await openVia(0);
+    await page.selectOption('#datetime-format', 'd MMMM yyyy');
+    await page.check('#datetime-update');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const second = await lastField();
+    check('the picked picture is the field\'s instruction',
+      second.field && second.field.instruction === ' DATE \\@ "d MMMM yyyy" ',
+      JSON.stringify(second.field));
+    check('Update automatically ON makes the field dirty',
+      second.field && second.field.dirty === true, JSON.stringify(second.field && second.field.dirty));
+    check('the picked picture\'s cached result is today too',
+      second.field && second.field.cached_result === todayIn('d MMMM yyyy'),
+      JSON.stringify(second.field && second.field.cached_result));
+
+    // A time-only picture is a TIME field (the engine's DATE/TIME split).
+    await openVia(0);
+    await page.selectOption('#datetime-format', 'HH:mm');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const third = await lastField();
+    check('a time-only picture is a TIME field',
+      third.field && third.field.instruction === ' TIME \\@ "HH:mm" ',
+      JSON.stringify(third.field));
+    check('the TIME field is not dirty by default', third.field && third.field.dirty === false);
+
+    // "Set as default": the picked format is remembered and the next open prefills it.
+    await openVia(0);
+    await page.selectOption('#datetime-format', 'MMMM d, yyyy');
+    await page.click('#datetime-default');
+    check('Set as default names the new default in #status',
+      (await status()).includes('dateTimeDialog ok (default format "MMMM d, yyyy")'),
+      await status());
+    check('Set as default keeps the dialog open', (await overlay().count()) === 1);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await openVia(0);
+    check('reopening prefills the default format',
+      (await inputValue('#datetime-format')) === 'MMMM d, yyyy',
+      JSON.stringify(await inputValue('#datetime-format')));
+    check('the update flag does not leak into the next open',
+      !(await isChecked('#datetime-update')));
+
+    // Escape closes at the end too.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog at the end too', (await overlay().count()) === 0);
   }
 
   async function runFiguresBehaviour() {
