@@ -5,15 +5,12 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement,
-};
+use wo_html::model::{BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement};
 use wo_html::HtmlSerializer;
 
 use wo_txt::parser::TxtDocument;
@@ -24,13 +21,10 @@ use wo_xps::XpsParser;
 use wo_xps::XpsSerializer;
 
 use wo_ooxml::model::{
-    CoreProperties, DocxBody, DocxParagraph,
-    DocxParagraphProperties, DocxRun, OoxmlDocument, OoxmlFormat,
+    CoreProperties, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, OoxmlDocument,
+    OoxmlFormat,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
-
-
-
 
 /// Converts XPS → plain text.
 pub struct XpsToTxtConverter;
@@ -308,7 +302,10 @@ mod converter_surface_pins {
         for (name, src, want_structs, want_fns) in PINS {
             let got_structs = src.lines().filter(|l| l.starts_with("pub struct ")).count();
             let got_fns = src.lines().filter(|l| l.starts_with("pub fn ")).count();
-            assert_eq!(got_structs, *want_structs, "{name}: pub converter struct count drifted");
+            assert_eq!(
+                got_structs, *want_structs,
+                "{name}: pub converter struct count drifted"
+            );
             assert_eq!(got_fns, *want_fns, "{name}: pub fn count drifted");
         }
     }

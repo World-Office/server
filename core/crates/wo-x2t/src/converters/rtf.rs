@@ -5,15 +5,12 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    HtmlBody, HtmlDocument, HtmlHead,
-};
+use wo_html::model::{HtmlBody, HtmlDocument, HtmlHead};
 use wo_html::{HtmlParser, HtmlSerializer};
 
 use wo_rtf::model::{RtfBlock, RtfDocument, RtfFont, RtfInline};
@@ -22,11 +19,7 @@ use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
 
-
 use wo_ooxml::OoxmlSerializer;
-
-
-
 
 /// Converts RTF → plain text.
 pub struct RtfToTxtConverter;

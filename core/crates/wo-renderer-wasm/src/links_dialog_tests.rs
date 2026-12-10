@@ -139,11 +139,20 @@ mod tests {
         assert_eq!(
             runs(h),
             vec![
-                ("abc".to_string(), None, Some("bm1".to_string()), Some("Go to bm1".to_string())),
+                (
+                    "abc".to_string(),
+                    None,
+                    Some("bm1".to_string()),
+                    Some("Go to bm1".to_string())
+                ),
                 (" def".to_string(), None, None, None),
             ]
         );
-        assert_eq!(rels(h).len(), before, "an internal link needs no relationship");
+        assert_eq!(
+            rels(h).len(),
+            before,
+            "an internal link needs no relationship"
+        );
     }
 
     /// Address XOR anchor; neither is not an address; the old plain-string contract still
@@ -153,11 +162,19 @@ mod tests {
         let h = stage("abc def");
         select(h, 0, 3);
         assert_eq!(
-            op(h, "insert-hyperlink", &link_json("https://a.example", "bm1", "", "")),
+            op(
+                h,
+                "insert-hyperlink",
+                &link_json("https://a.example", "bm1", "", "")
+            ),
             Err("a link goes to an address or a place in the document, not both".into())
         );
         assert_eq!(
-            op(h, "insert-hyperlink", &link_json("", "", "display only", "")),
+            op(
+                h,
+                "insert-hyperlink",
+                &link_json("", "", "display only", "")
+            ),
             Err("the link needs an address".into())
         );
         assert_eq!(
@@ -168,7 +185,11 @@ mod tests {
         clear_anchor(h);
         set_cursor(h, at(1));
         assert_eq!(
-            op(h, "insert-hyperlink", &link_json("https://a.example", "", "", "")),
+            op(
+                h,
+                "insert-hyperlink",
+                &link_json("https://a.example", "", "", "")
+            ),
             Err("select the text to link first".into())
         );
         // And the plain string keeps working.
@@ -176,7 +197,10 @@ mod tests {
         op(h, "insert-hyperlink", " https://plain.example ").unwrap();
         let rid = runs(h)[0].1.clone().expect("'abc' is linked");
         assert_eq!(
-            rels(h).iter().find(|r| r.id == rid).map(|r| r.target.as_str()),
+            rels(h)
+                .iter()
+                .find(|r| r.id == rid)
+                .map(|r| r.target.as_str()),
             Some("https://plain.example")
         );
         assert_eq!(runs(h)[0].3, None, "no tooltip on the old contract");
@@ -234,8 +258,12 @@ mod tests {
         let h = stage("abc def ghi");
         // "def" and "ghi" share one target (one deduped rel).
         select(h, 4, 7);
-        op(h, "insert-hyperlink", &link_json("https://example.com/", "", "", "tip"))
-            .unwrap();
+        op(
+            h,
+            "insert-hyperlink",
+            &link_json("https://example.com/", "", "", "tip"),
+        )
+        .unwrap();
         select(h, 8, 11);
         op(h, "insert-hyperlink", "https://example.com/").unwrap();
         assert_eq!(rels(h).len(), 1);
@@ -253,14 +281,15 @@ mod tests {
         select(h, 4, 7);
         op(h, "remove-hyperlink", "").unwrap();
         assert_eq!(runs(h)[1].0, "def");
-        assert_eq!(
-            runs(h)[1].1, None,
-            "rid cleared"
-        );
+        assert_eq!(runs(h)[1].1, None, "rid cleared");
         assert_eq!(runs(h)[1].2, None, "anchor cleared");
         assert_eq!(runs(h)[1].3, None, "tooltip cleared");
         assert_eq!(rels(h).len(), 1, "ghi still references the rel");
-        assert_eq!(runs(h)[3].1.as_deref(), Some(rid.as_str()), "ghi is still linked");
+        assert_eq!(
+            runs(h)[3].1.as_deref(),
+            Some(rid.as_str()),
+            "ghi is still linked"
+        );
 
         // Removing the last reference drops the relationship.
         select(h, 8, 11);
@@ -279,7 +308,10 @@ mod tests {
         op(h, "remove-hyperlink", "").unwrap();
         assert_eq!(
             runs(h),
-            vec![("abc".into(), None, None, None), (" def".into(), None, None, None)]
+            vec![
+                ("abc".into(), None, None, None),
+                (" def".into(), None, None, None)
+            ]
         );
     }
 
@@ -299,7 +331,12 @@ mod tests {
         .unwrap();
         let rid = runs(h)[0].1.clone().expect("external link");
         select(h, 4, 7);
-        op(h, "insert-hyperlink", &link_json("", "bm1", "", "Inner tip")).unwrap();
+        op(
+            h,
+            "insert-hyperlink",
+            &link_json("", "bm1", "", "Inner tip"),
+        )
+        .unwrap();
 
         let bytes = serialize_document(h).unwrap();
         let mut z = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
@@ -312,7 +349,10 @@ mod tests {
             xml.contains(r#"w:tooltip="Outer tip""#) && xml.contains(r#"w:tooltip="Inner tip""#),
             "both tooltips in the saved XML: {xml}"
         );
-        assert!(xml.contains(r#"w:anchor="bm1""#), "the anchor in the saved XML");
+        assert!(
+            xml.contains(r#"w:anchor="bm1""#),
+            "the anchor in the saved XML"
+        );
 
         let h2 = create_document(&bytes, "docx").unwrap();
         assert_eq!(
@@ -335,7 +375,12 @@ mod tests {
         );
         // The reopened relationship still points at the address.
         assert_eq!(
-            extract_body(h2).unwrap().hyperlink_rels.iter().find(|r| r.id == rid).map(|r| r.target.as_str()),
+            extract_body(h2)
+                .unwrap()
+                .hyperlink_rels
+                .iter()
+                .find(|r| r.id == rid)
+                .map(|r| r.target.as_str()),
             Some("https://example.com/")
         );
     }

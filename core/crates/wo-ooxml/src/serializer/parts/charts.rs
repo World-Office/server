@@ -4,8 +4,6 @@ use crate::model::*;
 
 use crate::serializer::escape_xml;
 
-
-
 // --- ORM-06: DrawingML chart XML emission helpers ---
 
 /// Render an f64 the way OOXML caches store numbers (no trailing `.0`).
@@ -67,7 +65,12 @@ pub(crate) fn push_chart_title(xml: &mut String, indent: usize, title: &ChartTit
 }
 
 /// A solid `c:spPr` carrying the series fill and/or line color.
-pub(crate) fn push_chart_sp_pr(xml: &mut String, indent: usize, fill: &Option<String>, line: &Option<String>) {
+pub(crate) fn push_chart_sp_pr(
+    xml: &mut String,
+    indent: usize,
+    fill: &Option<String>,
+    line: &Option<String>,
+) {
     if fill.is_none() && line.is_none() {
         return;
     }
@@ -253,7 +256,12 @@ pub(crate) fn push_chart_categories(xml: &mut String, indent: usize, cat: &Chart
 }
 
 /// A numeric data source (`c:val`, `c:xVal`, `c:yVal`, `c:bubbleSize`).
-pub(crate) fn push_chart_num_data(xml: &mut String, indent: usize, element: &str, data: &ChartNumData) {
+pub(crate) fn push_chart_num_data(
+    xml: &mut String,
+    indent: usize,
+    element: &str,
+    data: &ChartNumData,
+) {
     let pad = " ".repeat(indent * 2);
     xml.push_str(&format!("\n{}<c:{}>", pad, element));
     let str_points: Vec<ChartStrPt> = Vec::new();
@@ -287,7 +295,12 @@ pub(crate) fn push_chart_num_data(xml: &mut String, indent: usize, element: &str
 }
 
 /// One `c:ser` in schema order for its plot kind.
-pub(crate) fn push_chart_series(xml: &mut String, indent: usize, plot: &ChartPlot, ser: &ChartSeries) {
+pub(crate) fn push_chart_series(
+    xml: &mut String,
+    indent: usize,
+    plot: &ChartPlot,
+    ser: &ChartSeries,
+) {
     let pad = " ".repeat(indent * 2);
     let shows_marker = matches!(
         plot.kind,

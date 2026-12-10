@@ -225,8 +225,7 @@ pub fn render_3d(
                 .as_ref()
                 .and_then(|c| parse_hex_color(c))
                 .unwrap_or_else(|| default_series_color(series_idx));
-            let x0 = group_x + (series_idx as f32) * (column_width + 2.0)
-                - plot_center_x;
+            let x0 = group_x + (series_idx as f32) * (column_width + 2.0) - plot_center_x;
             let x1 = x0 + column_width;
             // Corners of the extruded column box in plot space (x ≈ pixels
             // around the plot center, y up from the floor, z toward viewer).
@@ -1398,7 +1397,10 @@ mod tests {
             let center = Point::new(0.0, 0.0);
             let a = project(Point3::new(10.0, 0.0, 0.0), &flat, center, 1.0);
             let b = project(Point3::new(10.0, 0.0, 0.0), &side, center, 1.0);
-            assert!((a.x - b.x).abs() > 1.0, "rotating the view moves the point: {a:?} {b:?}");
+            assert!(
+                (a.x - b.x).abs() > 1.0,
+                "rotating the view moves the point: {a:?} {b:?}"
+            );
             // A near corner (z > 0) is drawn larger than a far one (z < 0) under
             // perspective — real foreshortening.
             let near = project(Point3::new(0.0, 0.0, 10.0), &side, center, 1.0);
@@ -1431,10 +1433,15 @@ mod tests {
             );
             let pixels = canvas.to_rgba_bytes();
             let non_white = pixels
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
                 .count();
-            assert!(non_white > 100, "3-D columns painted {non_white} non-white pixels");
+            assert!(
+                non_white > 100,
+                "3-D columns painted {non_white} non-white pixels"
+            );
         }
     }
 }

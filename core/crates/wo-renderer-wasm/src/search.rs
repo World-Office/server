@@ -9,8 +9,8 @@
 //! Matches are non-overlapping, left-to-right, in paragraph order. `whole_words` requires
 //! both neighbours of a match to be non-alphanumeric (paragraph edges count as boundaries).
 
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
 use wasm_bindgen::prelude::wasm_bindgen;
+use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
 
 use crate::layout::flat_paragraphs;
 use crate::{paragraph_at, paragraph_at_mut};

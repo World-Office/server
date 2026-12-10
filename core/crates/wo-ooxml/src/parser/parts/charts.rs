@@ -10,7 +10,6 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
-
     // --- ORM-06: XLSX chart parts (xl/charts/chartN.xml) ---
 
     pub(crate) const C_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";

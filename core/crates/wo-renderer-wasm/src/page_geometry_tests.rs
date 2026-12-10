@@ -34,10 +34,18 @@ mod tests {
         set_page_geometry(h, 612.0, 792.0, 72.0, 72.0, 108.0, 72.0).unwrap();
         let after = layout_document(h, GEOM.0, GEOM.1, GEOM.2).unwrap(); // args ignored
         let pages: serde_json::Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(pages[0]["width"], json!(816), "the record wins over the args");
+        assert_eq!(
+            pages[0]["width"],
+            json!(816),
+            "the record wins over the args"
+        );
         assert_eq!(pages[0]["height"], json!(1056));
         // Per-side left margin: 108 pt = 144 px (the uniform tuple would give 96).
-        assert_eq!(pages[0]["marginPx"], json!(144.0), "left margin honoured per side");
+        assert_eq!(
+            pages[0]["marginPx"],
+            json!(144.0),
+            "left margin honoured per side"
+        );
     }
 
     /// (b) `get_page_geometry` reports the record; `set_page_geometry_for_size` derives
@@ -67,7 +75,11 @@ mod tests {
         let g = geom(h2);
         assert_eq!(g["w"], json!(612.0), "page size persisted");
         assert_eq!(g["h"], json!(792.0));
-        assert_eq!(g["l"], json!(85.05), "3 cm = 85.05 pt = 1701 twips round trip");
+        assert_eq!(
+            g["l"],
+            json!(85.05),
+            "3 cm = 85.05 pt = 1701 twips round trip"
+        );
         assert_eq!(g["t"], json!(90.0));
         assert_eq!(g["b"], json!(72.0));
         assert_eq!(g["r"], json!(72.0));
@@ -93,7 +105,13 @@ mod tests {
         set_page_geometry(h, 612.0, 792.0, 72.0, 72.0, 72.0, 72.0).unwrap();
         let bytes = serialize_document(h).expect("save");
         let doc = OoxmlParser::new().parse(&bytes).expect("re-parse");
-        let sect = doc.docx_body.as_ref().unwrap().raw_sect_pr.as_deref().unwrap();
+        let sect = doc
+            .docx_body
+            .as_ref()
+            .unwrap()
+            .raw_sect_pr
+            .as_deref()
+            .unwrap();
         assert!(sect.contains("<w:type w:val=\"nextPage\"/>"), "{sect}");
         assert!(sect.contains("<w:cols"), "{sect}");
         assert!(sect.contains("<w:docGrid"), "{sect}");

@@ -172,15 +172,17 @@ fn image_to_odf(image: &DocxImage, index: usize) -> OdfImage {
         width: Some(format!("{:.2}cm", image.width_emu as f64 / EMU_PER_CM)),
         height: Some(format!("{:.2}cm", image.height_emu as f64 / EMU_PER_CM)),
         data: Some(image.bytes.clone()),
-        content_type: Some(match ext {
-            "png" => "image/png",
-            "jpg" => "image/jpeg",
-            "gif" => "image/gif",
-            "bmp" => "image/bmp",
-            "webp" => "image/webp",
-            _ => "image/png",
-        }
-        .to_string()),
+        content_type: Some(
+            match ext {
+                "png" => "image/png",
+                "jpg" => "image/jpeg",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                "webp" => "image/webp",
+                _ => "image/png",
+            }
+            .to_string(),
+        ),
     }
 }
 
@@ -423,10 +425,7 @@ mod tests {
     /// Real fixture: the sample document (paragraphs, headings, lists,
     /// tables, images, bold/italic runs) shipped in assets/.
     fn demo_docx_bytes() -> Vec<u8> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../assets/demo.docx"
-        );
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/demo.docx");
         std::fs::read(path).expect("assets/demo.docx fixture must exist")
     }
 
@@ -460,11 +459,7 @@ mod tests {
         let ooxml = OoxmlParser::new()
             .parse(&docx)
             .expect("parse assets/demo.docx");
-        let body = ooxml
-            .docx_body
-            .as_ref()
-            .expect("docx body present")
-            .clone();
+        let body = ooxml.docx_body.as_ref().expect("docx body present").clone();
 
         let orig_bold = body
             .blocks
@@ -489,9 +484,7 @@ mod tests {
         assert_eq!(&odt_bytes[..2], b"PK", "ODT is a ZIP");
 
         // Back: ODT bytes -> OdfDocument -> model.
-        let reparsed = OdfParser::new()
-            .parse(&odt_bytes)
-            .expect("parse ODT back");
+        let reparsed = OdfParser::new().parse(&odt_bytes).expect("parse ODT back");
         let rt_body = odf_to_docx_body(&reparsed);
         let rt_chars = body_text(&rt_body).chars().count();
 
@@ -754,7 +747,11 @@ mod tests {
             .iter()
             .find(|p| p.runs.iter().any(|r| r.text == "nested item"))
             .expect("nested list item survives");
-        assert_eq!(item_nested.properties.ilvl, Some(1), "nesting level survives");
+        assert_eq!(
+            item_nested.properties.ilvl,
+            Some(1),
+            "nesting level survives"
+        );
 
         // Table: cells, spans.
         let DocxBlock::Table(t) = &rt.blocks[i_t] else {
@@ -787,8 +784,8 @@ mod tests {
     /// (no via-txt/html hop) and keeps the visible text.
     #[test]
     fn odt_bridge_x2t_docx_odt_docx_conversion() {
-        use crate::converters::{DocxToOdtConverter, OdtToDocxConverter};
         use crate::converter::FormatConverter;
+        use crate::converters::{DocxToOdtConverter, OdtToDocxConverter};
 
         let docx = demo_docx_bytes();
         let odt = DocxToOdtConverter.convert(&docx).expect("docx -> odt");
@@ -796,16 +793,8 @@ mod tests {
 
         let orig = OoxmlParser::new().parse(&docx).expect("orig docx");
         let back = OoxmlParser::new().parse(&docx2).expect("docx2");
-        let orig_text: String = orig
-            .docx_body
-            .as_ref()
-            .map(body_text)
-            .unwrap_or_default();
-        let back_text: String = back
-            .docx_body
-            .as_ref()
-            .map(body_text)
-            .unwrap_or_default();
+        let orig_text: String = orig.docx_body.as_ref().map(body_text).unwrap_or_default();
+        let back_text: String = back.docx_body.as_ref().map(body_text).unwrap_or_default();
         assert!(
             back_text.chars().count() as f64 >= orig_text.chars().count() as f64 * 0.9,
             "conversion lost text: {} -> {}",

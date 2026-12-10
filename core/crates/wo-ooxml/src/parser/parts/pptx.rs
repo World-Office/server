@@ -9,7 +9,6 @@ use wo_common::{CoreError, Result};
 use crate::model::*;
 use crate::parser::OoxmlParser;
 
-
 /// Rebuild a slide shape with its bounds mapped through an affine transform
 /// `(sx, sy, tx, ty)` (`x' = sx*x + tx`) — used when flattening `p:grpSp`
 /// groups into the flat slide model.
@@ -37,9 +36,7 @@ fn map_shape_bounds(shape: &SlideShape, (sx, sy, tx, ty): (f64, f64, f64, f64)) 
     mapped
 }
 
-
 impl OoxmlParser {
-
     /// Parse PPTX presentation from ppt/presentation.xml.
     pub fn parse_pptx(
         &self,
@@ -514,7 +511,11 @@ impl OoxmlParser {
 
     /// Depth-first, document-order collection of shape text bodies across
     /// `p:sp` and (recursively) `p:grpSp` members of a spTree/group.
-    pub(crate) fn collect_pptx_text_bodies(&self, node: &roxmltree::Node, out: &mut Vec<SlideTextBody>) {
+    pub(crate) fn collect_pptx_text_bodies(
+        &self,
+        node: &roxmltree::Node,
+        out: &mut Vec<SlideTextBody>,
+    ) {
         for child in node.children() {
             if !child.is_element() {
                 continue;
@@ -614,7 +615,10 @@ impl OoxmlParser {
     }
 
     /// Parse the `a:bodyPr` child of an `a:txBody` (None when absent).
-    pub(crate) fn parse_pptx_body_pr(&self, tx_body: &roxmltree::Node) -> Option<SlideBodyProperties> {
+    pub(crate) fn parse_pptx_body_pr(
+        &self,
+        tx_body: &roxmltree::Node,
+    ) -> Option<SlideBodyProperties> {
         let body_pr = tx_body
             .children()
             .find(|n| n.has_tag_name("bodyPr"))
@@ -866,7 +870,10 @@ impl OoxmlParser {
         }
     }
 
-    pub(crate) fn parse_pptx_transition(&self, slide_elem: roxmltree::Node) -> Option<SlideTransition> {
+    pub(crate) fn parse_pptx_transition(
+        &self,
+        slide_elem: roxmltree::Node,
+    ) -> Option<SlideTransition> {
         let transition = slide_elem.descendants().find(|n| {
             n.has_tag_name("transition") && n.tag_name().namespace() == Some(Self::P_NS)
         })?;

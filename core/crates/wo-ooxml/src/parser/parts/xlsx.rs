@@ -10,7 +10,6 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
-
     // --- XLSX Parsing ---
 
     /// Parse XLSX workbook from xl/workbook.xml and related files.
@@ -103,7 +102,10 @@ impl OoxmlParser {
         hf
     }
 
-    pub(crate) fn parse_xlsx_workbook_properties(&self, doc: &XmlDoc) -> Result<XlsxWorkbookProperties> {
+    pub(crate) fn parse_xlsx_workbook_properties(
+        &self,
+        doc: &XmlDoc,
+    ) -> Result<XlsxWorkbookProperties> {
         let workbook_elem = doc
             .descendants()
             .find(|n| n.has_tag_name("workbook") && n.tag_name().namespace() == Some(Self::S_NS));
@@ -696,7 +698,9 @@ impl OoxmlParser {
 
     /// The `<bk>` blocks of a `<cellMetadata>` / `<valueMetadata>` element
     /// (ORM-06): each block is its `<rc t=".." v=".."/>` records, in order.
-    pub(crate) fn parse_xlsx_metadata_blocks(elem: roxmltree::Node) -> Vec<Vec<XlsxMetadataRecord>> {
+    pub(crate) fn parse_xlsx_metadata_blocks(
+        elem: roxmltree::Node,
+    ) -> Vec<Vec<XlsxMetadataRecord>> {
         elem.children()
             .filter(|n| n.is_element() && n.has_tag_name("bk"))
             .map(|bk| {
@@ -1212,7 +1216,6 @@ impl OoxmlParser {
         Ok(defined_names)
     }
 }
-
 
 /// Path of the rels part that belongs to a worksheet part
 /// (`xl/worksheets/sheet1.xml` -> `xl/worksheets/_rels/sheet1.xml.rels`).

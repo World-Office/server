@@ -385,20 +385,19 @@ impl OdfParser {
                     .map(|s| s.to_string());
                 // Resolve the span's direct formatting from the referenced
                 // (automatic or named) style's text-properties.
-                let resolve =
-                    |key: &str| -> Option<String> {
-                        style_name.as_deref().and_then(|sn| {
-                            Self::resolve_style_property(styles, sn, key)
-                        })
-                    };
+                let resolve = |key: &str| -> Option<String> {
+                    style_name
+                        .as_deref()
+                        .and_then(|sn| Self::resolve_style_property(styles, sn, key))
+                };
                 let bold = resolve("text-properties:font-weight")
                     .is_some_and(|v| v == "bold" || v == "700" || v == "900");
                 let italic = resolve("text-properties:font-style")
                     .is_some_and(|v| v == "italic" || v == "oblique");
-                let underline = resolve("text-properties:text-underline-style")
-                    .is_some_and(|v| v != "none");
-                let strike = resolve("text-properties:text-line-through-style")
-                    .is_some_and(|v| v != "none");
+                let underline =
+                    resolve("text-properties:text-underline-style").is_some_and(|v| v != "none");
+                let strike =
+                    resolve("text-properties:text-line-through-style").is_some_and(|v| v != "none");
                 let font = resolve("text-properties:font-name");
                 let color = resolve("text-properties:color");
                 spans.push(TextSpan {
@@ -416,12 +415,7 @@ impl OdfParser {
         spans
     }
 
-    fn parse_list(
-        &self,
-        list_node: roxmltree::Node,
-        styles: &[OdfStyle],
-        depth: u32,
-    ) -> OdfList {
+    fn parse_list(&self, list_node: roxmltree::Node, styles: &[OdfStyle], depth: u32) -> OdfList {
         let list_style_name = list_node
             .attribute((TEXT_NS, "style-name"))
             .map(|s| s.to_string());
@@ -466,7 +460,11 @@ impl OdfParser {
                         spans,
                     }));
                 } else if child.has_tag_name((TEXT_NS, "list")) {
-                    item_content.push(OdfTextContent::List(self.parse_list(child, styles, depth + 1)));
+                    item_content.push(OdfTextContent::List(self.parse_list(
+                        child,
+                        styles,
+                        depth + 1,
+                    )));
                 }
             }
 
@@ -525,7 +523,11 @@ impl OdfParser {
                     data = Some(buf);
                 }
             }
-            let ext = zip_path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let ext = zip_path
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
             content_type = match ext.as_str() {
                 "png" => Some("image/png".to_string()),
                 "jpg" | "jpeg" => Some("image/jpeg".to_string()),

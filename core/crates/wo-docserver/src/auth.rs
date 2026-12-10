@@ -23,7 +23,7 @@
 
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::Response,
     Json,
@@ -67,12 +67,8 @@ pub fn sign_session_token(
     };
     let key = jsonwebtoken::EncodingKey::from_secret(config.jwt_secret.as_bytes())
         .expect("jwt key material");
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
-        &claims,
-        &key,
-    )
-    .map_err(|e| AppError::InternalError(format!("session token signing failed: {e}")))
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key)
+        .map_err(|e| AppError::InternalError(format!("session token signing failed: {e}")))
 }
 
 /// Constant-time byte comparison (dependency-free `subtle`).
@@ -80,7 +76,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 /// Validate a presented credential against the configured API token or any
@@ -106,14 +105,13 @@ pub fn validate_session_token(
 ) -> Result<SessionClaims, AppError> {
     let key = jsonwebtoken::DecodingKey::from_secret(config.jwt_secret.as_bytes())
         .expect("jwt key material");
-    let data = jsonwebtoken::decode::<SessionClaims>(
-        token,
-        &key,
-        &jsonwebtoken::Validation::default(),
-    )
-    .map_err(|e| AppError::Unauthorized(format!("invalid session token: {e}")))?;
+    let data =
+        jsonwebtoken::decode::<SessionClaims>(token, &key, &jsonwebtoken::Validation::default())
+            .map_err(|e| AppError::Unauthorized(format!("invalid session token: {e}")))?;
     if data.claims.iss != "wo-docserver" {
-        return Err(AppError::Unauthorized("token not issued by this server".into()));
+        return Err(AppError::Unauthorized(
+            "token not issued by this server".into(),
+        ));
     }
     Ok(data.claims)
 }

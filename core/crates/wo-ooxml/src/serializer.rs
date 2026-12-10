@@ -10,7 +10,6 @@ pub struct OoxmlSerializer;
 // themes, presentation, worksheets, charts, and the package plumbing.
 mod parts;
 
-
 pub(crate) fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -31,7 +30,6 @@ impl Default for OoxmlSerializer {
     }
 }
 
-
 #[cfg(test)]
 #[path = "congruence_tests.rs"]
 mod congruence_tests;
@@ -46,7 +44,7 @@ mod parts_split_regression;
 mod tests {
     use super::*;
     use crate::model::*;
-    
+
     use wo_common::units;
 
     fn make_minimal_doc() -> OoxmlDocument {

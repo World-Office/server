@@ -208,7 +208,10 @@ fn apply_insert_cells(
             for col in range.start_col..=range.end_col {
                 let moved: Vec<((u32, u32), Cell)> = (range.start_row..=max_row)
                     .filter_map(|r| {
-                        sheet.cells.remove(&(r, col)).map(|c| ((r + height, col), c))
+                        sheet
+                            .cells
+                            .remove(&(r, col))
+                            .map(|c| ((r + height, col), c))
                     })
                     .collect();
                 for (key, cell) in moved {
@@ -222,7 +225,10 @@ fn apply_insert_cells(
             for row in range.start_row..=range.end_row {
                 let moved: Vec<((u32, u32), Cell)> = (range.start_col..=max_col)
                     .filter_map(|c| {
-                        sheet.cells.remove(&(row, c)).map(|cell| ((row, c + width), cell))
+                        sheet
+                            .cells
+                            .remove(&(row, c))
+                            .map(|cell| ((row, c + width), cell))
                     })
                     .collect();
                 for (key, cell) in moved {
@@ -271,7 +277,12 @@ fn apply_delete_cells(
             let (max_row, _) = used_extent(sheet);
             for col in range.start_col..=range.end_col {
                 let moved: Vec<((u32, u32), Cell)> = (range.end_row + 1..=max_row)
-                    .filter_map(|r| sheet.cells.remove(&(r, col)).map(|c| ((r - height, col), c)))
+                    .filter_map(|r| {
+                        sheet
+                            .cells
+                            .remove(&(r, col))
+                            .map(|c| ((r - height, col), c))
+                    })
                     .collect();
                 for (key, cell) in moved {
                     sheet.cells.insert(key, cell);
@@ -284,7 +295,12 @@ fn apply_delete_cells(
             let (_, max_col) = used_extent(sheet);
             for row in range.start_row..=range.end_row {
                 let moved: Vec<((u32, u32), Cell)> = (range.end_col + 1..=max_col)
-                    .filter_map(|c| sheet.cells.remove(&(row, c)).map(|cell| ((row, c - width), cell)))
+                    .filter_map(|c| {
+                        sheet
+                            .cells
+                            .remove(&(row, c))
+                            .map(|cell| ((row, c - width), cell))
+                    })
                     .collect();
                 for (key, cell) in moved {
                     sheet.cells.insert(key, cell);
@@ -355,12 +371,9 @@ fn pivot_destination_range(
 }
 
 /// The (height, width) of the pivot result grid the engine produces.
-fn pivot_grid_extent(result: &crate::pivot::PivotResult) -> (u32, u32) {    let height = result.column_headers.len() + result.data.len() + 1; // + col grand-total row
-    let row_levels = result
-        .row_headers
-        .first()
-        .map(|h| h.len())
-        .unwrap_or(0) as u32;
+fn pivot_grid_extent(result: &crate::pivot::PivotResult) -> (u32, u32) {
+    let height = result.column_headers.len() + result.data.len() + 1; // + col grand-total row
+    let row_levels = result.row_headers.first().map(|h| h.len()).unwrap_or(0) as u32;
     let data_cols = result.data.first().map(|r| r.len()).unwrap_or(0) as u32;
     (height as u32, row_levels + data_cols + 1) // + grand-total column
 }
@@ -396,11 +409,7 @@ fn write_pivot_grid(
         }
     };
     let (_, width) = pivot_grid_extent(result);
-    let row_levels = result
-        .row_headers
-        .first()
-        .map(|h| h.len())
-        .unwrap_or(0);
+    let row_levels = result.row_headers.first().map(|h| h.len()).unwrap_or(0);
     let field_names: Vec<&String> = config
         .row_fields
         .iter()
@@ -419,7 +428,12 @@ fn write_pivot_grid(
             names_written = true;
         }
         for (i, label) in header_row.iter().enumerate() {
-            put(sheet, r, at.1 + row_levels as u32 + i as u32, Some(label.clone()));
+            put(
+                sheet,
+                r,
+                at.1 + row_levels as u32 + i as u32,
+                Some(label.clone()),
+            );
         }
         r += 1;
     }
@@ -785,7 +799,8 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             // Read the source grid (row 0 = headers) from the sheet's current values.
             let mut data: Vec<Vec<CellValue>> = Vec::new();
             for row in source.start_row..=source.end_row {
-                let mut row_vals = Vec::with_capacity((source.end_col - source.start_col + 1) as usize);
+                let mut row_vals =
+                    Vec::with_capacity((source.end_col - source.start_col + 1) as usize);
                 for col in source.start_col..=source.end_col {
                     row_vals.push(
                         sheet
@@ -836,16 +851,14 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
         }
         SheetOp::SetValidation { rule } => {
             // Same type over the same range = a re-author, not a duplicate.
-            sheet.validations.retain(|r| {
-                r.range != rule.range || r.validation_type != rule.validation_type
-            });
+            sheet
+                .validations
+                .retain(|r| r.range != rule.range || r.validation_type != rule.validation_type);
             sheet.validations.push(rule.clone());
             Ok(())
         }
         SheetOp::ClearValidations { range } => {
-            sheet
-                .validations
-                .retain(|r| !r.range.overlaps(range));
+            sheet.validations.retain(|r| !r.range.overlaps(range));
             Ok(())
         }
     }
@@ -2630,7 +2643,10 @@ mod tests {
     fn test_set_page_setup_applies_to_active_sheet() {
         let mut wb = Workbook::new();
         wb.add_sheet(Sheet::new("Sheet1"));
-        assert!(wb.sheets[0].print.is_none(), "fresh sheet has no print setup");
+        assert!(
+            wb.sheets[0].print.is_none(),
+            "fresh sheet has no print setup"
+        );
 
         let print = SheetPrint {
             paper: PaperSize::A4,
@@ -2659,7 +2675,10 @@ mod tests {
         assert_eq!(PaperSize::parse("9"), Some(PaperSize::A4));
         assert_eq!(PaperSize::parse("jumbo"), None);
         // Orientation parse + flip + labels.
-        assert_eq!(Orientation::parse("Landscape"), Some(Orientation::Landscape));
+        assert_eq!(
+            Orientation::parse("Landscape"),
+            Some(Orientation::Landscape)
+        );
         assert_eq!(Orientation::Portrait.flip(), Orientation::Landscape);
         assert_eq!(Orientation::Landscape.label(), "landscape");
         // Default = A4 portrait with Excel's Normal margins.
@@ -2694,13 +2713,19 @@ mod tests {
         apply_to_workbook(&mut wb, &SheetOp::DeleteCol { col: 0, count: 1 })
             .expect("delete column 0 must not panic on the width shift");
         let s = &wb.sheets[0];
-        assert!(!s.col_widths.contains_key(&0), "the deleted column's width is gone");
+        assert!(
+            !s.col_widths.contains_key(&0),
+            "the deleted column's width is gone"
+        );
         assert_eq!(s.col_widths.get(&2), Some(&56.0), "column 3 slid to 2");
 
         apply_to_workbook(&mut wb, &SheetOp::DeleteRow { row: 0, count: 1 })
             .expect("delete row 0 must not panic on the height shift");
         let s = &wb.sheets[0];
-        assert!(!s.row_heights.contains_key(&0), "the deleted row's height is gone");
+        assert!(
+            !s.row_heights.contains_key(&0),
+            "the deleted row's height is gone"
+        );
     }
 
     // ── insert/delete cells (the shift-cells range ops) ──────────────────────
@@ -2906,7 +2931,11 @@ mod tests {
         let describe = rule.describe();
         assert_eq!(describe, "whole number between 0 and 100");
         apply_to_workbook(&mut wb, &SheetOp::SetValidation { rule }).unwrap();
-        assert_eq!(wb.sheets[0].validations.len(), 1, "the rule is in the model");
+        assert_eq!(
+            wb.sheets[0].validations.len(),
+            1,
+            "the rule is in the model"
+        );
         // Re-applying the same type over the same range replaces, not duplicates.
         apply_to_workbook(
             &mut wb,
@@ -2928,7 +2957,12 @@ mod tests {
             "150 violates whole-number 1..9"
         );
         let good = Cell::with_num(5.0);
-        assert!(crate::validation::is_valid(Some(&good), 2, 0, &wb.sheets[0].validations));
+        assert!(crate::validation::is_valid(
+            Some(&good),
+            2,
+            0,
+            &wb.sheets[0].validations
+        ));
         // Clear drops every rule overlapping the range.
         apply_to_workbook(
             &mut wb,
@@ -2990,14 +3024,21 @@ mod tests {
         assert_eq!(raws[1], "=Budget!A1", "quoted ref rewritten");
         assert_eq!(raws[2], "=SUM(Budget!A1:A2)", "range ref rewritten");
         assert_eq!(raws[3], "=Sheet10!A1", "a longer name is NOT rewritten");
-        assert_eq!(raws[4], "='MySheet1'!A1", "a quoted superstring is NOT rewritten");
+        assert_eq!(
+            raws[4], "='MySheet1'!A1",
+            "a quoted superstring is NOT rewritten"
+        );
         // The rewritten cell's stored AST carries the new name, so the formula
         // still evaluates against the renamed sheet (the engine's sheet-aware
         // evaluator resolves `Budget!A1` through the model).
         let ectx = crate::formula_eval::WorkbookEvalContext::with_sheet(&wb, "Sheet2");
         let expr = crate::formula_eval::parse_reference_string("Budget!A1").unwrap();
         let v = crate::formula_eval::eval_with_context(&expr, &ectx).unwrap();
-        assert_eq!(v, wo_formula::ast::CellValue::Num(6.0), "the rewritten ref still resolves");
+        assert_eq!(
+            v,
+            wo_formula::ast::CellValue::Num(6.0),
+            "the rewritten ref still resolves"
+        );
     }
 
     #[test]

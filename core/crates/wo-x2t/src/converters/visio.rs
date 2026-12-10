@@ -5,21 +5,11 @@
 
 use super::helpers::*;
 
-
-
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-
-
-
-
-
-
-
 use crate::visio_model::{
-    WoVisioConnector, WoVisioDiagram, WoVisioGeoSegment, WoVisioGeometry, WoVisioPage,
-    WoVisioShape,
+    WoVisioConnector, WoVisioDiagram, WoVisioGeoSegment, WoVisioGeometry, WoVisioPage, WoVisioShape,
 };
 use wo_visio::{
     GeoSegment, VisioConnector, VisioDocument, VisioGeometry, VisioParser, VisioSerializer,

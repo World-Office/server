@@ -773,12 +773,7 @@ mod revisions_tests {
     }
 
     /// The op context over `body`: the caret at `(para, char)`, a selection to `to`.
-    fn ctx<'a>(
-        b: &'a mut DocxBody,
-        para: usize,
-        char: usize,
-        to: Option<usize>,
-    ) -> OpCtx<'a> {
+    fn ctx<'a>(b: &'a mut DocxBody, para: usize, char: usize, to: Option<usize>) -> OpCtx<'a> {
         let at = |para: usize, char: usize| CursorPos {
             para,
             char_idx: char,

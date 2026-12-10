@@ -5,7 +5,6 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
@@ -23,13 +22,10 @@ use wo_fb2::model::{
 use wo_fb2::{Fb2Parser, Fb2Serializer};
 
 use wo_ooxml::model::{
-    CoreProperties, DocxBody, DocxParagraph,
-    DocxParagraphProperties, DocxRun, OoxmlDocument, OoxmlFormat,
+    CoreProperties, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, OoxmlDocument,
+    OoxmlFormat,
 };
 use wo_ooxml::OoxmlSerializer;
-
-
-
 
 /// Converts FB2 → plain text.
 pub struct Fb2ToTxtConverter;
@@ -339,7 +335,10 @@ fn fb2_body_to_docx_paragraphs(body: &Body, paragraphs: &mut Vec<DocxParagraph>)
 }
 
 /// Recursively convert FB2 sections to DOCX paragraphs.
-pub(crate) fn fb2_section_to_docx_paragraphs(section: &Section, paragraphs: &mut Vec<DocxParagraph>) {
+pub(crate) fn fb2_section_to_docx_paragraphs(
+    section: &Section,
+    paragraphs: &mut Vec<DocxParagraph>,
+) {
     // Section title
     if !section.title.is_empty() {
         let title_text: String = section

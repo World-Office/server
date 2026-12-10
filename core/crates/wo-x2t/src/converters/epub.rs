@@ -5,15 +5,12 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement,
-};
+use wo_html::model::{BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement};
 use wo_html::{HtmlParser, HtmlSerializer};
 
 use wo_txt::parser::TxtDocument;
@@ -24,13 +21,10 @@ use wo_epub::model::{Chapter as EpubChapter, EpubDocument, EpubMetadata, TocEntr
 use wo_epub::{EpubParser, EpubSerializer};
 
 use wo_ooxml::model::{
-    CoreProperties, DocxBody, DocxParagraph,
-    DocxParagraphProperties, DocxRun, OoxmlDocument, OoxmlFormat,
+    CoreProperties, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, OoxmlDocument,
+    OoxmlFormat,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
-
-
-
 
 /// Converts EPUB → plain text.
 pub struct EpubToTxtConverter;

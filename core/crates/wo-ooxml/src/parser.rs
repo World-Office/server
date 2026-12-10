@@ -18,22 +18,20 @@ pub use parts::{
 /// OOXML parser.
 pub struct OoxmlParser;
 
-
 impl Default for OoxmlParser {
     fn default() -> Self {
         Self::new()
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::detector::detect_ooxml_format;
-    use crate::model::*;
-    use std::io::Read;
     use crate::is_ooxml_file;
+    use crate::model::*;
     use crate::OoxmlSerializer;
+    use std::io::Read;
     use std::io::Write;
 
     fn make_minimal_docx() -> Vec<u8> {

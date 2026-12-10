@@ -74,7 +74,10 @@ impl OdfSerializer {
 
         // 4. Image files — write embedded images to Pictures/ (ODP shapes
         //    and ODT text images alike).
-        if let OdfContent::Text { content, sections, .. } = &doc.content {
+        if let OdfContent::Text {
+            content, sections, ..
+        } = &doc.content
+        {
             write_text_images(content, &mut writer)?;
             for section in sections {
                 write_text_images(&section.content, &mut writer)?;

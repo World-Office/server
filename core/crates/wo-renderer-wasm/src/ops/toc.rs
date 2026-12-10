@@ -575,7 +575,7 @@ fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
         Some(serde_json::Value::String(s)) => {
             let range = parse_range(s)?;
             Some(range)
-        },
+        }
         Some(_) => {
             return Err("the heading levels look like \"1-3\" (two numbers, low first)".into())
         }
@@ -599,7 +599,9 @@ fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
             "dots" => false,
             "none" => true,
             other => {
-                return Err(format!("the leader is \"dots\" or \"none\" (got \"{other}\")"))
+                return Err(format!(
+                    "the leader is \"dots\" or \"none\" (got \"{other}\")"
+                ))
             }
         },
         Some(_) => return Err("the leader is \"dots\" or \"none\"".into()),
@@ -652,7 +654,11 @@ fn compose_instruction(spec: &TocSpec) -> String {
     // The leader is not a Word switch (Word's TOC styles carry the tab leader): an OFF
     // leader spells the one private ` \p "none" ` — Word's separator switch, read back by
     // the layout and the rebuilds. Dots (the default) spell nothing.
-    let leader = if spec.leader_none { r#" \p "none""# } else { "" };
+    let leader = if spec.leader_none {
+        r#" \p "none""#
+    } else {
+        ""
+    };
     match (&spec.caption, spec.levels) {
         (Some((label, true)), _) => format!(r#" TOC \c "{label}"{links}{leader} "#),
         (Some((label, false)), _) => format!(r#" TOC \a "{label}"{links}{leader} "#),
@@ -931,7 +937,11 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                     // The leader is not text-detectable: the instruction's ` \p "none" `
                     // (compose_instruction's private spelling) is the persisted truth.
                     let leader = quoted_switch(&instruction, 'p').as_deref() != Some("none");
-                    let opts = RowOpts { links, leader, ..row };
+                    let opts = RowOpts {
+                        links,
+                        leader,
+                        ..row
+                    };
                     if let Some(label) = quoted_switch(&instruction, 'c') {
                         (opts, true, true, label, instruction.clone(), None)
                     } else if let Some(label) = quoted_switch(&instruction, 'a') {
@@ -1076,13 +1086,7 @@ fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             links: true,
             leader: true,
         };
-        return insert_figures_rows(
-            label,
-            true,
-            opts,
-            &format!(r#" TOC \c "{label}" \h "#),
-            ctx,
-        );
+        return insert_figures_rows(label, true, opts, &format!(r#" TOC \c "{label}" \h "#), ctx);
     };
     let (label, full) = s
         .caption
@@ -1587,8 +1591,7 @@ mod toc_tests {
         apply("update-toc", "", &mut ctx).expect("legacy update");
         let p = para(&body, 6);
         assert_eq!(
-            p.fields[0].instruction,
-            r#" TOC \c "Figure" \h \p "none" "#,
+            p.fields[0].instruction, r#" TOC \c "Figure" \h \p "none" "#,
             "the legacy rebuild keeps the instruction"
         );
         assert_eq!(result_of(p), "Figure 1\t1\nFigure 2\t1");

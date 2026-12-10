@@ -191,7 +191,7 @@ mod tests {
     fn minimal_dict_contains_common_words() {
         let (aff, dic) = minimal_en_us();
         let dict = Dictionary::from_strs(aff, dic);
-        
+
         // Test some basic words that are in the minimal dictionary
         assert!(dict.contains("the"));
         assert!(dict.contains("and"));

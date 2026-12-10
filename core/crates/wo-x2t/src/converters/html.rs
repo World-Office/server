@@ -5,25 +5,17 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement,
-};
+use wo_html::model::{BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement};
 use wo_html::{HtmlParser, HtmlSerializer};
 
 use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
-
-
-
-
-
 
 /// Converts HTML → plain text.
 pub struct HtmlToTxtConverter;

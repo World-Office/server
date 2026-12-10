@@ -1543,7 +1543,9 @@ impl DocxBody {
             (n, Some(w)) => format!(
                 r#"<w:cols w:num="{n}" w:space="{space}"{}>{}</w:cols>"#,
                 if sep { r#" w:sep="1""# } else { "" },
-                (0..n).map(|_| format!(r#"<w:col w:w="{w}" w:space="{space}"/>"#)).collect::<String>(),
+                (0..n)
+                    .map(|_| format!(r#"<w:col w:w="{w}" w:space="{space}"/>"#))
+                    .collect::<String>(),
             ),
         };
         let raw = self
@@ -1690,7 +1692,13 @@ fn parse_sect_cols(raw: &str) -> Option<SectPrCols> {
 fn insert_sect_element(stripped: &str, el: &str) -> String {
     // The elements the schema orders AFTER pgSz/pgMar — anything of these present is a
     // valid anchor (cols must sit before them).
-    for tail in ["<w:docGrid", "<w:titlePg", "<w:textDirection", "<w:vAlign", "<w:formProt"] {
+    for tail in [
+        "<w:docGrid",
+        "<w:titlePg",
+        "<w:textDirection",
+        "<w:vAlign",
+        "<w:formProt",
+    ] {
         if let Some(at) = stripped.find(tail) {
             return format!("{}{}{}", &stripped[..at], el, &stripped[at..]);
         }
@@ -5494,14 +5502,20 @@ mod sect_geometry_tests {
             ..SectPrGeometry::default()
         });
         let raw = body.raw_sect_pr.as_deref().expect("sectPr written");
-        assert!(raw.contains(r#"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>"#), "{raw}");
+        assert!(
+            raw.contains(r#"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>"#),
+            "{raw}"
+        );
         assert!(raw.contains(r#"<w:pgMar w:top="1440""#), "{raw}");
         // The siblings stay, in their order: type before pgSz, pgMar before cols.
         let type_at = raw.find("<w:type").expect("type kept");
         let sz_at = raw.find("<w:pgSz").expect("pgSz");
         let mar_at = raw.find("<w:pgMar").expect("pgMar");
         let cols_at = raw.find("<w:cols").expect("cols kept");
-        assert!(type_at < sz_at && sz_at < mar_at && mar_at < cols_at, "{raw}");
+        assert!(
+            type_at < sz_at && sz_at < mar_at && mar_at < cols_at,
+            "{raw}"
+        );
         // And it parses back.
         let g = body.page_geometry_tw().expect("read back");
         assert_eq!((g.w, g.h), (12240, 15840));
@@ -5521,10 +5535,16 @@ mod sect_geometry_tests {
             ..SectPrGeometry::default()
         });
         let raw = body.raw_sect_pr.as_deref().expect("sectPr synthesized");
-        assert!(raw.starts_with("<w:sectPr>") && raw.ends_with("</w:sectPr>"), "{raw}");
+        assert!(
+            raw.starts_with("<w:sectPr>") && raw.ends_with("</w:sectPr>"),
+            "{raw}"
+        );
         assert!(raw.contains(r#"w:orient="landscape""#), "{raw}");
         let g = body.page_geometry_tw().expect("read back");
-        assert_eq!((g.w, g.h, g.top, g.left, g.right), (15840, 12240, 1080, 720, 1800));
+        assert_eq!(
+            (g.w, g.h, g.top, g.left, g.right),
+            (15840, 12240, 1080, 720, 1800)
+        );
     }
 
     /// A missing w:pgMar reads as Word's defaults (the numbers Word applies itself).
@@ -5574,7 +5594,10 @@ mod sect_geometry_tests {
         // An explicit width spells `w:col` children and reads back.
         body.set_cols_tw(2, 425, false, Some(2400));
         let c = body.cols_tw();
-        assert_eq!((c.num, c.space, c.sep, c.width), (2, 425, false, Some(2400)));
+        assert_eq!(
+            (c.num, c.space, c.sep, c.width),
+            (2, 425, false, Some(2400))
+        );
     }
 
     /// The whole document round-trips: a parsed DOCX whose sectPr carries `w:cols`,
@@ -5584,7 +5607,11 @@ mod sect_geometry_tests {
         let bytes = docx_with_cols();
         let doc = OoxmlParser::new().parse(&bytes).expect("parses");
         let c = doc.docx_body.as_ref().expect("body").cols_tw();
-        assert_eq!((c.num, c.space, c.sep), (2, 425, true), "the file's own cols parse");
+        assert_eq!(
+            (c.num, c.space, c.sep),
+            (2, 425, true),
+            "the file's own cols parse"
+        );
 
         let out = OoxmlSerializer::new().serialize(&doc).expect("serializes");
         let doc2 = OoxmlParser::new().parse(&out).expect("re-parses");

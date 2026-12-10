@@ -262,21 +262,30 @@ mod dbg_tmp2 {
         let plen = padded.len();
         let mut weight = vec![0u8; plen + 1];
         for at in 0..plen {
-            let Some(bucket) = pats.by_first.get(&padded[at]) else { continue };
+            let Some(bucket) = pats.by_first.get(&padded[at]) else {
+                continue;
+            };
             for (letters, ws) in bucket {
                 let ll = letters.len();
-                if at + ll > plen || padded[at..at + ll] != letters[..] { continue }
+                if at + ll > plen || padded[at..at + ll] != letters[..] {
+                    continue;
+                }
                 for (g, &w) in ws.iter().enumerate() {
                     let pos = at + g;
-                    if w > weight[pos] { weight[pos] = w; }
+                    if w > weight[pos] {
+                        weight[pos] = w;
+                    }
                 }
             }
         }
         println!("padded={:?}", padded.iter().collect::<String>());
         println!("weight={:?}", weight);
-        println!("bucket p count={:?}", pats.by_first.get(&'p').map(|b| b.len()));
+        println!(
+            "bucket p count={:?}",
+            pats.by_first.get(&'p').map(|b| b.len())
+        );
         for (letters, ws) in pats.by_first.get(&'p').into_iter().flatten() {
-            if letters.starts_with(&['p','u']) || letters.starts_with(&['p','u','t']) {
+            if letters.starts_with(&['p', 'u']) || letters.starts_with(&['p', 'u', 't']) {
                 println!("pat={:?} ws={:?}", letters.iter().collect::<String>(), ws);
             }
         }

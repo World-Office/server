@@ -9,7 +9,6 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
-
     /// Parse DOCX settings from word/settings.xml (P4-D03). Returns Some
     /// when the file exists; returns None when it is absent. If present but
     /// unparseable, falls back to storing the raw XML in DocxSettings::raw_xml.
@@ -110,9 +109,7 @@ impl OoxmlParser {
 /// Word writes a plain `<w:autoHyphenation/>`.
 fn on_off(el: &roxmltree::Node) -> bool {
     let w_ns = OoxmlParser::W_NS;
-    let val = el
-        .attribute((w_ns, "val"))
-        .or_else(|| el.attribute("val"));
+    let val = el.attribute((w_ns, "val")).or_else(|| el.attribute("val"));
     match val.map(str::trim) {
         None => true,
         Some("false") | Some("0") | Some("off") => false,

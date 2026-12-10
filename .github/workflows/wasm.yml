@@ -23,7 +23,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: pnpm
         timeout-minutes: 5
+
+      # tools/gen-ribbon-spec.mjs does createRequire(ROOT/package.json)("typescript") and
+      # tools/gen-lucide-icons.mjs likewise — without the workspace deps installed the
+      # checks die with MODULE_NOT_FOUND before they can compare anything (this job has
+      # been red on every run since 64187d7d4 added it, for exactly this reason).
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
 
       - name: Check ribbon spec is up to date
         run: node tools/gen-ribbon-spec.mjs --check

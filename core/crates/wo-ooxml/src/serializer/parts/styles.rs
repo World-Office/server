@@ -6,7 +6,6 @@ use crate::serializer::OoxmlSerializer;
 use crate::serializer::escape_xml;
 
 impl OoxmlSerializer {
-
     /// P2-04: serialize a parsed [`DocxStyles`] back to `word/styles.xml`,
     /// emitting `w:docDefaults`, `w:latentStyles` and every style definition
     /// (basedOn/link/next + visibility flags) so a resolved style chain

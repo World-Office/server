@@ -1015,7 +1015,9 @@ pub enum SheetOp {
     SetPageSetup { print: SheetPrint },
     /// Attach a data-validation rule to a range (Data → Validation). Re-applying a
     /// rule of the same type over the same range replaces it.
-    SetValidation { rule: crate::validation::DataValidation },
+    SetValidation {
+        rule: crate::validation::DataValidation,
+    },
     /// Remove every validation rule that overlaps a range (Data → Validation clear).
     ClearValidations { range: Range2d },
 }

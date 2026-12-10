@@ -4,7 +4,6 @@
 //! structs and helpers via the `converters` root re-exports.
 #![allow(unused_imports)]
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
@@ -11169,7 +11168,6 @@ startxref
     }
 }
 
-
 /// ILVL-NESTING: deeply nested docx lists (w:ilvl 0..N) must project as
 /// real nested <ol>/<ul> markup in the HTML projection (no longer a flat
 /// single-level list), and the reverse html->docx direction must rebuild
@@ -11285,12 +11283,17 @@ mod ilvl_nesting_tests {
         // mixed-type nesting: a <ol> inside a <ul> flattens into sibling
         // lists with per-item depth, so the deep items keep their level
         // under their own numbering definition.
-        let mixed = br#"<html><body><ul><li>u</li><li>u2<ol><li>o-inner</li></ol></li></ul></body></html>"#;
+        let mixed =
+            br#"<html><body><ul><li>u</li><li>u2<ol><li>o-inner</li></ol></li></ul></body></html>"#;
         let docx2 = HtmlToDocxConverter.convert(mixed).expect("mixed -> docx");
         let doc2 = OoxmlParser::new().parse(&docx2).unwrap();
         let body2 = doc2.docx_body.unwrap();
         let paras2 = body2.paragraphs().to_vec();
-        let want2 = [(Some(1), 0, "u"), (Some(1), 0, "u2"), (Some(2), 1, "o-inner")];
+        let want2 = [
+            (Some(1), 0, "u"),
+            (Some(1), 0, "u2"),
+            (Some(2), 1, "o-inner"),
+        ];
         assert_eq!(paras2.len(), want2.len(), "mixed flatten: {paras2:?}");
         for (para, (num, ilvl, text)) in paras2.iter().zip(want2) {
             assert_eq!(para.properties.num_id, num);
@@ -11316,11 +11319,18 @@ mod ilvl_nesting_tests {
             "first projection nests: {html1}"
         );
 
-        let docx2 = HtmlToDocxConverter.convert(html1.as_bytes()).expect("html -> docx");
+        let docx2 = HtmlToDocxConverter
+            .convert(html1.as_bytes())
+            .expect("html -> docx");
         let doc2 = OoxmlParser::new().parse(&docx2).unwrap();
         let body2 = doc2.docx_body.unwrap();
         let paras = body2.paragraphs().to_vec();
-        let want = [(0, "Level zero"), (1, "Level one"), (2, "Level two"), (0, "again")];
+        let want = [
+            (0, "Level zero"),
+            (1, "Level one"),
+            (2, "Level two"),
+            (0, "again"),
+        ];
         assert_eq!(paras.len(), want.len(), "structure rebuilt: {paras:?}");
         for (para, (ilvl, _)) in paras.iter().zip(want) {
             assert_eq!(para.properties.num_id, Some(2), "decimal numId kept");

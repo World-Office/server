@@ -3,12 +3,11 @@
 
 use std::io::{Cursor, Write as IoWrite};
 
-use wo_common::units;
 use crate::model::*;
 use crate::serializer::OoxmlSerializer;
+use wo_common::units;
 
 use crate::serializer::escape_xml;
-
 
 /// Escape special characters for XML text content.
 /// Re-indent a serialized shape fragment (shape serializers emit at spTree
@@ -23,7 +22,6 @@ pub(crate) fn indent_fragment(fragment: &str, prefix: &str) -> String {
 }
 
 impl OoxmlSerializer {
-
     /// Serialize a PptxPresentation to PPTX bytes (ZIP archive).
     pub fn serialize_pptx(&self, pres: &PptxPresentation) -> Result<Vec<u8>, anyhow::Error> {
         let buf = Cursor::new(Vec::new());

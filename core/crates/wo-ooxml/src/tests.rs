@@ -23,12 +23,17 @@ fn fixture_docx() -> Vec<u8> {
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>"#)
         .unwrap();
-        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body><w:p><w:r><w:t>Hello World</w:t></w:r></w:p></w:body>
-</w:document>"#)
+</w:document>"#,
+        )
         .unwrap();
         zip.finish().unwrap();
     }
@@ -56,7 +61,9 @@ fn parts_split_roundtrip_model_json_equal() {
         "typed model JSON must survive parse -> serialize -> parse"
     );
 
-    let bytes2 = OoxmlSerializer::new().serialize(&doc2).expect("re-serialize");
+    let bytes2 = OoxmlSerializer::new()
+        .serialize(&doc2)
+        .expect("re-serialize");
     let doc3 = OoxmlParser::new().parse(&bytes2).expect("third parse");
     let json3 = serde_json::to_string(&doc3).expect("doc3 model JSON");
     assert_eq!(json2, json3, "parse -> serialize must reach a fixed point");
@@ -93,8 +100,11 @@ fn keep_flags_widow_and_contextual_spacing_roundtrip() {
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>"#)
         .unwrap();
-        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
-            .unwrap();
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
         zip.write_all(doc_xml.as_bytes()).unwrap();
         zip.finish().unwrap();
     }

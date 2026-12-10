@@ -105,8 +105,7 @@ impl WopiDocStore {
 /// `editor_docs::valid_doc_id`) — it becomes a URL segment and a map key,
 /// never a file name, so path traversal is impossible by construction.
 fn mint_doc_id(file_id: &str) -> String {
-    let mut safe =
-        String::with_capacity(WopiDocStore::DOC_ID_PREFIX.len() + file_id.len());
+    let mut safe = String::with_capacity(WopiDocStore::DOC_ID_PREFIX.len() + file_id.len());
     safe.push_str(WopiDocStore::DOC_ID_PREFIX);
     for ch in file_id.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '$' | '!') {
@@ -139,12 +138,7 @@ mod tests {
     async fn register_mints_valid_doc_id_and_round_trips() {
         let store = WopiDocStore::new();
         let doc_id = store
-            .register(
-                "spaceId$fileId!v1",
-                "tok-1",
-                "http://ocis:9200",
-                "word",
-            )
+            .register("spaceId$fileId!v1", "tok-1", "http://ocis:9200", "word")
             .await;
         assert!(doc_id.starts_with("wopi_"), "prefix marks WOPI-backing");
         assert!(WopiDocStore::is_wopi_doc_id(&doc_id));
@@ -157,12 +151,11 @@ mod tests {
     #[tokio::test]
     async fn refresh_token_updates_only_registered_session() {
         let store = WopiDocStore::new();
-        let doc_id = store.register("f-1", "old", "http://ocis:9200", "sheet").await;
+        let doc_id = store
+            .register("f-1", "old", "http://ocis:9200", "sheet")
+            .await;
         assert!(store.refresh_token(&doc_id, "new-token").await);
-        assert_eq!(
-            store.get(&doc_id).await.unwrap().access_token,
-            "new-token"
-        );
+        assert_eq!(store.get(&doc_id).await.unwrap().access_token, "new-token");
         assert!(!store.refresh_token("wopi_nope", "x").await);
     }
 

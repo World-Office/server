@@ -204,8 +204,9 @@ fn date_time_spec(value: &str) -> Result<(&'static str, bool), String> {
             };
             return Ok((format, update));
         }
-        return Err("the date/time value must be a JSON object ({format, updateAutomatically})"
-            .into());
+        return Err(
+            "the date/time value must be a JSON object ({format, updateAutomatically})".into(),
+        );
     }
     // Not JSON: a bare format picture (the panel's plain-string form).
     Ok((date_time_format(value)?, false))
@@ -227,7 +228,10 @@ fn date_time_format(format: &str) -> Result<&'static str, String> {
 /// ` DATE ` for the date pictures (they carry a `d` or a `y`), ` TIME ` for the time-only
 /// ones — Word's own split. The dialog's OK status names the field it inserted.
 pub fn date_time_field_name(format: &str) -> &'static str {
-    if format.chars().any(|c| c == 'd' || c == 'D' || c == 'y' || c == 'Y') {
+    if format
+        .chars()
+        .any(|c| c == 'd' || c == 'D' || c == 'y' || c == 'Y')
+    {
         "DATE"
     } else {
         "TIME"
@@ -472,8 +476,9 @@ fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             }
             let text = spec.text.as_deref().unwrap_or_default().trim();
             if text.is_empty() {
-                return Err("type the caption text (or \"Table: the text\" for another label)"
-                    .into());
+                return Err(
+                    "type the caption text (or \"Table: the text\" for another label)".into(),
+                );
             }
             let fmt = spec.numbering.as_deref().unwrap_or("ARABIC");
             if !matches!(
@@ -522,7 +527,9 @@ fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             let (label, text) = match value.split_once(':') {
                 // "Table: Prices" — a label (one word) before the colon; the rest is the text.
                 Some((l, t))
-                    if !l.is_empty() && !l.contains(char::is_whitespace) && !t.trim().is_empty() =>
+                    if !l.is_empty()
+                        && !l.contains(char::is_whitespace)
+                        && !t.trim().is_empty() =>
                 {
                     (l, t.trim())
                 }
@@ -531,7 +538,7 @@ fn insert_caption(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                 _ if !value.is_empty() => ("Figure", value),
                 _ => {
                     return Err(
-                        "type the caption text (or \"Table: the text\" for another label)".into()
+                        "type the caption text (or \"Table: the text\" for another label)".into(),
                     )
                 }
             };
@@ -662,7 +669,6 @@ struct CrossRefSpec {
     include_above_below: Option<bool>,
     separate_numbers: Option<bool>,
 }
-
 
 /// The dialog JSON, when `value` IS one: a JSON object carrying any of `target` /
 /// `referenceTo` / `asLink` / `includeAboveBelow` / `separateNumbers` (unknown keys ignored).
@@ -1522,7 +1528,9 @@ mod fields_tests {
         // The instruction round-trips (the complex form, `\r` switch included).
         let xml = serialized(ctx.body).0;
         assert!(
-            xml.contains("<w:instrText xml:space=\"preserve\"> SEQ Table \\r 2 \\* ARABIC </w:instrText>"),
+            xml.contains(
+                "<w:instrText xml:space=\"preserve\"> SEQ Table \\r 2 \\* ARABIC </w:instrText>"
+            ),
             "{xml}"
         );
 
@@ -1567,15 +1575,10 @@ mod fields_tests {
         assert!(!e.starts_with("insert-caption"), "{e}");
         assert!(e.contains("is not a caption numbering"), "{e}");
         assert_eq!(ctx.body.blocks.len(), n);
-        let e = apply("insert-caption", r#"{"label":"Table"}"#, &mut ctx)
-            .expect_err("no text");
+        let e = apply("insert-caption", r#"{"label":"Table"}"#, &mut ctx).expect_err("no text");
         assert!(e.contains("type the caption text"), "{e}");
-        let e = apply(
-            "insert-caption",
-            r#"{"label":"  ","text":"x"}"#,
-            &mut ctx,
-        )
-        .expect_err("blank label");
+        let e = apply("insert-caption", r#"{"label":"  ","text":"x"}"#, &mut ctx)
+            .expect_err("blank label");
         assert!(e.contains("label must not be empty"), "{e}");
         assert_eq!(ctx.body.blocks.len(), n);
 
@@ -1622,11 +1625,19 @@ mod fields_tests {
         assert_eq!(format_date_time("d MMMM yyyy", &DT), "28 November 2026");
         assert_eq!(format_date_time("MMMM yy", &DT), "November 26");
         assert_eq!(format_date_time("MMM-yy", &DT), "Nov-26");
-        assert_eq!(format_date_time("M/d/yyyy h:mm AM/PM", &DT), "11/28/2026 9:05 AM");
+        assert_eq!(
+            format_date_time("M/d/yyyy h:mm AM/PM", &DT),
+            "11/28/2026 9:05 AM"
+        );
         assert_eq!(format_date_time("HH:mm", &DT), "09:05");
         assert_eq!(format_date_time("h:mm:ss AM/PM", &DT), "9:05:07 AM");
         // Single-token hours/minutes spell unpadded, 12 o'clock is 12 (never 0).
-        let noon = DateTimeParts { hour: 12, minute: 3, second: 0, ..DT };
+        let noon = DateTimeParts {
+            hour: 12,
+            minute: 3,
+            second: 0,
+            ..DT
+        };
         assert_eq!(format_date_time("h:mm AM/PM", &noon), "12:03 PM");
         let midnight = DateTimeParts { hour: 0, ..DT };
         assert_eq!(format_date_time("H:mm", &midnight), "0:05");
@@ -1643,7 +1654,11 @@ mod fields_tests {
             let out = format_date_time(f, &DT);
             assert!(!out.is_empty(), "{f}");
             assert!(!out.contains('M') || f.contains("AM/PM"), "{f}: {out}");
-            let want = if f.contains('d') || f.contains('y') { "DATE" } else { "TIME" };
+            let want = if f.contains('d') || f.contains('y') {
+                "DATE"
+            } else {
+                "TIME"
+            };
             assert_eq!(date_time_field_name(f), want, "{f}");
         }
         assert_eq!(DATE_TIME_FORMATS.len(), 17, "OO's en-US list");
@@ -1657,8 +1672,12 @@ mod fields_tests {
         assert!(e.contains("unknown date/time format"), "{e}");
         assert!(!e.starts_with("insert-date-time"), "{e}");
         assert_eq!(ctx.body.blocks.len(), 1, "nothing inserted");
-        let e = apply("insert-date-time", "{\"updateAutomatically\": \"yes\"}", &mut ctx)
-            .expect_err("a non-boolean flag");
+        let e = apply(
+            "insert-date-time",
+            "{\"updateAutomatically\": \"yes\"}",
+            &mut ctx,
+        )
+        .expect_err("a non-boolean flag");
         assert!(e.contains("boolean"), "{e}");
     }
 
@@ -1677,15 +1696,21 @@ mod fields_tests {
         assert_eq!(f.kind, wo_ooxml::model::FieldKind::Date);
         assert!(f.dirty, "Update automatically = w:dirty");
         // The cached result is today in that picture (same clock as the dialog's examples).
-        assert_eq!(f.cached_result.as_deref(), Some(&format_date_time("d MMMM yyyy", &now_parts())[..]));
+        assert_eq!(
+            f.cached_result.as_deref(),
+            Some(&format_date_time("d MMMM yyyy", &now_parts())[..])
+        );
         // The Begin marker run carries the dirty flag too — the serialized w:fldChar.
-        assert!(p.runs.iter().any(|r| matches!(
-            r.field,
-            Some(FieldMarker::Begin { dirty: true, .. })
-        )));
+        assert!(p
+            .runs
+            .iter()
+            .any(|r| matches!(r.field, Some(FieldMarker::Begin { dirty: true, .. }))));
         // The renders: the cached result, never the instruction.
         let shown = rendered(ctx.body);
-        assert!(shown.contains(f.cached_result.as_deref().unwrap_or("")), "{shown}");
+        assert!(
+            shown.contains(f.cached_result.as_deref().unwrap_or("")),
+            "{shown}"
+        );
         assert!(!shown.contains("DATE"), "{shown}");
     }
 
@@ -1709,11 +1734,17 @@ mod fields_tests {
         assert!(!f.dirty);
         let mut ctx = ctx_with("abc", 3);
         apply("insert-date-time", "{}", &mut ctx).expect("empty object");
-        assert_eq!(para(ctx.body).fields[0].instruction, " DATE \\@ \"M/d/yyyy\" ");
+        assert_eq!(
+            para(ctx.body).fields[0].instruction,
+            " DATE \\@ \"M/d/yyyy\" "
+        );
         // A bare picture string (the panel's plain shape).
         let mut ctx = ctx_with("abc", 3);
         apply("insert-date-time", "yyyy-MM-dd", &mut ctx).expect("bare");
-        assert_eq!(para(ctx.body).fields[0].instruction, " DATE \\@ \"yyyy-MM-dd\" ");
+        assert_eq!(
+            para(ctx.body).fields[0].instruction,
+            " DATE \\@ \"yyyy-MM-dd\" "
+        );
     }
 
     #[test]
@@ -1738,12 +1769,19 @@ mod fields_tests {
     #[test]
     fn the_host_epoch_converts_to_utc_civil_parts() {
         let p = epoch_to_parts(0);
-        assert_eq!((p.year, p.month, p.day, p.weekday0), (1970, 1, 1, 4), "Thursday");
+        assert_eq!(
+            (p.year, p.month, p.day, p.weekday0),
+            (1970, 1, 1, 4),
+            "Thursday"
+        );
         assert_eq!((p.hour, p.minute, p.second), (0, 0, 0));
         let p = epoch_to_parts(951_782_400);
         assert_eq!((p.year, p.month, p.day), (2000, 2, 29), "leap day");
         let p = epoch_to_parts(1_767_225_599);
-        assert_eq!((p.year, p.month, p.day, p.hour, p.minute, p.second), (2025, 12, 31, 23, 59, 59));
+        assert_eq!(
+            (p.year, p.month, p.day, p.hour, p.minute, p.second),
+            (2025, 12, 31, 23, 59, 59)
+        );
         // Now is a sane wall clock on the host too.
         let p = now_parts();
         assert!((2020..2100).contains(&p.year), "{}", p.year);

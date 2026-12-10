@@ -9,9 +9,11 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
-
     /// Parse comments from word/comments.xml and word/commentsExtended.xml
-    pub(crate) fn parse_comments(&self, archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<Comment>> {
+    pub(crate) fn parse_comments(
+        &self,
+        archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    ) -> Result<Vec<Comment>> {
         let mut comments: Vec<Comment> = Vec::new();
 
         // Parse comments.xml
@@ -104,7 +106,10 @@ impl OoxmlParser {
     }
 
     /// Parse comment anchors (commentRangeStart, commentRangeEnd, commentReference) from document.xml
-    pub(crate) fn parse_comment_anchors(&self, document_xml: &str) -> Result<Vec<(String, String)>> {
+    pub(crate) fn parse_comment_anchors(
+        &self,
+        document_xml: &str,
+    ) -> Result<Vec<(String, String)>> {
         let mut anchors: Vec<(String, String)> = Vec::new();
 
         if let Ok(doc) = XmlDoc::parse(document_xml) {

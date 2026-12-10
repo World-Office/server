@@ -11,7 +11,6 @@ use crate::detector::detect_ooxml_format;
 use crate::model::*;
 use crate::parser::OoxmlParser;
 
-
 // ---------------------------------------------------------------------------
 // DOCXF — the DOCX *form* variant (forms-aware package)
 // ---------------------------------------------------------------------------
@@ -150,7 +149,10 @@ impl OoxmlParser {
     /// Namespace-aware `w:val` read. roxmltree's plain-string attribute
     /// lookup matches only unprefixed attributes, so Word's `w:val` needs
     /// the (ns, name) form; fall back to plain for legacy input.
-    pub(crate) fn attr_val<'a, 'input>(&self, node: roxmltree::Node<'a, 'input>) -> Option<&'a str> {
+    pub(crate) fn attr_val<'a, 'input>(
+        &self,
+        node: roxmltree::Node<'a, 'input>,
+    ) -> Option<&'a str> {
         self.attr_ns(node, "val")
     }
 
@@ -414,7 +416,10 @@ impl OoxmlParser {
         Ok(rels)
     }
 
-    pub(crate) fn count_worksheets(&self, archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<u32> {
+    pub(crate) fn count_worksheets(
+        &self,
+        archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    ) -> Result<u32> {
         let mut count = 0u32;
         for i in 0..archive.len() {
             if let Ok(name) = archive.by_index(i).map(|f| f.name().to_string()) {
@@ -476,20 +481,24 @@ impl OoxmlParser {
 
     // --- DrawingML (images & shapes) namespaces ---
 
-    pub(crate) const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-    pub(crate) const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    pub(crate) const WP_NS: &str =
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    pub(crate) const WPS_NS: &str =
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
     // --- PPTX namespaces ---
 
     pub(crate) const P_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
     pub(crate) const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
     #[allow(dead_code)]
-    pub(crate) const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    pub(crate) const R_NS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
     // --- XLSX namespaces ---
 
     pub(crate) const S_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-    pub(crate) const S_R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    pub(crate) const S_R_NS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
     /// Parse DOCX body from word/document.xml.
     /// Read a zip entry as raw bytes (media parts are binary).

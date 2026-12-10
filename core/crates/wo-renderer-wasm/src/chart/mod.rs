@@ -194,8 +194,7 @@ impl ChartElements {
 
 /// The 3-D view (`chart-3d-rotation`) — the `c:rotX` / `c:rotY` / `c:rotZ` / `c:perspective`
 /// view angles in degrees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ChartRotation {
     /// Rotation about the X axis (the `c:rotX` elevation), degrees.
     pub rot_x: i32,
@@ -206,7 +205,6 @@ pub struct ChartRotation {
     /// The `c:perspective` foreshortening, degrees.
     pub perspective: i32,
 }
-
 
 /// The `chart-advanced-settings` extras — options that change how the data is shown without
 /// changing the data itself.

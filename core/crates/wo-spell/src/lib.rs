@@ -14,5 +14,5 @@ pub use aff::{AffixFile, Flag, Prefix, Replacement, Suffix};
 pub use dic::{DicEntry, DicParseResult, Dictionary};
 pub use error::AffParseError;
 pub use hyphenate::{HyphenParseError, HyphenPoint, HyphenationDict, Hyphenator};
-pub use minimal_dict::{minimal_en_us, minimal_en_us_dictionary, MINIMAL_AFF, MINIMAL_DIC};
+pub use minimal_dict::{MINIMAL_AFF, MINIMAL_DIC, minimal_en_us, minimal_en_us_dictionary};
 pub use suggest::{MAX_SUGGESTIONS, Suggester, suggest};

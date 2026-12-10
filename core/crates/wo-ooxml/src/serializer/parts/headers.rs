@@ -3,9 +3,7 @@
 use crate::model::*;
 use crate::serializer::OoxmlSerializer;
 
-
 impl OoxmlSerializer {
-
     /// Serialize a header/footer part (w:hdr / w:ftr) reusing the body
     /// block serializer.
     pub(crate) fn build_hf_xml(&self, tag: &str, hf: &HeaderFooter) -> String {

@@ -446,7 +446,7 @@ fn runs_to_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
 mod tests {
     use super::*;
     use wo_odf::model::{
-        CellType, OdfList, OdfImage, OdfListType, OdfTable, TableCell, TableRow, TextHeading,
+        CellType, OdfImage, OdfList, OdfListType, OdfTable, TableCell, TableRow, TextHeading,
         TextParagraph,
     };
 
@@ -547,10 +547,7 @@ mod tests {
                         list_type: OdfListType::Ordered,
                         continue_numbering: false,
                         start_value: None,
-                        items: vec![
-                            list_item("outer", 0),
-                            list_item("inner", 1),
-                        ],
+                        items: vec![list_item("outer", 0), list_item("inner", 1)],
                     }),
                     OdfTextContent::Table(OdfTable {
                         name: Some("T".to_string()),

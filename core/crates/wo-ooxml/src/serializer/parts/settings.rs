@@ -3,9 +3,7 @@
 use crate::model::*;
 use crate::serializer::OoxmlSerializer;
 
-
 impl OoxmlSerializer {
-
     /// Build word/settings.xml from typed DocxSettings (P4-D03).
     pub(crate) fn build_settings_xml(&self, settings: &DocxSettings) -> String {
         let mut xml = String::from(

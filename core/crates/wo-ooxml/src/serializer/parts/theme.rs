@@ -6,7 +6,6 @@ use crate::serializer::OoxmlSerializer;
 use crate::serializer::escape_xml;
 
 impl OoxmlSerializer {
-
     pub(crate) fn build_theme_xml(&self, theme: &Theme) -> String {
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

@@ -85,11 +85,14 @@ pub(crate) fn resolved_level(
 /// that renders identically).
 pub(crate) fn legacy_level(num_id: u32, ilvl: u8) -> Option<ResolvedLevel> {
     let (fmt, text) = match num_id {
-        1 => ("bullet", match ilvl % 3 {
-            0 => "\u{2022}", // •
-            1 => "\u{25E6}", // ◦
-            _ => "\u{25AA}", // ▪
-        }),
+        1 => (
+            "bullet",
+            match ilvl % 3 {
+                0 => "\u{2022}", // •
+                1 => "\u{25E6}", // ◦
+                _ => "\u{25AA}", // ▪
+            },
+        ),
         2 => ("decimal", "%1."),
         3 => ("bullet", "\u{2610}"), // ☐
         _ => return None,
@@ -130,7 +133,11 @@ fn spreadsheet_letters(mut n: u32, upper: bool) -> String {
     }
     out.reverse();
     let s = String::from_utf8(out).unwrap_or_default();
-    if upper { s.to_uppercase() } else { s }
+    if upper {
+        s.to_uppercase()
+    } else {
+        s
+    }
 }
 
 /// 1→I, 4→IV, 9→IX, 14→XIV, 40→XL, 90→XC, 400→CD, 900→CM (subtractive; n ≥ 1).
@@ -244,7 +251,10 @@ impl ListSpec {
             lvl_text: s("lvlText")?.to_string(),
             level: v["level"].as_u64().unwrap_or(0).min(8) as u32,
             start: v["start"].as_u64().unwrap_or(1).max(1) as u32,
-            indent: v["indent"].as_i64().unwrap_or(360).clamp(0, i32::MAX as i64) as i32,
+            indent: v["indent"]
+                .as_i64()
+                .unwrap_or(360)
+                .clamp(0, i32::MAX as i64) as i32,
             at: v["at"].as_i64().map(|x| x as i32),
             align: v["align"].as_str().unwrap_or("left").to_string(),
             follow: v["follow"].as_str().unwrap_or("tab").to_string(),
@@ -273,7 +283,11 @@ impl ListSpec {
         let (indent_left, indent_hanging, indent_first_line) = self.level_indents();
         DocxNumLevel {
             ilvl: self.level,
-            start: if self.start == 1 { None } else { Some(self.start) },
+            start: if self.start == 1 {
+                None
+            } else {
+                Some(self.start)
+            },
             num_fmt: Some(self.num_fmt.clone()),
             lvl_text: Some(self.lvl_text.clone()),
             lvl_jc: Some(self.align.clone()),
@@ -389,9 +403,13 @@ pub(crate) fn apply_spec(
         .filter_map(|p| p.properties.num_id)
         .collect();
     let (num_id, minted) = match body.numbering.as_mut() {
-        Some(numbering) => {
-            resolve_num_id(numbering, body_num_ids.iter().copied(), spec, caret_num, prev_num)
-        }
+        Some(numbering) => resolve_num_id(
+            numbering,
+            body_num_ids.iter().copied(),
+            spec,
+            caret_num,
+            prev_num,
+        ),
         None => {
             let mut numbering = DocxNumbering::default();
             let (id, minted) = resolve_num_id(
@@ -420,7 +438,11 @@ pub(crate) fn apply_spec(
             .iter_mut()
             .find(|a| a.abstract_num_id == abstract_id)
         {
-            match abstract_num.levels.iter_mut().find(|l| l.ilvl == spec.level) {
+            match abstract_num
+                .levels
+                .iter_mut()
+                .find(|l| l.ilvl == spec.level)
+            {
                 Some(l) => *l = spec.level(),
                 None => abstract_num.levels.push(spec.level()),
             }
@@ -457,7 +479,10 @@ fn target_range(
 }
 
 /// The caret paragraph's `DocxParagraph` view of `body` (block index).
-fn caret_para(body: &wo_ooxml::model::DocxBody, pidx: usize) -> Option<&wo_ooxml::model::DocxParagraph> {
+fn caret_para(
+    body: &wo_ooxml::model::DocxBody,
+    pidx: usize,
+) -> Option<&wo_ooxml::model::DocxParagraph> {
     match body.blocks.get(pidx)? {
         DocxBlock::Paragraph(p) => Some(p),
         _ => None,
@@ -537,7 +562,14 @@ mod tests {
     const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/en-US/new.docx");
 
     fn cursor_at(para: usize) -> CursorPos {
-        CursorPos { page: 0, para, line: 0, char_idx: 0, x: 0.0, y: 0.0 }
+        CursorPos {
+            page: 0,
+            para,
+            line: 0,
+            char_idx: 0,
+            x: 0.0,
+            y: 0.0,
+        }
     }
 
     /// A three-paragraph document with the caret parked in paragraph `p`.
@@ -594,9 +626,15 @@ mod tests {
             ..lvl.clone()
         };
         assert_eq!(marker_text(&glyph, &counters, 0).unwrap(), "\u{2022}");
-        let legal = ResolvedLevel { is_lgl: true, ..lvl.clone() };
+        let legal = ResolvedLevel {
+            is_lgl: true,
+            ..lvl.clone()
+        };
         assert_eq!(marker_text(&legal, &counters, 1).unwrap(), "1-2)");
-        let none = ResolvedLevel { num_fmt: Some("none".into()), ..lvl.clone() };
+        let none = ResolvedLevel {
+            num_fmt: Some("none".into()),
+            ..lvl.clone()
+        };
         assert_eq!(marker_text(&none, &counters, 0), None);
     }
 
@@ -613,9 +651,21 @@ mod tests {
         );
         let lvl = &numbering["abstract_nums"][0]["levels"][0];
         assert_eq!(lvl["num_fmt"], serde_json::json!("lowerLetter"));
-        assert_eq!(lvl["start"], serde_json::json!(3), "the edited level carries the start");
-        assert_eq!(lvl["indent_left"], serde_json::json!(567), "1 cm = 567 twips");
-        assert_eq!(lvl["indent_hanging"], serde_json::json!(360), "the default 18 pt gutter");
+        assert_eq!(
+            lvl["start"],
+            serde_json::json!(3),
+            "the edited level carries the start"
+        );
+        assert_eq!(
+            lvl["indent_left"],
+            serde_json::json!(567),
+            "1 cm = 567 twips"
+        );
+        assert_eq!(
+            lvl["indent_hanging"],
+            serde_json::json!(360),
+            "the default 18 pt gutter"
+        );
         assert_eq!(lvl["suff"], serde_json::json!("tab"));
         // numId 4: 1..=3 stay reserved for the renderer's legacy synthesis.
         assert_eq!(m["blocks"][0]["properties"]["num_id"], serde_json::json!(4));
@@ -630,12 +680,18 @@ mod tests {
     fn start_renders_c_and_the_indent_moves_the_text() {
         let h = three_paras(0);
         let layout = apply_list_settings(h, &alpha_start3(567), GEOM.0, GEOM.1, GEOM.2).unwrap();
-        eprintln!("DBG layout[0..600]={}", layout.chars().take(600).collect::<String>());
+        eprintln!(
+            "DBG layout[0..600]={}",
+            layout.chars().take(600).collect::<String>()
+        );
         let pages: serde_json::Value = serde_json::from_str(&layout).unwrap();
         let paras = &pages[0]["paragraphs"];
         // Start at 3 + a,b,c → the FIRST item renders "c.".
         assert_eq!(paras[0]["listMarker"], serde_json::json!("c."));
-        assert!(paras[1]["listMarker"].is_null(), "the untouched paragraph stays plain");
+        assert!(
+            paras[1]["listMarker"].is_null(),
+            "the untouched paragraph stays plain"
+        );
         // 567 twips = 28.35 pt = 37.8 px; the marker hangs 360 twips (18 pt = 24 px) left.
         let x = paras[0]["lines"][0]["x"].as_f64().unwrap();
         assert!(
@@ -704,7 +760,10 @@ mod tests {
         let before: serde_json::Value =
             serde_json::from_str(&get_list_settings(h).unwrap()).unwrap();
         assert_eq!(before["in_list"], serde_json::json!(false));
-        assert!(before["num_id"].is_null(), "a plain paragraph carries no list");
+        assert!(
+            before["num_id"].is_null(),
+            "a plain paragraph carries no list"
+        );
         apply_list_settings(h, &alpha_start3(567), GEOM.0, GEOM.1, GEOM.2).unwrap();
         let after: serde_json::Value =
             serde_json::from_str(&get_list_settings(h).unwrap()).unwrap();
@@ -724,7 +783,11 @@ mod tests {
         assert_eq!(s["in_list"], serde_json::json!(true));
         assert_eq!(s["num_fmt"], serde_json::json!("bullet"));
         assert_eq!(s["lvl_text"], serde_json::json!("\u{2022}"));
-        assert_eq!(s["indent_left"], serde_json::json!(360), "the legacy 18 pt indent");
+        assert_eq!(
+            s["indent_left"],
+            serde_json::json!(360),
+            "the legacy 18 pt indent"
+        );
     }
 
     #[test]
@@ -741,7 +804,11 @@ mod tests {
         let m: serde_json::Value = serde_json::from_str(&dump_model(h2).unwrap()).unwrap();
         let lvl = m["numbering"]["abstract_nums"]
             .as_array()
-            .and_then(|a| a.iter().flat_map(|x| x["levels"].as_array().cloned().unwrap_or_default()).find(|l| l["num_fmt"] == serde_json::json!("lowerLetter")))
+            .and_then(|a| {
+                a.iter()
+                    .flat_map(|x| x["levels"].as_array().cloned().unwrap_or_default())
+                    .find(|l| l["num_fmt"] == serde_json::json!("lowerLetter"))
+            })
             .expect("the minted level survives the round trip");
         assert_eq!(lvl["start"], serde_json::json!(3));
         assert_eq!(lvl["indent_left"], serde_json::json!(567));
@@ -752,7 +819,11 @@ mod tests {
             .filter(|(_, b)| !b["properties"]["num_id"].is_null())
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(stamps, vec![1], "exactly the caret paragraph (the second) carries the list");
+        assert_eq!(
+            stamps,
+            vec![1],
+            "exactly the caret paragraph (the second) carries the list"
+        );
         assert_eq!(blocks[1]["properties"]["num_id"], serde_json::json!(4));
     }
 
@@ -768,7 +839,8 @@ mod tests {
         eprintln!("DBG numbering={}", m["numbering"]);
         eprintln!("DBG props={}", m["blocks"][0]["properties"]);
         assert_eq!(
-            s["num_fmt"], serde_json::json!("lowerLetter"),
+            s["num_fmt"],
+            serde_json::json!("lowerLetter"),
             "numbering.xml round trip"
         );
         assert_eq!(s["start"], serde_json::json!(3));
@@ -782,4 +854,3 @@ mod tests {
         );
     }
 }
-

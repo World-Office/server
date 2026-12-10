@@ -6,7 +6,6 @@ use crate::serializer::OoxmlSerializer;
 
 use crate::serializer::escape_xml;
 
-
 /// Remove existing header/footer reference elements from a verbatim
 /// `<w:sectPr>` string (they are re-injected with fresh rIds).
 pub(crate) fn strip_hf_refs(sect_pr: &str) -> String {
@@ -28,7 +27,6 @@ pub(crate) fn strip_hf_refs(sect_pr: &str) -> String {
 }
 
 impl OoxmlSerializer {
-
     pub(crate) fn build_document_xml(&self, doc: &OoxmlDocument) -> String {
         let mut xml = String::new();
         xml.push_str(

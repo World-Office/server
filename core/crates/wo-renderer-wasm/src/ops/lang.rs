@@ -190,15 +190,26 @@ mod lang_tests {
         let c = ctx.body.cols_tw();
         assert_eq!((c.num, c.space, c.sep, c.width), (2, 720, false, None));
         // The dialog's full JSON: count + spacing + divider.
-        apply("set-columns", r#"{"num":3,"space":425,"sep":true}"#, &mut ctx)
-            .expect("the JSON applies");
+        apply(
+            "set-columns",
+            r#"{"num":3,"space":425,"sep":true}"#,
+            &mut ctx,
+        )
+        .expect("the JSON applies");
         let c = ctx.body.cols_tw();
         assert_eq!((c.num, c.space, c.sep, c.width), (3, 425, true, None));
         // An explicit width (the Width field with Equal column width off).
-        apply("set-columns", r#"{"num":2,"space":425,"width":2400}"#, &mut ctx)
-            .expect("the width applies");
+        apply(
+            "set-columns",
+            r#"{"num":2,"space":425,"width":2400}"#,
+            &mut ctx,
+        )
+        .expect("the width applies");
         let c = ctx.body.cols_tw();
-        assert_eq!((c.num, c.space, c.sep, c.width), (2, 425, false, Some(2400)));
+        assert_eq!(
+            (c.num, c.space, c.sep, c.width),
+            (2, 425, false, Some(2400))
+        );
         // Back to one column (the dialog's "1" — Word's plain spelling, no divider).
         apply("set-columns", r#"{"num":1,"space":720}"#, &mut ctx).expect("one column");
         let c = ctx.body.cols_tw();
@@ -211,9 +222,16 @@ mod lang_tests {
     fn set_columns_refuses_honestly() {
         let mut ctx = ctx();
         let before = serde_json::to_string(ctx.body).unwrap();
-        for value in ["0", "4", "-1", "not a number", r#"{"num":7}"#, r#"{"num":"two"}"#] {
-            let err = apply("set-columns", value, &mut ctx)
-                .expect_err(&format!("`{value}` must refuse"));
+        for value in [
+            "0",
+            "4",
+            "-1",
+            "not a number",
+            r#"{"num":7}"#,
+            r#"{"num":"two"}"#,
+        ] {
+            let err =
+                apply("set-columns", value, &mut ctx).expect_err(&format!("`{value}` must refuse"));
             assert!(!err.starts_with("set-columns"), "{value}: {err}");
         }
         assert_eq!(
@@ -230,15 +248,15 @@ mod lang_tests {
     #[test]
     fn set_hyphenation_writes_the_settings_pair() {
         let mut ctx = ctx();
-        apply(
-            "set-hyphenation",
-            r#"{"auto":true,"caps":false}"#,
-            &mut ctx,
-        )
-        .expect("the dialog's JSON applies");
+        apply("set-hyphenation", r#"{"auto":true,"caps":false}"#, &mut ctx)
+            .expect("the dialog's JSON applies");
         let s = ctx.body.settings.as_ref().expect("settings written");
         assert_eq!(s.auto_hyphenation, Some(true));
-        assert_eq!(s.do_not_hyphenate_caps, Some(true), "caps OFF = doNotHyphenateCaps");
+        assert_eq!(
+            s.do_not_hyphenate_caps,
+            Some(true),
+            "caps OFF = doNotHyphenateCaps"
+        );
         let raw = s.raw_xml.as_deref().expect("the raw capture is rewritten");
         assert!(raw.contains("<w:autoHyphenation/>"), "{raw}");
         assert!(raw.contains("<w:doNotHyphenateCaps/>"), "{raw}");
@@ -248,7 +266,10 @@ mod lang_tests {
         let s = ctx.body.settings.as_ref().expect("settings");
         assert_eq!(s.do_not_hyphenate_caps, Some(false));
         assert!(
-            s.raw_xml.as_deref().unwrap().contains(r#"<w:doNotHyphenateCaps w:val="0"/>"#),
+            s.raw_xml
+                .as_deref()
+                .unwrap()
+                .contains(r#"<w:doNotHyphenateCaps w:val="0"/>"#),
             "{}",
             s.raw_xml.as_deref().unwrap()
         );
@@ -258,7 +279,10 @@ mod lang_tests {
         let s = ctx.body.settings.as_ref().expect("settings");
         assert_eq!(s.auto_hyphenation, Some(false));
         assert!(
-            s.raw_xml.as_deref().unwrap().contains(r#"<w:autoHyphenation w:val="0"/>"#),
+            s.raw_xml
+                .as_deref()
+                .unwrap()
+                .contains(r#"<w:autoHyphenation w:val="0"/>"#),
             "{}",
             s.raw_xml.as_deref().unwrap()
         );
@@ -292,7 +316,12 @@ mod lang_tests {
     fn set_hyphenation_refuses_honestly() {
         let mut ctx = ctx();
         let before = serde_json::to_string(ctx.body).unwrap();
-        for value in ["", "on", r#"{"auto":true}"#, r#"{"auto":"yes","caps":true}"#] {
+        for value in [
+            "",
+            "on",
+            r#"{"auto":true}"#,
+            r#"{"auto":"yes","caps":true}"#,
+        ] {
             let err = apply("set-hyphenation", value, &mut ctx)
                 .expect_err(&format!("`{value}` must refuse"));
             assert!(!err.starts_with("set-hyphenation"), "{value}: {err}");
@@ -314,12 +343,7 @@ mod lang_tests {
         use wo_ooxml::{OoxmlDocument, OoxmlFormat};
 
         let mut ctx = ctx();
-        apply(
-            "set-hyphenation",
-            r#"{"auto":true,"caps":false}"#,
-            &mut ctx,
-        )
-        .expect("applies");
+        apply("set-hyphenation", r#"{"auto":true,"caps":false}"#, &mut ctx).expect("applies");
         let mut body = ctx.body.clone();
         body.push_paragraph(DocxParagraph {
             runs: vec![DocxRun {
@@ -346,9 +370,15 @@ mod lang_tests {
         let reparsed = OoxmlParser::new().parse(&bytes).expect("re-parses");
         let body = reparsed.docx_body.expect("a docx has a body");
         let s = body.settings.as_ref().expect("the settings survive");
-        assert_eq!(s.auto_hyphenation, Some(true), "{}", s.raw_xml.as_deref().unwrap_or(""));
         assert_eq!(
-            s.do_not_hyphenate_caps, Some(true),
+            s.auto_hyphenation,
+            Some(true),
+            "{}",
+            s.raw_xml.as_deref().unwrap_or("")
+        );
+        assert_eq!(
+            s.do_not_hyphenate_caps,
+            Some(true),
             "caps OFF rode doNotHyphenateCaps through the round trip"
         );
         // The reloaded document lays out hyphenated (the narrow page of the layout test).
@@ -501,7 +531,11 @@ mod lang_tests {
     fn the_model_types_the_hyphenation_pair() {
         let body = tripwire_docx();
         let settings = body.settings.expect("settings parsed");
-        assert_eq!(settings.auto_hyphenation, Some(true), "the bare element is on");
+        assert_eq!(
+            settings.auto_hyphenation,
+            Some(true),
+            "the bare element is on"
+        );
         assert_eq!(
             settings.do_not_hyphenate_caps, None,
             "absent = Word's unticked CAPS box (do not hyphenate caps)"

@@ -5,17 +5,8 @@
 
 use super::helpers::*;
 
-
-
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
-
-
-
-
-
-
-
 
 use crate::pdf_model::WoPdfDocument;
 use wo_pdf::{PdfParser, PdfSerializer};

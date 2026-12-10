@@ -126,7 +126,8 @@ impl PluginStore {
     }
 
     fn staging_dir(&self) -> PathBuf {
-        self.plugin_dir.join(format!(".staging-{}", std::process::id()))
+        self.plugin_dir
+            .join(format!(".staging-{}", std::process::id()))
     }
 
     /// Every installed plugin, sorted by id, each with its enabled state.
@@ -183,7 +184,11 @@ impl PluginStore {
     /// bundle is staged under `{plugin_dir}/.staging-*` first, and only
     /// renamed into `{plugin_dir}/{id}` once the manifest validated — so a
     /// malformed upload never corrupts the live catalog.
-    pub async fn install_plugin(&self, id: &str, bundle: Bytes) -> Result<PluginManifest, AppError> {
+    pub async fn install_plugin(
+        &self,
+        id: &str,
+        bundle: Bytes,
+    ) -> Result<PluginManifest, AppError> {
         if !valid_plugin_id(id) {
             return Err(AppError::BadRequest(format!(
                 "invalid plugin id `{id}` (alphanumerics plus -_. expected)"
@@ -233,8 +238,9 @@ impl PluginStore {
                     continue;
                 }
                 let mut buf = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut buf)
-                    .map_err(|e| AppError::InternalError(format!("bundle entry read failed: {e}")))?;
+                file.read_to_end(&mut buf).map_err(|e| {
+                    AppError::InternalError(format!("bundle entry read failed: {e}"))
+                })?;
                 files.push((name, buf));
                 if files.last().is_some() && files.last().unwrap().0 == "manifest.json" {
                     let manifest: PluginManifest = serde_json::from_slice(&files.last().unwrap().1)
@@ -248,9 +254,9 @@ impl PluginStore {
                     let entry_path = Path::new(&manifest.entry);
                     if manifest.entry.is_empty()
                         || entry_path.is_absolute()
-                        || entry_path.components().any(|c| {
-                            matches!(c, std::path::Component::ParentDir)
-                        })
+                        || entry_path
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
                     {
                         return Err(AppError::BadRequest(format!(
                             "manifest entry `{}` is not a safe asset path",
@@ -267,9 +273,9 @@ impl PluginStore {
             let dest = staging.join(name);
             if let Some(parent) = dest.parent() {
                 if !parent.as_os_str().is_empty() {
-                    tokio::fs::create_dir_all(parent)
-                        .await
-                        .map_err(|e| AppError::InternalError(format!("staging mkdir failed: {e}")))?;
+                    tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                        AppError::InternalError(format!("staging mkdir failed: {e}"))
+                    })?;
                 }
             }
             tokio::fs::write(&dest, buf)
@@ -332,7 +338,9 @@ impl PluginStore {
         let _guard = self.lock.lock().await;
         let dir = self.bundle_dir(id);
         if !dir.is_dir() {
-            return Err(AppError::NotFound(format!("plugin `{id}` is not installed")));
+            return Err(AppError::NotFound(format!(
+                "plugin `{id}` is not installed"
+            )));
         }
         tokio::fs::remove_dir_all(&dir)
             .await
@@ -349,10 +357,16 @@ impl PluginStore {
     pub async fn serve_bundle(&self, id: &str, asset: &str) -> Result<Vec<u8>, AppError> {
         let base = self.bundle_dir(id);
         if !valid_plugin_id(id) || !base.is_dir() {
-            return Err(AppError::NotFound(format!("plugin `{id}` is not installed")));
+            return Err(AppError::NotFound(format!(
+                "plugin `{id}` is not installed"
+            )));
         }
         let rel = Path::new(asset);
-        if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(AppError::BadRequest("unsafe bundle asset path".into()));
         }
         let path = base.join(rel);
@@ -557,7 +571,10 @@ mod tests {
         assert!(matches!(err, AppError::BadRequest(_)), "{err}");
         assert!(store.catalog().await.unwrap().is_empty());
 
-        store.install_plugin("demo", make_bundle("demo")).await.unwrap();
+        store
+            .install_plugin("demo", make_bundle("demo"))
+            .await
+            .unwrap();
         let err = store
             .install_plugin("demo", make_bundle("demo"))
             .await
@@ -577,4 +594,3 @@ mod tests {
         assert!(!valid_plugin_id("a b"));
     }
 }
-

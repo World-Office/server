@@ -9,7 +9,6 @@ use wo_common::{CoreError, Result};
 use crate::model::*;
 use crate::parser::OoxmlParser;
 
-
 /// While inside a complex field's result (after `separate`), plain runs feed
 /// the field's cached result text; the instruction accumulates from the
 /// `w:instrText` chunks between `begin` and `separate`.
@@ -22,7 +21,6 @@ struct OpenField {
 }
 
 impl OoxmlParser {
-
     pub fn parse_docx_body(
         &self,
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
@@ -496,8 +494,9 @@ impl OoxmlParser {
                     // The ScreenTip (`w:tooltip`) rides the wrapper too —
                     // every inner run carries it so the serializer can
                     // re-emit it on the regrouped `<w:hyperlink>`.
-                    let tooltip =
-                        child.attribute((Self::W_NS, "tooltip")).map(|s| s.to_string());
+                    let tooltip = child
+                        .attribute((Self::W_NS, "tooltip"))
+                        .map(|s| s.to_string());
                     for r in child.children() {
                         if r.is_element()
                             && r.tag_name().name() == "r"
@@ -707,7 +706,10 @@ impl OoxmlParser {
             .unwrap_or_default()
     }
 
-    pub(crate) fn parse_paragraph_properties(&self, ppr: &roxmltree::Node) -> DocxParagraphProperties {
+    pub(crate) fn parse_paragraph_properties(
+        &self,
+        ppr: &roxmltree::Node,
+    ) -> DocxParagraphProperties {
         let mut props = DocxParagraphProperties::default();
 
         // Look for jc (justification)
@@ -1162,7 +1164,11 @@ impl OoxmlParser {
     /// model's shape primitive: geometry, size, anchor, fill/line colours, wrap mode, the
     /// text box's paragraphs and the verbatim `<w:drawing>` subtree for an exact round trip.
     /// Returns `None` when the drawing is not a shape (a picture, or anything else).
-    pub(crate) fn parse_block_shape(&self, drawing_node: &roxmltree::Node, xml: &str) -> Option<DocxShape> {
+    pub(crate) fn parse_block_shape(
+        &self,
+        drawing_node: &roxmltree::Node,
+        xml: &str,
+    ) -> Option<DocxShape> {
         // An anchored shape: <wp:anchor> whose a:graphicData carries <wps:wsp>.
         let anchor = drawing_node.descendants().find(|n| {
             n.tag_name().namespace() == Some(Self::WP_NS) && n.tag_name().name() == "anchor"
@@ -1308,7 +1314,11 @@ impl OoxmlParser {
     /// Parse a block-level `<w:drawing>` element, which may contain a floating image
     /// (`<wp:anchor>`) or an inline image (`<wp:inline>`). Returns `None` if the drawing
     /// cannot be parsed as an image.
-    pub(crate) fn parse_block_drawing(&self, drawing_node: &roxmltree::Node, _xml: &str) -> Option<DocxImage> {
+    pub(crate) fn parse_block_drawing(
+        &self,
+        drawing_node: &roxmltree::Node,
+        _xml: &str,
+    ) -> Option<DocxImage> {
         const WP_NS: &str =
             "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 
@@ -1325,8 +1335,8 @@ impl OoxmlParser {
         // Parse extent (required for both inline and anchor)
         {
             let extent = drawing_node
-            .descendants()
-            .find(|n| n.has_tag_name("extent"))?;
+                .descendants()
+                .find(|n| n.has_tag_name("extent"))?;
             if let (Some(cx), Some(cy)) = (
                 extent.attribute("cx").and_then(|v| v.parse().ok()),
                 extent.attribute("cy").and_then(|v| v.parse().ok()),

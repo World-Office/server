@@ -5,13 +5,8 @@
 
 use super::helpers::*;
 
-
-
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
-
-
-
 
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfMetadata, OdfType, SpreadsheetCell as OdfSpreadsheetCell,
@@ -22,8 +17,6 @@ use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 
 use wo_formula::ast::CellValue;
 use wo_formula::eval::eval_str;
-
-
 
 use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet};
 use wo_ooxml::model::{

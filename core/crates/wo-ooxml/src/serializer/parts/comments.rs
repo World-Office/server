@@ -6,7 +6,6 @@ use crate::serializer::OoxmlSerializer;
 use crate::serializer::escape_xml;
 
 impl OoxmlSerializer {
-
     /// Build word/comments.xml
     pub(crate) fn build_comments_xml(&self, comments: &[Comment]) -> String {
         let mut xml = String::from(

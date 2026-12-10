@@ -52,10 +52,7 @@ fn valid_doc_id(id: &str) -> bool {
 /// docserver id returns `Ok(None)` so the caller falls through to the fs
 /// store unchanged. A minted id with NO registered session is a real error
 /// (404) — it means the hosting entry never ran or the server restarted.
-async fn wopi_doc_session(
-    state: &AppState,
-    id: &str,
-) -> Result<Option<WopiDocSession>, AppError> {
+async fn wopi_doc_session(state: &AppState, id: &str) -> Result<Option<WopiDocSession>, AppError> {
     if !WopiDocStore::is_wopi_doc_id(id) {
         return Ok(None);
     }
@@ -138,8 +135,12 @@ pub async fn document_html(
                 serde_json::json!({ "html": "", "name": session.file_id, "blank": true }),
             ));
         }
-        let html_bytes =
-            convert(&state, crate::docx_util::doc_format_of(&data), "html", &data)?;
+        let html_bytes = convert(
+            &state,
+            crate::docx_util::doc_format_of(&data),
+            "html",
+            &data,
+        )?;
         let html = String::from_utf8(html_bytes)
             .map_err(|e| AppError::Conversion(format!("html not utf-8: {e}")))?;
         return Ok(Json(
@@ -164,7 +165,12 @@ pub async fn document_html(
             serde_json::json!({ "html": "", "name": id, "blank": true }),
         ));
     }
-    let html_bytes = convert(&state, crate::docx_util::doc_format_of(&data), "html", &data)?;
+    let html_bytes = convert(
+        &state,
+        crate::docx_util::doc_format_of(&data),
+        "html",
+        &data,
+    )?;
     let html = String::from_utf8(html_bytes)
         .map_err(|e| AppError::Conversion(format!("html not utf-8: {e}")))?;
     Ok(Json(serde_json::json!({ "html": html, "name": id })))
@@ -276,7 +282,12 @@ pub async fn export_document(
 
     // Stored ODT (canonical saves) converts from odt; legacy stored DOCX
     // from docx. Export still offers DOCX as the alternative format.
-    let out = convert(&state, crate::docx_util::doc_format_of(&data), format, &data)?;
+    let out = convert(
+        &state,
+        crate::docx_util::doc_format_of(&data),
+        format,
+        &data,
+    )?;
     let base = id.rsplit_once('.').map(|(b, _)| b).unwrap_or(&id);
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -533,10 +544,10 @@ pub async fn put_document_contents(
             )
             .await
             .map_err(AppError::Wopi)?;
-        return Ok(Json(
-            serde_json::json!({ "ok": true, "size": body.len(), "wopi": true }),
-        )
-        .into_response());
+        return Ok(
+            Json(serde_json::json!({ "ok": true, "size": body.len(), "wopi": true }))
+                .into_response(),
+        );
     }
     if state.store.get(&id).await?.is_none() {
         return Err(AppError::NotFound("not found".into()));
@@ -737,9 +748,9 @@ pub async fn refresh_wopi_token(
     if !valid_doc_id(&id) {
         return Err(AppError::BadRequest("Invalid file id".into()));
     }
-    let session = wopi_doc_session(&state, &id).await?.ok_or_else(|| {
-        AppError::NotFound(format!("WOPI-backed doc session not found: {id}"))
-    })?;
+    let session = wopi_doc_session(&state, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("WOPI-backed doc session not found: {id}")))?;
     let refreshed = state
         .wopi_client
         .refresh_token(&session.file_id, &session.access_token)
@@ -759,8 +770,10 @@ pub async fn refresh_wopi_token(
             // Honest answer: the OCIS host does not implement WOPI token
             // renewal, so report the current token's expiry (if decodable)
             // and tell the caller the session may 401 once it passes.
-            let expires_at =
-                crate::wopi::WopiClient::token_expiry(&session.access_token, &state.config.jwt_secret);
+            let expires_at = crate::wopi::WopiClient::token_expiry(
+                &session.access_token,
+                &state.config.jwt_secret,
+            );
             Ok(Json(serde_json::json!({
                 "ok": false,
                 "refreshed": false,
@@ -1192,17 +1205,13 @@ mod tests {
             data_dir: dir.to_str().unwrap().to_string(),
             wopi_token_mode: "jwt".into(),
             wopi_insecure: false,
-        auth_enabled: false,
-        api_token: String::new(),
+            auth_enabled: false,
+            api_token: String::new(),
         };
         (crate::create_app(cfg), dir)
     }
 
-    async fn post_json(
-        app: &axum::Router,
-        uri: &str,
-        body: String,
-    ) -> axum::http::Response<Body> {
+    async fn post_json(app: &axum::Router, uri: &str, body: String) -> axum::http::Response<Body> {
         use tower::ServiceExt;
         app.clone()
             .oneshot(
@@ -1237,7 +1246,9 @@ mod tests {
         // fresh document (POST /new)
         let resp = post_json(&app, "/api/documents/new", "{}".to_string()).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let doc_id = v["doc_id"].as_str().unwrap().to_string();
 
@@ -1261,7 +1272,9 @@ mod tests {
             "application/vnd.oasis.opendocument.text",
             "the canonical save's contents default to the ODT mime"
         );
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert!(
             crate::docx_util::is_odt_bytes(&bytes),
             "the canonical save stores ODT bytes"
@@ -1270,7 +1283,9 @@ mod tests {
         // the html preview routes by the sniffed source format (odt -> html)
         let resp = get_resp(&app, &format!("/api/documents/{doc_id}/html")).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let html = v["html"].as_str().unwrap();
         assert!(
@@ -1286,7 +1301,9 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert!(
             !crate::docx_util::is_odt_bytes(&bytes) && bytes.starts_with(b"PK"),
             "the DOCX alternative export still yields a DOCX package"
@@ -1299,17 +1316,20 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert!(crate::docx_util::is_odt_bytes(&bytes));
     }
 
     #[test]
     fn test_odt_sniffing_distinguishes_the_formats() {
-        let odt = wo_x2t::ConversionRouter::new()
-            .convert("html", "odt", "<p>sniff</p>".as_bytes());
+        let odt = wo_x2t::ConversionRouter::new().convert("html", "odt", "<p>sniff</p>".as_bytes());
         let odt_bytes = odt.output.expect("html->odt").data;
         assert!(crate::docx_util::is_odt_bytes(&odt_bytes));
-        assert!(!crate::docx_util::is_odt_bytes(&crate::docx_util::blank_docx()));
+        assert!(!crate::docx_util::is_odt_bytes(
+            &crate::docx_util::blank_docx()
+        ));
         assert_eq!(crate::docx_util::doc_format_of(&odt_bytes), "odt");
         assert_eq!(
             crate::docx_util::doc_format_of(&crate::docx_util::blank_docx()),

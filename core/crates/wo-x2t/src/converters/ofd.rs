@@ -3,16 +3,12 @@
 //! Split out of `converters.rs` (pure code motion); the public surface is
 //! re-exported from the `converters` module root.
 
-
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement,
-};
+use wo_html::model::{BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement};
 use wo_html::HtmlSerializer;
 
 use wo_txt::parser::TxtDocument;
@@ -22,13 +18,10 @@ use wo_txt::TxtSerializer;
 use wo_ofd::OfdParser;
 
 use wo_ooxml::model::{
-    CoreProperties, DocxBody, DocxParagraph,
-    DocxParagraphProperties, DocxRun, OoxmlDocument, OoxmlFormat,
+    CoreProperties, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, OoxmlDocument,
+    OoxmlFormat,
 };
 use wo_ooxml::OoxmlSerializer;
-
-
-
 
 /// Converts OFD → plain text.
 pub struct OfdToTxtConverter;

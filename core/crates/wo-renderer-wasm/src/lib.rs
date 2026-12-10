@@ -1604,7 +1604,14 @@ pub fn layout_document(
     let body = ooxml.docx_body.unwrap_or_else(DocxBody::default);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = layout_pages_with_geometry(&mut engine, &body, doc_handle, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(
+        &mut engine,
+        &body,
+        doc_handle,
+        page_size,
+        orientation,
+        margin_pt,
+    );
 
     // Cache layout and engine
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -3678,7 +3685,14 @@ pub(crate) fn layout_document_and_return_json(
     drop(model_store);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = layout_pages_with_geometry(&mut engine, &body, doc_handle, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(
+        &mut engine,
+        &body,
+        doc_handle,
+        page_size,
+        orientation,
+        margin_pt,
+    );
 
     // Update layout cache
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -3911,7 +3925,8 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             .map_err(|e| format!("edited numbering.xml: {e}"))?
             .read_to_end(&mut numbering_xml)
             .map_err(|e| e.to_string())?;
-        out.start_file("word/numbering.xml", opts).map_err(|e| e.to_string())?;
+        out.start_file("word/numbering.xml", opts)
+            .map_err(|e| e.to_string())?;
         out.write_all(&numbering_xml).map_err(|e| e.to_string())?;
     }
     if !original_has_rels && !edited_rels.is_empty() {
@@ -5269,7 +5284,11 @@ pub fn get_bookmarks(doc_handle: u32) -> Result<String, String> {
                 name: b.name.as_deref(),
                 para,
                 offset,
-                hidden: b.name.as_deref().map(|n| n.starts_with('_')).unwrap_or(false),
+                hidden: b
+                    .name
+                    .as_deref()
+                    .map(|n| n.starts_with('_'))
+                    .unwrap_or(false),
             }
         })
         .collect();
@@ -5329,7 +5348,9 @@ fn bookmark_range(body: &DocxBody, name: &str) -> Result<(usize, usize, usize, u
         let mut offset = 0usize;
         for run in &p.runs {
             match &run.bookmark {
-                Some(BookmarkMarker::Start(b)) if b.id == id => start = start.or(Some((para, offset))),
+                Some(BookmarkMarker::Start(b)) if b.id == id => {
+                    start = start.or(Some((para, offset)))
+                }
                 Some(BookmarkMarker::End(e)) if *e == id => end = end.or(Some((para, offset))),
                 _ => {}
             }
@@ -5388,8 +5409,8 @@ pub fn goto_bookmark(
 pub fn get_selection_link(doc_handle: u32) -> Result<String, String> {
     let body = extract_body(doc_handle)?;
     let cursor = get_cursor(doc_handle);
-    let Some(anchor_pos) = get_anchor(doc_handle)
-        .filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx))
+    let Some(anchor_pos) =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx))
     else {
         return Ok(r#"{"kind":"none"}"#.to_string());
     };
@@ -6983,19 +7004,19 @@ mod links_tests;
 #[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]
-mod page_geometry_tests;
-#[cfg(test)]
-mod props_tests;
-#[cfg(test)]
 mod odt_open_tests;
 #[cfg(test)]
 mod odt_save_tests;
 #[cfg(test)]
+mod page_geometry_tests;
+#[cfg(test)]
+mod props_tests;
+#[cfg(test)]
+mod search_tests;
+#[cfg(test)]
 mod selection_rects_tests;
 #[cfg(test)]
 mod selection_undo_tests;
-#[cfg(test)]
-mod search_tests;
 #[cfg(test)]
 mod serialize_merge_tests;
 #[cfg(test)]
@@ -7651,12 +7672,19 @@ mod tests {
         let pr = &p.properties;
         assert_eq!(pr.indent_left, Some(1134));
         assert_eq!(pr.indent_right, Some(567));
-        assert_eq!(pr.indent_hanging, Some(567), "hanging wins, firstLine cleared");
+        assert_eq!(
+            pr.indent_hanging,
+            Some(567),
+            "hanging wins, firstLine cleared"
+        );
         assert_eq!(pr.indent_first_line, None);
         assert_eq!(pr.spacing_before, Some(113));
         assert_eq!(pr.spacing_after, Some(170));
         assert_eq!(pr.spacing_line, Some(480));
-        assert_eq!(pr.spacing_line_rule, Some(wo_ooxml::model::LineSpacingRule::AtLeast));
+        assert_eq!(
+            pr.spacing_line_rule,
+            Some(wo_ooxml::model::LineSpacingRule::AtLeast)
+        );
         assert!(pr.keep_next && pr.keep_lines);
         assert_eq!(pr.widow_control, Some(true));
         assert!(pr.contextual_spacing);
@@ -7679,13 +7707,19 @@ mod tests {
                 xlsx_workbook: None,
             })
             .expect("serialize");
-        let back = wo_ooxml::OoxmlParser::new().parse(&bytes).expect("re-parse");
+        let back = wo_ooxml::OoxmlParser::new()
+            .parse(&bytes)
+            .expect("re-parse");
         let pr2 = &back.docx_body.as_ref().expect("body").blocks[0];
         let DocxBlock::Paragraph(p2) = pr2 else {
             panic!("paragraph block");
         };
         let q = &p2.properties;
-        assert_eq!(q.indent_right, Some(567), "the right indent survives a roundtrip");
+        assert_eq!(
+            q.indent_right,
+            Some(567),
+            "the right indent survives a roundtrip"
+        );
         assert_eq!(q.indent_hanging, Some(567), "the hanging indent survives");
         assert!(q.keep_next && q.keep_lines);
         assert_eq!(q.widow_control, Some(true));

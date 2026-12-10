@@ -116,7 +116,9 @@ fn odt_opened_document_lays_out_and_saves_like_a_docx_one() {
     // merge-based save path works: serialize_document emits a parseable DOCX
     // carrying the same paragraphs.
     let saved = serialize_document(h).expect("serialize odt-opened document");
-    let doc = OoxmlParser::new().parse(&saved).expect("saved bytes are a DOCX");
+    let doc = OoxmlParser::new()
+        .parse(&saved)
+        .expect("saved bytes are a DOCX");
     let body = doc.docx_body.expect("DOCX body present");
     let paras = paragraphs(&body);
     assert_eq!(paras.len(), 3);

@@ -38,90 +38,41 @@ pub(crate) use helpers::docx_runs_to_odf_spans;
 #[cfg(test)]
 mod tests;
 
-pub use djvu::{
-    DjvuToDocxConverter,
-    DjvuToTxtConverter,
-};
+pub use djvu::{DjvuToDocxConverter, DjvuToTxtConverter};
 pub use docx::{
-    DocxToHtmlConverter,
-    DocxToTxtConverter,
-    HtmlToDocxConverter,
-    TxtToDocxConverter,
+    DocxToHtmlConverter, DocxToTxtConverter, HtmlToDocxConverter, TxtToDocxConverter,
     Word2003XmlToDocxConverter,
 };
 pub use epub::{
-    DocxToEpubConverter,
-    EpubToDocxConverter,
-    EpubToHtmlConverter,
-    EpubToTxtConverter,
-    HtmlToEpubConverter,
-    TxtToEpubConverter,
+    DocxToEpubConverter, EpubToDocxConverter, EpubToHtmlConverter, EpubToTxtConverter,
+    HtmlToEpubConverter, TxtToEpubConverter,
 };
-pub use fb2::{
-    Fb2ToDocxConverter,
-    Fb2ToTxtConverter,
-    HtmlToFb2Converter,
-    TxtToFb2Converter,
-};
-pub use html::{
-    HtmlToTxtConverter,
-    TxtToHtmlConverter,
-};
-pub use hwp::{
-    HwpToDocxConverter,
-    HwpToTxtConverter,
-};
+pub use fb2::{Fb2ToDocxConverter, Fb2ToTxtConverter, HtmlToFb2Converter, TxtToFb2Converter};
+pub use html::{HtmlToTxtConverter, TxtToHtmlConverter};
+pub use hwp::{HwpToDocxConverter, HwpToTxtConverter};
 pub use odt::{
-    DocxToOdtConverter,
-    HtmlToOdtConverter,
-    OdtToDocxConverter,
-    OdtToHtmlConverter,
-    OdtToTxtConverter,
-    TxtToOdtConverter,
+    DocxToOdtConverter, HtmlToOdtConverter, OdtToDocxConverter, OdtToHtmlConverter,
+    OdtToTxtConverter, TxtToOdtConverter,
 };
-pub use ofd::{
-    OfdToDocxConverter,
-    OfdToHtmlConverter,
-    OfdToTxtConverter,
-};
-pub use pdf::{
-    PdfToWoPdfConverter,
-    WoPdfToPdfConverter,
-};
+pub use ofd::{OfdToDocxConverter, OfdToHtmlConverter, OfdToTxtConverter};
+pub use pdf::{PdfToWoPdfConverter, WoPdfToPdfConverter};
 pub use presentation::{
-    OdpToWoPresentationConverter,
-    PptToWoPresentationConverter,
-    PptxToWoPresentationConverter,
-    WoPresentationToHtmlConverter,
-    WoPresentationToOdpConverter,
-    WoPresentationToPptxConverter,
+    OdpToWoPresentationConverter, PptToWoPresentationConverter, PptxToWoPresentationConverter,
+    WoPresentationToHtmlConverter, WoPresentationToOdpConverter, WoPresentationToPptxConverter,
 };
 pub use rtf::{
-    HtmlToRtfConverter,
-    RtfToDocxConverter,
-    RtfToHtmlConverter,
-    RtfToTxtConverter,
+    HtmlToRtfConverter, RtfToDocxConverter, RtfToHtmlConverter, RtfToTxtConverter,
     TxtToRtfConverter,
 };
 pub use spreadsheet::{
-    OdsToWoSpreadsheetConverter,
-    WoSpreadsheetToOdsConverter,
-    WoSpreadsheetToXlsxConverter,
-    XlsToWoSpreadsheetConverter,
-    XlsbToWoSpreadsheetConverter,
-    XlsxToWoSpreadsheetConverter,
+    OdsToWoSpreadsheetConverter, WoSpreadsheetToOdsConverter, WoSpreadsheetToXlsxConverter,
+    XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
 };
 pub use visio::{
-    VsdmToVsdxConverter,
-    VsdxToVsdmConverter,
-    VsdxToWoDiagramConverter,
-    WoDiagramToVsdxConverter,
+    VsdmToVsdxConverter, VsdxToVsdmConverter, VsdxToWoDiagramConverter, WoDiagramToVsdxConverter,
 };
 pub use xps::{
-    DocxToPdfConverter,
-    DocxToXpsConverter,
-    XpsToDocxConverter,
-    XpsToHtmlConverter,
+    DocxToPdfConverter, DocxToXpsConverter, XpsToDocxConverter, XpsToHtmlConverter,
     XpsToTxtConverter,
 };
 

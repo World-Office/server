@@ -48,7 +48,9 @@ use core_routes::{discovery_handler, health_handler};
 use demo::{demo_document_handler, demo_info_handler};
 use editor_serve::{serve_dictionary, serve_editor_assets, serve_editor_index, serve_ui_fallback};
 use hosting::hosting_wopi_handler;
-use wopi::{wopi_check_file_info, wopi_file_lock, wopi_get_file, wopi_put_file, wopi_put_relative_file};
+use wopi::{
+    wopi_check_file_info, wopi_file_lock, wopi_get_file, wopi_put_file, wopi_put_relative_file,
+};
 
 use crate::config::DocServerConfig;
 use crate::store::DocStore;
@@ -89,9 +91,9 @@ impl AppState {
             store: DocStore::new(&config.data_dir),
             collab: Arc::new(collab::CollabHub::new()),
             agent_runs: Arc::new(api_ext::AgentRunStore::new()),
-            plugins: Arc::new(plugins::PluginStore::new(
-                std::path::Path::new(&config.data_dir),
-            )),
+            plugins: Arc::new(plugins::PluginStore::new(std::path::Path::new(
+                &config.data_dir,
+            ))),
             wopi_docs: wopi_doc::WopiDocStore::new(),
             wopi_locks: wopi::WopiLockStore::new(),
             config,
@@ -311,7 +313,10 @@ pub fn create_app(config: DocServerConfig) -> Router {
         .route("/api/plugins/{id}/enable", post(plugins::enable))
         .route("/api/plugins/{id}/disable", post(plugins::disable))
         .route("/api/plugins/{id}/asset/{*path}", get(plugins::asset))
-        .route("/api/plugins/{id}", axum::routing::delete(plugins::uninstall))
+        .route(
+            "/api/plugins/{id}",
+            axum::routing::delete(plugins::uninstall),
+        )
         // upload (octet-stream; filename via query)
         .route("/api/upload", post(editor_docs::upload_document))
         // ── Collaboration (CRDT hub, SSE) ──

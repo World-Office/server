@@ -460,7 +460,10 @@ fn test_hyperlink_tooltip_and_anchor_round_trip() {
         .paragraphs();
     assert_eq!(paras[0].runs.len(), 2);
     assert_eq!(
-        (paras[0].runs[0].hyperlink_rid.as_deref(), paras[0].runs[0].hyperlink_tooltip.as_deref()),
+        (
+            paras[0].runs[0].hyperlink_rid.as_deref(),
+            paras[0].runs[0].hyperlink_tooltip.as_deref()
+        ),
         (Some("rId7"), Some("External tip"))
     );
     assert_eq!(
@@ -493,9 +496,15 @@ fn test_hyperlink_tooltip_and_anchor_round_trip() {
         .as_ref()
         .expect("docx body present")
         .paragraphs();
-    assert_eq!(paras2[0].runs[0].hyperlink_tooltip.as_deref(), Some("External tip"));
+    assert_eq!(
+        paras2[0].runs[0].hyperlink_tooltip.as_deref(),
+        Some("External tip")
+    );
     assert_eq!(paras2[0].runs[1].hyperlink_anchor.as_deref(), Some("bm1"));
-    assert_eq!(paras2[0].runs[1].hyperlink_tooltip.as_deref(), Some("Jump to bm1"));
+    assert_eq!(
+        paras2[0].runs[1].hyperlink_tooltip.as_deref(),
+        Some("Jump to bm1")
+    );
 }
 
 /// Build a minimal DOCX containing a table with borders, column widths,

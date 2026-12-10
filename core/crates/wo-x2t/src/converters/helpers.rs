@@ -6,8 +6,6 @@
 
 use super::*;
 
-
-
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
@@ -20,25 +18,22 @@ use wo_odf::OdfParser;
 use wo_rtf::model::{RtfBlock, RtfDocument, RtfInline};
 use wo_txt::parser::TxtDocument;
 
-use wo_fb2::model::{
-    ContentElement, Formatting, TextStyle,
-};
+use wo_fb2::model::{ContentElement, Formatting, TextStyle};
 use wo_xps::model::{XpsGlyphs, XpsMetadata, XpsPage, XpsPageContent};
 
 use base64::Engine;
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfList, OdfListItem, OdfListType, OdfMetadata, OdfTable,
     OdfTextContent, OdfType, SpreadsheetCell as OdfSpreadsheetCell,
-    SpreadsheetRow as OdfSpreadsheetRow,
-    TableCell as OdfTableCell, TableRow as OdfTableRow, TextHeading, TextParagraph, TextSpan,
+    SpreadsheetRow as OdfSpreadsheetRow, TableCell as OdfTableCell, TableRow as OdfTableRow,
+    TextHeading, TextParagraph, TextSpan,
 };
 use wo_ooxml::model::{
-    Bounds, ConnectorShape, ConnectorShapeType,
-    CoreProperties, DocxBody, DocxBorder, DocxField, DocxParagraph, DocxParagraphBorders,
-    DocxParagraphProperties, DocxRun, DocxTable, DocxTableCell, DocxTableRow, Fill, HeaderFooter,
-    MediaPart, OoxmlDocument, OoxmlFormat, PictureShape, Relationship,
-    SlideShape, SlideSize, TextAlignment, TextBody as OoxmlTextBody, TextBoxShape,
-    TransitionEffect, UnderlineType, VerticalAlignment,
+    Bounds, ConnectorShape, ConnectorShapeType, CoreProperties, DocxBody, DocxBorder, DocxField,
+    DocxParagraph, DocxParagraphBorders, DocxParagraphProperties, DocxRun, DocxTable,
+    DocxTableCell, DocxTableRow, Fill, HeaderFooter, MediaPart, OoxmlDocument, OoxmlFormat,
+    PictureShape, Relationship, SlideShape, SlideSize, TextAlignment, TextBody as OoxmlTextBody,
+    TextBoxShape, TransitionEffect, UnderlineType, VerticalAlignment,
 };
 use wo_ooxml::model::{Comment, CommentAnchor};
 
@@ -46,10 +41,8 @@ use wo_formula::ast::{a1_to_col, CellErr, CellValue, FormulaError};
 use wo_formula::eval::Sheet as FormulaSheet;
 
 use crate::presentation_model::{
-    PptxExtraPart, WoImageData, WoShapeData, WoSlide,
-    WoSlideBackground,
+    PptxExtraPart, WoImageData, WoShapeData, WoSlide, WoSlideBackground,
 };
-
 
 /// Convert HTML block elements to FB2 content elements.
 pub(crate) fn html_elements_to_fb2(elements: &[BlockElement]) -> Vec<ContentElement> {
@@ -1513,7 +1506,10 @@ pub(crate) fn list_style_to_ind(style: Option<&str>) -> ListInd {
     ind
 }
 
-pub(crate) fn apply_indent(mut props: DocxParagraphProperties, ind: &ListInd) -> DocxParagraphProperties {
+pub(crate) fn apply_indent(
+    mut props: DocxParagraphProperties,
+    ind: &ListInd,
+) -> DocxParagraphProperties {
     if let Some(l) = ind.left {
         props.indent_left = Some(l);
     }
@@ -4400,7 +4396,9 @@ pub(crate) fn slide_shape_to_wo_shape(
 }
 
 /// Extract text info from an OOXML TextBody.
-pub(crate) fn extract_text_info(tb: &OoxmlTextBody) -> (Option<String>, Option<f64>, Option<String>) {
+pub(crate) fn extract_text_info(
+    tb: &OoxmlTextBody,
+) -> (Option<String>, Option<f64>, Option<String>) {
     let mut text_parts: Vec<&str> = Vec::new();
     let mut font_size: Option<f64> = None;
     let mut font_color: Option<String> = None;
@@ -4751,11 +4749,11 @@ pub(crate) fn bytes_to_data_url(data: &[u8], content_type: &str) -> String {
 
 // ── XLSX Spreadsheet Format Converters (XLSX ↔ WoSpreadsheet) ─────
 
+use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet, XlsxExtraPart};
 use wo_odf::model::{
     OdpImageRef, OdpShape, OdpShapeType, OdpSlideBackground, OdpTransition,
     PresentationSlide as OdpPresentationSlide,
 };
-use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet, XlsxExtraPart};
 
 /// The 9 ZIP parts `OoxmlSerializer::serialize_xlsx` regenerates. Everything
 /// ELSE in a source XLSX (charts, pivot tables/caches, media, drawings,
@@ -5417,15 +5415,10 @@ pub(crate) fn parse_wo_cell_ref(ref_str: &str) -> (u32, u32) {
 use wo_pdf::model::{
     PdfAnnotation as CorePdfAnnotation, PdfDocument as CorePdfDocument, PdfPage as CorePdfPage,
 };
-use wo_visio::{
-    GeoSegment, VisioConnector, VisioDocument, VisioGeometry,
-    VisioShape,
-};
+use wo_visio::{GeoSegment, VisioConnector, VisioDocument, VisioGeometry, VisioShape};
 
 use crate::pdf_model::{WoPdfAnnotation, WoPdfDocument, WoPdfPage};
-use crate::visio_model::{
-    WoVisioConnector, WoVisioDiagram, WoVisioGeoSegment, WoVisioShape,
-};
+use crate::visio_model::{WoVisioConnector, WoVisioDiagram, WoVisioGeoSegment, WoVisioShape};
 
 pub(crate) fn core_pdf_to_wo(core: &CorePdfDocument) -> WoPdfDocument {
     WoPdfDocument {
@@ -5553,7 +5546,6 @@ pub(crate) fn wo_annot_to_core(annot: &WoPdfAnnotation) -> CorePdfAnnotation {
         border,
     }
 }
-
 
 /// Convert WoVisioDiagram back to the wo-visio VisioDocument model.
 pub(crate) fn wo_diagram_to_visio(wo: &WoVisioDiagram) -> VisioDocument {

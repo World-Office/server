@@ -5,15 +5,12 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    HtmlBody, HtmlDocument, HtmlHead,
-};
+use wo_html::model::{HtmlBody, HtmlDocument, HtmlHead};
 use wo_html::{HtmlParser, HtmlSerializer};
 use wo_odf::OdfParser;
 
@@ -21,14 +18,10 @@ use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
 
-
 use wo_odf::model::OdfMetadata;
 use wo_odf::OdfSerializer;
 use wo_ooxml::model::{CoreProperties, OoxmlDocument, OoxmlFormat};
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
-
-
-
 
 /// Converts ODT → plain text.
 pub struct OdtToTxtConverter;
@@ -165,9 +158,10 @@ impl FormatConverter for DocxToOdtConverter {
         let doc = OoxmlParser::new()
             .parse(data)
             .map_err(|e| ConversionError::Parse(e.to_string()))?;
-        let body = doc.docx_body.as_ref().ok_or_else(|| {
-            ConversionError::Parse("docx document has no body".to_string())
-        })?;
+        let body = doc
+            .docx_body
+            .as_ref()
+            .ok_or_else(|| ConversionError::Parse("docx document has no body".to_string()))?;
 
         let meta = OdfMetadata {
             title: doc.core_properties.title.clone(),

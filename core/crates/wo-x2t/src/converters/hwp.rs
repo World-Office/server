@@ -3,13 +3,10 @@
 //! Split out of `converters.rs` (pure code motion); the public surface is
 //! re-exported from the `converters` module root.
 
-
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
-
 
 use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
@@ -18,13 +15,10 @@ use wo_txt::TxtSerializer;
 use wo_hwp::HwpParser;
 
 use wo_ooxml::model::{
-    CoreProperties, DocxBody, DocxParagraph,
-    DocxParagraphProperties, DocxRun, OoxmlDocument, OoxmlFormat, UnderlineType,
+    CoreProperties, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, OoxmlDocument,
+    OoxmlFormat, UnderlineType,
 };
 use wo_ooxml::OoxmlSerializer;
-
-
-
 
 /// Converts HWP → plain text.
 pub struct HwpToTxtConverter;

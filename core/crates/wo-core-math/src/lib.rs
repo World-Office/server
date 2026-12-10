@@ -106,7 +106,10 @@ mod tests {
 
     #[test]
     fn missed_saturates_at_u64_max() {
-        assert!(!missed(u64::MAX, u64::MAX), "head + 1 saturates, never wraps");
+        assert!(
+            !missed(u64::MAX, u64::MAX),
+            "head + 1 saturates, never wraps"
+        );
         assert!(!missed(u64::MAX, 0));
     }
 
@@ -153,7 +156,11 @@ mod tests {
     fn fit_pct_clamps_low() {
         assert_eq!(fit_pct(24.9, 25, 500), 25);
         assert_eq!(fit_pct(0.5, 25, 500), 25);
-        assert_eq!(fit_pct(-3.0, 25, 500), 25, "a container under the margin goes to the floor");
+        assert_eq!(
+            fit_pct(-3.0, 25, 500),
+            25,
+            "a container under the margin goes to the floor"
+        );
     }
 
     #[test]

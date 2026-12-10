@@ -1430,7 +1430,11 @@ impl LayoutEngine {
     /// four margins independently (DD-PAGE). The per-handle record — `set_page_geometry`
     /// in `lib.rs` — is what a page-setup dialog applies; when no record exists the
     /// legacy `(page_size, orientation, margin_pt)` path above is the whole truth.
-    pub fn layout_document_geometry(&mut self, body: &DocxBody, geo: &PageGeometry) -> Vec<LaidOutPage> {
+    pub fn layout_document_geometry(
+        &mut self,
+        body: &DocxBody,
+        geo: &PageGeometry,
+    ) -> Vec<LaidOutPage> {
         self.layout_document_sized(body, *geo)
     }
 
@@ -1478,8 +1482,7 @@ impl LayoutEngine {
                 vec![(w as f32 / 20.0 * PT_TO_PX).max(36.0); col_num]
             }
             _ if col_num > 1 => {
-                let each =
-                    (pl.content_width - (col_num - 1) as f32 * col_gap_px) / col_num as f32;
+                let each = (pl.content_width - (col_num - 1) as f32 * col_gap_px) / col_num as f32;
                 vec![each.max(60.0); col_num]
             }
             _ => Vec::new(), // one column: no flow, no divider band
@@ -1697,11 +1700,7 @@ impl LayoutEngine {
                     // 3=task ☐, 18 pt + 18 pt per level with an 18 pt hanging).
                     let num_level = num_id
                         .and_then(|nid| {
-                            crate::list_settings::resolved_level(
-                                body.numbering.as_ref(),
-                                nid,
-                                ilvl,
-                            )
+                            crate::list_settings::resolved_level(body.numbering.as_ref(), nid, ilvl)
                         })
                         .or_else(|| {
                             num_id.and_then(|nid| crate::list_settings::legacy_level(nid, ilvl))
@@ -1733,8 +1732,9 @@ impl LayoutEngine {
                             let (list_indent_pt, marker_indent_pt, level_start) = num_level
                                 .as_ref()
                                 .map(|l| {
-                                    let left =
-                                        l.indent_left.unwrap_or(360 + 360 * ilvl as i32) as f32 / 20.0;
+                                    let left = l.indent_left.unwrap_or(360 + 360 * ilvl as i32)
+                                        as f32
+                                        / 20.0;
                                     let marker = match (l.indent_hanging, l.indent_first_line) {
                                         (Some(h), _) => (left - h as f32 / 20.0).max(0.0),
                                         (_, Some(_)) => left,
@@ -1750,35 +1750,43 @@ impl LayoutEngine {
                             // `w:start` when the list (or a shallower level) begins, +1 while
                             // it continues; bullets / `none` render the glyph alone.
                             let level = ilvl as usize;
-                            let marker: Option<String> = match (counter_fmt.as_deref(), num_level.as_ref()) {
-                                (Some(fmt), Some(lvl)) if level < list_counters.len() => {
-                                    // Reset counters when changing list or moving to a shallower
-                                    // level (this level and the deeper ones start over).
-                                    if let (Some(prev_nid), Some(prev_lvl)) = (prev_num_id, prev_ilvl)
-                                    {
-                                        if prev_nid != num_id.unwrap_or(0) || prev_lvl > ilvl {
-                                            for item in list_counters.iter_mut().skip(level) {
-                                                *item = 0;
+                            let marker: Option<String> =
+                                match (counter_fmt.as_deref(), num_level.as_ref()) {
+                                    (Some(fmt), Some(lvl)) if level < list_counters.len() => {
+                                        // Reset counters when changing list or moving to a shallower
+                                        // level (this level and the deeper ones start over).
+                                        if let (Some(prev_nid), Some(prev_lvl)) =
+                                            (prev_num_id, prev_ilvl)
+                                        {
+                                            if prev_nid != num_id.unwrap_or(0) || prev_lvl > ilvl {
+                                                for item in list_counters.iter_mut().skip(level) {
+                                                    *item = 0;
+                                                }
                                             }
+                                            // prev_lvl < ilvl: going deeper, no reset;
+                                            // prev_lvl == ilvl: continuing at the same level.
                                         }
-                                        // prev_lvl < ilvl: going deeper, no reset;
-                                        // prev_lvl == ilvl: continuing at the same level.
+                                        list_counters[level] = if list_counters[level] == 0 {
+                                            level_start.max(1)
+                                        } else {
+                                            list_counters[level] + 1
+                                        };
+                                        crate::list_settings::marker_text(
+                                            lvl,
+                                            &list_counters,
+                                            level,
+                                        )
+                                        .or_else(|| {
+                                            Some(crate::list_settings::format_counter(
+                                                list_counters[level].max(1),
+                                                fmt,
+                                            ))
+                                        })
                                     }
-                                    list_counters[level] = if list_counters[level] == 0 {
-                                        level_start.max(1)
-                                    } else {
-                                        list_counters[level] + 1
-                                    };
-                                    crate::list_settings::marker_text(lvl, &list_counters, level)
-                                        .or_else(|| Some(crate::list_settings::format_counter(
-                                            list_counters[level].max(1),
-                                            fmt,
-                                        )))
-                                }
-                                (_, lvl) => lvl.and_then(|l| {
-                                    crate::list_settings::marker_text(l, &list_counters, level)
-                                }),
-                            };
+                                    (_, lvl) => lvl.and_then(|l| {
+                                        crate::list_settings::marker_text(l, &list_counters, level)
+                                    }),
+                                };
                             let marker = marker.unwrap_or_default();
 
                             // Update previous list state
@@ -1829,7 +1837,11 @@ impl LayoutEngine {
                                 laid_paras,
                                 para_h,
                                 list_indent_px,
-                                if first_line_px > 0.0 { list_indent_px + first_line_px } else { list_indent_px },
+                                if first_line_px > 0.0 {
+                                    list_indent_px + first_line_px
+                                } else {
+                                    list_indent_px
+                                },
                                 max_row_w,
                             )
                         } else {
@@ -1869,8 +1881,7 @@ impl LayoutEngine {
                             // DD-COLUMNS: the paragraph flows in the CURRENT column — the
                             // text block is the column's width minus the indents, its x the
                             // column's left edge plus the left indent.
-                            let max_row_w =
-                                (col_w(col) - indent_left_px - indent_right).max(0.0);
+                            let max_row_w = (col_w(col) - indent_left_px - indent_right).max(0.0);
 
                             let (laid_paras, para_h) = self.layout_paragraph(
                                 para,
@@ -2629,30 +2640,34 @@ impl LayoutEngine {
         // right-aligned cell keeps its position but the painter draws NO dot band. Any
         // other instruction carries the default dots.
         let toc_dots = !is_toc_row
-            || !para.fields.iter().any(|f| {
-                f.kind == FieldKind::Toc && f.instruction.contains(r#"\p "none""#)
-            });
+            || !para
+                .fields
+                .iter()
+                .any(|f| f.kind == FieldKind::Toc && f.instruction.contains(r#"\p "none""#));
         // `(chars index the cell starts at, pen x where it started)` — `None` before the
         // tab. The cell never wraps and is finalized (shifted) when the line flushes.
         let mut number_cell: Option<(usize, f32)> = None;
         // Flush the cell of the line that is about to be pushed: shift the number chars
         // right so the cell ends on the column's right edge and report the leader band.
         // A cell wider than the column (a number that cannot fit) stays inline.
-        let finish_number_cell =
-            |chars: &mut Vec<LaidOutChar>, cell: Option<(usize, f32)>, cur_x: f32, right: f32| -> Option<(f32, f32)> {
-                let (start, cell_x) = cell?;
-                let cell_w = cur_x - cell_x;
-                if cell_w <= 0.0 || cell_x + cell_w > right {
-                    return None;
-                }
-                let delta = right - cur_x;
-                for c in chars[start..].iter_mut() {
-                    c.x += delta;
-                }
-                // The leader band: from the (unmoved) text's end to the shifted cell's
-                // start — the gap the painter fills with dots.
-                Some((cell_x, right - cell_w))
-            };
+        let finish_number_cell = |chars: &mut Vec<LaidOutChar>,
+                                  cell: Option<(usize, f32)>,
+                                  cur_x: f32,
+                                  right: f32|
+         -> Option<(f32, f32)> {
+            let (start, cell_x) = cell?;
+            let cell_w = cur_x - cell_x;
+            if cell_w <= 0.0 || cell_x + cell_w > right {
+                return None;
+            }
+            let delta = right - cur_x;
+            for c in chars[start..].iter_mut() {
+                c.x += delta;
+            }
+            // The leader band: from the (unmoved) text's end to the shifted cell's
+            // start — the gap the painter fills with dots.
+            Some((cell_x, right - cell_w))
+        };
 
         for (chunk_i, chunk) in chunks.iter().enumerate() {
             let last_chunk = chunk_i + 1 == chunks.len();
@@ -2681,8 +2696,12 @@ impl LayoutEngine {
                     // Force line break
                     let line_w = cur_x - current_bounds.0;
                     if !current_line_chars.is_empty() {
-                        let leader =
-                            finish_number_cell(&mut current_line_chars, number_cell, cur_x, current_bounds.0 + current_bounds.1);
+                        let leader = finish_number_cell(
+                            &mut current_line_chars,
+                            number_cell,
+                            cur_x,
+                            current_bounds.0 + current_bounds.1,
+                        );
                         let leader = if toc_dots { leader } else { None };
                         number_cell = None;
                         lines.push(LaidOutLine {
@@ -2802,10 +2821,8 @@ impl LayoutEngine {
                                 .map(|lc| lc.ch)
                                 .chain(upcoming.iter().copied())
                                 .collect();
-                            let alphabetic: Vec<char> = full_word
-                                .chars()
-                                .filter(|c| c.is_alphabetic())
-                                .collect();
+                            let alphabetic: Vec<char> =
+                                full_word.chars().filter(|c| c.is_alphabetic()).collect();
                             let caps_word = !alphabetic.is_empty()
                                 && alphabetic.iter().all(|c| c.is_uppercase());
                             if !word_ends_here || !same_run || (caps_word && !pol.caps) {
@@ -3099,12 +3116,7 @@ impl LayoutEngine {
                 for i in 1..c.num {
                     let x = c.col_x(page.layout.content_x, i) - c.gap_px / 2.0;
                     canvas.set_fill(wo_renderer::color::Paint::Color(Color::BLACK));
-                    canvas.fill_rect(
-                        x,
-                        page.layout.content_y,
-                        1.0,
-                        page.layout.content_height,
-                    );
+                    canvas.fill_rect(x, page.layout.content_y, 1.0, page.layout.content_height);
                 }
             }
         }
@@ -4717,10 +4729,7 @@ mod tests {
             // The last char of the row is the number's last digit, its RIGHT edge ON the
             // column edge (x is the glyph's left edge — add its advance).
             let last = line.chars.last().unwrap();
-            let advance = engine
-                .font_library
-                .char_advance(last.ch, last.font_size_pt)
-                * PT_TO_PX;
+            let advance = engine.font_library.char_advance(last.ch, last.font_size_pt) * PT_TO_PX;
             assert!(
                 (last.x + advance - right).abs() < 1.0,
                 "the number's right edge is the column edge: {} vs {right} (char {:?})",
@@ -4786,8 +4795,10 @@ mod tests {
                 }),
                 "",
             ));
-            para.runs
-                .push(field_run(Some(FieldMarker::Instruction(instruction.into())), ""));
+            para.runs.push(field_run(
+                Some(FieldMarker::Instruction(instruction.into())),
+                "",
+            ));
             para.runs.push(field_run(Some(FieldMarker::Separate), ""));
             para.runs.push(field_run(None, "Figure 1\t"));
             para.runs.push(field_run(None, "7"));
@@ -4807,10 +4818,7 @@ mod tests {
         let line = &laid.lines[0];
         // The cell still right-aligns (the number's right edge on the column edge)…
         let last = line.chars.last().unwrap();
-        let advance = engine
-            .font_library
-            .char_advance(last.ch, last.font_size_pt)
-            * PT_TO_PX;
+        let advance = engine.font_library.char_advance(last.ch, last.font_size_pt) * PT_TO_PX;
         assert!(
             (last.x + advance - right).abs() < 1.0,
             "leader none keeps the right-aligned cell: {} vs {right}",
@@ -6174,10 +6182,11 @@ mod tests {
             });
             body.blocks.push(DocxBlock::Paragraph(p));
             let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
-            assert!(pages[0].cols.is_none(), "{sect:?}: one column carries no cols");
             assert!(
-                (pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 1.0
+                pages[0].cols.is_none(),
+                "{sect:?}: one column carries no cols"
             );
+            assert!((pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 1.0);
         }
     }
 
@@ -6190,7 +6199,9 @@ mod tests {
     fn one_page_columns_balance_evenly() {
         let (mut engine, _lib) = test_fonts();
         let mut body = DocxBody {
-            raw_sect_pr: Some(r#"<w:sectPr><w:cols w:num="3" w:space="240" w:sep="1"/></w:sectPr>"#.into()),
+            raw_sect_pr: Some(
+                r#"<w:sectPr><w:cols w:num="3" w:space="240" w:sep="1"/></w:sectPr>"#.into(),
+            ),
             ..DocxBody::default()
         };
         for i in 0..6 {
@@ -6210,9 +6221,7 @@ mod tests {
         for p in &p0.paragraphs {
             let x = p.lines[0].x;
             let c = (0..3)
-                .find(|i| {
-                    x < cols.col_x(p0.layout.content_x, (*i + 1) as u32) - cols.gap_px / 2.0
-                })
+                .find(|i| x < cols.col_x(p0.layout.content_x, (*i + 1) as u32) - cols.gap_px / 2.0)
                 .expect("the line sits in a column band");
             per_col[c] += 1;
             assert!(
@@ -6249,9 +6258,7 @@ mod tests {
         assert!(pages.len() >= 2, "the fill spills past one page");
         // The flow (not the balance) decides: full columns down the page, and the page's
         // first item starts at the content edge in column 1.
-        assert!(
-            (pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 3.0
-        );
+        assert!((pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 3.0);
     }
 
     /// `w:keepNext`: the paragraph never ends up as the last thing on a page — when the
@@ -6450,10 +6457,9 @@ mod tests {
             body.settings = settings;
             body
         };
-        let lines_of = |engine: &mut LayoutEngine,
-                        body: &DocxBody,
-                        margin: f32|
-         -> Vec<String> { line_texts(&engine.layout_document(body, "A4", "portrait", margin)) };
+        let lines_of = |engine: &mut LayoutEngine, body: &DocxBody, margin: f32| -> Vec<String> {
+            line_texts(&engine.layout_document(body, "A4", "portrait", margin))
+        };
 
         // OFF (Word's default): the word moves whole — no line ends in a hyphen.
         let (mut engine, _lib) = test_fonts();
@@ -6475,10 +6481,7 @@ mod tests {
             .position(|l| l.ends_with('-'))
             .expect("a hyphenated line with the setting on");
         let hyphen_line = &on[at];
-        let word_at = hyphen_line
-            .rfind(' ')
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        let word_at = hyphen_line.rfind(' ').map(|i| i + 1).unwrap_or(0);
         let kept = hyphen_line[word_at..].trim_end_matches('-').chars().count();
         assert!(
             crate::hyphenation::break_points("extraordinary").contains(&(kept - 1)),
@@ -6534,4 +6537,3 @@ mod tests {
         );
     }
 }
-

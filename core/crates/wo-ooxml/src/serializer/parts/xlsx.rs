@@ -9,7 +9,6 @@ use super::charts::*;
 use crate::serializer::escape_xml;
 
 impl OoxmlSerializer {
-
     /// Serialize an XlsxWorkbook to XLSX bytes (ZIP archive).
     pub fn serialize_xlsx(&self, wb: &XlsxWorkbook) -> Result<Vec<u8>, anyhow::Error> {
         self.write_xlsx_zip(wb, &[], &[])
@@ -352,7 +351,11 @@ impl OoxmlSerializer {
         xml
     }
 
-    pub(crate) fn build_xlsx_workbook_rels(&self, wb: &XlsxWorkbook, charts: &[XlsxChartPart]) -> String {
+    pub(crate) fn build_xlsx_workbook_rels(
+        &self,
+        wb: &XlsxWorkbook,
+        charts: &[XlsxChartPart],
+    ) -> String {
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
@@ -411,7 +414,11 @@ impl OoxmlSerializer {
         xml
     }
 
-    pub(crate) fn build_xlsx_sheet_xml(&self, sheet: &XlsxSheet, link_rids: &[(String, String)]) -> String {
+    pub(crate) fn build_xlsx_sheet_xml(
+        &self,
+        sheet: &XlsxSheet,
+        link_rids: &[(String, String)],
+    ) -> String {
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -1627,7 +1634,12 @@ impl OoxmlSerializer {
         xml
     }
 
-    pub(crate) fn push_border_side(&self, xml: &mut String, name: &str, side: &Option<XlsxBorderSide>) {
+    pub(crate) fn push_border_side(
+        &self,
+        xml: &mut String,
+        name: &str,
+        side: &Option<XlsxBorderSide>,
+    ) {
         if let Some(ref s) = side {
             // Both attributes are optional in CT_BorderSide; omitting them
             // keeps an empty side parseable back to None (round-trip).
@@ -1730,7 +1742,6 @@ impl OoxmlSerializer {
     }
 }
 
-
 /// Assign a relationship id to every externally-targeted hyperlink of a
 /// sheet, in model order ("" marks hyperlinks without a relationship —
 /// internal `location` links). Returns (rid, target) pairs so the sheet
@@ -1749,4 +1760,3 @@ pub(crate) fn xlsx_hyperlink_rids(sheet: &XlsxSheet) -> Vec<(String, String)> {
     }
     out
 }
-

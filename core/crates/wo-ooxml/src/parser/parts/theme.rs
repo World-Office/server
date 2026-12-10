@@ -2,12 +2,11 @@
 
 use std::io::Cursor;
 
-use roxmltree::Document as XmlDoc;
 use crate::model::*;
 use crate::parser::OoxmlParser;
+use roxmltree::Document as XmlDoc;
 
 impl OoxmlParser {
-
     // --- PPTX Theme Parsing ---
 
     /// Parse all themes from ppt/theme/theme*.xml in the archive.
@@ -180,7 +179,11 @@ impl OoxmlParser {
         style
     }
 
-    pub(crate) fn parse_effect_style(&self, node: &roxmltree::Node, doc_xml: &str) -> ThemeEffectStyle {
+    pub(crate) fn parse_effect_style(
+        &self,
+        node: &roxmltree::Node,
+        doc_xml: &str,
+    ) -> ThemeEffectStyle {
         let effect_lst = node
             .children()
             .find(|c| c.is_element() && c.tag_name().name() == "effectLst");
@@ -248,7 +251,10 @@ impl OoxmlParser {
         }
     }
 
-    pub(crate) fn parse_scheme_clr_transform(&self, node: &roxmltree::Node) -> Option<SchemeClrTransform> {
+    pub(crate) fn parse_scheme_clr_transform(
+        &self,
+        node: &roxmltree::Node,
+    ) -> Option<SchemeClrTransform> {
         let val = || node.attribute("val").and_then(|v| v.parse::<i64>().ok());
         Some(match node.tag_name().name() {
             "tint" => SchemeClrTransform::Tint(val()?),

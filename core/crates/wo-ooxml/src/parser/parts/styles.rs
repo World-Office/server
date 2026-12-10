@@ -9,7 +9,6 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
-
     /// Parse styles from word/styles.xml.
     pub fn parse_styles(
         &self,
@@ -219,7 +218,10 @@ impl OoxmlParser {
         (p_props, r_props)
     }
 
-    pub(crate) fn parse_style_run_properties(&self, style_node: &roxmltree::Node) -> DocxRunProperties {
+    pub(crate) fn parse_style_run_properties(
+        &self,
+        style_node: &roxmltree::Node,
+    ) -> DocxRunProperties {
         let mut r_props = DocxRunProperties::default();
 
         for child in style_node.children() {
@@ -232,7 +234,10 @@ impl OoxmlParser {
         r_props
     }
 
-    pub(crate) fn parse_style_run_properties_node(&self, rpr: &roxmltree::Node) -> DocxRunProperties {
+    pub(crate) fn parse_style_run_properties_node(
+        &self,
+        rpr: &roxmltree::Node,
+    ) -> DocxRunProperties {
         let mut props = DocxRunProperties::default();
 
         for child in rpr.children() {

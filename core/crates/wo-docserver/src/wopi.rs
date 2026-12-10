@@ -648,7 +648,10 @@ mod tests {
         );
         // Only capabilities that actually exist (lock dance + save + rename/save-as + read/write).
         assert!(xml.contains("<Locks/>"), "policy must declare locks: {xml}");
-        assert!(xml.contains("<UserCanSave/>"), "policy must declare save: {xml}");
+        assert!(
+            xml.contains("<UserCanSave/>"),
+            "policy must declare save: {xml}"
+        );
         assert!(
             xml.contains("<SupportsRename/>") && xml.contains("<SupportsSaveAs/>"),
             "policy must declare rename/save-as (PutRelativeFile is implemented): {xml}"
@@ -1470,9 +1473,11 @@ pub(crate) async fn wopi_put_relative_file(
     }
     let _ = file_id; // the new file is anchored beside the source in the store
 
-    let requested = headers.get("x-wopi-file-name").and_then(|v| v.to_str().ok());
-    let name = sanitize_relative_file_name(requested.unwrap_or_default())
-        .map_err(AppError::BadRequest)?;
+    let requested = headers
+        .get("x-wopi-file-name")
+        .and_then(|v| v.to_str().ok());
+    let name =
+        sanitize_relative_file_name(requested.unwrap_or_default()).map_err(AppError::BadRequest)?;
 
     // Derive a filesystem-safe, unique doc id from the vetted name.
     let doc_id = unique_doc_id(&state.store, &name).await?;
@@ -1527,17 +1532,25 @@ fn sanitize_relative_file_name(raw: &str) -> Result<String, String> {
         return Err("X-WOPI-FileName is required for PutRelativeFile".into());
     }
     if name.contains('/') || name.contains('\\') {
-        return Err(format!("X-WOPI-FileName must not contain path separators: {raw:?}"));
+        return Err(format!(
+            "X-WOPI-FileName must not contain path separators: {raw:?}"
+        ));
     }
     if name == "." || name == ".." {
-        return Err(format!("X-WOPI-FileName must not be a traversal path: {raw:?}"));
+        return Err(format!(
+            "X-WOPI-FileName must not be a traversal path: {raw:?}"
+        ));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err(format!("X-WOPI-FileName must not contain control characters: {raw:?}"));
+        return Err(format!(
+            "X-WOPI-FileName must not contain control characters: {raw:?}"
+        ));
     }
     const WINDOWS_RESERVED: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
     if name.chars().any(|c| WINDOWS_RESERVED.contains(&c)) {
-        return Err(format!("X-WOPI-FileName contains a reserved character: {raw:?}"));
+        return Err(format!(
+            "X-WOPI-FileName contains a reserved character: {raw:?}"
+        ));
     }
     Ok(name.to_string())
 }

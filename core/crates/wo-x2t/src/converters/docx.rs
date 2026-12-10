@@ -5,29 +5,22 @@
 
 use super::helpers::*;
 
-
 use wo_common::encoding::Encoding;
 
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{
-    HtmlBody, HtmlDocument, HtmlHead,
-};
+use wo_html::model::{HtmlBody, HtmlDocument, HtmlHead};
 use wo_html::{HtmlParser, HtmlSerializer};
 
 use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
 
-
 use wo_ooxml::model::{
     CoreProperties, DocxBody, DocxParagraph, DocxRun, HeaderFooter, OoxmlDocument, OoxmlFormat,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
-
-
-
 
 /// Converts DOCX → plain text.
 pub struct DocxToTxtConverter;
@@ -221,7 +214,9 @@ impl FormatConverter for HtmlToDocxConverter {
         // ILVL-NESTING: nested <ol>/<ul> markup must be flattened (with
         // per-item depth sentinels) before the wo-html parse, which drops a
         // sub-list inside <li>. No-op for flat input.
-        let flattened = std::str::from_utf8(data).ok().and_then(flatten_nested_list_markup);
+        let flattened = std::str::from_utf8(data)
+            .ok()
+            .and_then(flatten_nested_list_markup);
         let input: &[u8] = match &flattened {
             Some(flat) => flat.as_bytes(),
             None => data,

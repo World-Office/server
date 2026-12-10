@@ -5,28 +5,19 @@
 
 use super::helpers::*;
 
-
-
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
 use wo_odf::OdfParser;
 
-
-
 use wo_odf::OdfSerializer;
 use wo_ooxml::model::{
-    AdvanceMode, AnimationData as OoxmlAnimData,
-    CoreProperties, PptxPresentation, Slide,
+    AdvanceMode, AnimationData as OoxmlAnimData, CoreProperties, PptxPresentation, Slide,
     SlideShape, SlideSize, SlideTransition,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 
-
-use crate::presentation_model::{
-    WoAnimationData, WoPresentation, WoShapeData, WoSlide,
-};
-
+use crate::presentation_model::{WoAnimationData, WoPresentation, WoShapeData, WoSlide};
 
 /// Converts frontend WoPresentation JSON → PPTX bytes.
 pub struct WoPresentationToPptxConverter;
@@ -248,8 +239,7 @@ impl FormatConverter for PptxToWoPresentationConverter {
 
 use wo_odf::model::{
     OdfContent as OdpContent, OdfDocument as OdpDocument, OdfMetadata as OdpMetadata,
-    OdfType as OdpType,
-    PresentationSlide as OdpPresentationSlide,
+    OdfType as OdpType, PresentationSlide as OdpPresentationSlide,
 };
 
 /// Converts frontend WoPresentation JSON → ODP bytes.
