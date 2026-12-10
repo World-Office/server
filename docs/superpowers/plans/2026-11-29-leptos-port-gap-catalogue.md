@@ -37,3 +37,26 @@ Source: `bash gate/sweep.sh` on `180506d0` (main = leptos-port, 2026-11-29), the
 - The "editor-level" family is layer 3 / host work (file picker, selection tool, gridlines, chat/ai/plugins/macros, compare, mail merge, encryption): no engine change closes them.
 - Spelling is blocked on data, not code: no `en-US.aff` dictionary is embedded (wo-spell).
 - Layer 3 (load/save, Open/Save/Print/Export) has no ribbon controls in the spec yet — it is absent from this table and still the largest unbuilt layer.
+
+## Update 2026-12-02 — after the af campaign `wo-leptos-100` (closed)
+
+Measured on `leptos-port` **`83700a17`** by `gate/gaps.sh`: **37 gaps of 213 controls, ok 129** (baseline above: 107 gaps, ok 53; `66f7faa1` was 39 / ok 127). Register re-measured and 6/6 PASS (`ok 129 / err 19 / other 68`, nothing DEAD or NO-DISPATCH).
+
+**Gate rule corrected (`1fcc52ac`).** The catalogue above counts `failed — <reason>` as a gap alongside `not available — <reason>`. That was wrong for the same reason it looked right: `lib.rs` formats a module's *honest `Err`* (the ADR-F3 host-module contract) as `<cmd> failed — <reason>` and the UNAVAILABLE register's reason as `<cmd> (not available — <reason>)` — the same honesty in two wordings — while `register.json` *requires* the `err` rows to stay `err`. The goal gate was punishing the mandated behaviour; workers obeying it turned honest `Err`s into fake `Ok`s (two such merges, `84e4764c` and `8375cff8`, were reverted). `gaps.sh` now counts a `failed —` row as a gap only when it is **not** an honest refusal (empty/generic reason, `Error`, `SWEEP-ERR`, `internal`). An honest, specific refusal is an **answer**.
+
+**Engine groundwork (`ee83a107`).** The model always kept an inline picture on its run (`DocxRun.image_rid` + extents); the layout ignored it. `LayoutEngine::place_inline_images` now draws it after its paragraph at its stored extent. On that, `insert-text-box` (a bordered paragraph — the model's own `w:pBdr`) and `insert-text-art` (36-pt bold coloured type) became **real insertions** (`b6b647a1`): ok 125 → 127. `insert-shape` stays an honest refusal (no shape primitive).
+
+**The 37 that remain are feature tracks, not ribbon ops** — every one is a control *nothing* answers yet. The family names the host it needs:
+
+| Family | Gaps | Needs |
+|---|---|---|
+| shapes | 19 | a drawing-object model: chart (10 chart-design controls), SmartArt, ink/eraser, selection tool, reorder/group/align/merge, text wrap around floats. First step is the float box in the line breaker (`place_inline_images` is in-flow only). |
+| plugins | 12 | a plugin host (plugin-manager, background-plugins, photo-editor, youtube, ocr, translator, mendeley, thesaurus, highlight-code, zotero, speech, speech-input). |
+| ai | 6 | an AI backend wiring (settings, chatbot, summarization, translation, grammar-spelling, assistant panel). |
+| ~~editor~~ | 0 | **Closed 2026-12-02** (`9031ea55` af + `83700a17` review fix): `insert-caption` is a numbered caption paragraph (`SEQ` numbered by the table-of-figures engine, document order); `insert-cross-reference` is a `REF` field resolving a real bookmark's text (refused by name when the bookmark doesn't exist; `insert-bookmark` has always existed). Measured **37 gaps / ok 129**, register ok 129 / err 19 / other 68. |
+
+Full list with per-control reasons: `bash gate/gaps.sh` → `/tmp/wo-gaps.md`.
+
+**The follow-up `wo-editor-2` (one af task, 30M ceiling, director off) closed editor 2 on attempt 1 — and needed a review pass.** The worker's merge answered `ok` thinly: the caption was a bare `SEQ` field rendering "1" (the user's text was used as the label and discarded), the cross-reference cached an empty result with a doc comment claiming the engine "cannot do bookmark lookup" (false — `insert-bookmark` has existed in `lib.rs` all along), blank values were `ok`, and a bare Caption click opened a dialog whose Apply ran `insertField`. The gate asks "does it answer ok" and got exactly that. The render contract is the review lens: in `layout.rs::field_result_chars` only the text between a field's `Separate` and `End` renders — an "insert a field" op that leaves the cached result empty is an invisible `ok`. Every af `Done` gets three checks before it is trusted: does the user's input survive into the model, does the result render, and is the claimed "cannot" actually true (`grep lib.rs` first).
+
+**Campaign ledger. 306.6M tokens / ~77 000 s wall across ~150 receipts. The two render-chain generations (comments, revisions, fields, notes, headers) and the clipboard/fmt fix landed through af and are kept. GAPS-ZERO, the family splits and the two hand-closed tasks (REGISTER, revisions) are recorded in the campaign state (`~/.local/share/agentflow/campaigns/wo-leptos-100`). Salvage branches `tf/GAPS-ZERO-*-rejected-*` are preserved but were never merged; nothing in them is wanted — the honest base is better than every one of them.
