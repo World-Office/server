@@ -60,6 +60,7 @@ const url = process.argv[2];
     '#columns': '[role=tab]#tab-layout',
     '#line-numbers': '[role=tab]#tab-layout',
     '#hyphenation': '[role=tab]#tab-layout',
+    '#hyphenation-dialog': '[role=tab]#tab-layout',
   };
   const onTab = async (key) => {
     const tab = TAB_OF[key];
