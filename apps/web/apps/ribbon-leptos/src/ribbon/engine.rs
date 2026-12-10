@@ -244,6 +244,25 @@ impl Doc {
         wo_renderer_wasm::get_page_geometry(self.0)
     }
 
+    /// The caret/selection's list state as JSON (DD-LIST prefill): num_id/ilvl plus every
+    /// level property the model carries (num_fmt/lvl_text/start/lvl_jc/suff/is_lgl/ind),
+    /// resolved from the document's own numbering definition or the renderer's legacy
+    /// synthesis for a list with no definition.
+    pub fn get_list_settings(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_list_settings(self.0)
+    }
+
+    /// The List settings dialog's OK (DD-LIST): the composed spec JSON onto the
+    /// selection's paragraphs and their list definition — one engine mutate, one layout,
+    /// the viewing-mode refusal of every edit.
+    pub fn apply_list_settings(&self, json: &str) -> Result<String, String> {
+        if !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::apply_list_settings(self.0, json, s, o, m)
+    }
+
     /// Run formatting at the cursor, as the engine reports it (drives the toggled buttons).
     pub fn run_formatting(&self) -> Result<serde_json::Value, String> {
         wo_renderer_wasm::get_run_formatting(self.0)
