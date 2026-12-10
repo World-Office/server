@@ -145,9 +145,13 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 // settings JSON the engine's `insert-toc` / `update-toc` ops parse (`parse_spec` in core
 // …/ops/toc.rs): the two-pass page numbers (`pages`), the right-aligned tab cells
 // (`rightAlign`), the ` \h ` bookmark hyperlinks (`links`), the ` \o ` range (`levels`) and
-// the figures pair ` \c ` / ` \a ` (`caption` + `fullCaption`). The keys the engine cannot
-// honour — the style-based collection, the presentation presets, a label-less figures
-// table — are NOT shown: they are declared deferred in the golden with their reasons.
+// the figures pair ` \c ` / ` \a ` (`caption` + `fullCaption`) with the figures tab's own
+// page-number pair and `leader` ("dots" | "none" — the layout's leader band) and the
+// "Build table of figures from" branch (`buildFrom`, the honoured Caption one). The keys
+// the engine cannot honour — the style-based collection, the presentation presets, a
+// label-less figures table — are NOT shown: they are declared deferred in the golden with
+// their reasons. The figures tab is OO's Table-of-figures window (the `figures` golden
+// measures it); the tabs compose independently, like OO's two windows.
 
 /// The dialog's id in the shell (the contract's key).
 const DIALOG_ID: &str = "toc";
@@ -167,6 +171,18 @@ thread_local! {
     static CAPTION: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
     /// "Include label and number" — ` TOC \c ` (on) vs ` TOC \a ` (entries only).
     static FULL_CAPTION: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// The figures tab's own "Show page numbers" / "Right align page numbers" (OO's
+    /// Table-of-figures window carries its OWN pair — one dialog here, two independent
+    /// tabs, each composing its own settings JSON on OK).
+    static TOF_PAGES: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static TOF_RIGHT: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// The figures tab's "Leader": the dots band between entry text and page number
+    /// ("dots", the default) or none (the cell stays right-aligned, no dots).
+    static TOF_LEADER: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    /// OO's "Build table of figures from" radio: the engine collects the captions of ONE
+    /// label (the ` \c ` / ` \a ` pair), so the tab offers the honoured Caption branch
+    /// only — the value OK composes (`buildFrom: "caption"`).
+    static BUILD_FROM: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
     /// Whether the document already carries a TOC field — OK then UPDATES the first one
     /// (the engine rebuilds it to the composed spec) instead of inserting a second.
     static HAS_TOC: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
@@ -248,6 +264,42 @@ fn prefill(ui: &Ui) {
     sig_str(&CAPTION).set(caption);
     sig_bool(&FULL_CAPTION).set(full);
     sig_bool(&HAS_TOC).set(has);
+    prefill_figures(&field);
+}
+
+/// The figures tab's prefill: from the document's own figures table (a ` \c ` / ` \a `
+/// instruction — the row flags and the leader the cached result and instruction spell)
+/// when there is one, else the defaults OO's Table-of-figures window boots with (page
+/// numbers + right align + dots on, the Caption branch). The plain TOC's field leaves
+/// these alone — OO's windows are independent.
+fn prefill_figures(field: &Option<serde_json::Value>) {
+    let instruction = field
+        .as_ref()
+        .and_then(|f| f["instruction"].as_str())
+        .unwrap_or_default();
+    let cached = field
+        .as_ref()
+        .and_then(|f| f["cached_result"].as_str())
+        .unwrap_or_default();
+    let figures = matches!(
+        parse_toc_instruction(instruction).1,
+        Some((_, _))
+    );
+    let (pages, right) = if figures {
+        row_flags(cached)
+    } else {
+        (true, true)
+    };
+    // The leader: ` \p "none" ` (the engine's one private spelling) is dots OFF.
+    let leader = if quoted_switch(instruction, 'p').as_deref() == Some("none") {
+        "none"
+    } else {
+        "dots"
+    };
+    sig_bool(&TOF_PAGES).set(pages);
+    sig_bool(&TOF_RIGHT).set(right);
+    sig_str(&TOF_LEADER).set(leader.to_string());
+    sig_str(&BUILD_FROM).set("caption".to_string());
 }
 
 /// `tocDialog`: open the dialog (tabs: Table of contents / Table of figures), prefilled
@@ -274,6 +326,10 @@ fn compose_spec() -> String {
             "caption": sig_str(&CAPTION).get(),
             "fullCaption": sig_bool(&FULL_CAPTION).get(),
             "links": sig_bool(&LINKS).get(),
+            "pages": sig_bool(&TOF_PAGES).get(),
+            "rightAlign": sig_bool(&TOF_RIGHT).get(),
+            "leader": sig_str(&TOF_LEADER).get(),
+            "buildFrom": sig_str(&BUILD_FROM).get(),
         })
     } else {
         serde_json::json!({
@@ -297,12 +353,14 @@ fn on_ok(ui: &Ui) {
     };
     let applied = (|| -> Result<String, String> {
         let spec = compose_spec();
+        let figures = dialog::active_tab(DIALOG_ID) == Some(1);
         let layout = ui.doc().structure_value(op, &spec)?;
         ui.refresh(&layout);
-        Ok(if op == "update-toc" {
-            "tocDialog ok (the table of contents is current)".to_string()
-        } else {
-            "tocDialog ok (table of contents inserted)".to_string()
+        Ok(match (op, figures) {
+            ("update-toc", true) => "tocDialog ok (the table of figures is current)".to_string(),
+            ("update-toc", false) => "tocDialog ok (the table of contents is current)".to_string(),
+            (_, true) => "tocDialog ok (table of figures inserted)".to_string(),
+            (_, false) => "tocDialog ok (table of contents inserted)".to_string(),
         })
     })();
     match applied {
@@ -350,6 +408,40 @@ fn select_field(
     }
 }
 
+/// A radio option with its label (`aria-label` carries the GROUP's label — OO's
+/// "Build table of figures from" — while the visible `<label for>` names the option).
+fn radio_field(
+    id: &'static str,
+    option: &'static str,
+    group: &'static str,
+    sig: RwSignal<String>,
+    value: &'static str,
+) -> impl IntoView {
+    let on_change = move |e: web_sys::Event| {
+        let checked = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|i| i.checked())
+            .unwrap_or(false);
+        if checked {
+            sig.set(value.to_string());
+        }
+    };
+    view! {
+        <div class="dlg-check">
+            <input
+                type="radio"
+                name="tof-build"
+                id=id
+                aria-label=group
+                prop:checked=move || sig.get() == value
+                on:change=on_change
+            />
+            <label for=id>{option}</label>
+        </div>
+    }
+}
+
 /// The registered dialog form — only the ACTIVE tab's fields render (a real tablist, like
 /// OO). ids = the contract's `wo` selectors; every input has a real `<label for>`. The
 /// keys the engine cannot honour are NOT here: they are declared deferred in the golden.
@@ -380,6 +472,21 @@ fn dialog_body(_ui: Ui) -> AnyView {
             )}
             {check_field("toc-full-caption", "Include label and number", sig_bool(&FULL_CAPTION))}
             {check_field("toc-links-of", "Format table of figures as links", sig_bool(&LINKS))}
+            {check_field("tof-show-pages", "Show page numbers", sig_bool(&TOF_PAGES))}
+            {check_field("tof-right-align", "Right align page numbers", sig_bool(&TOF_RIGHT))}
+            {select_field(
+                "tof-leader",
+                "Leader",
+                sig_str(&TOF_LEADER),
+                &[("dots", "dots"), ("none", "none")],
+            )}
+            {radio_field(
+                "tof-build-caption",
+                "Caption label",
+                "Build table of figures from",
+                sig_str(&BUILD_FROM),
+                "caption",
+            )}
         }
         .into_any()
     }
@@ -458,6 +565,10 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     LEVELS.set(Some(RwSignal::new("1-3".to_string())));
     CAPTION.set(Some(RwSignal::new("Figure".to_string())));
     FULL_CAPTION.set(Some(RwSignal::new(true)));
+    TOF_PAGES.set(Some(RwSignal::new(true)));
+    TOF_RIGHT.set(Some(RwSignal::new(true)));
+    TOF_LEADER.set(Some(RwSignal::new("dots".to_string())));
+    BUILD_FROM.set(Some(RwSignal::new("caption".to_string())));
     HAS_TOC.set(Some(RwSignal::new(false)));
     dialog::register_body(DIALOG_ID, dialog_body);
     dialog::register_on_ok(DIALOG_ID, on_ok);
@@ -808,6 +919,30 @@ mod tests {
         assert_eq!(row_flags("Alpha\t1\n  Beta\t2"), (true, true));
         assert_eq!(row_flags("Alpha\n  Beta"), (false, false));
         assert_eq!(row_flags("Alpha 1\n  Beta 2"), (true, false));
+
+        // The figures tab's prefill: the document's own figures table spells the switches
+        // (row flags + the ` \p "none" ` leader), a plain TOC leaves the defaults alone.
+        TOF_PAGES.set(Some(RwSignal::new(true)));
+        TOF_RIGHT.set(Some(RwSignal::new(true)));
+        TOF_LEADER.set(Some(RwSignal::new("dots".to_string())));
+        BUILD_FROM.set(Some(RwSignal::new("caption".to_string())));
+        let figures_field = serde_json::json!({
+            "instruction": r#" TOC \c "Figure" \h \p "none" "#,
+            "cached_result": "Figure 1\t1\nFigure 2\t2",
+        });
+        prefill_figures(&Some(figures_field));
+        assert!(sig_bool(&TOF_PAGES).get() && sig_bool(&TOF_RIGHT).get(), "the cached rows spell pages + right-aligned cells");
+        assert_eq!(sig_str(&TOF_LEADER).get(), "none");
+        assert_eq!(sig_str(&BUILD_FROM).get(), "caption");
+        let plain_field = serde_json::json!({
+            "instruction": r#" TOC \o "1-3" \h "#,
+            "cached_result": "Alpha\t1",
+        });
+        prefill_figures(&Some(plain_field));
+        assert_eq!(sig_str(&TOF_LEADER).get(), "dots", "a plain TOC leaves the figures tab alone");
+        prefill_figures(&None);
+        assert!(sig_bool(&TOF_PAGES).get() && sig_bool(&TOF_RIGHT).get());
+        assert_eq!(sig_str(&TOF_LEADER).get(), "dots");
     }
 
     fn ui() -> Ui {
