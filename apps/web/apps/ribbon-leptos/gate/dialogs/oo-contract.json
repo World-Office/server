@@ -1289,6 +1289,10 @@
      "tab": 1
     }
    ],
+   "extra_inputs": [
+    "#toc-caption"
+   ],
+   "notes": "the census records the build-from radio branch as one key (textBuildTableOF); the caption-label combo that branch reveals (Figure / Equation / Table) is the extra input #toc-caption, its option labels the census's textFigure / textEquation / textTable strings",
    "deferred": [
     {
      "key": "textStyles",

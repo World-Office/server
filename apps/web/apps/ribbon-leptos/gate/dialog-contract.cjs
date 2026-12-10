@@ -191,11 +191,17 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await openVia(parseInt(f.via.slice(6), 10));
       await checkField(f);
     }
-    await openVia(0); // back to the full dialog for the behaviour probe
 
     // No undeclared form fields: every input/select/textarea inside the dialog must be one
     // of the contract's wo selectors (a dead field cannot sneak in). `extra_inputs` names
     // the alive inputs OO labels from its HTML template (no locale key to map them to).
+    // A tabbed dialog renders only the ACTIVE tab — so the scan runs on the tab this
+    // golden's fields point at (a tab golden describes ONE tab of a shared shell; the
+    // plain dialog's fields are tab 0, exactly what the open above left showing).
+    const scanTab = (fields || []).map((f) => f.tab).find((t) => typeof t === 'number');
+    if (typeof scanTab === 'number') {
+      await page.click(`[role=tab]#dialog-${DOM}-tab-${scanTab}`);
+    }
     const declared = new Set([
       ...fields.map((f) => f.wo),
       ...((spec.extra_inputs || [])),
@@ -215,6 +221,7 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       undeclared.length === 0,
       undeclared.join(','),
     );
+    await openVia(0); // back to the full dialog for the behaviour probe
   }
 
   async function checkField(f) {

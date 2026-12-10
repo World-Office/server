@@ -170,6 +170,18 @@
       "behaviour": "pass",
       "checks": 18,
       "notes": ""
+    },
+    "figures": {
+      "fields_total": 7,
+      "covered": 6,
+      "deferred": [
+        "textStyles"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 21,
+      "notes": ""
     }
   }
 }
