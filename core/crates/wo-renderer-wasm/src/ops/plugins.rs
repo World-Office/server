@@ -52,7 +52,7 @@ thread_local! {
 
 /// Is `id` currently in service (not in the unloaded set)?
 fn is_loaded(id: &str) -> bool {
-    !UNLOADED.with(|set| set.borrow().iter().any(|u| *u == id))
+    !UNLOADED.with(|set| set.borrow().contains(&id))
 }
 
 /// `plugin-load`: take `id` out of the unloaded set (idempotent). `id` is a registry id
@@ -66,7 +66,7 @@ fn unset_unloaded(id: &'static str) {
 fn set_unloaded(id: &'static str) {
     UNLOADED.with(|set| {
         let mut unloaded = set.borrow_mut();
-        if !unloaded.iter().any(|u| *u == id) {
+        if !unloaded.contains(&id) {
             unloaded.push(id);
         }
     });

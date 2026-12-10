@@ -499,7 +499,7 @@ pub fn get_list_settings(doc_handle: u32) -> Result<String, String> {
         "lvl_jc": opt(level.as_ref().and_then(|l| l.lvl_jc.clone())),
         "suff": opt(level.as_ref().and_then(|l| l.suff.clone())),
         "start": level.as_ref().map_or(serde_json::Value::Null, |l| serde_json::json!(l.start)),
-        "is_lgl": level.as_ref().map_or(false, |l| l.is_lgl),
+        "is_lgl": level.as_ref().is_some_and(|l| l.is_lgl),
         "indent_left": num(level.as_ref().and_then(|l| l.indent_left)),
         "indent_hanging": num(level.as_ref().and_then(|l| l.indent_hanging)),
         "indent_first_line": num(level.as_ref().and_then(|l| l.indent_first_line)),
@@ -630,7 +630,7 @@ mod tests {
     fn start_renders_c_and_the_indent_moves_the_text() {
         let h = three_paras(0);
         let layout = apply_list_settings(h, &alpha_start3(567), GEOM.0, GEOM.1, GEOM.2).unwrap();
-        eprintln!("DBG layout[0..600]={}", &layout.chars().take(600).collect::<String>());
+        eprintln!("DBG layout[0..600]={}", layout.chars().take(600).collect::<String>());
         let pages: serde_json::Value = serde_json::from_str(&layout).unwrap();
         let paras = &pages[0]["paragraphs"];
         // Start at 3 + a,b,c → the FIRST item renders "c.".
@@ -644,7 +644,7 @@ mod tests {
         );
         let mx = paras[0]["markerX"].as_f64().unwrap();
         assert!(
-            (mx - (96.0 + (567.0 - 360.0) as f64 / 20.0 * (96.0 / 72.0))).abs() < 0.5,
+            (mx - (96.0 + ((567.0 - 360.0)) / 20.0 * (96.0 / 72.0))).abs() < 0.5,
             "marker in the gutter, got {mx}"
         );
     }

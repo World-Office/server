@@ -124,46 +124,46 @@ mod tests {
     fn stubs_answer_honestly() {
         for (_, ops) in FAMILIES {
             for op in *ops {
-                if fields::OPS.contains(&op) && !fields::STUBS.contains(&op) {
+                if fields::OPS.contains(op) && !fields::STUBS.contains(op) {
                     continue;
                 }
                 // The notes family implements both its ops (its own tests hold the contract).
-                if notes::OPS.contains(&op) {
+                if notes::OPS.contains(op) {
                     continue;
                 }
                 // The revisions family implements all its ops (its own tests hold the
                 // contract; the toggle succeeds on purpose — the state is the settings).
-                if revisions::OPS.contains(&op) {
+                if revisions::OPS.contains(op) {
                     continue;
                 }
                 // The headers family implements all its ops (`close-header-footer` succeeds on
                 // purpose — the session it closes is the host's panel, not model state).
-                if headers::OPS.contains(&op) {
+                if headers::OPS.contains(op) {
                     continue;
                 }
                 // The page_decor family implements `insert-content-control`; its remaining
                 // stubs (`STUBS`: page color / document colors) stay honest about what the
                 // model lacks — page background and theme are not modeled yet.
-                if page_decor::OPS.contains(&op) && !page_decor::STUBS.contains(&op) {
+                if page_decor::OPS.contains(op) && !page_decor::STUBS.contains(op) {
                     continue;
                 }
                 // The shapes family implements `insert-image` and `insert-equation`; its
                 // remaining stubs (`STUBS`: shape / text box / WordArt) stay honest about what
                 // the renderer lays out — no floating drawing.
-                if shapes::OPS.contains(&op) && !shapes::STUBS.contains(&op) {
+                if shapes::OPS.contains(op) && !shapes::STUBS.contains(op) {
                     continue;
                 }
                 // The plugins family implements all its ops (registry + lifecycle: the engine
                 // state is `src/plugins/`, not the document, so the ops succeed on purpose).
                 // Its own tests hold the contract.
-                if plugins::OPS.contains(&op) {
+                if plugins::OPS.contains(op) {
                     continue;
                 }
                 // The chart family implements all its ops (the engine chart model in
                 // `src/chart/`: every Chart Design control acts on it; the model is per
                 // document, not in the body, so the ops succeed on purpose). Its own tests
                 // hold the contract.
-                if chart::OPS.contains(&op) {
+                if chart::OPS.contains(op) {
                     continue;
                 }
                 let err = dispatch(op, "", &mut ctx()).expect_err("a stub never succeeds");

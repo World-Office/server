@@ -1395,7 +1395,7 @@ mod shapes_tests {
     /// A context with three unselected shapes (`rect0` at (0,0), `rect1` at (1000,1000),
     /// `rect2` at (2000,2000), each 100×50) plus the two paragraphs.
     fn shape_ctx() -> OpCtx<'static> {
-        let mut c = ctx();
+        let c = ctx();
         for (name, (x, y)) in [
             ("rect0", (0, 0)),
             ("rect1", (1000, 1000)),

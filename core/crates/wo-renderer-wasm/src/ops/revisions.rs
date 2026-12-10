@@ -1133,7 +1133,7 @@ mod revisions_tests {
     fn a_loaded_revision_span_walks_and_resolves() {
         // A span synthesized the way the parser would: Start/End markers around "cd".
         let b = body(&["abcdef"]);
-        let mut c = ctx(b, 0, 0, None);
+        let c = ctx(b, 0, 0, None);
         {
             let para = match &mut c.body.blocks[0] {
                 DocxBlock::Paragraph(p) => p,
@@ -1177,7 +1177,7 @@ mod revisions_tests {
     #[test]
     fn an_unclosed_start_runs_to_the_paragraph_end() {
         let b = body(&["abc"]);
-        let mut c = ctx(b, 0, 0, None);
+        let c = ctx(b, 0, 0, None);
         {
             let para = match &mut c.body.blocks[0] {
                 DocxBlock::Paragraph(p) => p,

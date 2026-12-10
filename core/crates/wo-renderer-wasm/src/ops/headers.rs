@@ -402,7 +402,7 @@ mod headers_tests {
         let mut ctx = ctx_with("body");
         apply("edit-header", "Confidential", &mut ctx).expect("header");
         apply("edit-footer", "page footer", &mut ctx).expect("footer");
-        let parts = serialized(&ctx.body);
+        let parts = serialized(ctx.body);
         let hdr = &parts["word/header1.xml"];
         assert!(
             hdr.contains("<w:t xml:space=\"preserve\">Confidential</w:t>"),
@@ -429,7 +429,7 @@ mod headers_tests {
         ctx.body.raw_sect_pr =
             Some("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>".into());
         apply("different-first-page", "true", &mut ctx).expect("on");
-        let doc = serialized(&ctx.body)["word/document.xml"].clone();
+        let doc = serialized(ctx.body)["word/document.xml"].clone();
         assert!(doc.contains("<w:titlePg/>"), "{doc}");
     }
 

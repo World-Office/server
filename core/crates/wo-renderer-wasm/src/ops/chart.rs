@@ -308,7 +308,7 @@ fn set_chart_advanced(value: &str, chart: &mut ChartModel) -> Result<(), String>
 /// `chart-3d-rotation <x> <y> [z] [perspective]`: the 3-D view, degrees. Two angles (rotX,
 /// rotY) is the common 3-D chart case; a third and a perspective follow.
 fn set_chart_rotation(value: &str, chart: &mut ChartModel) -> Result<(), String> {
-    let nums: Vec<&str> = value.split(|c: char| c == ' ' || c == ',').collect();
+    let nums: Vec<&str> = value.split([' ', ',']).collect();
     let nums: Vec<&str> = nums.into_iter().filter(|s| !s.is_empty()).collect();
     if nums.len() < 2 {
         return Err("give the 3-D view at least two angles: `rot-x rot-y [rot-z] [perspective]`, in degrees".into());

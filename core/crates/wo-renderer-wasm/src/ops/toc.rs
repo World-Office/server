@@ -217,7 +217,7 @@ fn collect_headings_with_blocks(body: &DocxBody, lo: u32, hi: u32) -> Vec<(usize
                 return None;
             }
             let level = p.properties.outline_level?;
-            (lo <= level && level <= hi).then_some({ (bi, level, para_text(p).trim().to_string()) })
+            (lo <= level && level <= hi).then_some((bi, level, para_text(p).trim().to_string()))
         })
         .collect()
 }
@@ -593,9 +593,9 @@ fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
         .map_err(|_| "the settings look like {\"levels\":\"1-3\", …} (JSON)".to_string())?;
     let levels = match j.get("levels") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) => match parse_range(s) {
-            Ok(range) => Some(range),
-            Err(e) => return Err(e),
+        Some(serde_json::Value::String(s)) => {
+            let range = parse_range(s)?;
+            Some(range)
         },
         Some(_) => {
             return Err("the heading levels look like \"1-3\" (two numbers, low first)".into())
@@ -1098,7 +1098,7 @@ fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             leader: true,
         };
         return insert_figures_rows(
-            &label,
+            label,
             true,
             opts,
             &format!(r#" TOC \c "{label}" \h "#),
@@ -1319,7 +1319,6 @@ mod toc_tests {
         ]);
         let mut ctx = ctx_at(&mut body, 1, 2);
         apply("insert-toc", "1-3", &mut ctx).expect("insert");
-        drop(ctx);
         // The table is a BLOCK: a new paragraph after the caret's, the caret's text whole.
         assert_eq!(para_text(para(&body, 1)), "Mid");
         assert_eq!(body.blocks.len(), 6, "one paragraph added");
@@ -1350,12 +1349,10 @@ mod toc_tests {
         let mut body = body_of(&[("Alpha", Some(1)), ("Beta", Some(2))]);
         let mut ctx = ctx_at(&mut body, 1, 0);
         apply("insert-toc", "", &mut ctx).expect("insert");
-        drop(ctx);
         // Beta becomes plain — the update must drop it from the cached result.
         body.paragraphs_mut()[1].properties.outline_level = None;
         let mut ctx = ctx_at(&mut body, 1, 0);
         apply("update-toc", "", &mut ctx).expect("update");
-        drop(ctx);
         let p = para(&body, 2);
         assert_eq!(result_of(p), "Alpha");
         assert_eq!(p.fields[0].cached_result.as_deref(), Some("Alpha"));
@@ -1505,12 +1502,10 @@ mod toc_tests {
             ..Default::default()
         };
         apply("insert-index", "", &mut ctx).expect("index field");
-        drop(ctx);
         // The INDEX is a block after the caret's (empty) paragraph — block 4.
         assert_eq!(result_of(para(&body, 4)), "No index entries found.");
         let mut ctx = ctx_at(&mut body, 3, 0);
         apply("update-index", "", &mut ctx).expect("update");
-        drop(ctx);
         // The compiled index: terms under their first letter, the sub-entry indented, the
         // duplicate collapsed.
         let p = para(&body, 4);
@@ -1591,7 +1586,6 @@ mod toc_tests {
         let mut ctx = ctx_at(&mut body, 5, 0);
         let spec = r#"{"caption":"Figure","fullCaption":true,"links":true,"pages":true,"rightAlign":true,"leader":"dots","buildFrom":"caption"}"#;
         apply("insert-table-of-figures", spec, &mut ctx).expect("figures");
-        drop(ctx);
         let p = para(&body, 6);
         assert_eq!(p.fields[0].instruction, r#" TOC \c "Figure" \h "#);
         // The two-pass page numbers: both captions measure onto page 1 (a one-page body),
@@ -1604,7 +1598,6 @@ mod toc_tests {
         let mut ctx = ctx_at(&mut body, 0, 0);
         let spec_none = r#"{"caption":"Figure","fullCaption":true,"links":true,"pages":true,"rightAlign":true,"leader":"none","buildFrom":"caption"}"#;
         apply("update-toc", spec_none, &mut ctx).expect("update");
-        drop(ctx);
         let p = para(&body, 6);
         assert_eq!(p.fields[0].instruction, r#" TOC \c "Figure" \h \p "none" "#);
         assert_eq!(result_of(p), "Figure 1\t1\nFigure 2\t1");
@@ -1613,7 +1606,6 @@ mod toc_tests {
         // numbers and the tab cells survive, and so does the OFF leader.
         let mut ctx = ctx_at(&mut body, 0, 0);
         apply("update-toc", "", &mut ctx).expect("legacy update");
-        drop(ctx);
         let p = para(&body, 6);
         assert_eq!(
             p.fields[0].instruction,
@@ -1725,13 +1717,11 @@ mod toc_tests {
         }
         let mut ctx = ctx_at(&mut body, 2, 0);
         apply("insert-table-of-figures", "Figure", &mut ctx).expect("figures");
-        drop(ctx);
         // A second caption appears after the table — the update numbers it "2".
         body.blocks
             .push(DocxBlock::Paragraph(caption_para("Growth ")));
         let mut ctx = ctx_at(&mut body, 2, 0);
         apply("update-toc", "", &mut ctx).expect("update");
-        drop(ctx);
         assert_eq!(result_of(para(&body, 3)), "Figure 1\nGrowth 2");
         // The second caption's SEQ carries its number too.
         assert_eq!(para(&body, 4).fields[0].cached_result.as_deref(), Some("2"));
@@ -1792,7 +1782,6 @@ mod toc_tests {
             &mut ctx,
         )
         .expect("insert");
-        drop(ctx);
         let p = para(&body, 2); // the table right after the caret's paragraph
         assert_eq!(
             p.fields[0].instruction, r#" TOC \o "1-3" \h "#,
@@ -1848,7 +1837,6 @@ mod toc_tests {
             &mut ctx,
         )
         .expect("insert");
-        drop(ctx);
         let p = para(&body, 2);
         assert_eq!(p.fields[0].instruction, r#" TOC \o "1-3" "#);
         assert_eq!(
@@ -1875,7 +1863,6 @@ mod toc_tests {
             &mut ctx,
         )
         .expect("insert");
-        drop(ctx);
         // The heading moves one page down: filler before it pushes Beta off page 2.
         let more: Vec<DocxBlock> = (0..60)
             .map(|i| {
@@ -1893,7 +1880,6 @@ mod toc_tests {
         // keep the tab cells, the numbers re-measure (Beta is now on page 3).
         let mut ctx = ctx_at(&mut body, 1, 0);
         apply("update-toc", "", &mut ctx).expect("update");
-        drop(ctx);
         // The table sits right after the caret paragraph (block 2 at insert time), now
         // pushed down by the 60 extras.
         let toc_at = body
@@ -1917,7 +1903,6 @@ mod toc_tests {
         let mut body = body_of(&[("Alpha", Some(1)), ("Beta", Some(2))]);
         let mut ctx = ctx_at(&mut body, 1, 0);
         apply("insert-toc", "1-3", &mut ctx).expect("legacy insert");
-        drop(ctx);
         let mut ctx = ctx_at(&mut body, 1, 0);
         apply(
             "update-toc",
@@ -1925,7 +1910,6 @@ mod toc_tests {
             &mut ctx,
         )
         .expect("dialog update");
-        drop(ctx);
         let p = para(&body, 2);
         assert_eq!(p.fields[0].instruction, r#" TOC \o "1-9" "#);
         assert_eq!(
@@ -1969,7 +1953,6 @@ mod toc_tests {
             &mut ctx,
         )
         .expect("figures");
-        drop(ctx);
         let p = para(&body, 4);
         assert_eq!(
             p.fields[0].instruction, r#" TOC \a "Figure" "#,

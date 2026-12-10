@@ -195,6 +195,7 @@ impl ChartElements {
 /// The 3-D view (`chart-3d-rotation`) — the `c:rotX` / `c:rotY` / `c:rotZ` / `c:perspective`
 /// view angles in degrees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub struct ChartRotation {
     /// Rotation about the X axis (the `c:rotX` elevation), degrees.
     pub rot_x: i32,
@@ -206,16 +207,6 @@ pub struct ChartRotation {
     pub perspective: i32,
 }
 
-impl Default for ChartRotation {
-    fn default() -> Self {
-        Self {
-            rot_x: 0,
-            rot_y: 0,
-            rot_z: 0,
-            perspective: 0,
-        }
-    }
-}
 
 /// The `chart-advanced-settings` extras — options that change how the data is shown without
 /// changing the data itself.

@@ -1693,11 +1693,11 @@ impl LayoutEngine {
                             crate::list_settings::resolved_level(
                                 body.numbering.as_ref(),
                                 nid,
-                                ilvl as u8,
+                                ilvl,
                             )
                         })
                         .or_else(|| {
-                            num_id.and_then(|nid| crate::list_settings::legacy_level(nid, ilvl as u8))
+                            num_id.and_then(|nid| crate::list_settings::legacy_level(nid, ilvl))
                         });
                     // The counter fmts spell numbers; bullet/none render the glyph only.
                     let counter_fmt = num_level
@@ -4874,7 +4874,7 @@ mod tests {
             engine.furniture(0),
             &mut canvas,
         );
-        let height = pages[0].layout.height_px as u32;
+        let height = pages[0].layout.height_px;
         let top_ink = |x0: u32, x1: u32| -> u32 {
             for y in 0..height {
                 for x in x0..x1 {
@@ -4955,7 +4955,7 @@ mod tests {
             &mut canvas,
         );
         let dark = |x: u32, y: u32| -> bool {
-            let (r, g, b, _) = canvas.get_pixel(x, y);
+            let (r, g, _b, _) = canvas.get_pixel(x, y);
             r < 128 && g < 128
         };
         // The separator rule: dark along its width, white just above and below it.

@@ -166,7 +166,7 @@ pub const DATE_TIME_FORMATS: &[&str] = &[
 /// formatted in that picture — what renders until a consumer updates the field.
 fn insert_date_time(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let (format, update) = date_time_spec(value)?;
-    let instruction = format!(" {} \\@ \"{}\" ", date_time_field_name(&format), format);
+    let instruction = format!(" {} \\@ \"{}\" ", date_time_field_name(format), format);
     let cached = format_date_time_now(format)?;
     let mut field = make_field(&instruction, &cached);
     field.dirty = update;
@@ -668,6 +668,7 @@ fn insert_cross_reference(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
 }
 
 /// The cross-reference dialog's structured value (see [`insert_cross_reference`]).
+#[derive(Default)]
 struct CrossRefSpec {
     target: Option<String>,
     reference_to: Option<String>,
@@ -676,17 +677,6 @@ struct CrossRefSpec {
     separate_numbers: Option<bool>,
 }
 
-impl Default for CrossRefSpec {
-    fn default() -> Self {
-        Self {
-            target: None,
-            reference_to: None,
-            as_link: None,
-            include_above_below: None,
-            separate_numbers: None,
-        }
-    }
-}
 
 /// The dialog JSON, when `value` IS one: a JSON object carrying any of `target` /
 /// `referenceTo` / `asLink` / `includeAboveBelow` / `separateNumbers` (unknown keys ignored).

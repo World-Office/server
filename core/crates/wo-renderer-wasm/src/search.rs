@@ -96,7 +96,7 @@ pub(crate) fn find_matches(
 }
 
 /// The flat paragraph at `flat_idx` as a mutable model paragraph (None for out-of-range).
-fn para_mut<'a>(body: &'a mut DocxBody, flat_idx: usize) -> Option<&'a mut DocxParagraph> {
+fn para_mut(body: &mut DocxBody, flat_idx: usize) -> Option<&mut DocxParagraph> {
     let path = *flat_paragraphs(body).get(flat_idx)?;
     paragraph_at_mut(body, path)
 }
@@ -117,7 +117,7 @@ pub(crate) fn replace_range_in_para(
     let mut donor_is_current = false; // donor taken from the run being cut (→ merge rep+tail)
     let mut inserted = replacement.is_empty();
 
-    for mut run in std::mem::take(&mut para.runs) {
+    for run in std::mem::take(&mut para.runs) {
         let chars: Vec<char> = run.text.chars().collect();
         let len = chars.len();
         let (rs, re) = (pos, pos + len);

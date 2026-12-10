@@ -16,11 +16,15 @@ const ok = (m) => console.log('port-gate ok: ' + m)
 
   // ── spec parity: the DOM carries what the generated spec carries ──
   const tabs = await page.$$eval('#ribbon-tabs .tab', (els) => els.map((e) => e.textContent.trim()))
-  if (tabs.length !== 11) fail(`expected 11 tabs, got ${tabs.length}: ${tabs.join(',')}`)
-  // order and labels exactly as word-ribbon.ts declares them
-  if (tabs.join(',') !== 'Home,Insert,Draw,Layout,References,Collaboration,Protection,View,Plugins,AI,Chart Design')
+  // The spec declares 12 tabs; the DOM shows 11 because Chart Design is contextual
+  // (spec.rs: `when: Some(Ctx { field: "chartSelected", default: false })`) and no chart is
+  // selected on a blank document. The File tab (Open/Save/Download As) joined the strip on
+  // 2026-12-07 and this hardcoded list never caught up.
+  if (tabs.length !== 11) fail(`expected 11 non-contextual tabs, got ${tabs.length}: ${tabs.join(',')}`)
+  // order and labels exactly as word-ribbon.ts declares them (Chart Design excluded: contextual)
+  if (tabs.join(',') !== 'File,Home,Insert,Draw,Layout,References,Collaboration,Protection,View,Plugins,AI')
     fail(`tab order/labels differ from word-ribbon.ts: ${tabs.join(',')}`)
-  ok(`11 tabs in spec order: ${tabs.join(',')}`)
+  ok(`11 non-contextual tabs in spec order (Chart Design is contextual): ${tabs.join(',')}`)
 
   // ── edit-mode gating: Insert is visible now, hidden when isEditMode flips ──
   const status0 = await page.textContent('#status')
@@ -56,16 +60,17 @@ const ok = (m) => console.log('port-gate ok: ' + m)
     .catch(async () => fail('bullet-list not ok: ' + (await page.textContent('#status'))))
   ok('bulletList → engine structure op ok')
 
-  // ── a non-engine command is reported honestly, not as success ──
-  // (paste used to be the example; since the clipboard module it IS an engine op — the AI tab's
-  // settings button is owned by no module)
-  await page.click('[role=tab]#tab-ai')
+  // ── a command the register still refuses is reported honestly, not as success ──
+  // (paste used to be the example; the clipboard module made it an engine op, and the AI tab's
+  // settings button came alive with the AI panels — `aboutProduct` is what ops::UNAVAILABLE
+  // still holds today, next to `printSelection`)
+  // aboutProduct has no ribbon control — it lives on the left rail (sidebar.rs #rail-about).
   // REASONS: a command nothing answers names itself and says WHY (ops::UNAVAILABLE) — never
   // the old dead "not an engine op yet", never a fake ok.
-  await page.click('#toolbar [data-command="aiSettings"]')
-  await page.waitForFunction(() => /^aiSettings \(not available — .+\)$/.test(document.querySelector('#status').textContent), null, { timeout: 5000 })
-    .catch(async () => fail('aiSettings should be reported as "aiSettings (not available — <reason>)": ' + (await page.textContent('#status'))))
-  ok('aiSettings → honestly reported as "not available — <reason>" (ops::UNAVAILABLE)')
+  await page.click('#rail-about')
+  await page.waitForFunction(() => /^aboutProduct \(not available — .+\)$/.test(document.querySelector('#status').textContent), null, { timeout: 5000 })
+    .catch(async () => fail('aboutProduct should be reported as "aboutProduct (not available — <reason>)": ' + (await page.textContent('#status'))))
+  ok('aboutProduct → honestly reported as "not available — <reason>" (ops::UNAVAILABLE)')
 
   // ── context predicate drives visibility live: leave edit mode → Insert/Draw/Chart tabs hide ──
   const count = () => page.locator('#ribbon-tabs .tab').count()

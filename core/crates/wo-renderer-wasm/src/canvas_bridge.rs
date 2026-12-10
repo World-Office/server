@@ -687,7 +687,7 @@ mod tests {
     fn encode_png_round_trips_through_the_image_decoder() {
         let (w, h) = (3u32, 2u32);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[0xFF, 0x00, 0x00, 0xFF]);
         }
         let png = encode_png(&rgba, w, h);
