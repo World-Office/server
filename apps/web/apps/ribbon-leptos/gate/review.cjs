@@ -1,8 +1,10 @@
 // Gate probe for ribbon/ops "review".
-// Proves: (1) every command the engine cannot do answers an honest Err — the exact status text
-// and NO fake UI; (2) protect-document really toggles the engine's document restriction
-// (window.woReviewProbe → get_document_restriction of the app's document) and its status says
-// the truth about what typing does afterwards — exactly one consistent pair.
+// Proves: (1) every command answers its exact measured status and mounts only the module's own
+// rv-* UI (five sections since the families landed: display-mode, encrypt, compare/combine,
+// mail-merge, chat — no foreign comment/chat/compare UI); (2) protect-document really toggles
+// the engine's document restriction (window.woReviewProbe → get_document_restriction of the
+// app's document) and its status says the truth about what typing does afterwards — exactly
+// one consistent pair.
 // One `PASS <check>` / `FAIL <check> — <detail>` line per check, page errors are FAILs, exit 1
 // on any FAIL. A proven known gap prints `XFAIL <what> — <measured>` and is not counted.
 const { chromium } = require('@playwright/test');
@@ -36,9 +38,6 @@ const q = (s) => JSON.stringify(s);
   const restriction = () => page.evaluate(() => window.woReviewProbe());
   const selected = () => page.evaluate(() => window.woProbe('selected'));
   // Click a ribbon control, wait for the status line to move on from `prev` (a Leptos tick).
-// campaign 2a: the commands below are being wired task by task — accept the frozen honest Err OR the module's
-// honest ok until every task has landed; then tighten back to the exact ok text (follow-up test commit).
-const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+`).test(got);
   const clickStatus = async (sel) => {
     const prev = await status();
     await page.click(sel);
@@ -65,15 +64,21 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
     return sel;
   };
 
-  // ── 0. the module's root: present, and no fake comment/chat/compare UI inside it ──
+  // ── 0. the module's root: present, and nothing but its own rv-* UI inside it ──
   check('#ops-review root exists', (await page.locator('#ops-review').count()) === 1);
-  // The display-mode panel (gate/display-mode.cjs) is the ONE piece of UI this module mounts:
-  // its `.rv-*` elements and their stylesheet — never a fake comment, chat or compare panel.
+  // The module mounts FIVE sections since the families landed (display-mode, encrypt,
+  // compare/combine, mail-merge, chat): rv-* content inside unclassed SECTION/DIV structural
+  // wrappers. Any element that is neither an unclassed structural wrapper nor rv-* is foreign
+  // UI (a fake comment/chat/compare panel) — fail it.
   const fakeUi = await page.evaluate(() =>
     Array.from(document.querySelectorAll('#ops-review *'))
-      .filter((el) => el.tagName !== 'STYLE' && !String(el.className).split(/\s+/).every((c) => c.startsWith('rv-')))
+      .filter((el) => {
+        const classes = String(el.className).split(/\s+/).filter(Boolean);
+        if (classes.length === 0) return !['SECTION', 'DIV'].includes(el.tagName);
+        return !classes.every((c) => c.startsWith('rv-'));
+      })
       .map((el) => `${el.tagName}.${el.className}`).join(' '));
-  check('#ops-review mounts nothing but the display-mode panel', fakeUi === '', fakeUi);
+  check("#ops-review mounts only the module's rv-* UI (display-mode, encrypt, compare/combine, mail-merge, chat)", fakeUi === '', fakeUi);
   const r0 = JSON.parse(await restriction());
   check('engine: a fresh document is unrestricted', r0.mode === 'none', await restriction());
 
@@ -92,7 +97,9 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   check('Home #track-changes turns it back off', tc2 === 'toggleTrackChanges ok (tracking off)', q(tc2));
   check('#track-changes shows no pressed state', (await page.locator('#track-changes').getAttribute('aria-pressed')) !== 'true');
 
-  // ── 3. Collaboration: the landed families answer ok; the engine-less ones stay honest ──
+  // ── 3. Collaboration: every command answers its exact measured status. compare/combine,
+  //        mail-merge and chat landed their panels (paste text, merge CSV letters, chat log);
+  //        the empty-document refusals below stay word-for-word. ──
   await tab('collaboration');
   const expected = [
     ['#add-comment', 'addComment ok (type the comment, then Enter)'],
@@ -105,22 +112,22 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
     ['#reject-all', 'rejectAllChanges ok (there are no tracked changes — the review panel lists nothing)'],
     ['#previous-change', 'previousChange ok (there are no tracked changes — the review panel lists nothing)'],
     ['#next-change', 'nextChange ok (there are no tracked changes — the review panel lists nothing)'],
-    ['#compare-documents', 'compareDocuments failed — document compare is not available in the editor'],
-    ['#combine-documents', 'combineDocuments failed — document compare is not available in the editor'],
-    ['#mail-merge', 'mailMerge failed — mail merge is not available in the editor'],
+    ['#compare-documents', "compareDocuments ok (paste the other document's text into the panel)"],
+    ['#combine-documents', "combineDocuments ok (paste the other document's text into the panel)"],
+    ['#mail-merge', 'mailMerge ok (paste one CSV line per record into the panel)'],
   ];
-  // #display-mode opens the display-mode choices (the panel stays open); the Err commands must add nothing to #ops-review.
+  // #display-mode opens the display-mode choices (the panel stays open).
   const dm = await clickStatus('#display-mode');
-  check('Collaboration #display-mode → honest Err or the display-mode choices', either('displayMode', 'displayMode failed — display modes are not available yet', dm), q(dm));
+  check('Collaboration #display-mode → the display-mode choices', dm === 'displayMode ok (choose a mode)', q(dm));
   const reviewEls = await page.locator('#ops-review *').count();
   for (const [sel, want] of expected) {
     const got = await clickStatus(sel);
     check(`Collaboration ${sel} → exact answer`, got === want, q(got));
   }
   const chat = await clickStatus('#chat-panel');
-  check('Collaboration #chat-panel → honest Err', chat === 'chat failed — chat is not wired up yet', q(chat));
-  check('no comment/chat panel appeared (Err commands add nothing to #ops-review)', (await page.locator('#ops-review *').count()) === reviewEls && (await page.locator('.chat, .comments').count()) === 0, `#ops-review children: ${reviewEls} → ${await page.locator('#ops-review *').count()}`);
-  check("typing 'abc' is untouched by the Err commands", (await selected()) === '' && (await restriction()).includes('"none"'), await restriction());
+  check('Collaboration #chat-panel → the chat panel opens', chat === 'chat ok (the chat panel is open)', q(chat));
+  check("the commands' panels mount no new nodes (the sections pre-mount hidden)", (await page.locator('#ops-review *').count()) === reviewEls && (await page.locator('.chat, .comments').count()) === 0, `#ops-review children: ${reviewEls} → ${await page.locator('#ops-review *').count()}`);
+  check("typing 'abc' is untouched by the panel commands", (await selected()) === '' && (await restriction()).includes('"none"'), await restriction());
 
   // ── 4. Protection: protect → engine says readOnly; status says what typing will do ──
   await tab('protection');
@@ -165,10 +172,12 @@ const either = (cmd, frozen, got) => got === frozen || new RegExp(`^${cmd} ok .+
   check("selected text ends with 'y'", selY.endsWith('y'), q(selY));
   check('the text grew by the typed characters', selY.length === sel.length + 1, `${sel.length} → ${selY.length}`);
 
-  // ── 8. Protection: encrypt ──
+  // ── 8. Protection: encrypt — the panel opens (the lock itself is wired through
+  //        wo_ooxml::protection's documentProtection hash; the module's unit tests prove the
+  //        lock/unlock round trip on the engine side).
   await tab('protection');
   const enc = await clickStatus('#encrypt');
-  check('#encrypt → honest Err', enc === 'encrypt failed — document encryption is not available in the editor', q(enc));
+  check('#encrypt → the encrypt panel opens', enc === 'encrypt ok (the encrypt panel is open)', q(enc));
 
   // ── 9. Draw tab (edit mode) checkbox: the base's pressed look; the status is the engine's ──
   await page.evaluate(() => window.woSetEditMode(true));

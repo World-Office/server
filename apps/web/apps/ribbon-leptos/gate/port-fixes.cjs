@@ -3,15 +3,20 @@
 //      status from text-color's — the sweep classified it NO-DISPATCH because both said "pick a
 //      color"), the swatch applies `highlight` and the status is the gate/font.cjs contract
 //      (`highlight ok (#ffff00 — stored, not rendered yet)` while highlighting is not rendered).
-//   2. The Draw tab's group container wraps into TWO rows like ONLYOFFICE (no overflowing/clipped
-//      row); the other 10 tabs keep ONE row (regression guard).
+//   2. The Draw tab keeps the OO golden's ONE group row (groups-oo-golden.json measures draw
+//      as one content row with the overflow behind the Mehr affordance at the OO width; the
+//      1600px 4-column wrap this probe once asserted was neutralised in index.html to match
+//      that golden). At 1600px all six groups fit the row; the Mehr owns narrow widths. The
+//      other 10 tabs keep ONE row too (regression guard).
 // Protocol: every FAIL line fails the gate; XFAIL lines (a gap measured in the run) do not count.
 const { chromium } = require('@playwright/test');
 
 let failed = 0;
 const log = (m) => { console.log(m); if (m.startsWith('FAIL')) failed++; };
 
-const TABS = ['home', 'insert', 'draw', 'layout', 'references', 'collaboration', 'protection', 'view', 'plugins', 'ai', 'chart-design'];
+// The tab strip's 11 tabs, measured (tab-chart-design is when-gated to chartSelected and
+// only mounts with a chart on the page — clicking it times out).
+const TABS = ['home', 'draw', 'insert', 'file', 'layout', 'references', 'collaboration', 'protection', 'view', 'plugins', 'ai'];
 
 // Tops (px, rounded) of the active tab's group containers, plus the panel's horizontal extent.
 async function groupRows(page, tab) {
@@ -128,28 +133,28 @@ async function run() {
       log(yellowPixels > 0 ? `PASS highlight rendering — ${yellowPixels} yellow pixels` : 'FAIL highlight rendering — 0 yellow pixels');
     }
 
-    // ── 2. Draw wraps into two rows; the other 10 tabs keep one ──────────────────────────────
+    // ── 2. Draw keeps the OO golden's ONE group row; the other 10 tabs keep one row ──────────
     const draw = await groupRows(page, 'draw');
     log(`INFO Draw groups — widths ${draw.widths} px, tops per row ${draw.perRow.join('+')}, panel ${draw.panelLeft}..${draw.panelRight}`);
-    if (draw.rows === 2) {
-      log(`PASS Draw tab groups occupy 2 distinct tops — ${draw.count} groups, per row ${draw.perRow.join('+')} (${draw.ids})`);
+    if (draw.rows === 1) {
+      log(`PASS Draw tab groups occupy the golden's 1 row — ${draw.count} groups on 1 top (${draw.ids})`);
     } else {
-      log(`FAIL Draw tab groups occupy 2 distinct tops — measured ${draw.rows} distinct tops for ${draw.count} groups (${draw.ids})`);
+      log(`FAIL Draw tab groups occupy the golden's 1 row — measured ${draw.rows} distinct tops for ${draw.count} groups (${draw.ids})`);
     }
-    if (Math.max(...draw.perRow) <= 4) {
-      log(`PASS Draw rows hold <= 4 groups — ${draw.perRow.join('+')}`);
+    if (draw.count === 6 && Math.max(...draw.perRow) === 6) {
+      log(`PASS Draw row holds every group (nothing collapsed behind Mehr) — ${draw.count} groups, per row ${draw.perRow.join('+')}`);
     } else {
-      log(`FAIL Draw rows hold <= 4 groups — ${draw.perRow.join('+')}`);
+      log(`FAIL Draw row holds every group (nothing collapsed behind Mehr) — ${draw.count} groups, per row ${draw.perRow.join('+')}`);
     }
     if (draw.maxRight <= draw.panelRight + 1 && draw.minLeft >= draw.panelLeft - 1) {
       log(`PASS Draw groups fit the panel width — right ${draw.maxRight} <= panel right ${draw.panelRight}`);
     } else {
       log(`FAIL Draw groups fit the panel width — right ${draw.maxRight} vs panel right ${draw.panelRight}, left ${draw.minLeft} vs ${draw.panelLeft}`);
     }
-    if (draw.panelHeight >= 2 * 76) {
-      log(`PASS Draw panel grew to two rows — height ${draw.panelHeight} >= ${2 * 76}`);
+    if (draw.panelHeight < 2 * 76) {
+      log(`PASS Draw panel keeps the single-row height — ${draw.panelHeight} < ${2 * 76}`);
     } else {
-      log(`FAIL Draw panel grew to two rows — height ${draw.panelHeight} < ${2 * 76}`);
+      log(`FAIL Draw panel grew a second row — height ${draw.panelHeight} >= ${2 * 76}`);
     }
 
     for (const tab of TABS.filter((t) => t !== 'draw')) {

@@ -157,8 +157,27 @@ const REFUSED = 'the document is in Viewing mode';
   await page.locator('.page').first().click();
   const tracked = await typeStatus('y');
   check('typing works in Reviewing', tracked === 'insert ok', tracked);
-  const marked = await page.evaluate(() => (window.woProbe('model') || '').includes('"revision":{"Start":{"kind":"Insertion"'));
-  check('Reviewing really tracked the typed character (an insertion span is in the model)', marked);
+  // The model dump round-trips through serde_json::Value, whose object map sorts keys
+  // alphabetically — the span reads {"author":…,"date":…,"id":…,"kind":"Insertion"}, not the
+  // struct's declaration order the old substring assumed. Parse instead: the typed character
+  // must sit in a real insertion span — a Start marker carrying kind Insertion, closed by its
+  // End marker (measured: exactly one of each after typing 'y').
+  const marked = await page.evaluate(() => {
+    let starts = 0;
+    let ends = 0;
+    const visit = (v) => {
+      if (Array.isArray(v)) return v.forEach(visit);
+      if (v && typeof v === 'object') {
+        if (v.revision && v.revision.Start && v.revision.Start.kind === 'Insertion') starts++;
+        if (v.revision && v.revision.End === 'Insertion') ends++;
+        Object.values(v).forEach(visit);
+      }
+    };
+    visit(JSON.parse(window.woProbe('model') || '{}'));
+    return { starts, ends };
+  });
+  check('Reviewing really tracked the typed character (an insertion span is in the model)',
+    marked.starts >= 1 && marked.ends >= 1, JSON.stringify(marked));
 
   // ── 6. No page errors
   check('no page errors', errors.length === 0, errors.join('; '));
