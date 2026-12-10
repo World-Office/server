@@ -62,6 +62,7 @@ fn three_line_page() -> LaidOutPage {
         layout,
         paragraphs: vec![para],
         images: Vec::new(),
+        cols: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn empty_paragraph_selection_yields_no_rects() {
         layout: three_line_page().layout,
         paragraphs: vec![empty_para],
         images: Vec::new(),
+        cols: None,
     };
     assert!(compute_selection_rects(&[page], (0, 0, 0), (0, 0, 5))[0].is_empty());
 }
