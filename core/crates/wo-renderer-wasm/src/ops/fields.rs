@@ -303,20 +303,6 @@ fn epoch_to_parts(secs: i64) -> DateTimeParts {
 
 /// The month and weekday names OO's pictures spell (`c_oAscDateTimeFormat` is the English
 /// list, the picker localizes by language — WO offers the English one).
-const DT_MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 const DT_WEEKDAYS: [&str; 7] = [
     "Sunday",
     "Monday",
@@ -797,15 +783,9 @@ fn cross_reference(spec: &CrossRefSpec, ctx: &mut OpCtx) -> Result<(), String> {
     super::toc::insert_field_at_caret(ctx, field, super::toc::FieldResult::Text(&cached), false)
 }
 
-/// The text between a bookmark's Start and End markers (runs in flow order), or `None` when
-/// no bookmark of that name exists. Reads the model the parser fills
-/// (`collect_bookmarks`) and `insert-bookmark` writes.
-fn bookmark_text(body: &DocxBody, name: &str) -> Option<String> {
-    bookmark_text_at(body, name).map(|(_, text)| text)
-}
-
-/// [`bookmark_text`] with the Start marker's block index — the ` \p ` switch's above/below
-/// compares it against the caret's block. An unclosed bookmark still yields what it wraps.
+/// The text between a bookmark's Start and End markers (runs in flow order), with the
+/// Start marker's block index — the ` \p ` switch's above/below compares it against the
+/// caret's block. An unclosed bookmark still yields what it wraps.
 fn bookmark_text_at(body: &DocxBody, name: &str) -> Option<(usize, String)> {
     let mut started: Option<usize> = None;
     let mut text = String::new();
@@ -1613,15 +1593,6 @@ mod fields_tests {
             panic!("a paragraph")
         };
         assert_eq!(p.fields[0].instruction, " SEQ Figure \\* ARABIC ");
-    }
-
-    fn the_pending_ops_stay_honest() {
-        for op in STUBS {
-            let mut ctx = ctx_with("abc", 0);
-            let e = apply(op, "", &mut ctx).expect_err("no model yet");
-            assert!(!e.starts_with(op), "{op}: {e}");
-            assert!(!e.contains(" ok "), "{op}: {e}");
-        }
     }
 
     /// 2026-11-28 is a Saturday; 09:05:07 is morning, 18:05 is evening.

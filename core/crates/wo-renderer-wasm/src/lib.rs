@@ -3505,6 +3505,9 @@ pub fn get_range_rects(doc_handle: u32, para: u32, start: u32, end: u32) -> Resu
 ///   resuming PAST the inserted text (a replacement containing the query cannot loop).
 ///
 /// One undo step per call. The layout JSON comes back like every mutating call.
+// The wasm boundary: the JS bridge calls this positionally (search dialog), so reshaping
+// the signature into a params object churns bridge + probe callers for no gain.
+#[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
 pub fn replace_matches(
     doc_handle: u32,
@@ -3531,14 +3534,11 @@ pub fn replace_matches(
     if all {
         push_history(doc_handle);
         let mut resume: (usize, usize) = (0, 0); // (flat para, char offset) to search from
-        loop {
-            let Some(m) = matches
-                .iter()
-                .find(|m| (m.para, m.start as usize) >= resume)
-                .copied()
-            else {
-                break;
-            };
+        while let Some(m) = matches
+            .iter()
+            .find(|m| (m.para, m.start as usize) >= resume)
+            .copied()
+        {
             search::replace_match_in_body(&mut body, m.para, m.start, m.end, replacement);
             resume = (m.para, m.start as usize + rep_len);
             caret_to = Some((m.para, m.start as usize + rep_len));
@@ -7161,8 +7161,10 @@ mod tests {
     fn enter_in_a_list_item_continues_the_list() {
         use wo_ooxml::model::{DocxBlock, DocxRun};
 
-        let mut para = DocxParagraph::default();
-        para.style_id = Some("ListParagraph".into());
+        let mut para = DocxParagraph {
+            style_id: Some("ListParagraph".into()),
+            ..DocxParagraph::default()
+        };
         para.properties.num_id = Some(1);
         para.properties.ilvl = Some(2);
         para.runs.push(DocxRun {
@@ -7627,7 +7629,6 @@ mod tests {
         };
         let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
         model_store.lock().unwrap().insert(h, doc);
-        drop(model_store);
         set_cursor(h, CursorPos::default());
 
         apply_formatting(

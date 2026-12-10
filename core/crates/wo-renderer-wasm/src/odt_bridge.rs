@@ -159,19 +159,6 @@ fn spans_to_runs(spans: &[TextSpan], fallback_text: &str) -> Vec<DocxRun> {
         .collect()
 }
 
-/// Runs of a list item: the item's first paragraph's spans (or plain text).
-fn list_item_runs(li: &OdfListItem) -> Vec<DocxRun> {
-    for item in &li.content {
-        if let OdfTextContent::Paragraph(p) = item {
-            let runs = spans_to_runs(&p.spans, &p.text);
-            if !runs.is_empty() {
-                return runs;
-            }
-        }
-    }
-    Vec::new()
-}
-
 /// Flatten an ODF list tree into numbered paragraphs. Nested lists arrive
 /// both as a list-item's content list and (with their items' own
 /// nesting_level) at deeper depths; items carry the level to restore w:ilvl.

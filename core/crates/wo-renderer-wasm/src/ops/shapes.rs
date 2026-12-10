@@ -318,7 +318,9 @@ fn send_backward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// The horizontal side of a shape's float (the layout's margin choice).
+/// The horizontal side of a shape's float (the layout's margin choice) — the align-shapes
+/// tests assert against it; production code reads the float's `align` directly.
+#[cfg(test)]
 fn float_side(shape: &DocxShape) -> &str {
     shape
         .float

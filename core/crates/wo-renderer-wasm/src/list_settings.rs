@@ -644,7 +644,7 @@ mod tests {
         );
         let mx = paras[0]["markerX"].as_f64().unwrap();
         assert!(
-            (mx - (96.0 + ((567.0 - 360.0)) / 20.0 * (96.0 / 72.0))).abs() < 0.5,
+            (mx - (96.0 + (567.0 - 360.0) / 20.0 * (96.0 / 72.0))).abs() < 0.5,
             "marker in the gutter, got {mx}"
         );
     }

@@ -544,8 +544,8 @@ const SHAPE_RING: &str = "2F6FED";
 /// faces on the host; wasm engines load Liberation into the LAYOUT engine's library, which
 /// is not clonable — so shape text is best-effort by design, the geometry never is.
 pub fn rasterize_shape_png(shape: &DocxShape, width_px: u32, height_px: u32) -> Vec<u8> {
-    let w = width_px.max(2).min(4096);
-    let h = height_px.max(2).min(4096);
+    let w = width_px.clamp(2, 4096);
+    let h = height_px.clamp(2, 4096);
     let mut canvas = Canvas::new(w, h);
     canvas.set_font_library(FontLibrary::new());
     let fill = shape

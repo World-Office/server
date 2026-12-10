@@ -72,7 +72,9 @@ fn make_field(instruction: &str, shown: &str) -> DocxField {
 }
 
 /// The runs of a complex field: begin / instruction / separate / result / end — or, with
-/// `shown` `None` (an XE mark), just begin / instruction / end: invisible, like Word's.
+/// `shown` `None`, just begin / instruction / end. Test fixtures only (the ops build
+/// their runs through [`fields::field_runs`] / `insert_field_runs_at_caret`).
+#[cfg(test)]
 fn field_runs(instruction: &str, shown: Option<&str>) -> Vec<DocxRun> {
     let mut runs = vec![
         DocxRun {
@@ -193,16 +195,6 @@ fn toc_range(instruction: &str) -> (u32, u32) {
     (lo, hi.min(9))
 }
 
-/// The document's headings in `lo..=hi`, in order: `(level, text)` of every paragraph whose
-/// outline level is in range (the Heading buttons set it) — skipping the paragraphs that
-/// carry a TOC themselves (an updated TOC must never collect its own lines as entries).
-fn collect_headings(body: &DocxBody, lo: u32, hi: u32) -> Vec<(u32, String)> {
-    collect_headings_with_blocks(body, lo, hi)
-        .into_iter()
-        .map(|(_, level, text)| (level, text))
-        .collect()
-}
-
 /// [`collect_headings`] with the block index each heading lives at — the bookmark mint
 /// and the page measurement are block-indexed.
 fn collect_headings_with_blocks(body: &DocxBody, lo: u32, hi: u32) -> Vec<(usize, u32, String)> {
@@ -220,19 +212,6 @@ fn collect_headings_with_blocks(body: &DocxBody, lo: u32, hi: u32) -> Vec<(usize
             (lo <= level && level <= hi).then_some((bi, level, para_text(p).trim().to_string()))
         })
         .collect()
-}
-
-/// The cached result for a TOC of `headings`: one line per entry, sub-levels indented two
-/// spaces per level below `lo`; Word's placeholder when there is nothing to collect.
-fn toc_result(headings: &[(u32, String)], lo: u32) -> String {
-    if headings.is_empty() {
-        return "No table of contents entries found.".into();
-    }
-    headings
-        .iter()
-        .map(|(level, text)| format!("{}{}", "  ".repeat(level.saturating_sub(lo) as usize), text))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// The `(instruction, separate, end)` run spans of `para`'s TOC fields — one per catalogue

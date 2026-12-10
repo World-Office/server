@@ -1637,12 +1637,6 @@ impl WopiLockStore {
         guard.get(file_id).cloned()
     }
 
-    /// True when `file_id` currently holds exactly `lock_id`.
-    fn holds(&self, file_id: &str, lock_id: &str) -> bool {
-        self.live(file_id)
-            .is_some_and(|lock| lock.lock_id == lock_id)
-    }
-
     /// POST X-WOPI-Override: LOCK — acquire the lock, or reaffirm it when
     /// the same id already holds it. A different live id → conflict.
     pub(crate) fn acquire(&self, file_id: &str, lock_id: &str) -> LockOutcome {

@@ -2485,13 +2485,13 @@ async fn wopi_put_relative_file_rejects_unsafe_names() {
 
     // Nothing leaked into the store.
     let listing = std::fs::read_dir(dir.join("docs"));
-    match listing {
-        Ok(entries) => assert_eq!(
+    // docs dir never created — also fine
+    if let Ok(entries) = listing {
+        assert_eq!(
             entries.count(),
             0,
             "rejected PutRelativeFile calls must not write files"
-        ),
-        Err(_) => {} // docs dir never created — also fine
+        );
     }
 
     std::fs::remove_dir_all(&dir).ok();

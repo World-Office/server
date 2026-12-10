@@ -1134,7 +1134,6 @@ pub async fn plugins() -> Json<serde_json::Value> {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use tower::ServiceExt;
 
     #[test]
     fn test_valid_doc_id() {

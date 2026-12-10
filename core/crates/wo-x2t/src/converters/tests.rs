@@ -67,7 +67,7 @@ use super::*;
 use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet};
 
 #[cfg(test)]
-mod tests {
+mod converter_tests {
     // 1x1 red PNG as a data URL — the exact shape the editor sends on save.
     const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
