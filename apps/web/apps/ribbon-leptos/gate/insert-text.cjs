@@ -1,7 +1,9 @@
 // Gate probe for the insert_text ops module.
 // Date & Time (Layout > Header & Footer) and Symbol (Insert > Objects) insert the CURRENT date
-// text / the picked symbol through the engine's insert_text; drop cap, text box, text art, text
-// from file, equation, field and page number are owned with their exact honest Err status.
+// text / the picked symbol through the engine's insert_text; drop cap answers its honest
+// pending status, text-from-file is driven through the sweep's one-shot hook, and text box /
+// text art / equation are alive pick-a prompts — each opens the shapes panel with its exact
+// prompt (their completion path is the shapes gate's, sections 2 and 6).
 // Every FAIL line fails the gate (module-scope counter); page errors are FAILs.
 const { chromium } = require('@playwright/test');
 
@@ -131,29 +133,73 @@ async function run() {
   await page.waitForFunction(() => !document.querySelector('#ops-insert-text.open'));
   check('Escape closes the panel', (await page.locator('#ops-insert-text.open').count()) === 0);
 
-  // ── 3. the honest Errs: exact status, nothing inserted ─────────────────────────────────
-  const errs = [
-    ['#tab-insert', '#insert-drop-cap', 'dropCap', 'the engine has no drop-cap op (a dropped capital is a frame-bound run, not a paragraph property)'],
-    ['#tab-insert', '#insert-text-box', 'textBox', 'the engine has no text-box op (a text box is a floating shape with text)'],
-    ['#tab-insert', '#insert-text-art', 'textArt', 'the engine has no text-art op (WordArt is a styled floating shape)'],
-    ['#tab-insert', '#text-from-file', 'textFromFile', 'text from file needs a browser file picker'],
-    ['#tab-insert', '#insert-equation', 'equation', 'the engine has no equation op (OMML is stored, never laid out)'],
+  // ── 3. The family's honest answers: drop cap is pending (the engine run model has no
+  //       frame-bound run), text-from-file is driven through the sweep's one-shot hook, and
+  //       the three floating objects are alive pick-a prompts whose panel the shapes gate
+  //       drives to completion ────────────────────────────────────────────────────────────────
+  const PENDING =
+    'dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)';
+  await page.click('[role=tab]#tab-insert');
+  prev = await status();
+  await page.click('#insert-drop-cap');
+  await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
+  check('#insert-drop-cap answers honestly pending', (await status()) === PENDING, await status());
+  check(
+    'drop cap opens no panel',
+    (await page.locator('#ops-insert-text.open').count()) === 0 &&
+      (await page.locator('#ops-shapes.open').count()) === 0,
+  );
+
+  // textFromFile: the sweep's one-shot hook (`window.__WO_TEXT_FROM_FILE__`) supplies the
+  // "picked" file's text, so the gate drives the whole path without a real file dialog.
+  const FILE_TEXT = 'from the picked file';
+  await page.evaluate((t) => {
+    window.__WO_TEXT_FROM_FILE__ = t;
+  }, FILE_TEXT);
+  prev = await status();
+  await page.click('#text-from-file');
+  await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
+  const ff = await status();
+  check(
+    'textFromFile inserts the picked text',
+    ff === `textFromFile ok (${FILE_TEXT.length} chars inserted from the file)`,
+    ff,
+  );
+  await page.keyboard.press('Control+A');
+  sel = await selected();
+  check('the file text is in the document', sel === AFTER_ALL + FILE_TEXT, JSON.stringify(sel));
+  await page.keyboard.press('End');
+  const AFTER_FILE = AFTER_ALL + FILE_TEXT;
+
+  // Text box / text art / equation are ALIVE: each opens the shapes panel in its mode with
+  // the exact pick-a prompt. Typing the text and landing it in the model is the shapes
+  // gate's coverage (textBox/textArt there in its section 2, the equation in section 6) —
+  // this gate pins the prompts and the panel-open behaviour.
+  const prompts = [
+    ['#insert-text-box', 'textBox', "textBox ok (type the text box's text)"],
+    ['#insert-text-art', 'textArt', 'textArt ok (type the WordArt text)'],
+    ['#insert-equation', 'equation', 'equation ok (type the equation in its linear form, e.g. E=mc^2)'],
   ];
-  for (const [tab, id, cmd, gap] of errs) {
-    await page.click(`[role=tab]${tab}`);
-    prev = await status();
+  for (const [id, modeName, want] of prompts) {
+    await page.click('[role=tab]#tab-insert');
     await page.click(id);
-    await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
+    await page.waitForSelector('#ops-shapes.open');
     const got = await status();
-    check(`${id} honest Err`, got === `${cmd} failed — ${gap}`, got);
+    const panelMode = await page.evaluate(() => document.querySelector('#ops-shapes').dataset.mode);
+    check(`${id} opens the shapes panel with its prompt`, got === want && panelMode === modeName, `${got} mode ${panelMode}`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#ops-shapes.open'));
   }
-  check('no panel opened by the Errs', (await page.locator('#ops-insert-text.open').count()) === 0);
+  check(
+    'no insert-text panel opened by any of them',
+    (await page.locator('#ops-insert-text.open').count()) === 0,
+  );
   // An Err leaves the focus on the ribbon button (only real inserts refocus the editor): click
   // the page first so the select-all reaches the editor's input.
   await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
   await page.keyboard.press('Control+A');
   sel = await selected();
-  check('the Errs inserted nothing', sel === AFTER_ALL, JSON.stringify(sel));
+  check('the prompts and drop cap inserted nothing', sel === AFTER_FILE, JSON.stringify(sel));
   await page.keyboard.press('End');
 
   // ── 4. The fields family answers ok (a field is a computed run): exact status, nothing raw ──
