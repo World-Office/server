@@ -105,6 +105,9 @@ async function runLeg(url, leg) {
     check(`${leg}: panel names the resolved backend`, /Backend: http:\/\/127\.0\.0\.1:\d+/.test(backend || ''), backend);
 
     if (leg === 'wired') {
+      // The panels are compact dialogs: display:none until their ribbon button opens them
+      // (ops/ai.rs, 6bcea8921). Click the opener first or page.fill waits forever.
+      await page.click('#ai-chatbot');
       // Type a prompt into the chatbot Run box and click Run.
       await page.fill('#ops-ai-chatbot .ai-prompt', 'summarize this document');
       await page.click('#ops-ai-chatbot .ai-run');
@@ -125,6 +128,7 @@ async function runLeg(url, leg) {
       check('wired: seed text still present before the insert', doc.startsWith('hello'), JSON.stringify(doc.slice(0, 60)));
     } else {
       // Unwired origin: Run must answer honestly and leave the document alone.
+      await page.click('#ai-summarization');
       await page.fill('#ops-ai-summarization .ai-prompt', 'summarize this document');
       await page.click('#ops-ai-summarization .ai-run');
       await page.waitForFunction(() =>
