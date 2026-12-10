@@ -420,6 +420,14 @@ impl Doc {
         wo_renderer_wasm::select_range(self.0, para as u32, start, end, s, o, m)
     }
 
+    /// The Bookmarks dialog's Go to: select the bookmark's range (anchor at its start marker,
+    /// caret at its end — [`Self::select_range`]'s shape) and re-layout. An unknown name is
+    /// the engine's honest Err.
+    pub fn goto_bookmark(&self, name: &str) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::goto_bookmark(self.0, name, s, o, m)
+    }
+
     /// Highlight rectangles for an explicit range (a match), per page — what the find dialog
     /// draws when Highlight results is on.
     pub fn range_rects(&self, para: usize, start: u32, end: u32) -> Vec<Vec<Rect>> {

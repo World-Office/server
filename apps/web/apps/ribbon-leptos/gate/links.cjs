@@ -176,7 +176,9 @@ const url = process.argv[2];
   check('a bad name is refused', s === 'insertBookmark failed — a bookmark name starts with a letter, has no spaces and at most 40 chars', s);
   s = await submit('bm1');
   check('the bookmark lands with an exact status', s === 'insertBookmark ok (bookmark "bm1")', s);
-  check('the engine has the bookmark', (await probe('bookmarks')) === '[{"id":"1","name":"bm1"}]', await probe('bookmarks'));
+  check('the engine has the bookmark (the dialog\u2019s data: position + hidden)',
+    (await probe('bookmarks')) === '[{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false}]',
+    await probe('bookmarks'));
 
   // ── 6. A point bookmark at a bare caret, and Word's duplicate rule
   await focusEditor();
@@ -185,7 +187,9 @@ const url = process.argv[2];
   s = await submit('two');
   check('a point bookmark lands', s === 'insertBookmark ok (bookmark "two")', s);
   const cat = await probe('bookmarks');
-  check('the engine has both bookmarks', cat === '[{"id":"1","name":"bm1"},{"id":"2","name":"two"}]', cat);
+  check('the engine has both bookmarks',
+    cat === '[{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false},{"id":"2","name":"two","para":0,"offset":0,"hidden":false}]',
+    cat);
   await openButton('#insert-bookmark');
   s = await submit('bm1');
   check('a duplicate name is refused', s === 'insertBookmark failed — a bookmark named `bm1` already exists', s);

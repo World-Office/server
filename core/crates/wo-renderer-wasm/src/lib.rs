@@ -4501,8 +4501,8 @@ pub fn apply_structure_op(
 }
 
 /// [`apply_structure_op`] for the ops that take a value: `insert-hyperlink` (the address, or
-/// the JSON `{address, anchor, display, tooltip}` link spec) and
-/// `insert-bookmark` (the name). Every other op ignores `value`.
+/// the JSON `{address, anchor, display, tooltip}` link spec), `insert-bookmark` (the name)
+/// and `remove-bookmark` (the name). Every other op ignores `value`.
 #[wasm_bindgen]
 pub fn apply_structure_op_with_value(
     doc_handle: u32,
@@ -4720,6 +4720,7 @@ pub fn apply_structure_op_with_value(
         "insert-hyperlink" => insert_hyperlink(doc_handle, &mut body, ranged, cursor, value)?,
         "remove-hyperlink" => remove_hyperlink(doc_handle, &mut body, ranged, cursor)?,
         "insert-bookmark" => insert_bookmark(&mut body, ranged, cursor, value)?,
+        "remove-bookmark" => remove_bookmark(&mut body, value)?,
         "set-text-direction-ltr" => {
             if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
                 para.properties.bidi = false;
@@ -5151,6 +5152,32 @@ pub(crate) fn insert_bookmark(
     Ok(())
 }
 
+/// Drop the bookmark named `value`: its marker runs (Start/End, id-matched — the runs are
+/// empty, so removal leaves the text intact) and its catalogue entry. An unknown name is an
+/// honest Err. Save + reopen sees no trace of it (the serializer writes only live markers).
+pub(crate) fn remove_bookmark(body: &mut DocxBody, value: &str) -> Result<(), String> {
+    let name = value.trim();
+    let Some(id) = body
+        .bookmarks
+        .iter()
+        .find(|b| b.name.as_deref() == Some(name))
+        .map(|b| b.id.clone())
+    else {
+        return Err(format!("there is no bookmark named `{name}`"));
+    };
+    let is_marker = |r: &DocxRun| {
+        matches!(&r.bookmark, Some(BookmarkMarker::Start(b)) if b.id == id)
+            || matches!(&r.bookmark, Some(BookmarkMarker::End(e)) if *e == id)
+    };
+    for path in flat_paragraphs(body) {
+        if let Some(para) = paragraph_at_mut(body, path) {
+            para.runs.retain(|r| !is_marker(r));
+        }
+    }
+    body.bookmarks.retain(|b| b.id != id);
+    Ok(())
+}
+
 /// Put `marker` into flat paragraph `pi` at char offset `off`, splitting the run that holds
 /// the offset inside it (OOXML markers live between runs).
 pub(crate) fn insert_marker(
@@ -5221,16 +5248,135 @@ pub fn dump_model(doc_handle: u32) -> Result<String, String> {
     serde_json::to_string(&v).map_err(|e| e.to_string())
 }
 
-/// The document's bookmarks as JSON — `[{"id":"1","name":"bm1"}, …]` in document order.
+/// The document's bookmarks as JSON — one object per catalogue entry in catalogue order:
+/// `{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false}`. `para`/`offset` place the
+/// bookmark's START marker in the caret's unit (flat paragraph index + char offset — where
+/// "Go to" lands and the key the dialog's position sort orders by); `hidden` is Word's rule —
+/// names starting with `_` (`_Toc…`, `_GoBack`) are the machinery's own bookmarks, which the
+/// Bookmarks dialog hides until "Hidden bookmarks" is ticked.
 #[wasm_bindgen]
 pub fn get_bookmarks(doc_handle: u32) -> Result<String, String> {
     let body = extract_body(doc_handle)?;
-    let list: Vec<serde_json::Value> = body
+    let flat = flat_paragraphs(&body);
+    let list: Vec<BookmarkJson> = body
         .bookmarks
         .iter()
-        .map(|b| serde_json::json!({ "id": b.id, "name": b.name }))
+        .map(|b| {
+            let (para, offset) = bookmark_start_pos(&body, &flat, &b.id);
+            BookmarkJson {
+                id: b.id.as_str(),
+                name: b.name.as_deref(),
+                para,
+                offset,
+                hidden: b.name.as_deref().map(|n| n.starts_with('_')).unwrap_or(false),
+            }
+        })
         .collect();
     serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+/// One `get_bookmarks` entry (serde keeps the declaration order — the probe pins the shape).
+#[derive(Serialize)]
+struct BookmarkJson<'a> {
+    id: &'a str,
+    name: Option<&'a str>,
+    para: usize,
+    offset: usize,
+    hidden: bool,
+}
+
+/// Where the bookmark's START marker sits: (flat paragraph index, char offset into that
+/// paragraph). A catalogue entry with no marker left in the model (a corrupt document) reads
+/// as paragraph 0 — the dialog still lists and removes it by name.
+fn bookmark_start_pos(body: &DocxBody, flat: &[BlockPath], id: &str) -> (usize, usize) {
+    for (para, path) in flat.iter().enumerate() {
+        let Some(p) = paragraph_at(body, *path) else {
+            continue;
+        };
+        let mut offset = 0usize;
+        for run in &p.runs {
+            if matches!(&run.bookmark, Some(BookmarkMarker::Start(b)) if b.id == id) {
+                return (para, offset);
+            }
+            offset += run.text.chars().count();
+        }
+    }
+    (0, 0)
+}
+
+/// The bookmark's range as the caret's unit — `(start para, start offset, end para, end
+/// offset)` from the marker runs. An unknown name is an honest Err; markers the model lost
+/// with (the same corrupt-document case) make the range the catalogue position can still
+/// answer for — the START scan above — so a missing END collapses the range onto its start.
+fn bookmark_range(body: &DocxBody, name: &str) -> Result<(usize, usize, usize, usize), String> {
+    let name = name.trim();
+    let Some(id) = body
+        .bookmarks
+        .iter()
+        .find(|b| b.name.as_deref() == Some(name))
+        .map(|b| b.id.clone())
+    else {
+        return Err(format!("there is no bookmark named `{name}`"));
+    };
+    let flat = flat_paragraphs(body);
+    let mut start = None;
+    let mut end = None;
+    for (para, path) in flat.iter().enumerate() {
+        let Some(p) = paragraph_at(body, *path) else {
+            continue;
+        };
+        let mut offset = 0usize;
+        for run in &p.runs {
+            match &run.bookmark {
+                Some(BookmarkMarker::Start(b)) if b.id == id => start = start.or(Some((para, offset))),
+                Some(BookmarkMarker::End(e)) if *e == id => end = end.or(Some((para, offset))),
+                _ => {}
+            }
+            offset += run.text.chars().count();
+        }
+    }
+    let Some((sp, sc)) = start else {
+        return Err(format!("the bookmark `{name}` has no start marker"));
+    };
+    let (ep, ec) = end.unwrap_or((sp, sc));
+    Ok((sp, sc, ep, ec))
+}
+
+/// Put the selection ON the bookmark named `name` — anchor at its start marker, caret at its
+/// end marker (the whole range selected, [`select_range`]'s shape; a point bookmark collapses
+/// the caret onto the marker) — and re-layout: the Bookmarks dialog's "Go to". The layout is
+/// the same call the find dialog's Next/Previous jump scrolls from.
+#[wasm_bindgen]
+pub fn goto_bookmark(
+    doc_handle: u32,
+    name: &str,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let (sp, sc, ep, ec) = bookmark_range(&body, name)?;
+    let cursor = get_cursor(doc_handle);
+    set_anchor(
+        doc_handle,
+        CursorPos {
+            page: 0,
+            para: sp,
+            line: 0,
+            char_idx: sc,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para: ep,
+            char_idx: ec,
+            ..cursor
+        },
+    );
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
 }
 
 /// The hyperlink under the current selection — the Link dialog's read side (prefill and

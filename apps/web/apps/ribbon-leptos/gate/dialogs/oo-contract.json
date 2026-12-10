@@ -282,47 +282,47 @@
     {
      "key": "strAllCaps",
      "label": "All caps",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strBorders",
      "label": "Borders & Fill",
-     "reason": "the Borders & Fill tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only)"
+     "reason": "the Borders & Fill tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
     },
     {
      "key": "strDoubleStrike",
      "label": "Double strikethrough",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strMargins",
      "label": "Paddings",
-     "reason": "the Paddings tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only)"
+     "reason": "the Paddings tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
     },
     {
      "key": "strParagraphFont",
      "label": "Font",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only)"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
     },
     {
      "key": "strSmallCaps",
      "label": "Small caps",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strStrike",
      "label": "Strikethrough",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strSubscript",
      "label": "Subscript",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strSuperscript",
      "label": "Superscript",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "strSuppressLineNumbers",
@@ -332,12 +332,12 @@
     {
      "key": "strTabs",
      "label": "Tabs",
-     "reason": "the Tabs tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only)"
+     "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
     },
     {
      "key": "textAll",
      "label": "All",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textBodyText",
@@ -347,22 +347,22 @@
     {
      "key": "textContext",
      "label": "Contextual",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textContextDiscret",
      "label": "Contextual and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textContextHistDiscret",
      "label": "Contextual, historical and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textContextHistorical",
      "label": "Contextual and historical",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textDirLtr",
@@ -377,17 +377,17 @@
     {
      "key": "textDiscret",
      "label": "Discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textHistorical",
      "label": "Historical",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textHistoricalDiscret",
      "label": "Historical and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textLevel",
@@ -397,42 +397,42 @@
     {
      "key": "textNone",
      "label": "None",
-     "reason": "the Tabs tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only)"
+     "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
     },
     {
      "key": "textStandard",
      "label": "Standard only",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardContext",
      "label": "Standard and contextual",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardContextDiscret",
      "label": "Standard, contextual and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardContextHist",
      "label": "Standard, contextual and historical",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardDiscret",
      "label": "Standard and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardHistDiscret",
      "label": "Standard, historical and discretionary",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     },
     {
      "key": "textStandardHistorical",
      "label": "Standard and historical",
-     "reason": "the Font tab is deferred by the spec (Spec \u00a75 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
     }
    ],
    "oo_key_count": 54,
@@ -441,7 +441,7 @@
     "#para-special-by",
     "#para-line-value"
    ],
-   "extra_inputs_note": "OO labels these two spinners from its HTML template (numSpecialBy, the line-rule value) \u2014 they carry no DE.Views.ParagraphSettingsAdvanced locale key, so they are declared here instead of in fields."
+   "extra_inputs_note": "OO labels these two spinners from its HTML template (numSpecialBy, the line-rule value) — they carry no DE.Views.ParagraphSettingsAdvanced locale key, so they are declared here instead of in fields."
   },
   "link": {
    "oo": "web-apps/documenteditor/main/app/view/HyperlinkSettingsDialog.js",
@@ -618,7 +618,7 @@
     {
      "key": "textInside",
      "label": "Inside",
-     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) \u2014 declared, not shown"
+     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
     },
     {
      "key": "textMirrorMargins",
@@ -628,17 +628,17 @@
     {
      "key": "textOutside",
      "label": "Outside",
-     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) \u2014 declared, not shown"
+     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
     },
     {
      "key": "txtMarginsH",
      "label": "Top and bottom margins are too high for a given page height",
-     "reason": "OO's validation warning when the top+bottom margins exceed the page height; the engine lays out oversized margins with a clamped content box and no warning \u2014 not implemented"
+     "reason": "OO's validation warning when the top+bottom margins exceed the page height; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
     },
     {
      "key": "txtMarginsW",
      "label": "Left and right margins are too wide for a given page width",
-     "reason": "OO's validation warning when the left+right margins exceed the page width; the engine lays out oversized margins with a clamped content box and no warning \u2014 not implemented"
+     "reason": "OO's validation warning when the left+right margins exceed the page width; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
     }
    ],
    "oo_key_count": 17,
@@ -699,7 +699,7 @@
    "locale": "DE.Views.ListSettingsDialog",
    "title": "List settings",
    "entries": [
-    "Home > Paragraph > List settings ... (the WO ribbon button \u2014 OO reaches the same dialog from the bullets/numbering dropdown, controller/Toolbar.js, and the WO ribbon has no dropdown)"
+    "Home > Paragraph > List settings ... (the WO ribbon button — OO reaches the same dialog from the bullets/numbering dropdown, controller/Toolbar.js, and the WO ribbon has no dropdown)"
    ],
    "open": [
     [
@@ -821,7 +821,7 @@
     {
      "key": "textBold",
      "label": "Bold",
-     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry \u2014 the serializer would drop it"
+     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
     },
     {
      "key": "textHide",
@@ -831,7 +831,7 @@
     {
      "key": "textItalic",
      "label": "Italic",
-     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry \u2014 the serializer would drop it"
+     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
     },
     {
      "key": "textMore",
@@ -841,12 +841,12 @@
     {
      "key": "txtColor",
      "label": "Color",
-     "reason": "the number's color lives in the level's w:rPr, which the numbering model does not carry \u2014 the serializer would drop it"
+     "reason": "the number's color lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
     },
     {
      "key": "txtFontName",
      "label": "Font",
-     "reason": "the number's typeface lives in the level's w:rPr, which the numbering model does not carry \u2014 the serializer would drop it"
+     "reason": "the number's typeface lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
     },
     {
      "key": "txtLikeText",
@@ -876,12 +876,12 @@
     {
      "key": "txtSize",
      "label": "Size",
-     "reason": "the bullet character's font size lives in the level's w:rPr, which the numbering model (DocxNumLevel) does not carry \u2014 the serializer would drop it"
+     "reason": "the bullet character's font size lives in the level's w:rPr, which the numbering model (DocxNumLevel) does not carry — the serializer would drop it"
     },
     {
      "key": "txtSymbol",
      "label": "Symbol",
-     "reason": "the engine has no symbol picker; the bullet glyphs are the renderer's fixed \u2022\u25e6\u25aa cycle, offered directly in the Number format combo"
+     "reason": "the engine has no symbol picker; the bullet glyphs are the renderer's fixed •◦▪ cycle, offered directly in the Number format combo"
     },
     {
      "key": "txtTabStop",
@@ -999,7 +999,7 @@
     {
      "key": "textRadioStyle",
      "label": "Style",
-     "reason": "same collection limit as Selected styles \u2014 the table is built from outline levels, not from per-style mappings"
+     "reason": "same collection limit as Selected styles — the table is built from outline levels, not from per-style mappings"
     },
     {
      "key": "txtCurrent",
@@ -1049,7 +1049,7 @@
     {
      "key": "textNone",
      "label": "None",
-     "reason": "a label-less table of figures is not offered \u2014 the engine collects the captions of one named label ( TOC \\c / \\a )"
+     "reason": "a label-less table of figures is not offered — the engine collects the captions of one named label ( TOC \\c / \\a )"
     }
    ],
    "oo_key_count": 24,
@@ -1231,13 +1231,13 @@
    "status": "shipped"
   },
   "figures": {
-   "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js (type 1 \u2014 the same view, the figures window)",
+   "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js (type 1 — the same view, the figures window)",
    "locale": "DE.Views.TableOfContentsSettings",
    "title": "Table of figures",
    "dom": "toc",
    "entries": [
     "References > Captions > Table of Figures (the OO window this golden measures, census-oo-dialogs.json)",
-    "the WO figures tab of the Table of contents dialog (one window, two tabs \u2014 OO's two windows share this shell)"
+    "the WO figures tab of the Table of contents dialog (one window, two tabs — OO's two windows share this shell)"
    ],
    "open": [
     [
@@ -1301,6 +1301,44 @@
     }
    ],
    "oo_key_count": 7,
+   "status": "shipped"
+  },
+  "bookmarks": {
+   "oo": "web-apps/documenteditor/main/app/view/BookmarksDialog.js (window-bookmarks)",
+   "locale": "DE.Views.BookmarksDialog",
+   "title": "Bookmarks",
+   "entries": [
+    "Insert > Link split button > Bookmark (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the References tab's 'Bookmarks ...' button next to Bookmark"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#bookmarks-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textSort",
+     "label": "Sort by",
+     "kind": "choice",
+     "wo": "#bookmarks-sort"
+    },
+    {
+     "key": "textHidden",
+     "label": "Hidden bookmarks",
+     "kind": "bool",
+     "wo": "#bookmarks-hidden"
+    }
+   ],
+   "extra_inputs": [
+    "#bookmarks-name",
+    "#bookmarks-position",
+    "#bookmarks-list"
+   ],
+   "notes": "the census records the sort radio as ONE key (textSort — 'Sort by' is the group label; the options are textName/Name and textLocation/Location, so the second radio is #bookmarks-position) and the flag as the other; the name input (textBookmarkName) and the list (the view template's bookmarks-list) have no locale key, like the figures golden's caption combo — the five buttons (Add/Go to/Get link/Delete/Close) are probed in the behaviour",
+   "deferred": [],
+   "oo_key_count": 2,
    "status": "shipped"
   }
  }
