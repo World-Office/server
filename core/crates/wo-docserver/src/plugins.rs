@@ -469,7 +469,8 @@ mod tests {
     use super::*;
 
     fn require_send<F: std::future::Future + Send>(f: F) {
-        let _ = f;
+        // Compile-time Send probe only — the future is never polled or awaited.
+        std::mem::drop(f);
     }
 
     #[test]

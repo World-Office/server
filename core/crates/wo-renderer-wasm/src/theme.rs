@@ -333,7 +333,10 @@ pub(crate) fn release(handle: u32) {
 }
 
 #[cfg(test)]
+// The tests read a few-KiB XML parts straight out of an in-memory zip (`Cursor` over a
+// `Vec`); a BufReader would wrap memory with memory — clippy::unbuffered_bytes is noise here.
 mod tests {
+    #![allow(clippy::unbuffered_bytes)]
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 

@@ -604,6 +604,10 @@ pub fn compute_selection_rects(
 /// ≈ `used / n` height and shifts each run to its column's left edge at the content
 /// edge, preserving the run's vertical rhythm (a uniform shift — every column's items
 /// start at the content edge either way, so the per-run offsets survive the move).
+// The mutable side-channels (comment/revision/field marks), the model and the two
+// geometry records are eight genuinely distinct inputs; a `BalanceCtx` struct would just
+// relocate this list to its constructor — the callers pass exactly these locals.
+#[allow(clippy::too_many_arguments)]
 pub fn balance_columns(
     page: &mut LaidOutPage,
     marks: &mut Vec<CommentMark>,
@@ -1409,7 +1413,17 @@ impl LayoutEngine {
         margin_pt: f32,
     ) -> Vec<LaidOutPage> {
         let (page_w_pt, page_h_pt) = self.page_dimensions_pt(page_size, orientation);
-        self.layout_document_sized(body, page_w_pt, page_h_pt, margin_pt, margin_pt, margin_pt, margin_pt)
+        self.layout_document_sized(
+            body,
+            PageGeometry {
+                w: page_w_pt,
+                h: page_h_pt,
+                t: margin_pt,
+                b: margin_pt,
+                l: margin_pt,
+                r: margin_pt,
+            },
+        )
     }
 
     /// Layout with a FULL per-handle geometry record (points): page width/height and the
@@ -1417,22 +1431,15 @@ impl LayoutEngine {
     /// in `lib.rs` — is what a page-setup dialog applies; when no record exists the
     /// legacy `(page_size, orientation, margin_pt)` path above is the whole truth.
     pub fn layout_document_geometry(&mut self, body: &DocxBody, geo: &PageGeometry) -> Vec<LaidOutPage> {
-        self.layout_document_sized(body, geo.w, geo.h, geo.t, geo.b, geo.l, geo.r)
+        self.layout_document_sized(body, *geo)
     }
 
-    /// The shared body of both entries: the page box and content block from explicit
-    /// point values (page w/h + the four margins, per side).
-    /// point values (page w/h + the four margins, per side).
-    fn layout_document_sized(
-        &mut self,
-        body: &DocxBody,
-        page_w_pt: f32,
-        page_h_pt: f32,
-        margin_top_pt: f32,
-        margin_bottom_pt: f32,
-        margin_left_pt: f32,
-        margin_right_pt: f32,
-    ) -> Vec<LaidOutPage> {
+    /// The shared body of both entries: the page box and content block from the explicit
+    /// point geometry (page w/h + the four margins, per side).
+    fn layout_document_sized(&mut self, body: &DocxBody, geo: PageGeometry) -> Vec<LaidOutPage> {
+        let (page_w_pt, page_h_pt) = (geo.w, geo.h);
+        let (margin_top_pt, margin_bottom_pt) = (geo.t, geo.b);
+        let (margin_left_pt, margin_right_pt) = (geo.l, geo.r);
         let margin_px = margin_left_pt * PT_TO_PX;
         let content_w_px = (page_w_pt - margin_left_pt - margin_right_pt) * PT_TO_PX;
         let content_h_px = (page_h_pt - margin_top_pt - margin_bottom_pt) * PT_TO_PX;
@@ -2426,6 +2433,10 @@ impl LayoutEngine {
     /// intrusion). A float whose band the line does not overlap narrows nothing — text resumes
     /// the full width just below it: the wrap-around the shapes family's `wrapping` control
     /// names.
+    // Six per-line scalars (y, height, indents, line number, max width) plus the float
+    // rects, all from ONE call site; a `LineBox` struct would move the same list into its
+    // constructor without removing the swap hazard between two same-typed f32s.
+    #[allow(clippy::too_many_arguments)]
     fn line_text_bounds(
         &self,
         y: f32,
@@ -2458,6 +2469,10 @@ impl LayoutEngine {
         (left, (right - left).max(0.0))
     }
 
+    // The layout engine's core: the paragraph, its path, six positioning scalars and the
+    // float rects are each read at their own point in ~300 lines of flow code; a
+    // `ParagraphCtx` struct would churn the recursive call chain for no behavioural gain.
+    #[allow(clippy::too_many_arguments)]
     fn layout_paragraph(
         &mut self,
         para: &DocxParagraph,
@@ -3692,9 +3707,11 @@ mod tests {
 
         let para_with_highlight = |hl: Option<&str>| {
             let mut para = DocxParagraph::default();
-            let mut run = DocxRun::default();
-            run.text = "hello".into();
-            run.highlight = hl.map(|s| s.to_string());
+            let run = DocxRun {
+                text: "hello".into(),
+                highlight: hl.map(|s| s.to_string()),
+                ..DocxRun::default()
+            };
             para.runs.push(run);
             para
         };
@@ -3760,8 +3777,10 @@ mod tests {
 
         let para = |fill: Option<&str>, sides: Option<[bool; 4]>| {
             let mut para = DocxParagraph::default();
-            let mut run = DocxRun::default();
-            run.text = "hello".into();
+            let run = DocxRun {
+                text: "hello".into(),
+                ..DocxRun::default()
+            };
             para.runs.push(run);
             para.properties.shading = fill.map(|s| s.to_string());
             let side = || DocxBorder {
@@ -3864,8 +3883,10 @@ mod tests {
         let para = |texts: &[&str]| {
             let mut para = DocxParagraph::default();
             for t in texts {
-                let mut run = DocxRun::default();
-                run.text = (*t).into();
+                let run = DocxRun {
+                    text: (*t).into(),
+                    ..DocxRun::default()
+                };
                 para.runs.push(run);
             }
             DocxBlock::Paragraph(para)
@@ -4009,20 +4030,30 @@ mod tests {
         use wo_ooxml::model::{CommentAnchor, DocxBlock, DocxRun};
 
         let mut para = DocxParagraph::default();
-        let mut run = DocxRun::default();
-        run.text = "abc ".into();
+        let run = DocxRun {
+            text: "abc ".into(),
+            ..DocxRun::default()
+        };
         para.runs.push(run);
-        let mut run = DocxRun::default();
-        run.text = "def".into();
+        let run = DocxRun {
+            text: "def".into(),
+            ..DocxRun::default()
+        };
         para.runs.push(run);
-        let mut run = DocxRun::default();
-        run.comment_anchor = Some(CommentAnchor::Start("7".into()));
+        let run = DocxRun {
+            comment_anchor: Some(CommentAnchor::Start("7".into())),
+            ..DocxRun::default()
+        };
         para.runs.push(run);
-        let mut run = DocxRun::default();
-        run.comment_anchor = Some(CommentAnchor::End("7".into()));
+        let run = DocxRun {
+            comment_anchor: Some(CommentAnchor::End("7".into())),
+            ..DocxRun::default()
+        };
         para.runs.push(run);
-        let mut run = DocxRun::default();
-        run.comment_anchor = Some(CommentAnchor::Reference("7".into()));
+        let run = DocxRun {
+            comment_anchor: Some(CommentAnchor::Reference("7".into())),
+            ..DocxRun::default()
+        };
         para.runs.push(run);
 
         let mut body = DocxBody::default();
@@ -4834,12 +4865,16 @@ mod tests {
 
         let (mut engine, lib) = test_fonts();
         let mut para = DocxParagraph::default();
-        let mut plain = DocxRun::default();
-        plain.text = "abc".into();
+        let plain = DocxRun {
+            text: "abc".into(),
+            ..DocxRun::default()
+        };
         para.runs.push(plain);
-        let mut mark = DocxRun::default();
-        mark.text = "1".into();
-        mark.vertical_alignment = Some(VerticalAlignment::Superscript);
+        let mark = DocxRun {
+            text: "1".into(),
+            vertical_alignment: Some(VerticalAlignment::Superscript),
+            ..DocxRun::default()
+        };
         para.runs.push(mark);
         let mut body = DocxBody::default();
         body.blocks.push(DocxBlock::Paragraph(para));
@@ -4906,13 +4941,17 @@ mod tests {
 
         let (mut engine, lib) = test_fonts();
         let mut para = DocxParagraph::default();
-        let mut plain = DocxRun::default();
-        plain.text = "abc def".into();
+        let plain = DocxRun {
+            text: "abc def".into(),
+            ..DocxRun::default()
+        };
         para.runs.push(plain);
-        let mut mark = DocxRun::default();
-        mark.text = "1".into();
-        mark.footnote_rid = Some("1".into());
-        mark.vertical_alignment = Some(VerticalAlignment::Superscript);
+        let mark = DocxRun {
+            text: "1".into(),
+            footnote_rid: Some("1".into()),
+            vertical_alignment: Some(VerticalAlignment::Superscript),
+            ..DocxRun::default()
+        };
         para.runs.push(mark);
         let mut body = DocxBody::default();
         body.blocks.push(DocxBlock::Paragraph(para));
@@ -4987,8 +5026,10 @@ mod tests {
 
         let mut engine = LayoutEngine::new();
         let mut para = DocxParagraph::default();
-        let mut mark = DocxRun::default();
-        mark.footnote_rid = Some("3".into());
+        let mark = DocxRun {
+            footnote_rid: Some("3".into()),
+            ..DocxRun::default()
+        };
         para.runs.push(mark);
         let mut body = DocxBody::default();
         body.blocks.push(DocxBlock::Paragraph(para));
@@ -6021,9 +6062,10 @@ mod tests {
     #[test]
     fn columns_flow_the_body_down_then_across() {
         let (mut engine, _lib) = test_fonts();
-        let mut body = DocxBody::default();
-        body.raw_sect_pr =
-            Some(r#"<w:sectPr><w:cols w:num="3" w:space="240"/></w:sectPr>"#.into());
+        let mut body = DocxBody {
+            raw_sect_pr: Some(r#"<w:sectPr><w:cols w:num="3" w:space="240"/></w:sectPr>"#.into()),
+            ..DocxBody::default()
+        };
         for i in 0..120 {
             let mut p = DocxParagraph::default();
             p.runs.push(DocxRun {
@@ -6084,10 +6126,12 @@ mod tests {
     fn cols_flags_and_widths_travel_and_one_column_is_the_default() {
         let (mut engine, _lib) = test_fonts();
         // sep + an explicit per-column width (what the Width field applies).
-        let mut body = DocxBody::default();
-        body.raw_sect_pr = Some(
-            r#"<w:sectPr><w:cols w:num="2" w:space="120" w:sep="1"><w:col w:w="4000" w:space="120"/><w:col w:w="4000" w:space="120"/></w:cols></w:sectPr>"#.into(),
-        );
+        let mut body = DocxBody {
+            raw_sect_pr: Some(
+                r#"<w:sectPr><w:cols w:num="2" w:space="120" w:sep="1"><w:col w:w="4000" w:space="120"/><w:col w:w="4000" w:space="120"/></w:cols></w:sectPr>"#.into(),
+            ),
+            ..DocxBody::default()
+        };
         let mut p = DocxParagraph::default();
         p.runs.push(DocxRun {
             text: "narrow measure".into(),
@@ -6117,8 +6161,10 @@ mod tests {
             Some(r#"<w:sectPr><w:cols w:space="720"/></w:sectPr>"#),
             Some(r#"<w:sectPr><w:cols w:num="1"/></w:sectPr>"#),
         ] {
-            let mut body = DocxBody::default();
-            body.raw_sect_pr = sect.map(String::from);
+            let mut body = DocxBody {
+                raw_sect_pr: sect.map(String::from),
+                ..DocxBody::default()
+            };
             let mut p = DocxParagraph::default();
             p.runs.push(DocxRun {
                 text: "plain flow".into(),
@@ -6141,9 +6187,10 @@ mod tests {
     #[test]
     fn one_page_columns_balance_evenly() {
         let (mut engine, _lib) = test_fonts();
-        let mut body = DocxBody::default();
-        body.raw_sect_pr =
-            Some(r#"<w:sectPr><w:cols w:num="3" w:space="240" w:sep="1"/></w:sectPr>"#.into());
+        let mut body = DocxBody {
+            raw_sect_pr: Some(r#"<w:sectPr><w:cols w:num="3" w:space="240" w:sep="1"/></w:sectPr>"#.into()),
+            ..DocxBody::default()
+        };
         for i in 0..6 {
             let mut p = DocxParagraph::default();
             p.runs.push(DocxRun {
@@ -6184,9 +6231,10 @@ mod tests {
         }
         let _ = counts;
         // And a multi-page section does not balance: the earlier pages are full.
-        let mut big = DocxBody::default();
-        big.raw_sect_pr =
-            Some(r#"<w:sectPr><w:cols w:num="3" w:space="240"/></w:sectPr>"#.into());
+        let mut big = DocxBody {
+            raw_sect_pr: Some(r#"<w:sectPr><w:cols w:num="3" w:space="240"/></w:sectPr>"#.into()),
+            ..DocxBody::default()
+        };
         for i in 0..160 {
             let mut p = DocxParagraph::default();
             p.runs.push(DocxRun {
@@ -6283,8 +6331,10 @@ mod tests {
         };
         let (mut engine, _lib) = test_fonts();
         let mut lay = |blocks: Vec<DocxBlock>| {
-            let mut body = DocxBody::default();
-            body.blocks = blocks;
+            let body = DocxBody {
+                blocks,
+                ..DocxBody::default()
+            };
             engine.layout_document(&body, "A4", "portrait", 72.0)
         };
         let gap = |pages: &[LaidOutPage]| {
@@ -6413,8 +6463,10 @@ mod tests {
 
         // ON: some line ends in a hyphen, the break lands on one of the dictionary's
         // points of "extraordinary", and the remainder re-flows onto the next line.
-        let mut settings = wo_ooxml::model::DocxSettings::default();
-        settings.auto_hyphenation = Some(true);
+        let mut settings = wo_ooxml::model::DocxSettings {
+            auto_hyphenation: Some(true),
+            ..wo_ooxml::model::DocxSettings::default()
+        };
         let on = lines_of(&mut engine, &body_with(Some(settings.clone())), 280.0);
         let at = on
             .iter()

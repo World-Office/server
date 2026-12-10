@@ -20,10 +20,13 @@ const EN_US_PATTERNS: &str = include_str!(concat!(
     "/../../../assets/dictionaries/en_US/hyph_en_US.dic"
 ));
 
+/// One parsed pattern: its letter key with the gap weight before/after/between letters.
+type Pattern = (Vec<char>, Vec<u8>);
+
 /// The parsed pattern set: every pattern's letter key under its FIRST letter, so a
 /// word's positions only try the handful of patterns that can match there.
 struct Patterns {
-    by_first: HashMap<char, Vec<(Vec<char>, Vec<u8>)>>,
+    by_first: HashMap<char, Vec<Pattern>>,
     /// `LEFTHYPHENMIN` — no break leaves fewer than this many chars on the left.
     left_min: usize,
     /// `RIGHTHYPHENMIN` — …and on the right.
@@ -123,8 +126,10 @@ pub(crate) fn break_points(word: &str) -> Vec<usize> {
     // p-2 (padded[0] is the leading dot). The minima: `left_min` chars before the hyphen,
     // `right_min` after it, counting the word's own chars.
     let mut out = Vec::new();
-    for p in 1..plen {
-        if weight[p] % 2 != 1 || p < 2 {
+    // `weight` starts at the gap after the leading dot (index 0), so skip it — the loop
+    // walks the gaps between the padded chars, the first REAL gap at index 1.
+    for (p, &w) in weight.iter().enumerate().take(plen).skip(1) {
+        if w % 2 != 1 || p < 2 {
             continue;
         }
         let after = p - 2;
@@ -226,8 +231,10 @@ mod hyphenation_tests {
             policy(Some(&DocxSettings::default())).is_none(),
             "off by default"
         );
-        let mut s = DocxSettings::default();
-        s.auto_hyphenation = Some(true);
+        let mut s = DocxSettings {
+            auto_hyphenation: Some(true),
+            ..DocxSettings::default()
+        };
         let p = policy(Some(&s)).expect("auto on");
         assert!(!p.caps, "absent doNotHyphenateCaps = the unticked CAPS box");
         s.do_not_hyphenate_caps = Some(false);

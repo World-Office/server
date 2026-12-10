@@ -5746,7 +5746,7 @@ pub(crate) const ILVL_MARK: char = '\u{E000}';
 
 /// The depth sentinel text for a list item at `depth` (one mark per level).
 pub(crate) fn ilvl_marks(depth: usize) -> String {
-    std::iter::repeat(ILVL_MARK).take(depth).collect()
+    std::iter::repeat_n(ILVL_MARK, depth).collect()
 }
 
 /// Splits a list item's inline content into its nesting depth (the count of

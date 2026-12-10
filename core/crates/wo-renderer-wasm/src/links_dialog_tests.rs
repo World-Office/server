@@ -42,8 +42,11 @@ mod tests {
         apply_structure_op_with_value(h, name, value, GEOM.0, GEOM.1, GEOM.2)
     }
 
-    /// The first paragraph's non-empty runs as `(text, rid, anchor, tooltip)`.
-    fn runs(h: u32) -> Vec<(String, Option<String>, Option<String>, Option<String>)> {
+    /// One laid hyperlink run: `(text, rid, anchor, tooltip)`.
+    type LaidRun = (String, Option<String>, Option<String>, Option<String>);
+
+    /// The first paragraph's non-empty runs.
+    fn runs(h: u32) -> Vec<LaidRun> {
         let body = extract_body(h).expect("body");
         match &body.blocks[0] {
             DocxBlock::Paragraph(p) => p

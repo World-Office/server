@@ -634,42 +634,6 @@ pub async fn ai_ocr(
         "model": model,
     })))
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_run_filters_and_summary() {
-        let s = AgentRunStore::new();
-        s.record("a.docx", "agent=1", "task", 2, 3, 1, "complete");
-        s.record("b.docx", "agent=1", "task", 1, 1, 1, "complete");
-        s.record("a.docx", "agent=2", "task", 5, 9, 4, "budget");
-
-        // doc filter isolates one doc, newest first
-        let by_doc = s.list(100, None, Some("a.docx"));
-        assert_eq!(by_doc.len(), 2);
-        assert!(by_doc.iter().all(|r| r.doc_id == "a.docx"));
-
-        // client filter isolates one agent
-        let by_client = s.list(100, Some("agent=2"), None);
-        assert_eq!(by_client.len(), 1);
-        assert_eq!(by_client[0].ops, 9);
-
-        // combined filters
-        assert_eq!(s.list(100, Some("agent=1"), Some("b.docx")).len(), 1);
-
-        // limit clamps
-        assert_eq!(s.list(1, None, None).len(), 1);
-
-        // summary aggregates per client, newest first
-        let sum = s.summary();
-        assert_eq!(sum.len(), 2);
-        let a1 = sum.iter().find(|v| v["client_id"] == "agent=1").unwrap();
-        assert_eq!(a1["runs"], 2);
-        assert_eq!(a1["ops"], 4);
-        assert_eq!(a1["docs"], 2); // a.docx + b.docx
-    }
-}
 
 // ── Conversion API (ported from the Python docserver) ──────────────────
 
@@ -755,4 +719,40 @@ pub(crate) async fn conversion_formats(State(state): State<AppState>) -> Json<Fo
         .collect();
 
     Json(FormatsResponse { formats: pairs })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_run_filters_and_summary() {
+        let s = AgentRunStore::new();
+        s.record("a.docx", "agent=1", "task", 2, 3, 1, "complete");
+        s.record("b.docx", "agent=1", "task", 1, 1, 1, "complete");
+        s.record("a.docx", "agent=2", "task", 5, 9, 4, "budget");
+
+        // doc filter isolates one doc, newest first
+        let by_doc = s.list(100, None, Some("a.docx"));
+        assert_eq!(by_doc.len(), 2);
+        assert!(by_doc.iter().all(|r| r.doc_id == "a.docx"));
+
+        // client filter isolates one agent
+        let by_client = s.list(100, Some("agent=2"), None);
+        assert_eq!(by_client.len(), 1);
+        assert_eq!(by_client[0].ops, 9);
+
+        // combined filters
+        assert_eq!(s.list(100, Some("agent=1"), Some("b.docx")).len(), 1);
+
+        // limit clamps
+        assert_eq!(s.list(1, None, None).len(), 1);
+
+        // summary aggregates per client, newest first
+        let sum = s.summary();
+        assert_eq!(sum.len(), 2);
+        let a1 = sum.iter().find(|v| v["client_id"] == "agent=1").unwrap();
+        assert_eq!(a1["runs"], 2);
+        assert_eq!(a1["ops"], 4);
+        assert_eq!(a1["docs"], 2); // a.docx + b.docx
+    }
 }
