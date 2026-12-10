@@ -244,6 +244,13 @@ impl Doc {
         wo_renderer_wasm::get_page_geometry(self.0)
     }
 
+    /// The document's column setup (DD-COLUMNS) as JSON `{num,space,sep,width}` (twips,
+    /// from its own sectPr — Word's one-column defaults when absent). The Columns
+    /// dialog's prefill.
+    pub fn columns(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_columns(self.0)
+    }
+
     /// The caret/selection's list state as JSON (DD-LIST prefill): num_id/ilvl plus every
     /// level property the model carries (num_fmt/lvl_text/start/lvl_jc/suff/is_lgl/ind),
     /// resolved from the document's own numbering definition or the renderer's legacy
