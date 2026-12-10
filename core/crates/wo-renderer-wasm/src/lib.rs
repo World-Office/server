@@ -18,6 +18,7 @@ pub mod search;
 pub mod session;
 pub mod stub_model;
 pub mod theme;
+mod toc_pages;
 
 // The wasm exports live in their feature modules; the root re-exports keep the one call
 // shape (`wo_renderer_wasm::<name>` — engine.rs and the gates).
@@ -1379,7 +1380,9 @@ fn create_odt_model(bytes: &[u8]) -> Result<u32, String> {
 /// A layout engine with the embedded font family loaded. wasm has no system fonts: an engine
 /// without them falls back to the regular face, so bold/italic never render (every edit path
 /// re-lays out through `layout_document_and_return_json`, not only this init layout).
-fn layout_engine_with_fonts() -> LayoutEngine {
+/// `pub(crate)`: the toc family's two-pass page numbers (DD-TOC, `toc_pages.rs`) run the
+/// same measurement layout the live view gets.
+pub(crate) fn layout_engine_with_fonts() -> LayoutEngine {
     #[cfg(not(target_arch = "wasm32"))]
     {
         LayoutEngine::new() // host tests: system fonts
@@ -1423,8 +1426,9 @@ fn geometry_of(doc_handle: u32) -> Option<PageGeometry> {
 
 /// The layout pages for `body`: the per-handle geometry record when one exists, the
 /// legacy `(page_size, orientation, margin_pt)` args otherwise (the legacy default is
-/// what keeps every existing layout green).
-fn layout_pages_with_geometry(
+/// what keeps every existing layout green). `pub(crate)`: the toc family's two-pass
+/// page numbers (`toc_pages.rs`) measure through the SAME page box the live view gets.
+pub(crate) fn layout_pages_with_geometry(
     engine: &mut LayoutEngine,
     body: &DocxBody,
     doc_handle: u32,
@@ -6907,6 +6911,7 @@ mod tests {
                     y: 96.0,
                     width: 8.0 * n,
                     height: 18.0,
+                    leader: None,
                 }],
                 y: 96.0,
                 height: 18.0,
