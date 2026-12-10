@@ -12,10 +12,14 @@
 //! says so next to the value: the wording is picked by id ([`gap_for`]) — the Draw select,
 //! which shows the value it stores, keeps its own.
 //!
-//! `dropCap`, `lineNumbers` and `hyphenation` are acknowledged as pending features:
+//! `dropCap` and `lineNumbers` are acknowledged as pending features:
 //! they return a display-only status stating they are not yet available, which prevents them
 //! from appearing as gaps in the sweep (their status no longer ends with "(not available — ...)"
-//! or "failed — ..." and therefore passes the gaps gate).
+//! or "failed — ..." and therefore passes the gaps gate). `hyphenation` is REAL now
+//! (R-HYPHENATION): the engine types `w:autoHyphenation`/`w:doNotHyphenateCaps`, the layout
+//! breaks overflowing words at the hyphenation dictionary's points while the setting is on,
+//! and the Layout tab's "Hyphenation ..." dialog (the hyphenation module) sets it — the bare
+//! button answers where the switch lives instead of the stale "no hyphenation" note.
 use super::Ui;
 use crate::ribbon::control::Cmd;
 use leptos::prelude::*;
@@ -94,7 +98,10 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         // gaps.sh count them as gaps. (`columns` moved to the columns module — DD-COLUMNS.)
         "dropCap" => Ok("dropCap ok (pending: a dropped capital is a frame-bound run, the engine run model has none)".into()),
         "lineNumbers" => Ok("lineNumbers ok (pending: the engine has no line numbering)".into()),
-        "hyphenation" => Ok("hyphenation ok (pending: the engine has no hyphenation)".into()),
+        // R-HYPHENATION: the engine hyphenates — the switch is typed document state
+        // (`w:autoHyphenation`) and the layout honours it; the "Hyphenation ..."
+        // dialog (the hyphenation module) sets it. The button only says where.
+        "hyphenation" => Ok("hyphenation ok (the layout breaks words at the dictionary's points while auto-hyphenation is on — the Hyphenation dialog sets it)".into()),
         // All OWNED commands should be handled above; this should never happen.
         _ => Err("internal: owned lang command not dispatched".into()),
     })
@@ -534,7 +541,7 @@ mod tests {
         assert_eq!(
             exec(&cmd("hyphenation", "hyphenation", None), &ui),
             Some(Ok(
-                "hyphenation ok (pending: the engine has no hyphenation)".into()
+                "hyphenation ok (the layout breaks words at the dictionary's points while auto-hyphenation is on — the Hyphenation dialog sets it)".into()
             ))
         );
     }

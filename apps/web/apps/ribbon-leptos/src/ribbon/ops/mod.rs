@@ -26,6 +26,7 @@ pub mod file;
 pub mod find_replace;
 pub mod font;
 pub mod headers;
+pub mod hyphenation;
 pub mod insert_text;
 pub mod lang;
 pub mod links;
@@ -124,6 +125,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (notes::OWNED, notes::exec),
     (headers::OWNED, headers::exec),
     (columns::OWNED, columns::exec),
+    (hyphenation::OWNED, hyphenation::exec),
     (lang::OWNED, lang::exec),
     (page_decor::OWNED, page_decor::exec),
     (shapes::OWNED, shapes::exec),
@@ -213,6 +215,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <notes::Panel ui/>
         <headers::Panel ui/>
         <columns::Panel ui/>
+        <hyphenation::Panel ui/>
         <lang::Panel ui/>
         <page_decor::Panel ui/>
         <shapes::Panel ui/>
@@ -287,6 +290,7 @@ mod tests {
             ("notes", notes::OWNED),
             ("headers", headers::OWNED),
             ("columns", columns::OWNED),
+            ("hyphenation", hyphenation::OWNED),
             ("lang", lang::OWNED),
             ("page_decor", page_decor::OWNED),
             ("shapes", shapes::OWNED),

@@ -1046,6 +1046,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "hyphenation",
             },
             {
+              id: "hyphenation-dialog",
+              type: "button",
+              icon: "Scissors",
+              label: "Hyphenation ...",
+              command: "hyphenationDialog",
+            },
+            {
               id: "wrapping",
               type: "button",
               icon: "AlignJustify",
