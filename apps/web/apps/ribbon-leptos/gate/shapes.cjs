@@ -2,9 +2,9 @@
 // insert-equation). What the MODEL holds and what the PAINTER draws decide: a pasted data URL
 // lands as a `DocxImage` block after the caret paragraph at its native size and the page
 // canvas shows its pixels (the renderer's image pass); a typed equation lands as OMML (a math
-// marker run the serializer re-emits bare) on its own paragraph, drawn as its linear text; and
-// what the renderer cannot lay out is honest — Shape / Text Box / Text Art answer the engine's
-// refusal (a floating drawing is raw XML the model keeps but never draws). Exit code is the
+// marker run the serializer re-emits bare) on its own paragraph, drawn as its linear text; a
+// bare Shape click really inserts a 120×80 px rect the rasterizer paints; and the typed text
+// box / WordArt land as a bordered / 36-pt bold paragraph in the model. Exit code is the
 // gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const zlib = require('zlib');
@@ -96,7 +96,10 @@ function png(w, h, [r, g, b]) {
       for (let y = 0; y < c.height; y++) {
         for (let x = 0; x < c.width; x++) {
           const i = (y * c.width + x) * 4;
-          if (d[i] > 200 && d[i + 1] < 80 && d[i + 2] < 80) {
+          // NEAR-PURE red only: the picture is (255,0,0). The WordArt type is C00000 and its
+          // anti-aliased blends (up to ~r202 while g stays < 40) must not count — the scan is
+          // the picture's own ink, not "anything reddish".
+          if (d[i] >= 240 && d[i + 1] < 40 && d[i + 2] < 40) {
             box.n++;
             box.minX = Math.min(box.minX, x);
             box.maxX = Math.max(box.maxX, x);
@@ -123,8 +126,6 @@ function png(w, h, [r, g, b]) {
   const RED = png(60, 40, [255, 0, 0]);
   const dataUrl = `data:image/png;base64,${RED.toString('base64')}`;
   const noPicture = 'the picture needs its bytes (a data URL or base64 PNG, JPEG, GIF or BMP)';
-  const REFUSAL =
-    'is a floating drawing the model keeps as raw XML and never draws';
 
   // ── 1. The document: one typed line, no red anywhere
   await page.evaluate(() => window.woSetEditMode(true));
@@ -135,31 +136,92 @@ function png(w, h, [r, g, b]) {
   let red = await redInk();
   check('no picture on the page yet', red.n === 0, `red px ${red.n}`);
 
-  // ── 2. The floating objects: honest refusals, no panel, nothing in the model
+  // ── 2. The floating objects are ALIVE (the shape rasterizer landed): a bare Shape click
+  //       really inserts a 120×80 px accent-blue rect — exact status, the MODEL carries it,
+  //       the page paints its fill; Text Box / Text Art are pick-a prompts whose panel takes
+  //       the text and lands it in the model.
   let m = await model();
-  check('one paragraph in the model', m.blocks.length === 1, `blocks ${m.blocks.length}`);
+  check(
+    'one paragraph in the model, no shapes yet',
+    m.blocks.length === 1 && (m.shapes || []).length === 0,
+    `blocks ${m.blocks.length}, shapes ${(m.shapes || []).length}`,
+  );
   let s = await clickStatus('#insert-shape');
-  check(
-    'Shape refuses honestly',
-    s === `insertShape failed — the renderer lays out no shapes — a shape ${REFUSAL}`,
-    s,
-  );
-  s = await clickStatus('#insert-text-box');
-  check(
-    'Text Box refuses honestly',
-    s === `textBox failed — the renderer lays out no text boxes — a text box ${REFUSAL}`,
-    s,
-  );
-  s = await clickStatus('#insert-text-art');
-  check(
-    'Text Art refuses honestly',
-    s ===
-      'textArt failed — the renderer lays out no WordArt — WordArt is a styled floating drawing the model keeps as raw XML and never draws',
-    s,
-  );
-  check('the refusals open no panel', !(await shown()));
+  check('Shape inserts with an exact status', s === 'insertShape ok (inserted a rect on the page)', s);
+  check('the shape button opens no panel', !(await shown()));
   m = await model();
-  check('the refusals changed nothing', m.blocks.length === 1, `blocks ${m.blocks.length}`);
+  const sh = (m.shapes || [])[0] || {};
+  check(
+    'the model carries the rect (120×80 px, fill 2E74B5, selected, square wrap)',
+    sh.shape_type === 'rect' &&
+      sh.width_emu === 120 * 9525 &&
+      sh.height_emu === 80 * 9525 &&
+      sh.fill === '2E74B5' &&
+      sh.selected === true &&
+      sh.wrap_mode === 'square',
+    JSON.stringify(sh),
+  );
+  await page.waitForTimeout(300);
+  const bluePx = await page.evaluate(() => {
+    const c = document.querySelector('.page canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4)
+      if (Math.abs(d[i] - 46) < 30 && Math.abs(d[i + 1] - 116) < 30 && Math.abs(d[i + 2] - 181) < 30) n++;
+    return n;
+  });
+  check('the rect is painted (2E74B5 ink on the page)', bluePx >= 2000, `blue px ${bluePx}`);
+
+  s = await openPanel('#insert-text-box');
+  check(
+    'Text Box opens the panel with its prompt',
+    s === "textBox ok (type the text box's text)" && (await mode()) === 'textBox',
+    s,
+  );
+  s = await submit('Hello box');
+  check(
+    'the text box lands with an exact status',
+    s === 'textBox ok (inserted "Hello box" as a framed paragraph after the caret)',
+    s,
+  );
+  check('the panel closed after the insert', !(await shown()));
+  m = await model();
+  const box = m.blocks[1] || {};
+  check(
+    'the text box is a bordered paragraph after the caret',
+    m.blocks.length === 2 &&
+      box.kind === 'paragraph' &&
+      box.runs?.[0]?.text === 'Hello box' &&
+      !!box.properties?.borders?.top &&
+      !!box.properties?.borders?.bottom,
+    JSON.stringify(box.properties?.borders || box).slice(0, 200),
+  );
+
+  s = await openPanel('#insert-text-art');
+  check(
+    'Text Art opens the panel with its prompt',
+    s === 'textArt ok (type the WordArt text)' && (await mode()) === 'textArt',
+    s,
+  );
+  s = await submit('Big art');
+  check(
+    'the WordArt lands with an exact status',
+    s === 'textArt ok (inserted "Big art" as 36-pt bold type after the caret)',
+    s,
+  );
+  check('the panel closed after the insert', !(await shown()));
+  m = await model();
+  const art = (m.blocks[1] || {}).runs?.[0] || {};
+  check(
+    'the WordArt is 36-pt bold red type (it takes block 1 — every insert lands at the caret block+1 — pushing the text box to block 2)',
+    m.blocks.length === 3 &&
+      art.text === 'Big art' &&
+      art.bold === true &&
+      art.font_size === 72 &&
+      art.color === 'C00000' &&
+      (m.blocks[2] || {}).runs?.[0]?.text === 'Hello box',
+    JSON.stringify(art),
+  );
 
   // ── 3. The picture button opens the panel in image mode; Escape closes it
   s = await openPanel('#insert-image');
@@ -192,14 +254,14 @@ function png(w, h, [r, g, b]) {
   );
   check('the panel still open', await shown());
   m = await model();
-  check('the refusals changed nothing', m.blocks.length === 1, `blocks ${m.blocks.length}`);
+  check('the refusals changed nothing', m.blocks.length === 3, `blocks ${m.blocks.length}`);
 
   // ── 5. The picture: a DocxImage block after the caret paragraph, its pixels on the page
   s = await submit(dataUrl);
   check('the picture lands with an exact status', s === 'image ok (inserted a 60×40 px picture after the caret)', s);
   check('the panel closed', !(await shown()));
   m = await model();
-  check('the picture is block 1, after the caret paragraph', m.blocks.length === 2 && m.blocks[1].kind === 'image', `blocks ${m.blocks.length}, kinds ${m.blocks.map((b) => b.kind)}`);
+  check('the picture is block 1, after the caret (text box and text art shift to blocks 3 and 2)', m.blocks.length === 4 && m.blocks[1].kind === 'image', `blocks ${m.blocks.length}, kinds ${m.blocks.map((b) => b.kind)}`);
   check(
     'the model carries the native extent (60×40 px at 9525 EMU/px) and the bytes',
     m.blocks[1]?.width_emu === 571500 &&
@@ -251,7 +313,7 @@ function png(w, h, [r, g, b]) {
   );
   check('the panel closed', !(await shown()));
   m = await model();
-  check('the equation is its own paragraph after the caret, before the picture', m.blocks.length === 3 && m.blocks[1].kind === 'paragraph' && m.blocks[2].kind === 'image', `kinds ${m.blocks.map((b) => b.kind)}`);
+  check('the equation is block 1 (the picture shifts to block 2, text art and text box to 3 and 4)', m.blocks.length === 5 && m.blocks[1].kind === 'paragraph' && m.blocks[2].kind === 'image', `kinds ${m.blocks.map((b) => b.kind)}`);
   const run = m.blocks[1]?.runs?.[0] || {};
   check('the run carries the OMML (verbatim m:oMathPara + linear text)', run.text === 'E=mc^2' && run.math?.linear_text === 'E=mc^2' && run.math?.display === true && run.math?.verbatim === '<m:oMathPara><m:oMath><m:r><m:t xml:space="preserve">E=mc^2</m:t></m:r></m:oMath></m:oMathPara>', JSON.stringify(run.math));
   // The equation's linear text is drawn as a line of its own — above the picture, which

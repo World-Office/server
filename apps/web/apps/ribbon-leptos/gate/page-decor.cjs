@@ -4,8 +4,9 @@
 // the caret's block (ids collision-free, verbatim sdtPr), the breaks panel's buttons run the
 // same break ops the Insert tab runs (pageBreak → two laid-out pages), and what the model
 // lacks is honest — a picked page color reports the engine's refusal (no <w:background> in
-// the model), documentColors and openTheme report the missing theme model. Exit code is the
-// gate result; every check asserts.
+// the model). documentColors and openTheme are ALIVE (the engine's crate::theme model): the
+// bare buttons open the panel's theme mode with their prompts, a gallery pick applies the
+// scheme and the model carries it. Exit code is the gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -129,19 +130,40 @@ const url = process.argv[2];
   await page.keyboard.press('Escape');
   check('Escape closes the panel', !(await shown()));
 
-  // ── 6. Document colors and theme: the model gaps, with the register's own reasons
+  // ── 6. Document colors and theme: ALIVE (the engine's crate::theme model) — the bare
+  //       buttons open the panel's theme mode with their prompts; a gallery pick applies the
+  //       scheme and the MODEL carries it (name + the 12 scheme colors).
   s = await clickStatus('#colors');
   check(
-    'documentColors refuses honestly',
-    s === 'documentColors failed — the engine has no theme model (document colors come from the theme)',
+    'documentColors opens the theme panel with its prompt',
+    s === 'documentColors ok (pick a scheme or color)' && (await shown()) && (await mode()) === 'theme',
     s,
   );
+  s = await clickStatus('#th-Office');
+  check('the Office pick applies the scheme', s === 'theme `Office` applied', s);
+  m = await model();
+  check(
+    'the model carries the Office scheme',
+    m.theme?.name === 'Office' && m.theme?.colors?.dk1 === '#000000' && m.theme?.colors?.accent1 === '#4472C4',
+    JSON.stringify(m.theme),
+  );
+  check('the panel closed after the pick', !(await shown()));
+
   s = await clickStatus('#document-theme');
   check(
-    'openTheme refuses honestly',
-    s === 'openTheme failed — the engine has no theme model',
+    'openTheme opens the theme panel with its prompt',
+    s === 'openTheme ok (pick a theme)' && (await shown()) && (await mode()) === 'theme',
     s,
   );
+  s = await clickStatus('#th-Forest');
+  check('the Forest pick applies the scheme', s === 'theme `Forest` applied', s);
+  m = await model();
+  check(
+    'the model carries the Forest scheme',
+    m.theme?.name === 'Forest' && m.theme?.colors?.accent1 === '#3D6B35',
+    JSON.stringify(m.theme),
+  );
+  check('the panel closed after the pick', !(await shown()));
 
   // ── 7. The family still edits after all that: the next control takes the next id
   s = await clickStatus('#insert-content-control');
