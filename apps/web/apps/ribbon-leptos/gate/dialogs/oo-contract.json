@@ -1063,48 +1063,54 @@
     "Layout > Columns (controller/Toolbar.js)",
     "Context menu Columns (DocumentHolderExt.js)"
    ],
-   "open": [],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#columns"
+    ]
+   ],
    "fields": [
     {
      "key": "textColumns",
      "label": "Number of columns",
      "kind": "choice",
-     "wo": ""
-    },
-    {
-     "key": "textEqualWidth",
-     "label": "Equal column width",
-     "kind": "choice",
-     "wo": ""
-    },
-    {
-     "key": "textSeparator",
-     "label": "Column divider",
-     "kind": "choice",
-     "wo": ""
-    },
-    {
-     "key": "textTitle",
-     "label": "Columns",
-     "kind": "choice",
-     "wo": ""
-    },
-    {
-     "key": "textTitleSpacing",
-     "label": "Spacing",
-     "kind": "choice",
-     "wo": ""
+     "wo": "#columns-count"
     },
     {
      "key": "textWidth",
      "label": "Width",
-     "kind": "choice",
-     "wo": ""
+     "kind": "number",
+     "wo": "#columns-width"
+    },
+    {
+     "key": "textTitleSpacing",
+     "label": "Spacing",
+     "kind": "number",
+     "wo": "#columns-spacing"
+    },
+    {
+     "key": "textEqualWidth",
+     "label": "Equal column width",
+     "kind": "bool",
+     "wo": "#columns-equal"
+    },
+    {
+     "key": "textSeparator",
+     "label": "Column divider",
+     "kind": "bool",
+     "wo": "#columns-divider"
+    },
+    {
+     "key": "textTitle",
+     "label": "Columns",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
     }
    ],
    "deferred": [],
    "oo_key_count": 6,
-   "status": "pending"
+   "status": "shipped"
   }
  }
 }
