@@ -79,6 +79,9 @@ const check = (name, ok, detail = '') => {
     // ── 4. File > Save → saveFile → docclient PUT /api/documents/{id}/contents ──
     //    Transient ack is `saveFile ok (saving to the docserver…)`; the LANDED status — the
     //    spawned PUT's outcome — must be exactly `saveFile ok (saved to docserver)`.
+    //    #file-save lives on the File tab since the backstage move (fa1cced16) — open it first
+    //    (the ai-roundtrip pattern: the display:none-until-open control needs its opener).
+    await page.click('[role=tab]#tab-file');
     await page.click('#file-save');
     await page.waitForFunction(
       () => document.querySelector('#status')?.textContent === 'saveFile ok (saved to docserver)',

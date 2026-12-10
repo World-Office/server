@@ -443,7 +443,25 @@ pub fn App() -> impl IntoView {
             <ribbon::ops::file::Menu ui/>
             <TabBar tabs=visible_tabs active/>
             <section class="panel" role="tabpanel" data-tab=move || active.get()>
-                <For each=move || groups.get() key=|g| g.id.to_string() children=move |g| view! { <RibbonGroup group=g st/> } />
+                // Key by CONTENT, not by group id: group ids recur across tabs (header-footer on
+                // insert AND layout, clipboard/language/view on home AND plugins …). Keying by id
+                // alone let the For keep the FIRST tab's mount for the second — visiting Insert >
+                // page-break, then Layout, rendered Insert's two header-footer buttons under
+                // Layout's ten (edit-header & co. never mounted: HEADERS gate crash). The ids stay
+                // shared in the generated spec (word-ribbon.ts is data), so the render layer is
+                // where the stale mount gets fixed.
+                <For
+                    each=move || groups.get()
+                    key=|g| {
+                        let mut k = String::from(g.id);
+                        for c in &g.controls {
+                            k.push('|');
+                            k.push_str(c.id);
+                        }
+                        k
+                    }
+                    children=move |g| view! { <RibbonGroup group=g st/> }
+                />
             </section>
         </div>
         // The status bar is a SIBLING of #toolbar: the sweep gate counts the bus-dispatching
