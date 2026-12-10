@@ -215,7 +215,10 @@ mod tests {
         let texts: Vec<String> = runs(h).into_iter().map(|r| r.0).collect();
         assert_eq!(texts, ["abc ", "", "def", ""], "markers add no text");
         assert_eq!(marks(h), ["start:bm1", "end:1"]);
-        assert_eq!(get_bookmarks(h).unwrap(), r#"[{"id":"1","name":"bm1"}]"#);
+        assert_eq!(
+            get_bookmarks(h).unwrap(),
+            r#"[{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false}]"#
+        );
         // A bare caret takes a point bookmark: the run splits at the caret, start before end.
         set_cursor(h, at(2));
         op(h, "insert-bookmark", "two").unwrap();
@@ -242,5 +245,100 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["bm1", "two"]);
         assert_eq!(marks(h2), ["start:two", "end:2", "start:bm1", "end:1"]);
+    }
+
+    /// The Bookmarks dialog's two new engine ops: Go to puts the selection ON the bookmark's
+    /// range (unknown names refuse), and the remove op clears the markers + catalogue — with
+    /// save/reopen keeping it gone. The hidden rule (Word's `_` names) and the position the
+    /// dialog's sort orders by ride `get_bookmarks`' widened JSON.
+    #[test]
+    fn goto_and_remove_bookmark_move_and_clear_the_range() {
+        let h = stage("abc def");
+        select(h, 4, 7);
+        op(h, "insert-bookmark", "bm1").unwrap();
+        // The dialog's data is complete: name, start position (the caret's unit), hidden.
+        assert_eq!(
+            get_bookmarks(h).unwrap(),
+            r#"[{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false}]"#
+        );
+        // Word's machinery names (`_…`) are the hidden ones (the engine's own name rule
+        // refuses them, so a parsed Word document is where they come from — plant one).
+        {
+            let mut body = extract_body(h).unwrap();
+            let flat = flat_paragraphs(&body);
+            insert_marker(
+                &mut body,
+                &flat,
+                0,
+                0,
+                BookmarkMarker::Start(DocxBookmark {
+                    id: "2".to_string(),
+                    name: Some("_Toc1".to_string()),
+                }),
+            );
+            insert_marker(&mut body, &flat, 0, 2, BookmarkMarker::End("2".to_string()));
+            body.bookmarks.push(DocxBookmark {
+                id: "2".to_string(),
+                name: Some("_Toc1".to_string()),
+            });
+            store_body(h, body).unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(&get_bookmarks(h).unwrap()).unwrap();
+        let toc = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == "_Toc1")
+            .unwrap()
+            .clone();
+        assert_eq!(toc["hidden"], true);
+        assert_eq!(toc["para"], 0);
+        assert_eq!(toc["offset"], 0);
+
+        // Go to: the bookmarked range lands selected (the same shape the find dialog's
+        // Next uses — the anchor at the start marker, the caret at the end).
+        goto_bookmark(h, "bm1", GEOM.0, GEOM.1, GEOM.2).unwrap();
+        assert_eq!(get_selected_text(h).unwrap(), "def");
+        // A point bookmark collapses onto its marker (the caret lands, nothing selected).
+        clear_anchor(h);
+        set_cursor(h, at(0));
+        op(h, "insert-bookmark", "top").unwrap();
+        goto_bookmark(h, "top", GEOM.0, GEOM.1, GEOM.2).unwrap();
+        assert_eq!(get_selected_text(h).unwrap(), "");
+        // Unknown names are an honest Err.
+        assert_eq!(
+            goto_bookmark(h, "nope", GEOM.0, GEOM.1, GEOM.2),
+            Err("there is no bookmark named `nope`".into())
+        );
+
+        // Remove: markers and catalogue entry gone, text intact; a second remove (and a
+        // remove of a never-known name) is the honest Err.
+        op(h, "remove-bookmark", "bm1").unwrap();
+        let texts: Vec<String> = runs(h).into_iter().map(|r| r.0).collect();
+        assert_eq!(texts, ["", "", "", "ab", "", "c ", "def"]);
+        assert_eq!(marks(h), ["start:top", "start:_Toc1", "end:3", "end:2"]);
+        assert_eq!(
+            op(h, "remove-bookmark", "bm1"),
+            Err("there is no bookmark named `bm1`".into())
+        );
+        assert_eq!(
+            op(h, "remove-bookmark", "ghost"),
+            Err("there is no bookmark named `ghost`".into())
+        );
+        assert_eq!(
+            get_bookmarks(h).unwrap(),
+            r#"[{"id":"2","name":"_Toc1","para":0,"offset":0,"hidden":true},{"id":"3","name":"top","para":0,"offset":0,"hidden":false}]"#
+        );
+        // Round trip: the removed bookmark stays gone after save + reopen.
+        let bytes = serialize_document(h).unwrap();
+        let h2 = create_document(&bytes, "docx").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&get_bookmarks(h2).unwrap()).unwrap();
+        let names: Vec<&str> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["top", "_Toc1"]); // document order after reopen
     }
 }

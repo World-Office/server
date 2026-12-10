@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
-pub const OWNED: &[&str] = &["link", "insertBookmark"];
+pub const OWNED: &[&str] = &["link", "insertBookmark", "bookmarksDialog"];
 
 /// The Link dialog's own look — the shell's ops-dialog.css carries the window, rows and
 /// footer; these are only the bits this dialog adds (the radio pair, the dimmed inactive
@@ -39,6 +39,29 @@ const DIALOG_CSS: &str = "#dialog-link .lk-kind { display: flex; align-items: ce
 
 /// The dialog id this module owns in the shell (the contract's key in oo-contract.json).
 const DIALOG_ID: &str = "link";
+
+/// The Bookmarks dialog's id (OO's `window-bookmarks`) and its own look — the shell carries
+/// the window; these bits are the name row, the list box and the left-aligned footer Close.
+const BM_DIALOG_ID: &str = "bookmarks";
+const BM_DIALOG_CSS: &str = "#dialog-bookmarks .bm-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }\
+#dialog-bookmarks .bm-row input[type=text] { flex: 1; min-width: 200px; }\
+#dialog-bookmarks .bm-group { margin: 10px 0 2px; font-weight: 600; }\
+#dialog-bookmarks .bm-kind { display: flex; align-items: center; gap: 10px; }\
+#dialog-bookmarks .bm-kind input[type=radio] { margin: 0; }\
+#dialog-bookmarks select#bookmarks-list { width: 100%; min-height: 110px; margin: 4px 0; }\
+#dialog-bookmarks .bm-actions { display: flex; gap: 6px; margin: 8px 0; }\
+.dlg-footer .bm-close { margin-right: auto; }";
+
+/// One catalogue entry as the Bookmarks dialog consumes it (from `get_bookmarks`' JSON):
+/// the name, the start position (the caret's unit — the position sort's key) and Word's
+/// hidden rule (`_`-named machinery bookmarks).
+#[derive(Clone, Debug, PartialEq)]
+struct BmEntry {
+    name: String,
+    para: usize,
+    offset: usize,
+    hidden: bool,
+}
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<&'static str>, RwSignal<String>)>>;
 
@@ -62,6 +85,12 @@ thread_local! {
     static SELECTION: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
     /// Edit mode: the selection carries a hyperlink (prefilled; the Remove button shows).
     static EDITING: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// The Bookmarks dialog: the name input (also the list's selection carrier), the sort
+    /// radio ("name" | "position"), the "Hidden bookmarks" flag and the loaded catalogue.
+    static BM_NAME: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static BM_SORT: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static BM_HIDDEN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static BM_LIST: Cell<Option<RwSignal<Vec<BmEntry>>>> = const { Cell::new(None) };
 }
 
 fn sig_str(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<String>>>>) -> RwSignal<String> {
@@ -108,6 +137,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         ("insertBookmark", None) => {
             open_panel("bookmark", "insertBookmark ok (type a bookmark name)")
         }
+        ("bookmarksDialog", None) => open_bookmarks_dialog(ui),
         (command, Some(value)) => {
             let out = apply(ui, command, value);
             if out.is_ok() && command == "insertBookmark" {
@@ -413,6 +443,400 @@ fn footer_body(ui: Ui) -> AnyView {
     .into_any()
 }
 
+// ── the Bookmarks dialog (references depth 4/7) ──────────────────────────────────────────────
+//
+// OO's `BookmarksDialog` (window-bookmarks): the catalogue list with its two switches — the
+// "Sort by" radio (Name / Location) and the "Hidden bookmarks" flag (Word's `_`-named
+// machinery bookmarks stay hidden until it is ticked) — and the five actions. Add wraps the
+// existing `insertBookmark` command (the selection the user left in the document becomes the
+// bookmark); Go to is the engine's `goto_bookmark` (the range lands selected, like the find
+// dialog's Next); Get link puts `#<name>` on the clipboard (the Link dialog's own internal
+// spelling); Delete is the engine's `remove-bookmark`; Close is the footer's left button.
+
+/// `sig_list` twin for the catalogue signal.
+fn sig_bm(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<Vec<BmEntry>>>>>) -> RwSignal<Vec<BmEntry>> {
+    cell.with(Cell::get)
+        .expect("dialog signals created by Panel")
+}
+
+/// The catalogue as entries — `get_bookmarks`' JSON (name, start position, hidden).
+fn bookmark_entries(ui: &Ui) -> Vec<BmEntry> {
+    let raw = wo_renderer_wasm::get_bookmarks(ui.doc().handle()).unwrap_or_default();
+    bookmark_entries_from(&raw)
+}
+
+/// The parse half of [`bookmark_entries`] (host tests pin it without an engine document).
+fn bookmark_entries_from(raw: &str) -> Vec<BmEntry> {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|list| {
+            list.iter()
+                .filter_map(|b| {
+                    let name = b["name"].as_str()?.to_string();
+                    Some(BmEntry {
+                        name,
+                        para: b["para"].as_u64().unwrap_or(0) as usize,
+                        offset: b["offset"].as_u64().unwrap_or(0) as usize,
+                        hidden: b["hidden"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The list's option order: visible (the hidden ones only when "Hidden bookmarks" is on),
+/// sorted by name (alphabetical) or position (paragraph, then offset — document order).
+fn visible_entries(entries: &[BmEntry], sort: &str, show_hidden: bool) -> Vec<BmEntry> {
+    let mut items: Vec<BmEntry> = entries
+        .iter()
+        .filter(|e| show_hidden || !e.hidden)
+        .cloned()
+        .collect();
+    match sort {
+        "position" => items.sort_by_key(|e| (e.para, e.offset, e.name.clone())),
+        _ => items.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        }),
+    }
+    items
+}
+
+/// The list's current option set (the live signals — the view's data source).
+fn bm_options() -> Vec<BmEntry> {
+    let sort = sig_str(&BM_SORT).get();
+    let show_hidden = sig_bool(&BM_HIDDEN).get();
+    visible_entries(&sig_bm(&BM_LIST).get(), &sort, show_hidden)
+}
+
+/// `bookmarksDialog` (bare): open the dialog prefilled — name empty, the sort/hidden
+/// defaults (Name, hidden off), the catalogue as the engine has it.
+fn open_bookmarks_dialog(ui: &Ui) -> Result<String, String> {
+    if BM_NAME.with(Cell::get).is_none() {
+        return Err("the bookmarks dialog is not mounted".into());
+    }
+    sig_str(&BM_NAME).set(String::new());
+    sig_str(&BM_SORT).set("name".to_string());
+    sig_bool(&BM_HIDDEN).set(false);
+    sig_bm(&BM_LIST).set(bookmark_entries(ui));
+    dialog::open(DialogSpec {
+        id: BM_DIALOG_ID,
+        title: "Bookmarks",
+        tabs: &[],
+    });
+    Ok("bookmarksDialog ok (dialog open)".into())
+}
+
+/// The catalogue re-read (after Add / Delete the engine is the one truth).
+fn reload_entries(ui: &Ui) {
+    sig_bm(&BM_LIST).set(bookmark_entries(ui));
+}
+
+/// Add: the name input wraps the existing `insertBookmark` command — whatever the user left
+/// selected in the document becomes the bookmark (a bare caret makes a point bookmark). The
+/// dialog STAYS open like OO's (the list re-reads the engine), the keyboard comes back.
+fn bm_add(ui: &Ui) {
+    let name = sig_str(&BM_NAME).get();
+    match bm_apply_command(ui, &name) {
+        Ok(text) => {
+            ui.status.set(text);
+            reload_entries(ui);
+            bm_refocus_dialog();
+        }
+        Err(e) => ui.status.set(format!("bookmarksDialog failed — {e}")),
+    }
+}
+
+/// The real dispatch (the existing `insertBookmark` command: status, panel close, focus
+/// handover) is the browser path. Host tests twin the engine half — the op and the catalogue
+/// — with the same status text (the DOM half has no host twin; `ui.refresh` would panic).
+#[cfg(target_arch = "wasm32")]
+fn bm_apply_command(ui: &Ui, name: &str) -> Result<String, String> {
+    match exec(
+        &Cmd {
+            id: "",
+            command: "insertBookmark",
+            value: Some(name.to_string()),
+        },
+        ui,
+    ) {
+        Some(r) => r,
+        None => Err("internal: `insertBookmark` is owned but not dispatched".into()),
+    }
+}
+
+/// Host twin of [`bm_apply_command`]: the same engine op, the same status text, no DOM.
+#[cfg(not(target_arch = "wasm32"))]
+fn bm_apply_command(ui: &Ui, name: &str) -> Result<String, String> {
+    let layout = ui.doc().structure_value("insert-bookmark", name)?;
+    Ok(format!("insertBookmark ok (bookmark \"{name}\")"))
+}
+
+/// The name the dialog's buttons act on (the name input; the list fills it on selection).
+fn bm_name() -> String {
+    sig_str(&BM_NAME).get().trim().to_string()
+}
+
+/// Go to: the engine's `goto_bookmark` puts the selection ON the bookmark's range (the find
+/// dialog's Next shape), the pixels move, the dialog closes. Unknown names refuse honestly
+/// and the dialog stays.
+fn bm_goto(ui: &Ui) {
+    let name = bm_name();
+    match ui.doc().goto_bookmark(&name) {
+        Ok(layout) => {
+            ui.status
+                .set(format!("bookmarksDialog ok (go to \"{name}\")"));
+            bm_goto_ui(ui, &layout);
+        }
+        Err(e) => ui.status.set(format!("bookmarksDialog failed — {e}")),
+    }
+}
+
+/// Get link: `#<name>` — the Link dialog's own spelling for a place in this document — onto
+/// the clipboard, the copy named in #status either way (a refused clipboard never fakes an
+/// ok). The name must be one the catalogue has.
+fn bm_link(ui: &Ui) {
+    let name = bm_name();
+    if name.is_empty() {
+        ui.status
+            .set("bookmarksDialog failed — name a bookmark first".to_string());
+        return;
+    }
+    let known = sig_bm(&BM_LIST).get().iter().any(|e| e.name == name);
+    if !known {
+        ui.status.set(format!(
+            "bookmarksDialog failed — there is no bookmark named `{name}`"
+        ));
+        return;
+    }
+    let link = format!("#{name}");
+    ui.status.set(format!(
+        "bookmarksDialog ok (link \"{link}\" — copying to the clipboard)"
+    ));
+    copy_link_to_clipboard(*ui, link);
+}
+
+/// Delete: the engine's `remove-bookmark` (markers + catalogue entry), the list re-reads,
+/// the name input empties. Unknown names refuse honestly and the dialog stays.
+fn bm_delete(ui: &Ui) {
+    let name = bm_name();
+    match ui.doc().structure_value("remove-bookmark", &name) {
+        Ok(layout) => {
+            reload_entries(ui);
+            sig_str(&BM_NAME).set(String::new());
+            ui.status
+                .set(format!("bookmarksDialog ok (bookmark \"{name}\" deleted)"));
+            bm_stay_open_ui(ui, &layout);
+        }
+        Err(e) => ui.status.set(format!("bookmarksDialog failed — {e}")),
+    }
+}
+
+/// After an action that keeps the dialog open: the pixels move (`ui.refresh`) and the
+/// keyboard comes back into the dialog. wasm-only — the ENGINE half of every action ran
+/// before this (the page-decor `refresh_after` precedent; host tests assert through the
+/// engine, `ui.refresh`'s DOM handover has no host twin).
+#[cfg(target_arch = "wasm32")]
+fn bm_stay_open_ui(ui: &Ui, layout: &str) {
+    ui.refresh(layout);
+    dialog::refocus();
+}
+
+/// Host twin of [`bm_stay_open_ui`]: nothing — the engine did the change.
+#[cfg(not(target_arch = "wasm32"))]
+fn bm_stay_open_ui(_ui: &Ui, _layout: &str) {}
+
+/// After Go to: refresh, close, scroll the selected page into view (the find dialog's Next
+/// tail — the `.sel` overlay sits inside the page that owns the caret).
+#[cfg(target_arch = "wasm32")]
+fn bm_goto_ui(ui: &Ui, layout: &str) {
+    ui.refresh(layout);
+    dialog::close();
+    scroll_selection_into_view();
+}
+
+/// Host twin of [`bm_goto_ui`]: nothing — the engine holds the selection.
+#[cfg(not(target_arch = "wasm32"))]
+fn bm_goto_ui(_ui: &Ui, _layout: &str) {}
+
+/// Hand the keyboard back into the dialog after Add (`exec`'s insertBookmark arm refreshed
+/// the pages and put the keyboard in the editor — the dialog stays open like OO's).
+#[cfg(target_arch = "wasm32")]
+fn bm_refocus_dialog() {
+    dialog::refocus();
+}
+
+/// Host twin of [`bm_refocus_dialog`].
+#[cfg(not(target_arch = "wasm32"))]
+fn bm_refocus_dialog() {}
+
+/// The browser clipboard write (the same secure-context path copy/cut use). Both branches
+/// settle into #status — the pending "copying…" line is never the last word.
+#[cfg(target_arch = "wasm32")]
+fn copy_link_to_clipboard(ui: Ui, link: String) {
+    let Some(p) = web_sys::window().and_then(|w| {
+        w.navigator()
+            .clipboard()
+            .write_text(&link)
+            .ok()
+    }) else {
+        ui.status.set(format!(
+            "bookmarksDialog failed — link \"{link}\": this environment has no clipboard"
+        ));
+        return;
+    };
+    super::clipboard::settle(
+        p,
+        ui,
+        move |ui, _| {
+            ui.status.set(format!(
+                "bookmarksDialog ok (link \"{link}\" copied to the clipboard)"
+            ));
+        },
+        move |ui, err| {
+            ui.status.set(format!(
+                "bookmarksDialog failed — link \"{link}\": the clipboard refused — {err:?}"
+            ));
+        },
+    );
+}
+
+/// Host twin (host tests run the dialog's actions without a browser): there is no clipboard,
+/// and the status says so instead of faking the copy.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_link_to_clipboard(ui: Ui, link: String) {
+    ui.status.set(format!(
+        "bookmarksDialog failed — link \"{link}\": this environment has no clipboard"
+    ));
+}
+
+/// Scroll the freshly-selected bookmark's page into view — the same DOM walk the find
+/// dialog's Next uses (the `.sel` overlay divs live inside the page that owns the caret).
+/// Only the wasm `bm_goto_ui` calls it, so there is no host twin to keep warm.
+#[cfg(target_arch = "wasm32")]
+fn scroll_selection_into_view() {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Ok(Some(sel)) = doc.query_selector(".sel") {
+        if let Some(page) = sel
+            .closest(".page")
+            .ok()
+            .flatten()
+            .and_then(|p| p.dyn_into::<web_sys::Element>().ok())
+        {
+            page.scroll_into_view();
+        }
+    }
+}
+
+/// The dialog's fields. ids = the contract's `wo` selectors (gate/dialogs/oo-contract.json);
+/// every input has a real `<label for>` (the radio pair carries the GROUP's label as
+/// `aria-label`, the option's name as the visible one). The name input and the list are the
+/// golden's `extra_inputs` — OO labels them from its HTML template, not the locale.
+fn bm_body(ui: Ui) -> AnyView {
+    let name = sig_str(&BM_NAME);
+    let sort = sig_str(&BM_SORT);
+    let hidden = sig_bool(&BM_HIDDEN);
+    let on_name = move |e: web_sys::Event| name.set(event_target_value(&e));
+
+    let on_sort = move |e: web_sys::Event| {
+        if e.target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .is_some_and(|i| i.checked())
+        {
+            sort.set(event_target_value(&e));
+        }
+    };
+    let on_hidden = move |e: web_sys::Event| {
+        if let Some(i) = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            hidden.set(i.checked());
+        }
+    };
+    // Picking a list entry puts its name in the input (the buttons act on the input —
+    // OO's typed-name-or-selected-record rule flattened to one carrier).
+    let on_list = move |e: web_sys::Event| {
+        let v = event_target_value(&e);
+        if !v.is_empty() {
+            name.set(v);
+        }
+    };
+    let options = move || {
+        bm_options()
+            .into_iter()
+            .map(|e| {
+                let n = e.name.clone();
+                view! { <option value=n.clone()>{n.clone()}</option> }
+            })
+            .collect_view()
+    };
+
+    view! {
+        <div class="bm-row">
+            <label for="bookmarks-name">"Bookmark name"</label>
+            <input type="text" id="bookmarks-name"
+                prop:value=move || name.get()
+                on:input=on_name
+            />
+            <button id="bookmarks-add" title="Bookmark the selection"
+                on:click=move |_| bm_add(&ui)>"Add"</button>
+        </div>
+        <div class="bm-group">"Sort by"</div>
+        <div class="bm-row bm-kind">
+            <input type="radio" id="bookmarks-sort" name="bookmarks-sort" value="name"
+                aria-label="Sort by"
+                prop:checked=move || sort.get() == "name"
+                on:change=on_sort
+            />
+            <label for="bookmarks-sort">"Name"</label>
+            <input type="radio" id="bookmarks-position" name="bookmarks-sort" value="position"
+                aria-label="Sort by"
+                prop:checked=move || sort.get() == "position"
+                on:change=on_sort
+            />
+            <label for="bookmarks-position">"Location"</label>
+        </div>
+        <select id="bookmarks-list" size="6"
+            prop:value=move || name.get()
+            on:input=on_list
+        >
+            {options}
+        </select>
+        <div class="bm-actions">
+            <button id="bookmarks-goto" on:click=move |_| bm_goto(&ui)>"Go to"</button>
+            <button id="bookmarks-link" on:click=move |_| bm_link(&ui)>"Get link"</button>
+            <button id="bookmarks-delete" on:click=move |_| bm_delete(&ui)>"Delete"</button>
+        </div>
+        <div class="bm-row">
+            <input type="checkbox" id="bookmarks-hidden"
+                prop:checked=move || hidden.get()
+                on:change=on_hidden
+            />
+            <label for="bookmarks-hidden">"Hidden bookmarks"</label>
+        </div>
+    }
+    .into_any()
+}
+
+/// The footer's left button — OO's one footer button (the shell's Cancel/OK stay on the
+/// right; OK applies nothing here, so the shell's no-hook fallback closes the dialog).
+fn bm_footer(_ui: Ui) -> AnyView {
+    view! {
+        <button id="bookmarks-close" class="bm-close" title="Close the dialog"
+            on:click=move |_| dialog::close()>
+            "Close"
+        </button>
+    }
+    .into_any()
+}
+
 // ── the bookmark panel (unchanged flow) ─────────────────────────────────────────────────────
 
 /// Show the bookmark panel; `text` is the status to show when that worked.
@@ -466,6 +890,14 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     dialog::register_body(DIALOG_ID, dialog_body);
     dialog::register_on_ok(DIALOG_ID, on_ok);
     dialog::register_footer(DIALOG_ID, footer_body);
+    // The Bookmarks dialog: its signals + form + footer (the shell's no-hook OK fallback
+    // closes it — the dialog applies through its own buttons, exactly like OO's window).
+    BM_NAME.set(Some(RwSignal::new(String::new())));
+    BM_SORT.set(Some(RwSignal::new("name".to_string())));
+    BM_HIDDEN.set(Some(RwSignal::new(false)));
+    BM_LIST.set(Some(RwSignal::new(Vec::new())));
+    dialog::register_body(BM_DIALOG_ID, bm_body);
+    dialog::register_footer(BM_DIALOG_ID, bm_footer);
 
     let status = ui.status;
     let submit = move || {
@@ -542,6 +974,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     view! {
         <style>{CSS}</style>
         <style>{DIALOG_CSS}</style>
+        <style>{BM_DIALOG_CSS}</style>
         <div class="ops-panel" id="ops-links" class:open=move || open.get()
             data-mode=move || mode.get()>
             <p class="lk-title">"Insert bookmark"</p>
@@ -642,6 +1075,11 @@ mod tests {
             exec(&cmd("insertBookmark", None), &ui()),
             Some(Err("the links panel is not mounted".into()))
         );
+        // The Bookmarks dialog is honest about its mounting too (host tests have no shell).
+        assert_eq!(
+            exec(&cmd("bookmarksDialog", None), &ui()),
+            Some(Err("the bookmarks dialog is not mounted".into()))
+        );
         // No selection → nothing to link; a bad name never reaches the document.
         assert_eq!(
             exec(&cmd("link", Some("https://example.com")), &ui()),
@@ -708,7 +1146,127 @@ mod tests {
             .expect("bookmark");
         assert_eq!(
             wo_renderer_wasm::get_bookmarks(ui.doc().handle()).unwrap(),
-            r#"[{"id":"1","name":"bm1"}]"#
+            r#"[{"id":"1","name":"bm1","para":0,"offset":0,"hidden":false}]"#
+        );
+    }
+
+    /// The Bookmarks dialog's pure side: the catalogue parse and the option order — the
+    /// hidden ones only when shown, sorted by name or by position (document order).
+    #[test]
+    fn bookmark_list_parses_sorts_and_hides() {
+        let entries = bookmark_entries_from(
+            r#"[{"id":"2","name":"_Toc1","para":1,"offset":5,"hidden":true},
+                {"id":"3","name":"beta","para":0,"offset":2,"hidden":false},
+                {"id":"1","name":"alpha","para":0,"offset":9,"hidden":false}]"#,
+        );
+        assert_eq!(entries.len(), 3);
+        // Name sort: alphabetical, the machinery bookmark dropped while hidden is off.
+        let names: Vec<String> = visible_entries(&entries, "name", false)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, ["alpha", "beta"]);
+        // Hidden on: the `_` bookmark joins (last — it sorts by name like any other).
+        let names: Vec<String> = visible_entries(&entries, "name", true)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, ["_Toc1", "alpha", "beta"]);
+        // Position sort: paragraph, then offset — document order, insertion order ignored.
+        let names: Vec<String> = visible_entries(&entries, "position", true)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, ["beta", "alpha", "_Toc1"]);
+    }
+
+    /// The dialog's actions drive the engine through the real commands: Add wraps
+    /// `insertBookmark` (the selection becomes the bookmark), Go to selects the bookmarked
+    /// range, Delete clears it (the list re-reads), Get link names the link in #status and
+    /// refuses honestly where there is no clipboard. The DOM path (focus, scroll, the
+    /// promise settle) is the browser gate's business.
+    #[test]
+    fn the_dialog_crud_drives_the_engine() {
+        let ui = ui();
+        // Mount the signals like the Panel does, then boot a document with a word.
+        BM_NAME.set(Some(RwSignal::new(String::new())));
+        BM_SORT.set(Some(RwSignal::new("name".to_string())));
+        BM_HIDDEN.set(Some(RwSignal::new(false)));
+        BM_LIST.set(Some(RwSignal::new(Vec::new())));
+        ui.doc().insert_text("abc def").expect("type");
+        ui.doc().key("End", false, false).expect("to the end");
+        ui.doc().key("Home", false, true).expect("select all");
+
+        // Add: wraps insertBookmark; the dialog stays and the list re-reads the engine.
+        sig_str(&BM_NAME).set("bm1".to_string());
+        bm_add(&ui);
+        assert_eq!(ui.status.get(), "insertBookmark ok (bookmark \"bm1\")");
+        assert_eq!(
+            bookmark_entries(&ui),
+            vec![BmEntry {
+                name: "bm1".to_string(),
+                para: 0,
+                offset: 0,
+                hidden: false
+            }]
+        );
+        // A bad name is the engine's honest refusal, and the dialog's prefix names it.
+        sig_str(&BM_NAME).set("2bad".to_string());
+        bm_add(&ui);
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog failed — a bookmark name starts with a letter, has no spaces and at most 40 chars"
+        );
+
+        // Get link: the status names the link at once (the pending "copying…" line) and —
+        // where there is no clipboard, as on host — settles into an honest refusal that
+        // still names it. A refused clipboard never fakes the copy.
+        sig_str(&BM_NAME).set("bm1".to_string());
+        bm_link(&ui);
+        assert!(
+            ui.status.get().contains("link \"#bm1\""),
+            "status: {}",
+            ui.status.get()
+        );
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog failed — link \"#bm1\": this environment has no clipboard"
+        );
+        // An unknown name never becomes a link.
+        sig_str(&BM_NAME).set("ghost".to_string());
+        bm_link(&ui);
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog failed — there is no bookmark named `ghost`"
+        );
+
+        // Go to: the bookmarked range lands selected; an unknown name refuses.
+        ui.doc().key("End", false, false).expect("collapse");
+        sig_str(&BM_NAME).set("bm1".to_string());
+        bm_goto(&ui);
+        assert_eq!(ui.status.get(), "bookmarksDialog ok (go to \"bm1\")");
+        assert_eq!(ui.doc().selected_text(), "abc def");
+        sig_str(&BM_NAME).set("ghost".to_string());
+        bm_goto(&ui);
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog failed — there is no bookmark named `ghost`"
+        );
+
+        // Delete: the catalogue loses the entry, the name input empties.
+        sig_str(&BM_NAME).set("bm1".to_string());
+        bm_delete(&ui);
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog ok (bookmark \"bm1\" deleted)"
+        );
+        assert!(bookmark_entries(&ui).is_empty());
+        assert_eq!(sig_str(&BM_NAME).get(), "");
+        sig_str(&BM_NAME).set("bm1".to_string());
+        bm_delete(&ui);
+        assert_eq!(
+            ui.status.get(),
+            "bookmarksDialog failed — there is no bookmark named `bm1`"
         );
     }
 

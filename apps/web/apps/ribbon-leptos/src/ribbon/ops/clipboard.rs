@@ -471,8 +471,9 @@ fn read_promise() -> js_sys::Promise {
 /// browser settles the promise, these one-shot closures write the FINAL status. Both branches
 /// are attached to the SAME promise (`then(ok, err)`), so a rejection can never surface as an
 /// unhandled rejection (a console error). `Closure::once_into_js` hands the closures to JS —
-/// freed when the promise settles, no `.forget()` leak.
-fn settle(
+/// freed when the promise settles, no `.forget()` leak. The Bookmarks dialog's Get link
+/// reuses it (`super::clipboard::settle`).
+pub(crate) fn settle(
     p: js_sys::Promise,
     ui: Ui,
     ok: impl FnOnce(&Ui, &JsValue) + 'static,
