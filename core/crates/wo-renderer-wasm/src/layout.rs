@@ -1279,6 +1279,11 @@ pub struct LayoutEngine {
     /// The shape tree parses into `DocxBody::shapes`; here each shape gets its floating rect
     /// beside the floated images (the text wraps around it through the same side-track).
     shapes: Vec<Vec<LaidOutShape>>,
+    /// The document's hyphenation policy (R-HYPHENATION) — `Some` when the settings'
+    /// `w:autoHyphenation` is on, carrying the CAPS flag; the paragraph line breaker
+    /// consults it when a word would overflow its line. Reset from the body's settings
+    /// by every `layout_document` run (nothing caches it across layouts).
+    hyphenation: Option<crate::hyphenation::Policy>,
 }
 
 impl Default for LayoutEngine {
@@ -1298,6 +1303,7 @@ impl LayoutEngine {
             note_areas: Vec::new(),
             furniture: Vec::new(),
             shapes: Vec::new(),
+            hyphenation: None,
         }
     }
 
@@ -1430,6 +1436,11 @@ impl LayoutEngine {
         let margin_px = margin_left_pt * PT_TO_PX;
         let content_w_px = (page_w_pt - margin_left_pt - margin_right_pt) * PT_TO_PX;
         let content_h_px = (page_h_pt - margin_top_pt - margin_bottom_pt) * PT_TO_PX;
+
+        // R-HYPHENATION: the document's hyphenation switches, read from the settings
+        // EVERY layout (the typed pair is the one truth — `set-hyphenation` wrote it).
+        // Off (None) is Word's default: words move whole, never broken.
+        self.hyphenation = crate::hyphenation::policy(body.settings.as_ref());
 
         let pl = PageLayout {
             width_px: (page_w_pt * PT_TO_PX).round() as u32,
@@ -2735,6 +2746,147 @@ impl LayoutEngine {
                         // Single space on line — add the word anyway (it's wider than the line)
                     } else if !starts_new_word {
                         // We're mid-word — wrap before this word
+
+                        // R-HYPHENATION: with the document's auto-hyphenation on, the word
+                        // first tries to break at the dictionary's LAST break point that
+                        // fits on THIS line — the first part + a hyphen stays here, the
+                        // rest re-flows (Word's own behaviour). Off, all-caps-and-caps-off,
+                        // a word crossing a run boundary, or no fitting point: the whole
+                        // word moves, exactly as before.
+                        let hyphen_split = self.hyphenation.and_then(|pol| {
+                            // The laid part of the word: everything after the last space.
+                            let laid_at = current_line_chars
+                                .iter()
+                                .rposition(|lc| lc.ch == ' ')
+                                .map(|p| p + 1)
+                                .unwrap_or(0);
+                            // The upcoming part runs to the word's end — INSIDE this chunk
+                            // only: a word that continues into the next run keeps today's
+                            // whole-word wrap (the patterns would see a truncated word).
+                            let mut upcoming: Vec<char> = Vec::new();
+                            let mut k = ci;
+                            while k < chars.len() {
+                                let c2 = chars[k];
+                                if c2 == ' ' || c2 == '\n' || c2 == '\t' {
+                                    break;
+                                }
+                                upcoming.push(c2);
+                                k += 1;
+                            }
+                            let word_ends_here = k < chars.len() || last_chunk;
+                            // The laid chars must belong to THIS run (a formatting change
+                            // mid-word — a different size — is the chunk boundary case).
+                            let same_run = current_line_chars[laid_at..]
+                                .first()
+                                .map(|lc| lc.font_size_pt == chunk.font_size_pt)
+                                .unwrap_or(false);
+                            let full_word: String = current_line_chars[laid_at..]
+                                .iter()
+                                .map(|lc| lc.ch)
+                                .chain(upcoming.iter().copied())
+                                .collect();
+                            let alphabetic: Vec<char> = full_word
+                                .chars()
+                                .filter(|c| c.is_alphabetic())
+                                .collect();
+                            let caps_word = !alphabetic.is_empty()
+                                && alphabetic.iter().all(|c| c.is_uppercase());
+                            if !word_ends_here || !same_run || (caps_word && !pol.caps) {
+                                return None;
+                            }
+                            let laid_count = current_line_chars.len() - laid_at;
+                            // Only a point INSIDE the laid prefix can split now (the
+                            // overflow char and beyond are not laid yet), the remainder is
+                            // never empty, and the first part + hyphen must FIT the line.
+                            // A dict point `i` puts the hyphen AFTER word[i] — the line
+                            // keeps i+1 chars, the remainder starts at i+1.
+                            let hyphen_w =
+                                self.font_library.char_advance('-', chunk.font_size_pt) * PT_TO_PX;
+                            let avail = current_bounds.1;
+                            let mut best: Option<usize> = None;
+                            for i in crate::hyphenation::break_points(&full_word) {
+                                let kept = i + 1;
+                                if kept >= laid_count {
+                                    continue;
+                                }
+                                let fits = current_line_chars[laid_at..laid_at + kept]
+                                    .iter()
+                                    .map(|lc| {
+                                        self.font_library.char_advance(lc.ch, lc.font_size_pt)
+                                            * PT_TO_PX
+                                    })
+                                    .sum::<f32>()
+                                    + hyphen_w
+                                    <= avail;
+                                if fits {
+                                    best = Some(kept);
+                                }
+                            }
+                            best.map(|kept| laid_at + kept)
+                        });
+
+                        if let Some(split) = hyphen_split {
+                            // The line keeps everything up to the split plus the hyphen.
+                            let mut line_chars: Vec<LaidOutChar> =
+                                current_line_chars[..split].to_vec();
+                            let mut hyphen = line_chars
+                                .last()
+                                .cloned()
+                                .expect("a hyphen split leaves at least one char");
+                            hyphen.ch = '-';
+                            hyphen.x = cur_x;
+                            line_chars.push(hyphen);
+                            let line_w: f32 = line_chars
+                                .iter()
+                                .map(|lc| {
+                                    self.font_library.char_advance(lc.ch, lc.font_size_pt)
+                                        * PT_TO_PX
+                                })
+                                .sum();
+                            lines.push(LaidOutLine {
+                                chars: line_chars,
+                                x: current_bounds.0,
+                                y: cursor_y,
+                                width: line_w,
+                                height: base_lh_px,
+                                leader: None,
+                            });
+                            cursor_y += base_lh_px;
+                            line_num += 1;
+                            // The word's tail re-flows onto the next line: re-seat its
+                            // chars at the new line's left edge (they carry the old line's
+                            // x positions), the pen after them.
+                            current_line_chars = current_line_chars[split..].to_vec();
+                            current_bounds = self.line_text_bounds(
+                                cursor_y,
+                                base_lh_px,
+                                indent_px,
+                                first_indent_px,
+                                line_num,
+                                max_width_px,
+                                floats,
+                            );
+                            let rest_w: f32 = current_line_chars
+                                .iter()
+                                .map(|lc| {
+                                    self.font_library.char_advance(lc.ch, lc.font_size_pt)
+                                        * PT_TO_PX
+                                })
+                                .sum();
+                            let shift = current_bounds.0
+                                - current_line_chars
+                                    .first()
+                                    .map(|lc| lc.x)
+                                    .unwrap_or(current_bounds.0);
+                            for c in current_line_chars.iter_mut() {
+                                c.x += shift;
+                            }
+                            cur_x = current_bounds.0 + rest_w;
+                            // Don't advance ci — the overflowing char re-processes on the
+                            // new line.
+                            continue;
+                        }
+
                         // Find where the word starts (after the last space)
                         let word_start = current_line_chars.iter().rposition(|lc| lc.ch == ' ');
 
@@ -6214,4 +6366,118 @@ mod tests {
             pitch(&auto)
         );
     }
+
+    // ── R-HYPHENATION: the layout breaks overflowing words at the dictionary's points ──
+
+    /// The line texts of a layout's first page.
+    fn line_texts(pages: &[LaidOutPage]) -> Vec<String> {
+        pages
+            .iter()
+            .flat_map(|p| p.paragraphs.iter())
+            .flat_map(|para| para.lines.iter())
+            .map(|l| l.chars.iter().map(|c| c.ch).collect::<String>())
+            .collect()
+    }
+
+    /// A narrow page (wide margins) whose overflow word must break at a dictionary
+    /// point when `w:autoHyphenation` is on — first part + '-' stays on the line, the
+    /// rest re-flows — and must NOT when the setting is off or the word is in CAPS with
+    /// the CAPS box unticked (the unticked box is Word's default).
+    #[test]
+    fn auto_hyphenation_breaks_the_overflowing_word_at_a_dictionary_point() {
+        let text = "go extraordinary home";
+        let body_with = |settings: Option<wo_ooxml::model::DocxSettings>| {
+            let mut body = DocxBody::default();
+            body.push_paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: text.to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            body.settings = settings;
+            body
+        };
+        let lines_of = |engine: &mut LayoutEngine,
+                        body: &DocxBody,
+                        margin: f32|
+         -> Vec<String> { line_texts(&engine.layout_document(body, "A4", "portrait", margin)) };
+
+        // OFF (Word's default): the word moves whole — no line ends in a hyphen.
+        let (mut engine, _lib) = test_fonts();
+        let off = lines_of(&mut engine, &body_with(None), 280.0);
+        assert!(
+            off.iter().all(|l| !l.ends_with('-')),
+            "no hyphen with the setting off: {off:?}"
+        );
+
+        // ON: some line ends in a hyphen, the break lands on one of the dictionary's
+        // points of "extraordinary", and the remainder re-flows onto the next line.
+        let mut settings = wo_ooxml::model::DocxSettings::default();
+        settings.auto_hyphenation = Some(true);
+        let on = lines_of(&mut engine, &body_with(Some(settings.clone())), 280.0);
+        let at = on
+            .iter()
+            .position(|l| l.ends_with('-'))
+            .expect("a hyphenated line with the setting on");
+        let hyphen_line = &on[at];
+        let word_at = hyphen_line
+            .rfind(' ')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let kept = hyphen_line[word_at..].trim_end_matches('-').chars().count();
+        assert!(
+            crate::hyphenation::break_points("extraordinary").contains(&(kept - 1)),
+            "the break after word char {} is a dictionary point: {on:?}",
+            kept - 1
+        );
+        // The next line carries the remainder: re-join the hyphenated flow (hyphens
+        // dropped, spaces gone) and the original text comes back.
+        let rejoined: String = on[at..]
+            .iter()
+            .map(|l| l.trim_end_matches('-'))
+            .collect::<Vec<_>>()
+            .concat();
+        assert_eq!(
+            rejoined.replace(' ', ""),
+            text.replace(' ', ""),
+            "the hyphenated break re-joins to the original text: {on:?}"
+        );
+
+        // ON for a CAPS word with the CAPS box unticked (absent doNotHyphenateCaps —
+        // Word's unticked box): no hyphen.
+        let caps = "GO EXTRAORDINARY HOME";
+        let mut body = DocxBody::default();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: caps.to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.settings = Some(settings.clone());
+        let caps_off = lines_of(&mut engine, &body, 280.0);
+        assert!(
+            caps_off.iter().all(|l| !l.ends_with('-')),
+            "a caps word is not hyphenated by default: {caps_off:?}"
+        );
+
+        // The CAPS box TICKED (`w:doNotHyphenateCaps w:val="0"`): the caps word breaks.
+        settings.do_not_hyphenate_caps = Some(false);
+        let mut body = DocxBody::default();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: caps.to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.settings = Some(settings);
+        let caps_on = lines_of(&mut engine, &body, 280.0);
+        assert!(
+            caps_on.iter().any(|l| l.ends_with('-')),
+            "the ticked CAPS box hyphenates the caps word: {caps_on:?}"
+        );
+    }
 }
+

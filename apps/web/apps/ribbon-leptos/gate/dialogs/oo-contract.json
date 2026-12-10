@@ -1373,6 +1373,39 @@
    "deferred": [],
    "oo_key_count": 2,
    "status": "shipped"
+  },
+  "hyphenation": {
+   "oo": "web-apps/documenteditor/main/app/view/HyphenationDialog.js (window-hyphenation-dlg)",
+   "locale": "DE.Views.HyphenationDialog",
+   "title": "Hyphenation",
+   "entries": [
+    "Layout > Hyphenation menu > Hyphenation options (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the Layout tab's 'Hyphenation ...' button next to Hyphenation"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#hyphenation-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textAuto",
+     "label": "Automatically hyphenate document",
+     "kind": "bool",
+     "wo": "#hyphen-auto"
+    },
+    {
+     "key": "textCaps",
+     "label": "Hyphenate words in CAPS",
+     "kind": "bool",
+     "wo": "#hyphen-caps"
+    }
+   ],
+   "notes": "the census records the two checkboxes; OO's zone spinner (textZone 'Hyphenation zone') and consecutive-hyphen limit (textLimit) are NOT census keys and not shipped — the layout carries no hyphenation zone (it honours the file's own LEFTHYPHENMIN 2 / RIGHTHYPHENMIN 3). Both boxes drive real document state: the engine's set-hyphenation op writes the typed pair (w:autoHyphenation + the NEGATIVE w:doNotHyphenateCaps) into settings.xml and the LAYOUT honours it — with auto on, an overflowing word breaks at the embedded en-US dictionary's points (other languages keep today's whole-word wrap until a per-language layout dictionary exists); caps words break only with the CAPS box ticked. A reopen prefills from the document's typed flags (Word's defaults: auto off, caps not hyphenated).",
+   "deferred": [],
+   "oo_key_count": 2,
+   "status": "shipped"
   }
  }
 }

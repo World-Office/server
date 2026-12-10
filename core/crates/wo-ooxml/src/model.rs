@@ -1149,6 +1149,59 @@ pub struct DocxSettings {
     /// (hex, 32-byte key), paired with [`DocxSettings::protection_salt`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection_hash: Option<String>,
+    /// `w:autoHyphenation` — the document's automatic-hyphenation switch
+    /// (R-HYPHENATION): when `Some(true)`, the layout breaks an overflowing word
+    /// at the hyphenation dictionary's break points instead of moving it whole
+    /// to the next line. `None`/`Some(false)` — off (Word's default; Word writes
+    /// the element only when the box is ticked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_hyphenation: Option<bool>,
+    /// `w:doNotHyphenateCaps` — the NEGATIVE of OO's "Hyphenate words in CAPS"
+    /// checkbox: `Some(true)` (or absent) means words in ALL CAPS are NOT
+    /// hyphenated; `Some(false)` means they are. Word's UI default is the
+    /// unticked box, so absence reads as `true` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub do_not_hyphenate_caps: Option<bool>,
+}
+
+impl DocxSettings {
+    /// Write the document's hyphenation switches (R-HYPHENATION): `auto` is OO's
+    /// "Automatically hyphenate document" checkbox, `hyphenate_caps` the "Hyphenate
+    /// words in CAPS" one (unchecked ⇒ `w:doNotHyphenateCaps` present). The typed
+    /// fields carry the truth for the engine AND the verbatim `raw_xml` capture is
+    /// surgically rewritten to the same elements — the serializer emits `raw_xml`
+    /// unchanged when present (the protection lesson: a typed write alone never
+    /// reaches the saved file), so both halves must say the same thing.
+    pub fn set_hyphenation(&mut self, auto: bool, hyphenate_caps: bool) {
+        self.auto_hyphenation = Some(auto);
+        self.do_not_hyphenate_caps = Some(!hyphenate_caps);
+        // The element spellings: on is a bare element, off carries `w:val="0"` —
+        // explicit either way, so a Word round trip shows the exact dialog state.
+        let auto_el = if auto {
+            "<w:autoHyphenation/>".to_string()
+        } else {
+            "<w:autoHyphenation w:val=\"0\"/>".to_string()
+        };
+        let caps_el = if hyphenate_caps {
+            "<w:doNotHyphenateCaps w:val=\"0\"/>".to_string()
+        } else {
+            "<w:doNotHyphenateCaps/>".to_string()
+        };
+        let raw = self.raw_xml.clone().unwrap_or_else(|| {
+            "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:settings>"
+                .to_string()
+        });
+        // Strip the two elements wherever they sit, then insert the fresh pair at
+        // the position the CT_Settings sequence puts them (right after
+        // defaultTabStop — the anchors below are the elements ordered after the
+        // hyphenation block; none present, the opening tag is the anchor).
+        let stripped = remove_sect_element(&raw, "autoHyphenation");
+        let stripped = remove_sect_element(&stripped, "doNotHyphenateCaps");
+        self.raw_xml = Some(insert_settings_element(
+            &stripped,
+            &format!("{auto_el}{caps_el}"),
+        ));
+    }
 }
 
 /// Document protection mode (CT_DocProtect, ECMA-376 §17.15.1.30).
@@ -1653,6 +1706,37 @@ fn insert_sect_element(stripped: &str, el: &str) -> String {
             None => format!("<w:sectPr>{el}</w:sectPr>"),
         },
         None => format!("<w:sectPr>{el}</w:sectPr>"),
+    }
+}
+
+/// Insert elements right after the `<w:settings …>` opening tag of a settings.xml
+/// fragment — the settings part's sibling of [`insert_sect_element`] (used by
+/// [`DocxSettings::set_hyphenation`], whose elements the strip half already pulled
+/// out of their schema spot). The CT_Settings anchors ordered AFTER the hyphenation
+/// block get first pick when present, so the pair lands in the schema's order;
+/// without one, the opening tag is the anchor.
+fn insert_settings_element(raw: &str, els: &str) -> String {
+    for tail in [
+        "<w:consecutiveHyphenLimit",
+        "<w:hyphenationZone",
+        "<w:showEnvelope",
+        "<w:summaryLength",
+        "<w:clickAndTypeStyle",
+    ] {
+        if let Some(at) = raw.find(tail) {
+            return format!("{}{}{}", &raw[..at], els, &raw[at..]);
+        }
+    }
+    match raw.find('>') {
+        Some(gt) if raw[..gt].ends_with('/') => {
+            // Self-closed `<w:settings/>` → give it children.
+            format!("{}>{}{}", &raw[..gt - 1], els, "</w:settings>")
+        }
+        Some(gt) => format!("{}{}{}", &raw[..gt + 1], els, &raw[gt + 1..]),
+        // Malformed fragment: synthesize the whole settings part.
+        None => format!(
+            "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{els}</w:settings>"
+        ),
     }
 }
 

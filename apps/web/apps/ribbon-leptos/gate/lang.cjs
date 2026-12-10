@@ -5,8 +5,11 @@
 // The document language is a DISPLAY value — the engine has no language model — so what is
 // proved is: the status is `ok` and says exactly what was stored and what it is (the wording is
 // picked by id: the Draw select keeps its own), the picker shows the value, and the MODEL and the
-// page's ink are untouched. Drop cap, line numbers and hyphenation answer the module's honest
-// pending note (`ok (pending: …)` — the wording names exactly what the model lacks; ops/lang.rs).
+// page's ink are untouched. Drop cap and line numbers answer the module's honest
+// pending note (`ok (pending: …)` — the wording names exactly what the model lacks;
+// ops/lang.rs). Hyphenation is REAL (R-HYPHENATION): the bare button says where the
+// switch lives (the layout breaks words at the dictionary's points while the setting is
+// on) and the 'Hyphenation ...' dialog opens over the engine's set-hyphenation op.
 // `columns` SHIPPED (DD-COLUMNS): Layout ▸ Columns opens the Columns dialog — the engine flows
 // the columns now.
 // Exit code is the gate result; every check asserts.
@@ -57,6 +60,7 @@ const url = process.argv[2];
     '#columns': '[role=tab]#tab-layout',
     '#line-numbers': '[role=tab]#tab-layout',
     '#hyphenation': '[role=tab]#tab-layout',
+    '#hyphenation-dialog': '[role=tab]#tab-layout',
   };
   const onTab = async (key) => {
     const tab = TAB_OF[key];
@@ -170,7 +174,9 @@ const url = process.argv[2];
   await sameModel(model1, 'Drop Cap');
 
   // ── 9. Columns: the dialog opens (DD-COLUMNS — the engine flows the columns now);
-  // line numbers and hyphenation stay not available, with their reasons
+  // line numbers keep their pending note; hyphenation is REAL (R-HYPHENATION): the
+  // layout breaks words at the dictionary's points while the setting is on, and the
+  // "Hyphenation ..." dialog (the hyphenation module) sets it — the bare button says so.
   check(
     'Layout ▸ Columns opens the Columns dialog',
     await clickFor('#columns', 'columnsDialog ok (dialog open)'),
@@ -181,11 +187,36 @@ const url = process.argv[2];
   await page.locator('#dialog-overlay').waitFor({ state: 'detached' });
   const gaps = [
     ['#line-numbers', 'lineNumbers ok (pending: the engine has no line numbering)'],
-    ['#hyphenation', 'hyphenation ok (pending: the engine has no hyphenation)'],
   ];
   for (const [key, expected] of gaps) {
     check(`${key} answers its pending note, with its reason`, await clickFor(key, expected), await status());
   }
+  check(
+    '#hyphenation answers where the switch lives (the engine hyphenates now)',
+    await clickFor(
+      '#hyphenation',
+      "hyphenation ok (the layout breaks words at the dictionary's points while auto-hyphenation is on — the Hyphenation dialog sets it)",
+    ),
+    await status(),
+  );
+  const hyphLauncher = [
+    ['#hyphenation-dialog', 'hyphenationDialog ok (dialog open)'],
+  ];
+  for (const [key, expected] of hyphLauncher) {
+    check(
+      `${key} opens the Hyphenation dialog`,
+      await clickFor(key, expected),
+      await status(),
+    );
+  }
+  check('the Hyphenation dialog is up', (await page.locator('#dialog-hyphenation').count()) === 1);
+  check(
+    "the dialog shows OO's two boxes, both unticked (Word's defaults)",
+    !(await page.locator('#hyphen-auto').isChecked()) &&
+      !(await page.locator('#hyphen-caps').isChecked()),
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('#dialog-overlay').waitFor({ state: 'detached' });
   await sameModel(model1, 'the Layout tab');
 
   // ── 10. No page errors

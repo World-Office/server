@@ -331,6 +331,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runDatetimeBehaviour();
       return;
     }
+    if (DIALOG === 'hyphenation') {
+      await runHyphenationBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -1633,6 +1637,134 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       !(await isChecked('#datetime-update')));
 
     // Escape closes at the end too.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog at the end too', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `hyphenation` (R-HYPHENATION) ──────────────────────────────
+  // OO's window-hyphenation-dlg: two checkboxes over the engine's set-hyphenation op —
+  // the LAYOUT honours them (a long word on a narrow line breaks at the dictionary's
+  // points when auto is on, moves whole when off), the model carries the typed pair.
+  async function runHyphenationBehaviour() {
+    const isChecked = (sel) => page.locator(sel).isChecked();
+    const status = () => page.textContent('#status');
+    const waitForStatus = (part) =>
+      page.waitForFunction((p) => document.querySelector('#status')?.textContent?.includes(p), part,
+        { timeout: 8000 });
+    const settings = async () => {
+      const m = await page.evaluate(() => JSON.parse(window.woProbe('model')));
+      return m.settings || {};
+    };
+    const lines = async () =>
+      page.evaluate(() => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        const out = [];
+        for (const p of pages) {
+          for (const para of p.paragraphs || []) {
+            for (const l of para.lines || []) {
+              out.push((l.chars || []).map((c) => c.ch).join(''));
+            }
+          }
+        }
+        return out;
+      });
+    const hasHyphenEol = (ls) => ls.some((l) => /-$/.test(l));
+    const openDialog = async () => {
+      await page.click('[role=tab]#tab-layout');
+      await page.click('#hyphenation-dialog');
+      await overlay().waitFor({ state: 'visible', timeout: 8000 });
+      await dialogBox().waitFor({ state: 'visible', timeout: 8000 });
+    };
+
+    // The contract pass left the dialog open: Escape closes it (a real modal).
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+
+    // The fresh document carries no hyphenation flags — Word's defaults (auto off, caps
+    // not hyphenated) are what the dialog prefills.
+    const fresh = await settings();
+    check("a fresh document carries no hyphenation flags (Word's defaults)",
+      fresh.auto_hyphenation === undefined && fresh.do_not_hyphenate_caps === undefined,
+      JSON.stringify(fresh));
+
+    // The narrow page: the Margins dialog (DD-PAGE) sets 9.5 cm left/right — the long
+    // word typed below then overflows its line MID-WORD, the case hyphenation is for.
+    await page.click('[role=tab]#tab-layout');
+    await page.click('#page-margins-dialog');
+    await overlay().waitFor({ state: 'visible', timeout: 8000 });
+    await page.fill('#margins-left', '9.5');
+    await page.fill('#margins-right', '9.5');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const g = JSON.parse(window.woProbe('geometry'));
+      return Math.abs(g.l - 269.29) < 0.5 && Math.abs(g.r - 269.29) < 0.5;
+    }, null, { timeout: 8000 });
+    const geo = await page.evaluate(() => JSON.parse(window.woProbe('geometry')));
+    check('the margins dialog narrows the line (9.5 cm left/right)',
+      Math.abs(geo.l - 269.29) < 0.5 && Math.abs(geo.r - 269.29) < 0.5, JSON.stringify(geo));
+
+    // Type the long word at the caret (the end of the second paragraph).
+    await page.keyboard.type(' extraordinary home');
+    await waitForStatus('insert ok');
+    const off = await lines();
+    check('auto-hyphenation off: the long word moves whole (no line ends in a hyphen)',
+      !hasHyphenEol(off), JSON.stringify(off));
+
+    // The dialog: both boxes start at Word's defaults; tick "Automatically hyphenate
+    // document", OK. The re-layout hyphenates at once.
+    await openDialog();
+    check('the dialog prefills Word\'s defaults (both boxes unticked)',
+      !(await isChecked('#hyphen-auto')) && !(await isChecked('#hyphen-caps')));
+    await page.check('#hyphen-auto');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await waitForStatus('hyphenationDialog ok (automatic hyphenation on');
+    const on = await lines();
+    check('auto-hyphenation on: a line ends in a hyphen (the long word breaks at a dictionary point)',
+      hasHyphenEol(on), JSON.stringify(on));
+    const s1 = await settings();
+    check('the model carries the typed pair (auto on, the unticked CAPS box = doNotHyphenateCaps)',
+      s1.auto_hyphenation === true && s1.do_not_hyphenate_caps === true, JSON.stringify(s1));
+    const rejoined = (await lines())
+      .map((l) => l.replace(/-$/, ''))
+      .join('')
+      .replace(/ /g, '')
+      .toLowerCase();
+    check('the hyphenated flow re-joins to the document text (nothing lost at the break)',
+      rejoined.includes('theendextraordinaryhome'), rejoined);
+
+    // Reopen: prefilled from the document's flags (auto ticked); the CAPS box rides too.
+    await openDialog();
+    check('reopen prefills the stored setting (auto ticked, caps not)',
+      (await isChecked('#hyphen-auto')) && !(await isChecked('#hyphen-caps')));
+    await page.check('#hyphen-caps');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await waitForStatus('hyphenationDialog ok');
+    const s2 = await settings();
+    check('the ticked CAPS box clears doNotHyphenateCaps',
+      s2.auto_hyphenation === true && s2.do_not_hyphenate_caps === false, JSON.stringify(s2));
+    check('OK is honest about what landed',
+      (await status()).includes('hyphenationDialog ok (automatic hyphenation on, words in CAPS hyphenated)'),
+      await status());
+
+    // Off again: the layout stops hyphenating (the long word moves whole once more).
+    await openDialog();
+    await page.uncheck('#hyphen-auto');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await waitForStatus('hyphenationDialog ok (automatic hyphenation off');
+    const off2 = await lines();
+    check('auto off again: no line ends in a hyphen', !hasHyphenEol(off2), JSON.stringify(off2));
+    const s3 = await settings();
+    check('the model spells the off (autoHyphenation false)',
+      s3.auto_hyphenation === false, JSON.stringify(s3));
+
+    // Escape closes at the end too.
+    await openDialog();
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog at the end too', (await overlay().count()) === 0);

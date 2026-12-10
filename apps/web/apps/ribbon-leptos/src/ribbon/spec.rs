@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 215 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 216 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -1682,6 +1682,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "hyphenation",
                                 icon: "Minus",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "hyphenation-dialog",
+                            label: Some("Hyphenation ..."),
+                            tooltip: Some("Hyphenation ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "hyphenationDialog",
+                                icon: "Scissors",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -3520,7 +3533,7 @@ mod tests {
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 215);
+        assert_eq!(controls, 216);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {
