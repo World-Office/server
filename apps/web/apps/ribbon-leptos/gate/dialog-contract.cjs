@@ -273,6 +273,14 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runLinkBehaviour();
       return;
     }
+    if (DIALOG === 'margins') {
+      await runMarginsBehaviour();
+      return;
+    }
+    if (DIALOG === 'size') {
+      await runSizeBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -587,6 +595,121 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
 
     // Escape closes without touching the document.
     await openVia(1);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `margins` (DD-PAGE) ──────────────────────────────────────────
+  async function runMarginsBehaviour() {
+    const geometry = () =>
+      page.evaluate(() => JSON.parse(window.woProbe('geometry')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    // The dialog is open (via open[0]), prefilled from the document's own sectPr (the
+    // boot fixture: Letter at 1" margins — the record is only set on an apply).
+    check('the dialog prefills the 1" margins (2.54 cm from the sectPr)',
+      (await inputValue('#margins-top')) === '2.54' && (await inputValue('#margins-left')) === '2.54',
+      `top=${JSON.stringify(await inputValue('#margins-top'))} left=${JSON.stringify(await inputValue('#margins-left'))}`);
+
+    // Left margin 3 cm, OK → the applied record carries it, the content box moves, the
+    // page box follows the document's own Letter sectPr (612×792 pt).
+    await page.fill('#margins-left', '3');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const g = JSON.parse(window.woProbe('geometry'));
+      return Math.abs(g.l - 85.04) < 0.1;
+    }, null, { timeout: 8000 });
+    let g = await geometry();
+    check('OK applies: the geometry record has l=85.04 pt (3 cm) and keeps the page box',
+      Math.abs(g.l - 85.04) < 0.1 && Math.abs(g.t - 72.0) < 0.1 && g.w === 612 && g.h === 792,
+      JSON.stringify(g));
+
+    // The layout follows the record: page 0's left margin band moves 96 → 113.4 px.
+    await page.waitForFunction(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      return pages[0] && Math.abs(pages[0].marginPx - 113.39) < 0.5;
+    }, null, { timeout: 8000 });
+    const mx = await page.evaluate(() => JSON.parse(window.woProbe('layout'))[0].marginPx);
+    check('the layout follows: page 0 margin band 96 → 113.4 px', Math.abs(mx - 113.39) < 0.5,
+      `marginPx=${mx}`);
+    const firstX = await page.evaluate(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      const l = pages[0].paragraphs?.[0]?.lines?.[0];
+      return l ? l.x : null;
+    });
+    check('the text block moved right with the left margin', firstX !== null && Math.abs(firstX - 113.39) < 2,
+      `lines[0].x=${firstX}`);
+
+    // PERSISTENCE: save → re-open → get_page_geometry of the NEW handle still has it
+    // (the sectPr round trip — nothing shown that the engine ignores).
+    const g2 = await page.evaluate(() => JSON.parse(window.woProbe('geometry-roundtrip')));
+    check('save/reload keeps it: the re-opened document reports the same geometry',
+      Math.abs(g2.l - 85.04) < 0.1 && g2.w === 612 && g2.h === 792,
+      JSON.stringify(g2));
+
+    // Reopen → prefilled with the applied 3 cm (session state), Escape closes cleanly.
+    await openVia(0);
+    check('reopen prefills the applied 3 cm left margin', (await inputValue('#margins-left')) === '3.00',
+      JSON.stringify(await inputValue('#margins-left')));
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes without applying', (await overlay().count()) === 0);
+    const g3 = await geometry();
+    check('Escape changed nothing', Math.abs(g3.l - 85.04) < 0.1, `l=${g3.l}`);
+  }
+
+  // ── the behaviour probe for `size` (DD-PAGE) ─────────────────────────────────────────────
+  async function runSizeBehaviour() {
+    const geometry = () =>
+      page.evaluate(() => JSON.parse(window.woProbe('geometry')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+
+    // Letter → the fields fill with the engine's own numbers (612×792 pt in cm), OK applies.
+    await page.selectOption('#size-preset', 'Letter');
+    check('picking Letter fills 21.59 × 27.94 cm',
+      (await inputValue('#size-width')) === '21.59' && (await inputValue('#size-height')) === '27.94',
+      `${JSON.stringify(await inputValue('#size-width'))} × ${JSON.stringify(await inputValue('#size-height'))}`);
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const g = JSON.parse(window.woProbe('geometry'));
+      return g.w === 612 && g.h === 792;
+    }, null, { timeout: 8000 });
+    let g = await geometry();
+    check('OK applies Letter: geometry 612×792 pt (the engine table values)',
+      g.w === 612 && g.h === 792 && g.orient === 'portrait', JSON.stringify(g));
+    const px = await page.evaluate(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      return [pages[0].width, pages[0].height];
+    });
+    check('the canvas follows Letter: 816×1056 px', px[0] === 816 && px[1] === 1056,
+      `${px[0]}×${px[1]}`);
+
+    // Custom: 15 × 20 cm diverges from every preset → the select shows Custom; OK honours it.
+    await openVia(0);
+    await page.fill('#size-width', '15');
+    await page.waitForTimeout(80);
+    check('editing width re-matches the preset to Custom',
+      (await inputValue('#size-preset')) === 'custom', JSON.stringify(await inputValue('#size-preset')));
+    await page.fill('#size-height', '20');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const g = JSON.parse(window.woProbe('geometry'));
+      return Math.abs(g.w - 425.2) < 0.5 && Math.abs(g.h - 566.93) < 0.5;
+    }, null, { timeout: 8000 });
+    g = await geometry();
+    check('OK applies Custom: 15×20 cm = 425.2×566.93 pt',
+      Math.abs(g.w - 425.2) < 0.5 && Math.abs(g.h - 566.93) < 0.5, JSON.stringify(g));
+
+    // The custom size persists through the doc round trip too.
+    const g2 = await page.evaluate(() => JSON.parse(window.woProbe('geometry-roundtrip')));
+    check('save/reload keeps the custom size', Math.abs(g2.w - 425.2) < 0.5 && Math.abs(g2.h - 566.93) < 0.5,
+      JSON.stringify(g2));
+
+    // Escape closes.
+    await openVia(0);
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog', (await overlay().count()) === 0);

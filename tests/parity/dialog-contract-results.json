@@ -62,6 +62,33 @@
       "behaviour": "pass",
       "checks": 36,
       "notes": ""
+    },
+    "margins": {
+      "fields_total": 17,
+      "covered": 11,
+      "deferred": [
+        "textGutterPosition",
+        "textInside",
+        "textMirrorMargins",
+        "textOutside",
+        "txtMarginsH",
+        "txtMarginsW"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 24,
+      "notes": ""
+    },
+    "size": {
+      "fields_total": 5,
+      "covered": 5,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 17,
+      "notes": ""
     }
   }
 }

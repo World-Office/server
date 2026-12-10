@@ -534,158 +534,165 @@
       "entries": [
         "Layout > Margins dropdown, last item (controller/Toolbar.js)"
       ],
-      "open": [],
+      "open": [
+        [
+          "[role=tab]#tab-layout",
+          "#page-margins-dialog"
+        ]
+      ],
       "fields": [
         {
           "key": "textBottom",
           "label": "Bottom",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textGutterPosition",
-          "label": "Gutter position",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textInside",
-          "label": "Inside",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#margins-bottom"
         },
         {
           "key": "textLandscape",
           "label": "Landscape",
           "kind": "choice",
-          "wo": ""
+          "wo": "#margins-orientation"
         },
         {
           "key": "textLeft",
           "label": "Left",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textMirrorMargins",
-          "label": "Mirror margins",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#margins-left"
         },
         {
           "key": "textMultiplePages",
           "label": "Multiple pages",
           "kind": "choice",
-          "wo": ""
+          "wo": "#margins-multiple"
         },
         {
           "key": "textNormal",
           "label": "Normal",
           "kind": "choice",
-          "wo": ""
+          "wo": "#margins-multiple"
         },
         {
           "key": "textOrientation",
           "label": "Orientation",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textOutside",
-          "label": "Outside",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#margins-orientation"
         },
         {
           "key": "textPortrait",
           "label": "Portrait",
           "kind": "choice",
-          "wo": ""
+          "wo": "#margins-orientation"
         },
         {
           "key": "textPreview",
           "label": "Preview",
           "kind": "choice",
-          "wo": ""
+          "wo": "#margins-preview"
         },
         {
           "key": "textRight",
           "label": "Right",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#margins-right"
         },
         {
           "key": "textTitle",
           "label": "Margins",
-          "kind": "choice",
-          "wo": ""
+          "kind": "text",
+          "wo": "#dialog-title",
+          "via": "title:0"
         },
         {
           "key": "textTop",
           "label": "Top",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#margins-top"
+        }
+      ],
+      "deferred": [
+        {
+          "key": "textGutterPosition",
+          "label": "Gutter position",
+          "reason": "the engine lays out no gutter (the geometry record and the persisted sectPr keep w:gutter 0), so a gutter-position choice would be a field the engine ignores (honesty rule)"
+        },
+        {
+          "key": "textInside",
+          "label": "Inside",
+          "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
+        },
+        {
+          "key": "textMirrorMargins",
+          "label": "Mirror margins",
+          "reason": "Mirror margins is a per-page alternating inside/outside margin layout; the engine's layout has one margin per side and no inside/outside pair, so the choice would be a dead field (honesty rule)"
+        },
+        {
+          "key": "textOutside",
+          "label": "Outside",
+          "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
         },
         {
           "key": "txtMarginsH",
           "label": "Top and bottom margins are too high for a given page height",
-          "kind": "text",
-          "wo": ""
+          "reason": "OO's validation warning when the top+bottom margins exceed the page height; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
         },
         {
           "key": "txtMarginsW",
           "label": "Left and right margins are too wide for a given page width",
-          "kind": "text",
-          "wo": ""
+          "reason": "OO's validation warning when the left+right margins exceed the page width; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
         }
       ],
-      "deferred": [],
       "oo_key_count": 17,
-      "status": "pending"
+      "status": "shipped"
     },
     "size": {
       "oo": "web-apps/documenteditor/main/app/view/PageSizeDialog.js",
       "locale": "DE.Views.PageSizeDialog",
       "title": "Page size",
       "entries": [
-        "Layout > Page Size dropdown, custom item (controller/Toolbar.js)"
+        "Layout > Size dropdown, last item (controller/Toolbar.js)"
       ],
-      "open": [],
+      "open": [
+        [
+          "[role=tab]#tab-layout",
+          "#page-size-dialog"
+        ]
+      ],
       "fields": [
         {
           "key": "textHeight",
           "label": "Height",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#size-height"
         },
         {
           "key": "textPreset",
           "label": "Preset",
           "kind": "choice",
-          "wo": ""
+          "wo": "#size-preset"
         },
         {
           "key": "textTitle",
           "label": "Page size",
-          "kind": "choice",
-          "wo": ""
+          "kind": "text",
+          "wo": "#dialog-title",
+          "via": "title:0"
         },
         {
           "key": "textWidth",
           "label": "Width",
-          "kind": "choice",
-          "wo": ""
+          "kind": "number",
+          "wo": "#size-width"
         },
         {
           "key": "txtCustom",
           "label": "Custom",
           "kind": "text",
-          "wo": ""
+          "wo": "#size-preset"
         }
       ],
       "deferred": [],
       "oo_key_count": 5,
-      "status": "pending"
+      "status": "shipped"
     },
     "list": {
       "oo": "web-apps/documenteditor/main/app/view/ListSettingsDialog.js",
