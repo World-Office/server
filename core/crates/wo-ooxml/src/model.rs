@@ -1412,6 +1412,179 @@ impl DocxBody {
     pub fn push_table(&mut self, table: DocxTable) {
         self.blocks.push(DocxBlock::Table(table));
     }
+
+    /// The page geometry the body's `sectPr` carries (`w:pgSz` + `w:pgMar`, twips),
+    /// or `None` when either the sectPr or its size element is missing. The read half
+    /// of [`Self::set_page_geometry_tw`] — a saved document's page setup is exactly
+    /// these numbers, so a re-opened file reports what it persists.
+    pub fn page_geometry_tw(&self) -> Option<SectPrGeometry> {
+        parse_sect_geometry(self.raw_sect_pr.as_deref()?)
+    }
+
+    /// Write the page geometry INTO the raw `sectPr`: any existing `w:pgSz` / `w:pgMar`
+    /// are stripped and the fresh pair is inserted where the schema's `CT_SectPr`
+    /// sequence wants it (right before `w:cols`, else right after the open tag — the
+    /// serializer's hf-refs surgery point). A sectPr without the pair gains it; a body
+    /// without a sectPr gains the whole `<w:sectPr>`. The string-level counterpart of
+    /// the serializer's hf-refs surgery (serializer/parts/document.rs), so page setup
+    /// applied in the editor survives save/reload.
+    pub fn set_page_geometry_tw(&mut self, g: &SectPrGeometry) {
+        let orient = if g.w > g.h { "landscape" } else { "portrait" };
+        let pg_sz = format!(
+            r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#,
+            g.w, g.h, orient
+        );
+        let pg_mar = format!(
+            r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>"#,
+            g.top, g.right, g.bottom, g.left, g.header, g.footer, g.gutter
+        );
+        let raw = self
+            .raw_sect_pr
+            .clone()
+            .unwrap_or_else(|| "<w:sectPr></w:sectPr>".to_string());
+        // Both elements are empty (`<w:pgSz …/>` — Word never gives them children).
+        let stripped = remove_sect_element(&remove_sect_element(&raw, "pgSz"), "pgMar");
+        let children = format!("{pg_sz}{pg_mar}");
+        let next = match stripped.find("<w:cols") {
+            // Schema order: pgSz/pgMar sit between pgNumType/paperSrc and cols.
+            Some(at) => format!("{}{}{}", &stripped[..at], children, &stripped[at..]),
+            None => match stripped.find('>') {
+                Some(gt) if stripped[..gt].ends_with('/') => {
+                    // Self-closed `<w:sectPr/>` → give it children.
+                    format!("{}>{}{}", &stripped[..gt - 1], children, "</w:sectPr>")
+                }
+                Some(gt) => format!("{}>{}{}", &stripped[..gt], children, &stripped[gt + 1..]),
+                // Malformed fragment: synthesize the whole sectPr.
+                None => format!("<w:sectPr>{children}</w:sectPr>"),
+            },
+        };
+        self.raw_sect_pr = Some(next);
+    }
+}
+
+/// Page geometry as the body `sectPr`'s `w:pgSz` / `w:pgMar` carry it — twips
+/// (twentieths of a point), the unit the OOXML attributes use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectPrGeometry {
+    /// `w:pgSz/@w:w` — page width.
+    pub w: i32,
+    /// `w:pgSz/@w:h` — page height.
+    pub h: i32,
+    /// `w:pgMar/@w:top`.
+    pub top: i32,
+    /// `w:pgMar/@w:bottom`.
+    pub bottom: i32,
+    /// `w:pgMar/@w:left`.
+    pub left: i32,
+    /// `w:pgMar/@w:right`.
+    pub right: i32,
+    /// `w:pgMar/@w:header` (Word's default 720 = 0.5" when absent).
+    pub header: i32,
+    /// `w:pgMar/@w:footer` (Word's default 720 when absent).
+    pub footer: i32,
+    /// `w:pgMar/@w:gutter` (0 when absent).
+    pub gutter: i32,
+}
+
+impl Default for SectPrGeometry {
+    fn default() -> Self {
+        // Word's own new-document defaults (Letter portrait at 1" margins).
+        Self {
+            w: 12240,
+            h: 15840,
+            top: 1440,
+            bottom: 1440,
+            left: 1440,
+            right: 1440,
+            header: 720,
+            footer: 720,
+            gutter: 0,
+        }
+    }
+}
+
+impl SectPrGeometry {
+    /// Landscape? (`w:pgSz/@w:orient` is a hint — the width>height test is the truth.)
+    pub fn is_landscape(&self) -> bool {
+        self.w > self.h
+    }
+}
+
+/// Parse [`SectPrGeometry`] out of a (verbatim) `<w:sectPr>` fragment. `w:pgSz` is
+/// required; a missing `w:pgMar` falls back to Word's defaults (the margins of
+/// [`SectPrGeometry::default`]), because Word itself treats a missing pgMar as those
+/// numbers.
+fn parse_sect_geometry(raw: &str) -> Option<SectPrGeometry> {
+    let def = SectPrGeometry::default();
+    let wrap = format!(
+        r#"<w:root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:root>"#,
+        raw
+    );
+    let doc = roxmltree::Document::parse(&wrap).ok()?;
+    let root = doc.root_element();
+    let tw = |node: &roxmltree::Node, name: &str| -> Option<i32> {
+        node.attributes()
+            .find(|a| a.name() == name)
+            .and_then(|a| a.value().trim().parse::<f32>().ok())
+            .map(|v| v.round() as i32)
+    };
+    let pg_sz = root
+        .descendants()
+        .find(|n| n.tag_name().name() == "pgSz" && n.tag_name().namespace().is_some())?;
+    let pg_mar = root
+        .descendants()
+        .find(|n| n.tag_name().name() == "pgMar" && n.tag_name().namespace().is_some());
+    let mar = |name: &str| -> Option<i32> {
+        pg_mar.and_then(|m| {
+            m.attributes()
+                .find(|a| a.name() == name)
+                .and_then(|a| a.value().trim().parse::<f32>().ok())
+                .map(|v| v.round() as i32)
+        })
+    };
+    Some(SectPrGeometry {
+        w: tw(&pg_sz, "w")?,
+        h: tw(&pg_sz, "h")?,
+        top: mar("top").unwrap_or(def.top),
+        bottom: mar("bottom").unwrap_or(def.bottom),
+        left: mar("left").unwrap_or(def.left),
+        right: mar("right").unwrap_or(def.right),
+        header: mar("header").unwrap_or(def.header),
+        footer: mar("footer").unwrap_or(def.footer),
+        gutter: mar("gutter").unwrap_or(def.gutter),
+    })
+}
+
+/// Remove every `<w:{name} …>` element (and its children, if any) from a sectPr
+/// fragment — the strip half of [`DocxBody::set_page_geometry_tw`]. Handles both the
+/// self-closing and the `<w:{name}>…</w:{name}>` spelling.
+fn remove_sect_element(raw: &str, name: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        let Some(open) = rest.find(&format!("<w:{name}")) else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..open]);
+        let after = &rest[open..];
+        let Some(gt_rel) = after.find('>') else {
+            // No tag end — the fragment ends mid-tag: drop the tail.
+            return out;
+        };
+        let self_closed = after[..gt_rel].ends_with('/');
+        let consumed = if self_closed {
+            gt_rel + 1
+        } else {
+            let close = format!("</w:{name}>");
+            match after.find(&close) {
+                Some(at) => at + close.len(),
+                // Unclosed element: drop to the fragment end (malformed input).
+                None => after.len(),
+            }
+        };
+        rest = &after[consumed..];
+    }
 }
 
 /// A paragraph in the document.
@@ -5057,4 +5230,75 @@ pub fn builtin_theme_presets() -> Vec<ThemePreset> {
             font_scheme: FontScheme::default(),
         },
     ]
+}
+
+/// DD-PAGE: the page-setup dialogs' persistence contract. `set_page_geometry_tw` must
+/// write a sectPr the parser reads back (a saved document re-opens with the page setup
+/// it was saved with), keep every sibling element (hf refs, type, cols, docGrid) and
+/// synthesize the whole sectPr when the body had none.
+#[cfg(test)]
+mod sect_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_word_fixture_sectpr() {
+        let raw = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+        let g = parse_sect_geometry(raw).expect("geometry");
+        assert_eq!(g.w, 12240);
+        assert_eq!(g.h, 15840);
+        assert_eq!((g.top, g.bottom, g.left, g.right), (1440, 1440, 1440, 1440));
+        assert_eq!((g.header, g.footer, g.gutter), (720, 720, 0));
+        assert!(!g.is_landscape());
+    }
+
+    #[test]
+    fn writes_into_a_sectpr_in_schema_order() {
+        let mut body = DocxBody::new();
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
+        body.set_page_geometry_tw(&SectPrGeometry {
+            w: 12240,
+            h: 15840,
+            ..SectPrGeometry::default()
+        });
+        let raw = body.raw_sect_pr.as_deref().expect("sectPr written");
+        assert!(raw.contains(r#"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>"#), "{raw}");
+        assert!(raw.contains(r#"<w:pgMar w:top="1440""#), "{raw}");
+        // The siblings stay, in their order: type before pgSz, pgMar before cols.
+        let type_at = raw.find("<w:type").expect("type kept");
+        let sz_at = raw.find("<w:pgSz").expect("pgSz");
+        let mar_at = raw.find("<w:pgMar").expect("pgMar");
+        let cols_at = raw.find("<w:cols").expect("cols kept");
+        assert!(type_at < sz_at && sz_at < mar_at && mar_at < cols_at, "{raw}");
+        // And it parses back.
+        let g = body.page_geometry_tw().expect("read back");
+        assert_eq!((g.w, g.h), (12240, 15840));
+    }
+
+    #[test]
+    fn synthesizes_a_sectpr_when_the_body_had_none() {
+        let mut body = DocxBody::new();
+        assert!(body.page_geometry_tw().is_none());
+        body.set_page_geometry_tw(&SectPrGeometry {
+            w: 15840,
+            h: 12240,
+            top: 1080,
+            bottom: 1440,
+            left: 720,
+            right: 1800,
+            ..SectPrGeometry::default()
+        });
+        let raw = body.raw_sect_pr.as_deref().expect("sectPr synthesized");
+        assert!(raw.starts_with("<w:sectPr>") && raw.ends_with("</w:sectPr>"), "{raw}");
+        assert!(raw.contains(r#"w:orient="landscape""#), "{raw}");
+        let g = body.page_geometry_tw().expect("read back");
+        assert_eq!((g.w, g.h, g.top, g.left, g.right), (15840, 12240, 1080, 720, 1800));
+    }
+
+    /// A missing w:pgMar reads as Word's defaults (the numbers Word applies itself).
+    #[test]
+    fn missing_pgmar_reads_as_word_defaults() {
+        let g = parse_sect_geometry("<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>")
+            .expect("geometry");
+        assert_eq!((g.top, g.left, g.header, g.gutter), (1440, 1440, 720, 0));
+    }
 }

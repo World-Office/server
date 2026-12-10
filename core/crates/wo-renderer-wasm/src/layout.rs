@@ -79,6 +79,33 @@ const PAGE_SIZES_PT: &[(&str, f32, f32)] = &[
     ("Legal", 612.0, 1008.0),
 ];
 
+/// A per-document page-geometry record (points): the page box AND the four margins,
+/// each its own value — what a page-setup dialog applies. The engine keeps one per
+/// document handle (`PAGE_GEOMETRY` in `lib.rs`) and every layout of that handle
+/// prefers it over the legacy `(page_size, orientation, margin_pt)` tuple.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageGeometry {
+    /// Page width (points).
+    pub w: f32,
+    /// Page height (points).
+    pub h: f32,
+    /// Top margin (points).
+    pub t: f32,
+    /// Bottom margin (points).
+    pub b: f32,
+    /// Left margin (points).
+    pub l: f32,
+    /// Right margin (points).
+    pub r: f32,
+}
+
+impl PageGeometry {
+    /// Portrait? (The `orient` attribute is a hint; width vs height is the truth.)
+    pub fn is_landscape(&self) -> bool {
+        self.w > self.h
+    }
+}
+
 /// DPI for pixel conversion.
 const PT_TO_PX: f32 = 96.0 / 72.0;
 
@@ -1214,16 +1241,39 @@ impl LayoutEngine {
         margin_pt: f32,
     ) -> Vec<LaidOutPage> {
         let (page_w_pt, page_h_pt) = self.page_dimensions_pt(page_size, orientation);
-        let margin_px = margin_pt * PT_TO_PX;
-        let content_w_px = (page_w_pt - 2.0 * margin_pt) * PT_TO_PX;
-        let content_h_px = (page_h_pt - 2.0 * margin_pt) * PT_TO_PX;
+        self.layout_document_sized(body, page_w_pt, page_h_pt, margin_pt, margin_pt, margin_pt, margin_pt)
+    }
+
+    /// Layout with a FULL per-handle geometry record (points): page width/height and the
+    /// four margins independently (DD-PAGE). The per-handle record — `set_page_geometry`
+    /// in `lib.rs` — is what a page-setup dialog applies; when no record exists the
+    /// legacy `(page_size, orientation, margin_pt)` path above is the whole truth.
+    pub fn layout_document_geometry(&mut self, body: &DocxBody, geo: &PageGeometry) -> Vec<LaidOutPage> {
+        self.layout_document_sized(body, geo.w, geo.h, geo.t, geo.b, geo.l, geo.r)
+    }
+
+    /// The shared body of both entries: the page box and content block from explicit
+    /// point values (page w/h + the four margins, per side).
+    fn layout_document_sized(
+        &mut self,
+        body: &DocxBody,
+        page_w_pt: f32,
+        page_h_pt: f32,
+        margin_top_pt: f32,
+        margin_bottom_pt: f32,
+        margin_left_pt: f32,
+        margin_right_pt: f32,
+    ) -> Vec<LaidOutPage> {
+        let margin_px = margin_left_pt * PT_TO_PX;
+        let content_w_px = (page_w_pt - margin_left_pt - margin_right_pt) * PT_TO_PX;
+        let content_h_px = (page_h_pt - margin_top_pt - margin_bottom_pt) * PT_TO_PX;
 
         let pl = PageLayout {
             width_px: (page_w_pt * PT_TO_PX).round() as u32,
             height_px: (page_h_pt * PT_TO_PX).round() as u32,
             margin_px,
             content_x: margin_px,
-            content_y: margin_px,
+            content_y: margin_top_pt * PT_TO_PX,
             content_width: content_w_px.max(100.0),
             content_height: content_h_px.max(100.0),
         };
@@ -2826,16 +2876,24 @@ impl LayoutEngine {
     }
 
     fn page_dimensions_pt(&self, page_size: &str, orientation: &str) -> (f32, f32) {
-        let (w, h) = PAGE_SIZES_PT
-            .iter()
-            .find(|(n, _, _)| n.eq_ignore_ascii_case(page_size))
-            .map(|(_, w, h)| (*w, *h))
-            .unwrap_or((595.0, 842.0));
-        if orientation == "landscape" {
-            (h, w)
-        } else {
-            (w, h)
-        }
+        page_size_dimensions_pt(page_size, orientation)
+    }
+}
+
+/// `(w, h)` in points for a page size name + orientation — the one [`PAGE_SIZES_PT`]
+/// lookup (A4 fallback), shared by [`LayoutEngine::page_dimensions_pt`] and by the
+/// per-handle geometry store (`set_page_geometry_for_size` in `lib.rs`), so a tuple and
+/// a record can never disagree about what "Letter" means.
+pub(crate) fn page_size_dimensions_pt(page_size: &str, orientation: &str) -> (f32, f32) {
+    let (w, h) = PAGE_SIZES_PT
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(page_size))
+        .map(|(_, w, h)| (*w, *h))
+        .unwrap_or((595.0, 842.0));
+    if orientation == "landscape" {
+        (h, w)
+    } else {
+        (w, h)
     }
 }
 
