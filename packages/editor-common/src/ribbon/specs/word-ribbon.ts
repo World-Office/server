@@ -722,6 +722,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "dropCap",
             },
             {
+              id: "date-time-dialog",
+              type: "button",
+              icon: "CalendarDays",
+              label: "Date and time ...",
+              command: "dateTimeDialog",
+            },
+            {
               id: "text-from-file",
               type: "button",
               icon: "FileText",

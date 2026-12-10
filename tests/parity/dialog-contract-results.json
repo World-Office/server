@@ -192,6 +192,16 @@
       "behaviour": "pass",
       "checks": 24,
       "notes": ""
+    },
+    "datetime": {
+      "fields_total": 2,
+      "covered": 2,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 28,
+      "notes": ""
     }
   }
 }

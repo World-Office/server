@@ -29,6 +29,7 @@ pub const OPS: &[&str] = &[
     "insert-page-number",
     "insert-cross-reference",
     "insert-caption",
+    "insert-date-time",
 ];
 
 /// The ops that still answer an honest `Err` (no engine behaviour yet) — `ops::mod`'s
@@ -42,6 +43,7 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         "insert-page-number" => insert_page_number(ctx),
         "insert-cross-reference" => insert_cross_reference(value, ctx),
         "insert-caption" => insert_caption(value, ctx),
+        "insert-date-time" => insert_date_time(value, ctx),
         _ => Err(format!("unknown op for the fields family: `{op}`")),
     }
 }
@@ -127,6 +129,307 @@ fn insert_field(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     para.runs.splice(at..at, runs);
     para.fields.push(field);
     Ok(())
+}
+
+/// OO's Date & time format list, English (US) — `Asc.c_oAscDateTimeFormat[0x0409]` in the
+/// documenteditor's sdk (the DateTimeDialog's picker renders these for every language it
+/// cannot localize; the WO dialog offers exactly this list, so what the picker shows is what
+/// the engine honours). Date pictures carry `d`/`y`; time pictures do not — that is also how
+/// the field kind (` DATE ` vs ` TIME `) is picked.
+pub const DATE_TIME_FORMATS: &[&str] = &[
+    "M/d/yyyy",
+    "dddd, MMMM d, yyyy",
+    "MMMM d, yyyy",
+    "M/d/yy",
+    "yyyy-MM-dd",
+    "d-MMM-yy",
+    "M.d.yyyy",
+    "MMM. d, yy",
+    "d MMMM yyyy",
+    "MMMM yy",
+    "MMM-yy",
+    "M/d/yyyy h:mm AM/PM",
+    "M/d/yyyy h:mm:ss AM/PM",
+    "h:mm AM/PM",
+    "h:mm:ss AM/PM",
+    "HH:mm",
+    "HH:mm:ss",
+];
+
+/// `insert-date-time`: the Date & time dialog's FIELD at the caret (R-DATETIME). `value` is
+/// the dialog's JSON `{format?, updateAutomatically?}` — `format` is one of
+/// [`DATE_TIME_FORMATS`] (OO's own picker list; anything else is an honest Err, the engine
+/// never guesses a picture), `updateAutomatically` is OO's "Update automatically" — Word's
+/// `w:dirty="true"`, the flag that tells a consumer to recalculate the field when the
+/// document is opened. The op emits ` DATE \@ "<format>" ` (or ` TIME \@ … ` for the
+/// time-only pictures, which carry no `d`/`y`) whose CACHED RESULT is the current date/time
+/// formatted in that picture — what renders until a consumer updates the field.
+fn insert_date_time(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let (format, update) = date_time_spec(value)?;
+    let instruction = format!(" {} \\@ \"{}\" ", date_time_field_name(&format), format);
+    let cached = format_date_time_now(format)?;
+    let mut field = make_field(&instruction, &cached);
+    field.dirty = update;
+    // `field_runs` (not toc's `FieldResult::runs_of`, which pins the Begin marker clean) so
+    // the serialized `w:fldChar` carries the dirty flag the model stores.
+    super::toc::insert_field_runs_at_caret(ctx, field.clone(), field_runs(&field), false)
+}
+
+/// The dialog's JSON (`{format?, updateAutomatically?}`) — `(format, update)`. A bare format
+/// string is accepted too (`insert-date-time "d MMMM yyyy"`), an unknown picture is refused.
+fn date_time_spec(value: &str) -> Result<(&'static str, bool), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok((DATE_TIME_FORMATS[0], false));
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(value) {
+        if let Some(obj) = v.as_object() {
+            let format = match obj.get("format") {
+                Some(serde_json::Value::String(s)) => date_time_format(s)?,
+                None | Some(serde_json::Value::Null) => DATE_TIME_FORMATS[0],
+                Some(other) => {
+                    return Err(format!(
+                        "the date/time format must be a string, got {other}"
+                    ))
+                }
+            };
+            let update = match obj.get("updateAutomatically") {
+                Some(serde_json::Value::Bool(b)) => *b,
+                None | Some(serde_json::Value::Null) => false,
+                Some(other) => {
+                    return Err(format!(
+                        "updateAutomatically must be a boolean, got {other}"
+                    ))
+                }
+            };
+            return Ok((format, update));
+        }
+        return Err("the date/time value must be a JSON object ({format, updateAutomatically})"
+            .into());
+    }
+    // Not JSON: a bare format picture (the panel's plain-string form).
+    Ok((date_time_format(value)?, false))
+}
+
+/// A picture of [`DATE_TIME_FORMATS`] — the engine never invents a format it cannot format.
+fn date_time_format(format: &str) -> Result<&'static str, String> {
+    DATE_TIME_FORMATS
+        .iter()
+        .find(|f| **f == format)
+        .copied()
+        .ok_or_else(|| {
+            format!(
+                "unknown date/time format `{format}` — pick one of the Date & time dialog's formats"
+            )
+        })
+}
+
+/// ` DATE ` for the date pictures (they carry a `d` or a `y`), ` TIME ` for the time-only
+/// ones — Word's own split. The dialog's OK status names the field it inserted.
+pub fn date_time_field_name(format: &str) -> &'static str {
+    if format.chars().any(|c| c == 'd' || c == 'D' || c == 'y' || c == 'Y') {
+        "DATE"
+    } else {
+        "TIME"
+    }
+}
+
+/// Now, formatted in `format` — the field's cached result. The engine-side twin of the
+/// dialog's examples (same clock, same picture rules).
+pub fn format_date_time_now(format: &str) -> Result<String, String> {
+    Ok(format_date_time(date_time_format(format)?, &now_parts()))
+}
+
+/// The clock the cached result formats. Under wasm the JS clock's LOCAL accessors (the
+/// browser's timezone — what the user sees in the dialog); on the host the system clock in
+/// UTC (deterministic for the tests). Mirror of `comments::now_iso`'s split.
+fn now_parts() -> DateTimeParts {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new_0();
+        DateTimeParts {
+            year: d.get_full_year() as i32,
+            month: d.get_month() + 1,
+            day: d.get_date(),
+            weekday0: d.get_day(),
+            hour: d.get_hours(),
+            minute: d.get_minutes(),
+            second: d.get_seconds(),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        epoch_to_parts(secs)
+    }
+}
+
+/// Local wall-clock parts (month 1-based, `weekday0` = Sunday).
+pub struct DateTimeParts {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub weekday0: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// Epoch seconds → UTC civil parts — the host twin of the JS clock (the civil-from-days
+/// algorithm `comments::epoch_to_iso` uses; 1970-01-01 was a Thursday).
+fn epoch_to_parts(secs: i64) -> DateTimeParts {
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = era * 400 + yoe + i64::from(month <= 2);
+    DateTimeParts {
+        year: year as i32,
+        month: month as u32,
+        day: day as u32,
+        weekday0: (days + 4).rem_euclid(7) as u32,
+        hour: (rem / 3600) as u32,
+        minute: (rem % 3600 / 60) as u32,
+        second: (rem % 60) as u32,
+    }
+}
+
+/// The month and weekday names OO's pictures spell (`c_oAscDateTimeFormat` is the English
+/// list, the picker localizes by language — WO offers the English one).
+const DT_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DT_WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// Format `p` in the OO picture `format` — the tokens the [`DATE_TIME_FORMATS`] list uses:
+/// `dddd`/`ddd` (weekday), `MMMM`/`MMM`/`MM`/`M` (month), `yyyy`/`yy` (year), `d`/`dd`
+/// (day), `hh`/`h` (12-hour), `HH`/`H` (24-hour), `mm`/`m` (minute), `ss`/`s` (second) and
+/// the `AM/PM` marker. Everything else is literal (the pictures are ASCII).
+fn format_date_time(format: &str, p: &DateTimeParts) -> String {
+    let mut out = String::new();
+    let b = format.as_bytes();
+    let mut i = 0;
+    // A padded numeric token: push the text, advance past the picture token.
+    macro_rules! lit {
+        ($n:expr, $text:expr) => {{
+            out.push_str(&$text);
+            i += $n;
+        }};
+    }
+    while i < b.len() {
+        let s = &format[i..];
+        if s.starts_with("dddd") {
+            out.push_str(weekday_name(p.weekday0));
+            i += 4;
+        } else if s.starts_with("ddd") {
+            out.push_str(&weekday_name(p.weekday0)[..3]);
+            i += 3;
+        } else if s.starts_with("MMMM") {
+            out.push_str(month_name(p.month));
+            i += 4;
+        } else if s.starts_with("MMM") {
+            out.push_str(&month_name(p.month)[..3]);
+            i += 3;
+        } else if s.starts_with("MM") {
+            lit!(2, format!("{:02}", p.month));
+        } else if b[i] == b'M' {
+            lit!(1, p.month.to_string());
+        } else if s.starts_with("yyyy") {
+            lit!(4, format!("{:04}", p.year));
+        } else if s.starts_with("yy") {
+            lit!(2, format!("{:02}", p.year.rem_euclid(100)));
+        } else if s.starts_with("dd") {
+            lit!(2, format!("{:02}", p.day));
+        } else if b[i] == b'd' {
+            lit!(1, p.day.to_string());
+        } else if s.starts_with("hh") {
+            lit!(2, format!("{:02}", hour12(p.hour)));
+        } else if b[i] == b'h' {
+            lit!(1, hour12(p.hour).to_string());
+        } else if s.starts_with("HH") {
+            lit!(2, format!("{:02}", p.hour));
+        } else if b[i] == b'H' {
+            lit!(1, p.hour.to_string());
+        } else if s.starts_with("mm") {
+            lit!(2, format!("{:02}", p.minute));
+        } else if b[i] == b'm' {
+            lit!(1, p.minute.to_string());
+        } else if s.starts_with("ss") {
+            lit!(2, format!("{:02}", p.second));
+        } else if b[i] == b's' {
+            lit!(1, p.second.to_string());
+        } else if s.starts_with("AM/PM") {
+            out.push_str(if p.hour >= 12 { "PM" } else { "AM" });
+            i += 5;
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The weekday's name for a 0-based Sunday index.
+fn weekday_name(weekday0: u32) -> &'static str {
+    DT_WEEKDAYS
+        .get(weekday0 as usize)
+        .copied()
+        .unwrap_or("Unknown")
+}
+
+/// The month's name for a 1-based month.
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "Unknown",
+    }
+}
+
+/// The 12-hour clock: 0 → 12 AM, 13 → 1 PM.
+fn hour12(hour: u32) -> u32 {
+    let h = hour % 12;
+    if h == 0 {
+        12
+    } else {
+        h
+    }
 }
 
 /// `Page <PAGE> of <NUMPAGES>` in the default header, creating it when the document has none —
@@ -1329,5 +1632,159 @@ mod fields_tests {
             assert!(!e.starts_with(op), "{op}: {e}");
             assert!(!e.contains(" ok "), "{op}: {e}");
         }
+    }
+
+    /// 2026-11-28 is a Saturday; 09:05:07 is morning, 18:05 is evening.
+    const DT: DateTimeParts = DateTimeParts {
+        year: 2026,
+        month: 11,
+        day: 28,
+        weekday0: 6,
+        hour: 9,
+        minute: 5,
+        second: 7,
+    };
+
+    #[test]
+    fn the_pictures_format_the_oo_examples() {
+        assert_eq!(format_date_time("M/d/yyyy", &DT), "11/28/2026");
+        assert_eq!(
+            format_date_time("dddd, MMMM d, yyyy", &DT),
+            "Saturday, November 28, 2026"
+        );
+        assert_eq!(format_date_time("MMMM d, yyyy", &DT), "November 28, 2026");
+        assert_eq!(format_date_time("M/d/yy", &DT), "11/28/26");
+        assert_eq!(format_date_time("yyyy-MM-dd", &DT), "2026-11-28");
+        assert_eq!(format_date_time("d-MMM-yy", &DT), "28-Nov-26");
+        assert_eq!(format_date_time("M.d.yyyy", &DT), "11.28.2026");
+        assert_eq!(format_date_time("MMM. d, yy", &DT), "Nov. 28, 26");
+        assert_eq!(format_date_time("d MMMM yyyy", &DT), "28 November 2026");
+        assert_eq!(format_date_time("MMMM yy", &DT), "November 26");
+        assert_eq!(format_date_time("MMM-yy", &DT), "Nov-26");
+        assert_eq!(format_date_time("M/d/yyyy h:mm AM/PM", &DT), "11/28/2026 9:05 AM");
+        assert_eq!(format_date_time("HH:mm", &DT), "09:05");
+        assert_eq!(format_date_time("h:mm:ss AM/PM", &DT), "9:05:07 AM");
+        // Single-token hours/minutes spell unpadded, 12 o'clock is 12 (never 0).
+        let noon = DateTimeParts { hour: 12, minute: 3, second: 0, ..DT };
+        assert_eq!(format_date_time("h:mm AM/PM", &noon), "12:03 PM");
+        let midnight = DateTimeParts { hour: 0, ..DT };
+        assert_eq!(format_date_time("H:mm", &midnight), "0:05");
+        assert_eq!(format_date_time("h:mm AM/PM", &midnight), "12:05 AM");
+        let evening = DateTimeParts { hour: 18, ..DT };
+        assert_eq!(format_date_time("hh:mm:ss AM/PM", &evening), "06:05:07 PM");
+    }
+
+    #[test]
+    fn every_offered_format_formats_without_guessing() {
+        // The dialog's picker offers exactly OO's list; the engine can format every picture
+        // it offers (a picture the formatter cannot honour must never reach the picker).
+        for f in DATE_TIME_FORMATS {
+            let out = format_date_time(f, &DT);
+            assert!(!out.is_empty(), "{f}");
+            assert!(!out.contains('M') || f.contains("AM/PM"), "{f}: {out}");
+            let want = if f.contains('d') || f.contains('y') { "DATE" } else { "TIME" };
+            assert_eq!(date_time_field_name(f), want, "{f}");
+        }
+        assert_eq!(DATE_TIME_FORMATS.len(), 17, "OO's en-US list");
+    }
+
+    #[test]
+    fn an_unknown_format_is_refused() {
+        let mut ctx = ctx_with("abc", 3);
+        let e = apply("insert-date-time", "{\"format\": \"QQ/YYYY\"}", &mut ctx)
+            .expect_err("not one of the dialog's formats");
+        assert!(e.contains("unknown date/time format"), "{e}");
+        assert!(!e.starts_with("insert-date-time"), "{e}");
+        assert_eq!(ctx.body.blocks.len(), 1, "nothing inserted");
+        let e = apply("insert-date-time", "{\"updateAutomatically\": \"yes\"}", &mut ctx)
+            .expect_err("a non-boolean flag");
+        assert!(e.contains("boolean"), "{e}");
+    }
+
+    #[test]
+    fn the_field_lands_at_the_caret_with_the_formatted_today() {
+        let mut ctx = ctx_with("abc", 3);
+        apply(
+            "insert-date-time",
+            "{\"format\": \"d MMMM yyyy\", \"updateAutomatically\": true}",
+            &mut ctx,
+        )
+        .expect("insert");
+        let p = para(ctx.body);
+        let f = &p.fields[0];
+        assert_eq!(f.instruction, " DATE \\@ \"d MMMM yyyy\" ");
+        assert_eq!(f.kind, wo_ooxml::model::FieldKind::Date);
+        assert!(f.dirty, "Update automatically = w:dirty");
+        // The cached result is today in that picture (same clock as the dialog's examples).
+        assert_eq!(f.cached_result.as_deref(), Some(&format_date_time("d MMMM yyyy", &now_parts())[..]));
+        // The Begin marker run carries the dirty flag too — the serialized w:fldChar.
+        assert!(p.runs.iter().any(|r| matches!(
+            r.field,
+            Some(FieldMarker::Begin { dirty: true, .. })
+        )));
+        // The renders: the cached result, never the instruction.
+        let shown = rendered(ctx.body);
+        assert!(shown.contains(f.cached_result.as_deref().unwrap_or("")), "{shown}");
+        assert!(!shown.contains("DATE"), "{shown}");
+    }
+
+    #[test]
+    fn a_time_picture_is_a_time_field() {
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-date-time", "{\"format\": \"HH:mm\"}", &mut ctx).expect("insert");
+        let f = &para(ctx.body).fields[0];
+        assert_eq!(f.instruction, " TIME \\@ \"HH:mm\" ");
+        assert_eq!(f.kind, wo_ooxml::model::FieldKind::Time);
+        assert!(!f.dirty, "the default is not dirty");
+    }
+
+    #[test]
+    fn defaults_and_a_bare_picture() {
+        // The empty value and the empty object both mean OO's first format, not dirty.
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-date-time", "", &mut ctx).expect("blank");
+        let f = &para(ctx.body).fields[0];
+        assert_eq!(f.instruction, " DATE \\@ \"M/d/yyyy\" ");
+        assert!(!f.dirty);
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-date-time", "{}", &mut ctx).expect("empty object");
+        assert_eq!(para(ctx.body).fields[0].instruction, " DATE \\@ \"M/d/yyyy\" ");
+        // A bare picture string (the panel's plain shape).
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-date-time", "yyyy-MM-dd", &mut ctx).expect("bare");
+        assert_eq!(para(ctx.body).fields[0].instruction, " DATE \\@ \"yyyy-MM-dd\" ");
+    }
+
+    #[test]
+    fn the_dirty_flag_serializes_into_the_docx() {
+        let mut ctx = ctx_with("abc", 3);
+        apply(
+            "insert-date-time",
+            "{\"format\": \"M/d/yyyy\", \"updateAutomatically\": true}",
+            &mut ctx,
+        )
+        .expect("insert");
+        let (doc, _) = serialized(ctx.body);
+        assert!(doc.contains("w:dirty=\"true\""), "{doc}");
+        assert!(doc.contains("DATE"), "{doc}");
+
+        let mut ctx = ctx_with("abc", 3);
+        apply("insert-date-time", "", &mut ctx).expect("insert");
+        let (doc, _) = serialized(ctx.body);
+        assert!(!doc.contains("w:dirty"), "{doc}");
+    }
+
+    #[test]
+    fn the_host_epoch_converts_to_utc_civil_parts() {
+        let p = epoch_to_parts(0);
+        assert_eq!((p.year, p.month, p.day, p.weekday0), (1970, 1, 1, 4), "Thursday");
+        assert_eq!((p.hour, p.minute, p.second), (0, 0, 0));
+        let p = epoch_to_parts(951_782_400);
+        assert_eq!((p.year, p.month, p.day), (2000, 2, 29), "leap day");
+        let p = epoch_to_parts(1_767_225_599);
+        assert_eq!((p.year, p.month, p.day, p.hour, p.minute, p.second), (2025, 12, 31, 23, 59, 59));
+        // Now is a sane wall clock on the host too.
+        let p = now_parts();
+        assert!((2020..2100).contains(&p.year), "{}", p.year);
     }
 }
