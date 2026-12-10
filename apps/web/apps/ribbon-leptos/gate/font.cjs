@@ -79,7 +79,8 @@ async function run() {
     await page.click('#text-color');
     await page.waitForSelector('#ops-font.open');
     // `closest()` answers Ok(None) for "not inside" — the closer used to test `is_err()`.
-    await page.click('#status');
+    // #status is pointer-events:none (index.html) — the status BAR is the real outside surface.
+    await page.click('#statusbar');
     const outsideClosed = (await page.isVisible('#ops-font.open')) === false;
     log(`${outsideClosed ? 'PASS' : 'FAIL'} click outside closes the panel`);
     await page.click('#text-color');

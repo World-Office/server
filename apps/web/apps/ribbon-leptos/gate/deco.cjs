@@ -121,7 +121,8 @@ const CONTENT_RIGHT = CONTENT_LEFT + 601;
   check('panel is shown in shading mode', (await shown()) === 'block' && (await mode()) === 'shading', `${await shown()} ${await mode()}`);
   check('nine choices (8 swatches + No Color)', (await page.locator('#ops-para-deco [data-fill]').count()) === 9);
   // `closest()` answers Ok(None) for "not inside" — the closer used to test `is_err()`.
-  await page.click('#status');
+  // #status is pointer-events:none (index.html) — the status BAR is the real outside surface.
+  await page.click('#statusbar');
   check('a click outside closes the panel', (await shown()) === 'none', await shown());
   // (A re-open repeats the status, so wait for the panel, not a status change.)
   await page.click('#shading');
