@@ -1301,9 +1301,14 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       null,
       { timeout: 8000 },
     );
+    // R-BOOKMARKS widened get_bookmarks' JSON (it now carries para/offset/hidden for the
+    // Bookmarks dialog's list) — assert the fields this probe cares about, not the whole shape.
     check(
       'the bookmark spans the selection',
-      (await page.evaluate(() => window.woProbe('bookmarks'))) === '[{"id":"1","name":"bm1"}]',
+      await page.evaluate(() => {
+        const bs = JSON.parse(window.woProbe('bookmarks'));
+        return bs.length === 1 && bs[0].name === 'bm1' && bs[0].para === 0 && bs[0].hidden === false;
+      }),
       await page.evaluate(() => window.woProbe('bookmarks')),
     );
 
