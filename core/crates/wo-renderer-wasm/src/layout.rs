@@ -594,6 +594,132 @@ pub fn compute_selection_rects(
     out
 }
 
+///
+/// ── DD-COLUMNS: the one-page column balance ─────────────────────────────────────────────
+///
+/// Re-slot the laid paragraphs of a one-page columned section evenly by height — Word's
+/// newspaper balance: the columns of a section that ends short of the page bottom spread
+/// (six short paragraphs over three columns land 2-2-2, not 6-0-0). The flow laid the
+/// paragraphs down column 1 first; this re-cuts the SAME flow order into `n` runs of
+/// ≈ `used / n` height and shifts each run to its column's left edge at the content
+/// edge, preserving the run's vertical rhythm (a uniform shift — every column's items
+/// start at the content edge either way, so the per-run offsets survive the move).
+pub fn balance_columns(
+    page: &mut LaidOutPage,
+    marks: &mut Vec<CommentMark>,
+    revs: &mut Vec<RevisionMark>,
+    fields: &mut Vec<FieldResultMark>,
+    body: &DocxBody,
+    fonts: &FontLibrary,
+    cols: &PageCols,
+    pl: &PageLayout,
+) {
+    let n = cols.num as usize;
+    if n < 2 || page.paragraphs.is_empty() || !page.images.is_empty() {
+        return; // nothing to balance — or floats/inline pictures a re-slot would misplace
+    }
+    // A paragraph of a table cell rides a non-body path (its slot is its cell's, not a
+    // column's), and a bordered / shaded paragraph paints from the content box: a
+    // section carrying either does not balance — the plain newspaper text Word balances.
+    let balanceable = |p: &LaidOutParagraph| {
+        matches!(p.path, BlockPath::BodyBlock(_)) && p.borders.is_none() && p.shading.is_none()
+    };
+    if !page.paragraphs.iter().all(balanceable) {
+        return;
+    }
+    // Column of an item by its first line's x (the band containing it).
+    let col_at = |x: f32| -> usize {
+        (0..n)
+            .find(|i| x < cols.col_x(pl.content_x, (*i + 1) as u32) - cols.gap_px / 2.0)
+            .unwrap_or(n - 1)
+    };
+    let paras = std::mem::take(&mut page.paragraphs);
+    let len = paras.len();
+    // The vertical slot each item occupies: the step to its successor in the SAME
+    // column (the layout's rhythm — spacing before/after included); at a column break
+    // and for the last item, the item's own height.
+    let mut slots = Vec::with_capacity(len);
+    for (i, p) in paras.iter().enumerate() {
+        let next = paras.get(i + 1);
+        let same_next = next.is_some_and(|q| col_at(q.lines[0].x) == col_at(p.lines[0].x));
+        slots.push(if same_next {
+            (next.unwrap().y - p.y).max(p.height)
+        } else {
+            p.height
+        });
+    }
+    let total: f32 = slots.iter().sum();
+    let target = total / n as f32;
+    // The n-1 cut points: column c takes items while they fit ≈ `target` (never empty
+    // while items remain — the `col_h == 0.0` guard forces a first take); the last
+    // column takes the rest.
+    let mut cut = vec![0usize; n + 1];
+    cut[n] = len;
+    let mut taken = 0usize;
+    for c in 0..n - 1 {
+        let mut col_h = 0.0f32;
+        while taken < len && (col_h == 0.0 || col_h + slots[taken] / 2.0 <= target) {
+            col_h += slots[taken];
+            taken += 1;
+        }
+        cut[c + 1] = taken;
+    }
+    // Re-slot column-major (the flow order): shift each run to its column's edge at the
+    // content edge — dx between the run's old and new column, dy to the content top.
+    let mut flow: Vec<LaidOutParagraph> = Vec::with_capacity(len);
+    for c in 0..n {
+        let (s, e) = (cut[c], cut[c + 1]);
+        if s >= e {
+            continue;
+        }
+        let dx = cols.col_x(pl.content_x, c as u32)
+            - cols.col_x(pl.content_x, col_at(paras[s].lines[0].x) as u32);
+        let dy = pl.content_y - paras[s].y;
+        for item in &paras[s..e] {
+            let mut p = item.clone();
+            shift_laid_paragraph(&mut p, dx, dy);
+            flow.push(p);
+        }
+    }
+    page.paragraphs = flow;
+    // The paragraph-anchored marks move with their paragraphs: rebuilt from the SAME
+    // model paragraphs and the re-slotted laid ones (the flow loop built them the same
+    // way, paragraph by paragraph in flow order).
+    marks.clear();
+    revs.clear();
+    fields.clear();
+    for p in &page.paragraphs {
+        if let BlockPath::BodyBlock(bi) = p.path {
+            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get(bi) {
+                marks.append(&mut comment_marks_for(para, std::slice::from_ref(p)));
+                revs.extend(revision_marks_for(fonts, para, std::slice::from_ref(p)));
+                fields.extend(field_marks_for(fonts, para, std::slice::from_ref(p)));
+            }
+        }
+    }
+}
+
+/// Shift one laid paragraph and everything it paints (its lines, chars, dot-leader
+/// band, list marker) by `(dx, dy)` — the column balance's move-to-column.
+fn shift_laid_paragraph(p: &mut LaidOutParagraph, dx: f32, dy: f32) {
+    p.y += dy;
+    if p.marker_x != 0.0 {
+        p.marker_x += dx;
+    }
+    for line in &mut p.lines {
+        line.x += dx;
+        line.y += dy;
+        if let Some((a, b)) = line.leader.as_mut() {
+            *a += dx;
+            *b += dx;
+        }
+        for ch in &mut line.chars {
+            ch.x += dx;
+            ch.y += dy;
+        }
+    }
+}
+
 // ── Comment anchors ──────────────────────────────────────────────────
 
 /// Map a paragraph's comment anchor marker runs onto its laid-out lines. The marker runs are
@@ -1289,6 +1415,7 @@ impl LayoutEngine {
     }
 
     /// The shared body of both entries: the page box and content block from explicit
+    /// point values (page w/h + the four margins, per side).
     /// point values (page w/h + the four margins, per side).
     fn layout_document_sized(
         &mut self,
@@ -2051,6 +2178,30 @@ impl LayoutEngine {
                         cursor_y += img_h_px;
                     }
                 }
+            }
+        }
+        // DD-COLUMNS: Word balances the columns of a section that FITS ONE PAGE — the
+        // newspaper layout's "the text spreads evenly across the columns" (six short
+        // paragraphs over three columns land 2-2-2, not 6-0-0). The flow above filled
+        // column 1 to the page bottom first; when everything made the FIRST page, the
+        // laid paragraphs (and their marks) re-slot evenly by height, each run keeping
+        // its vertical rhythm (a uniform shift: every column's items start at the
+        // content edge either way). A section that spans pages does not balance (pages
+        // before the last are full — exactly Word), and neither do pages carrying
+        // tables, images, shading or borders — a re-slot would misplace what paints
+        // from the content box.
+        if let Some(c) = page.cols.clone() {
+            if pages.is_empty() && !page.paragraphs.is_empty() {
+                balance_columns(
+                    &mut page,
+                    &mut page_marks,
+                    &mut page_revs,
+                    &mut page_fields,
+                    body,
+                    &self.font_library,
+                    &c,
+                    &pl,
+                );
             }
         }
         pages_marks.push(page_marks);
@@ -5758,6 +5909,77 @@ mod tests {
                 (pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 1.0
             );
         }
+    }
+
+    /// DD-COLUMNS: the one-page balance — six short paragraphs over three columns land
+    /// 2-2-2 (Word's newspaper balance: a section that ends short of the page bottom
+    /// spreads evenly), each column's items start at its own left edge at the content
+    /// edge, and reading order stays column-major. A page-spanning section does NOT
+    /// balance (pages before the last are full).
+    #[test]
+    fn one_page_columns_balance_evenly() {
+        let (mut engine, _lib) = test_fonts();
+        let mut body = DocxBody::default();
+        body.raw_sect_pr =
+            Some(r#"<w:sectPr><w:cols w:num="3" w:space="240" w:sep="1"/></w:sectPr>"#.into());
+        for i in 0..6 {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: format!("para{i} word"),
+                ..Default::default()
+            });
+            body.blocks.push(DocxBlock::Paragraph(p));
+        }
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(pages.len(), 1, "six one-liners fit one page");
+        let p0 = &pages[0];
+        let cols = p0.cols.as_ref().expect("three columns");
+        let counts = [0usize; 3];
+        let mut per_col = vec![0usize; 3];
+        for p in &p0.paragraphs {
+            let x = p.lines[0].x;
+            let c = (0..3)
+                .find(|i| {
+                    x < cols.col_x(p0.layout.content_x, (*i + 1) as u32) - cols.gap_px / 2.0
+                })
+                .expect("the line sits in a column band");
+            per_col[c] += 1;
+            assert!(
+                (p.y - p0.layout.content_y).abs() < 3.0 || p.y > p0.layout.content_y,
+                "the item sits at or below the content edge"
+            );
+        }
+        assert_eq!(per_col, vec![2, 2, 2], "2-2-2, not 6-0-0");
+        // Reading order column-major: paragraphs 0-1 in column 1, 2-3 in column 2, 4-5
+        // in column 3 (the model text order maps to the column order).
+        for (i, p) in p0.paragraphs.iter().enumerate() {
+            let text: String = p
+                .lines
+                .iter()
+                .flat_map(|l| l.chars.iter().map(|c| c.ch))
+                .collect();
+            assert!(text.starts_with(&format!("para{i}")), "order: {text}");
+        }
+        let _ = counts;
+        // And a multi-page section does not balance: the earlier pages are full.
+        let mut big = DocxBody::default();
+        big.raw_sect_pr =
+            Some(r#"<w:sectPr><w:cols w:num="3" w:space="240"/></w:sectPr>"#.into());
+        for i in 0..160 {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: format!("filler{i} word"),
+                ..Default::default()
+            });
+            big.blocks.push(DocxBlock::Paragraph(p));
+        }
+        let pages = engine.layout_document(&big, "A4", "portrait", 72.0);
+        assert!(pages.len() >= 2, "the fill spills past one page");
+        // The flow (not the balance) decides: full columns down the page, and the page's
+        // first item starts at the content edge in column 1.
+        assert!(
+            (pages[0].paragraphs[0].lines[0].x - pages[0].layout.content_x).abs() < 3.0
+        );
     }
 
     /// `w:keepNext`: the paragraph never ends up as the last thing on a page — when the
