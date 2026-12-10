@@ -297,6 +297,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runCaptionBehaviour();
       return;
     }
+    if (DIALOG === 'crossref') {
+      await runCrossrefBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -1225,6 +1229,111 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
         ),
       JSON.stringify(plain && plain.fields),
     );
+  }
+
+  // ── the behaviour probe for `crossref` (R-CROSSREF) ──────────────────────────────────────
+  async function runCrossrefBehaviour() {
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    const isChecked = (sel) => page.locator(sel).isChecked();
+    const isDisabled = (sel) => page.locator(sel).isDisabled();
+    const status = () => page.textContent('#status');
+    // Every field of the model, in flow order — the REFs the dialog lands.
+    const refsOf = async () => {
+      const m = await model();
+      const out = [];
+      for (const b of m.blocks || []) for (const f of b.fields || []) out.push(f);
+      return out;
+    };
+
+    // The contract pass left the dialog open (open[0]) — Escape; a modal's overlay blocks
+    // the canvas clicks the bookmark needs.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+
+    // A bookmark to reference: select the first paragraph's line ("the cat and the hat")
+    // and wrap it with the References tab's bookmark button.
+    await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 19; i++) await page.keyboard.press('Shift+ArrowRight');
+    await page.click('#insert-bookmark');
+    await page.waitForSelector('#ops-links.open');
+    await page.fill('#link-value', 'bm1');
+    await page.press('#link-value', 'Enter');
+    await page.waitForFunction(
+      () =>
+        document.querySelector('#status')?.textContent ===
+        'insertBookmark ok (bookmark "bm1")',
+      null,
+      { timeout: 8000 },
+    );
+    check(
+      'the bookmark spans the selection',
+      (await page.evaluate(() => window.woProbe('bookmarks'))) === '[{"id":"1","name":"bm1"}]',
+      await page.evaluate(() => window.woProbe('bookmarks')),
+    );
+
+    // Open the dialog: a fresh one prefills the document's own first bookmark as a linked
+    // Bookmark target (the engine's own default), above/below off, "Separate numbers"
+    // disabled — it means something only for the paragraph-number forms.
+    await page.click('#crossref-dialog');
+    await dialogBox().waitFor({ state: 'visible', timeout: 8000 });
+    check(
+      'a fresh dialog prefills the Bookmark target bm1, linked',
+      (await inputValue('#crossref-type')) === 'Bookmark' &&
+        (await inputValue('#crossref-target')) === 'bm1' &&
+        (await isChecked('#crossref-link')) &&
+        !(await isChecked('#crossref-above-below')),
+      `target=${JSON.stringify(await inputValue('#crossref-target'))} link=${await isChecked('#crossref-link')}`,
+    );
+    check(
+      'Separate numbers is disabled until a number form; above/below enabled',
+      (await isDisabled('#crossref-separate')) && !(await isDisabled('#crossref-above-below')),
+    );
+
+    // The type switch re-populates the chooser from the document: this document has no
+    // headings, so the chooser empties honestly — and STYLEREF carries no above/below.
+    await page.selectOption('#crossref-type', 'Heading');
+    check(
+      'Heading empties the chooser (no headings) and disables above/below',
+      (await inputValue('#crossref-target')) === '' && (await isDisabled('#crossref-above-below')),
+      `target=${JSON.stringify(await inputValue('#crossref-target'))}`,
+    );
+    await page.selectOption('#crossref-type', 'Bookmark');
+    check('back on Bookmark the chooser re-fills bm1', (await inputValue('#crossref-target')) === 'bm1');
+    await page.check('#crossref-link');
+
+    // OK lands ` REF bm1 \h ` at the caret, its cached result the bookmark's text — what
+    // renders until a consumer updates the field.
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const ref = (await refsOf()).find((f) => (f.instruction || '').startsWith(' REF '));
+    check(
+      'OK inserts the reference ( REF bm1 \\h , cached "the cat and the hat")',
+      !!ref &&
+        ref.instruction === ' REF bm1 \\h ' &&
+        ref.cached_result === 'the cat and the hat',
+      JSON.stringify(ref),
+    );
+
+    // An empty chooser (no headings in this document) is refused honestly and the dialog
+    // stays open for the fix; Escape closes without landing anything.
+    await page.click('#crossref-dialog');
+    await dialogBox().waitFor({ state: 'visible', timeout: 8000 });
+    await page.selectOption('#crossref-type', 'Heading');
+    await page.click('#dialog-ok');
+    await page.waitForTimeout(300);
+    check(
+      'no target is refused with the engine\'s honest Err, dialog open',
+      (await overlay().count()) > 0 &&
+        (await status()) ===
+          'crossrefDialog failed — name the bookmark to reference (Insert > Bookmark creates one)',
+      await status(),
+    );
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const n = (await refsOf()).filter((f) => (f.instruction || '').startsWith(' REF ')).length;
+    check('Escape closes the dialog and lands nothing more', (await overlay().count()) === 0 && n === 1, `refs=${n}`);
   }
 
   async function runColumnsBehaviour() {

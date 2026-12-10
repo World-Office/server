@@ -766,17 +766,20 @@ fn crossref_body(_ui: Ui) -> AnyView {
     let heading_kind = move || kind.get() == "Heading";
     let number_kind = move || kind.get() == "Numbered item";
     view! {
-        {caption_select(
-            "crossref-type",
-            "Reference type",
-            kind,
-            &[
-                ("Bookmark", "Bookmark"),
-                ("Numbered item", "Numbered item"),
-                ("Heading", "Heading"),
-                ("Figure", "Figure"),
-            ],
-        )}
+        <div class="dlg-row">
+            <label for="crossref-type">"Reference type"</label>
+            <select id="crossref-type" prop:value=move || kind.get() on:input=on_kind>
+                {[
+                    ("Bookmark", "Bookmark"),
+                    ("Numbered item", "Numbered item"),
+                    ("Heading", "Heading"),
+                    ("Figure", "Figure"),
+                ]
+                    .into_iter()
+                    .map(|(v, text)| view! { <option value=v>{text}</option> })
+                    .collect_view()}
+            </select>
+        </div>
         <div class="dlg-row">
             <label for="crossref-target">"Insert reference to"</label>
             <select id="crossref-target" prop:value=move || target.get() on:input=on_target>
