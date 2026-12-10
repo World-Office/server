@@ -44,6 +44,21 @@ impl OoxmlSerializer {
             xml.push_str("/>");
         }
 
+        // w:autoHyphenation / w:doNotHyphenateCaps (R-HYPHENATION): on is a bare
+        // element, off carries `w:val="0"` — the same spellings
+        // `DocxSettings::set_hyphenation` writes into the raw capture, so the typed
+        // and the raw halves of one document always agree.
+        if settings.auto_hyphenation == Some(true) {
+            xml.push_str("\n  <w:autoHyphenation/>");
+        } else if settings.auto_hyphenation == Some(false) {
+            xml.push_str("\n  <w:autoHyphenation w:val=\"0\"/>");
+        }
+        if settings.do_not_hyphenate_caps == Some(true) {
+            xml.push_str("\n  <w:doNotHyphenateCaps/>");
+        } else if settings.do_not_hyphenate_caps == Some(false) {
+            xml.push_str("\n  <w:doNotHyphenateCaps w:val=\"0\"/>");
+        }
+
         xml.push_str("\n</w:settings>");
         xml
     }

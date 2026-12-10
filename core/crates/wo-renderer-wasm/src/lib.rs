@@ -9,6 +9,7 @@
 
 pub mod canvas_bridge;
 pub mod events;
+pub(crate) mod hyphenation;
 pub mod layout;
 pub mod list_settings;
 pub mod odt_bridge;

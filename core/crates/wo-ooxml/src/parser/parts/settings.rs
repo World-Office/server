@@ -61,10 +61,30 @@ impl OoxmlParser {
                         settings.protection_salt = attr_of("salt");
                         settings.protection_hash = attr_of("hash");
                     }
+
+                    // Parse the hyphenation pair (R-HYPHENATION): `w:autoHyphenation`
+                    // and `w:doNotHyphenateCaps` (OO's "Automatically hyphenate
+                    // document" and the NEGATIVE of "Hyphenate words in CAPS"). A bare
+                    // element means on; `w:val` spells it out — Word writes "true"/
+                    // "false"/"0"/"1", all accepted here.
+                    if child.has_tag_name("autoHyphenation")
+                        && child.tag_name().namespace() == Some(w_ns)
+                    {
+                        settings.auto_hyphenation = Some(on_off(&child));
+                    }
+                    if child.has_tag_name("doNotHyphenateCaps")
+                        && child.tag_name().namespace() == Some(w_ns)
+                    {
+                        settings.do_not_hyphenate_caps = Some(on_off(&child));
+                    }
                 }
 
                 // If we found any typed fields, use the typed struct; otherwise keep raw_xml only
-                if settings.track_changes.is_some() || settings.protection.is_some() {
+                if settings.track_changes.is_some()
+                    || settings.protection.is_some()
+                    || settings.auto_hyphenation.is_some()
+                    || settings.do_not_hyphenate_caps.is_some()
+                {
                     Ok(Some(settings))
                 } else {
                     // No typed fields found, but keep the raw XML
@@ -82,5 +102,20 @@ impl OoxmlParser {
                 }))
             }
         }
+    }
+}
+
+/// An on/off element value: `w:val` spells it (`"true"/"1"/"on"` — on,
+/// `"false"/"0"/"off"` — off); a bare element (no `w:val`) means on, the way
+/// Word writes a plain `<w:autoHyphenation/>`.
+fn on_off(el: &roxmltree::Node) -> bool {
+    let w_ns = OoxmlParser::W_NS;
+    let val = el
+        .attribute((w_ns, "val"))
+        .or_else(|| el.attribute("val"));
+    match val.map(str::trim) {
+        None => true,
+        Some("false") | Some("0") | Some("off") => false,
+        Some(_) => true,
     }
 }

@@ -1,14 +1,19 @@
 //! Lang — engine ops of the lang family (`crate::ops`): language, hyphenation, line
-//! numbering, columns and drop cap. Every op answers an honest `Err` — the model has not
-//! grown what each one needs — and [`apply`] says exactly what is missing, op by op:
+//! numbering, columns and drop cap. The stubs answer an honest `Err` — the model has not
+//! grown what each one needs — and [`apply`] says exactly what is what, op by op:
 //!
 //! * `set-document-language` — no language model: a run carries no `w:lang` and the body has
 //!   no document default, so the document language is a DISPLAY value the host keeps
 //!   (`ribbon::ops::lang`); the host never dispatches this op.
 //! * `insert-drop-cap` — a dropped capital is a frame-bound run (Word puts the letter in a
 //!   paragraph of its own under `w:framePr w:dropCap`), and the run model has no frame.
-//! * `set-hyphenation` — the layout never breaks a word (`w:autoHyphenation` is not read; and
-//!   no hyphenation dictionary is embedded — the spell family's gap).
+//! * `set-hyphenation` — the document's hyphenation switches (R-HYPHENATION): the op
+//!   writes `w:autoHyphenation` + `w:doNotHyphenateCaps` INTO the typed settings
+//!   (`wo-ooxml::model::DocxSettings::set_hyphenation` — the typed fields AND a surgical
+//!   rewrite of the verbatim `raw_xml`, since the serializer prefers the raw capture),
+//!   and the LAYOUT honours it: with the setting on, a word that would overflow its line
+//!   breaks at the hyphenation dictionary's break points (`crate::hyphenation`, the
+//!   embedded en-US TEX patterns) instead of moving whole to the next line.
 //! * `set-line-numbers` — no line numbering: `w:lnNumType` is not read and the layout draws
 //!   no numbers in the margin.
 //! * `set-columns` — the section's column flow (DD-COLUMNS): the op writes `w:cols`
@@ -27,6 +32,7 @@
 //! you return. Contract: an op that did nothing is an `Err` whose text does NOT start with
 //! the op name — never a fake `Ok`. Unit tests live in [`lang_tests`] (inline).
 use super::OpCtx;
+use wo_ooxml::model::DocxSettings;
 
 /// The op names this family answers through [`super::dispatch`].
 pub const OPS: &[&str] = &[
@@ -40,8 +46,9 @@ pub const OPS: &[&str] = &[
 /// Apply one op of the family. `value` is the host's string (trimmed by the host, never null).
 pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     match op {
-        // The one applied op of the family (DD-COLUMNS).
+        // The applied ops of the family (DD-COLUMNS, R-HYPHENATION).
         "set-columns" => set_columns(value, ctx),
+        "set-hyphenation" => set_hyphenation(value, ctx),
         op => match gap(op) {
             Some(reason) => Err(format!("not implemented: {reason}")),
             None => Err(format!("unknown op for the lang family: `{op}`")),
@@ -93,6 +100,29 @@ fn set_columns(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
+/// `set-hyphenation` (R-HYPHENATION): write the document's hyphenation switches into the
+/// typed settings (`w:autoHyphenation`, `w:doNotHyphenateCaps`) — the layout honours them
+/// (`crate::hyphenation`). `value` is the host's JSON `{"auto":<bool>,"caps":<bool>}`
+/// (`caps` = OO's "Hyphenate words in CAPS" checkbox, so `false` writes the
+/// `w:doNotHyphenateCaps` element). An invalid value refuses honestly and touches nothing.
+fn set_hyphenation(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(value)
+        .map_err(|_| format!("the hyphenation value is not JSON: `{value}`"))?;
+    let auto = v
+        .get("auto")
+        .and_then(|a| a.as_bool())
+        .ok_or("the hyphenation value needs a boolean \"auto\"")?;
+    let caps = v
+        .get("caps")
+        .and_then(|c| c.as_bool())
+        .ok_or("the hyphenation value needs a boolean \"caps\"")?;
+    ctx.body
+        .settings
+        .get_or_insert_with(DocxSettings::default)
+        .set_hyphenation(auto, caps);
+    Ok(())
+}
+
 /// Why the engine cannot apply `op` yet (`None` for a name that is not this family's).
 fn gap(op: &str) -> Option<&'static str> {
     match op {
@@ -102,7 +132,6 @@ fn gap(op: &str) -> Option<&'static str> {
         "insert-drop-cap" => {
             Some("a dropped capital is a frame-bound run, and the run model has no frame")
         }
-        "set-hyphenation" => Some("the engine has no hyphenation (the layout never breaks a word)"),
         "set-line-numbers" => {
             Some("the engine has no line numbering (the layout draws no line numbers)")
         }
@@ -127,13 +156,15 @@ mod lang_tests {
         }
     }
 
-    /// Every op of the family answers `Err` — "not implemented", with its reason — and never
-    /// starts with the op name (the host prefixes `"<command> failed — "`). The one applied
-    /// op (`set-columns`, DD-COLUMNS) is exercised in its own tests below.
+    /// Every stub op of the family answers `Err` — "not implemented", with its reason — and
+    /// never starts with the op name (the host prefixes `"<command> failed — "`). The applied
+    /// ops (`set-columns`, DD-COLUMNS; `set-hyphenation`, R-HYPHENATION) are exercised in
+    /// their own tests below.
     #[test]
     fn every_op_refuses_with_its_reason() {
         assert!(!OPS.is_empty());
-        for op in OPS.iter().filter(|op| **op != "set-columns") {
+        let stubs = ["set-columns", "set-hyphenation"];
+        for op in OPS.iter().filter(|op| !stubs.contains(op)) {
             assert!(gap(op).is_some(), "`{op}` is registered but has no reason");
             let err = apply(op, "", &mut ctx()).expect_err("a stub never succeeds");
             assert!(err.starts_with("not implemented: "), "{op}: {err}");
@@ -142,9 +173,11 @@ mod lang_tests {
             // The value changes nothing: a refused op refuses the same way with one.
             assert_eq!(apply(op, "de-DE", &mut ctx()).unwrap_err(), err);
         }
-        // The applied op is registered (the dispatcher routes by OPS) and has no gap.
+        // The applied ops are registered (the dispatcher routes by OPS) and have no gap.
         assert!(OPS.contains(&"set-columns"));
         assert!(gap("set-columns").is_none());
+        assert!(OPS.contains(&"set-hyphenation"));
+        assert!(gap("set-hyphenation").is_none());
     }
 
     /// `set-columns` writes `w:cols` into the body's raw sectPr — the JSON and the bare
@@ -190,6 +223,154 @@ mod lang_tests {
         );
     }
 
+    /// `set-hyphenation` (R-HYPHENATION) writes the typed pair — and the verbatim raw
+    /// settings capture carries the same elements, so the saved file says what the model
+    /// says. `caps` is OO's checkbox (true = hyphenate caps = NO doNotHyphenateCaps with
+    /// `w:val="0"`), `auto` off spells `w:val="0"`.
+    #[test]
+    fn set_hyphenation_writes_the_settings_pair() {
+        let mut ctx = ctx();
+        apply(
+            "set-hyphenation",
+            r#"{"auto":true,"caps":false}"#,
+            &mut ctx,
+        )
+        .expect("the dialog's JSON applies");
+        let s = ctx.body.settings.as_ref().expect("settings written");
+        assert_eq!(s.auto_hyphenation, Some(true));
+        assert_eq!(s.do_not_hyphenate_caps, Some(true), "caps OFF = doNotHyphenateCaps");
+        let raw = s.raw_xml.as_deref().expect("the raw capture is rewritten");
+        assert!(raw.contains("<w:autoHyphenation/>"), "{raw}");
+        assert!(raw.contains("<w:doNotHyphenateCaps/>"), "{raw}");
+
+        // Both on: the caps element flips to its `w:val="0"` spelling.
+        apply("set-hyphenation", r#"{"auto":true,"caps":true}"#, &mut ctx).expect("caps on");
+        let s = ctx.body.settings.as_ref().expect("settings");
+        assert_eq!(s.do_not_hyphenate_caps, Some(false));
+        assert!(
+            s.raw_xml.as_deref().unwrap().contains(r#"<w:doNotHyphenateCaps w:val="0"/>"#),
+            "{}",
+            s.raw_xml.as_deref().unwrap()
+        );
+
+        // Off: auto spells `w:val="0"`.
+        apply("set-hyphenation", r#"{"auto":false,"caps":true}"#, &mut ctx).expect("auto off");
+        let s = ctx.body.settings.as_ref().expect("settings");
+        assert_eq!(s.auto_hyphenation, Some(false));
+        assert!(
+            s.raw_xml.as_deref().unwrap().contains(r#"<w:autoHyphenation w:val="0"/>"#),
+            "{}",
+            s.raw_xml.as_deref().unwrap()
+        );
+    }
+
+    /// `set-hyphenation` over a PARSED Word settings part rewrites the verbatim capture
+    /// in place — the rest of the foreign settings survive, the old pair is replaced.
+    #[test]
+    fn set_hyphenation_rewrites_the_raw_capture_in_place() {
+        let mut ctx = ctx();
+        ctx.body.settings = Some(DocxSettings {
+            raw_xml: Some(
+                r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:autoHyphenation w:val="true"/><w:defaultTabStop w:val="708"/></w:settings>"#.to_string(),
+            ),
+            ..Default::default()
+        });
+        apply("set-hyphenation", r#"{"auto":true,"caps":false}"#, &mut ctx)
+            .expect("applies over the parsed capture");
+        let s = ctx.body.settings.as_ref().expect("settings");
+        assert_eq!(s.auto_hyphenation, Some(true));
+        let raw = s.raw_xml.as_deref().unwrap();
+        assert!(raw.contains(r#"<w:zoom w:percent="100"/>"#), "{raw}");
+        assert!(raw.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{raw}");
+        assert_eq!(raw.matches("autoHyphenation").count(), 1, "{raw}");
+        assert!(raw.contains("<w:autoHyphenation/>"), "{raw}");
+    }
+
+    /// Garbage refuses honestly and touches nothing, and no error text starts with the op
+    /// name (the host prefixes `"<command> failed — "`).
+    #[test]
+    fn set_hyphenation_refuses_honestly() {
+        let mut ctx = ctx();
+        let before = serde_json::to_string(ctx.body).unwrap();
+        for value in ["", "on", r#"{"auto":true}"#, r#"{"auto":"yes","caps":true}"#] {
+            let err = apply("set-hyphenation", value, &mut ctx)
+                .expect_err(&format!("`{value}` must refuse"));
+            assert!(!err.starts_with("set-hyphenation"), "{value}: {err}");
+        }
+        assert_eq!(
+            serde_json::to_string(ctx.body).unwrap(),
+            before,
+            "a refusal touches nothing"
+        );
+    }
+
+    /// End to end (R-HYPHENATION): the op writes the pair, a save/reload keeps it, and
+    /// the RELOADED document lays out hyphenated — the setting survives the round trip
+    /// and drives the line breaker.
+    #[test]
+    fn set_hyphenation_survives_a_save_reload_and_drives_the_layout() {
+        use wo_ooxml::model::DocxRun;
+        use wo_ooxml::serializer::OoxmlSerializer;
+        use wo_ooxml::{OoxmlDocument, OoxmlFormat};
+
+        let mut ctx = ctx();
+        apply(
+            "set-hyphenation",
+            r#"{"auto":true,"caps":false}"#,
+            &mut ctx,
+        )
+        .expect("applies");
+        let mut body = ctx.body.clone();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "go extraordinary home".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let doc = OoxmlDocument {
+            format: OoxmlFormat::Unknown,
+            version: "1.0".to_string(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(body),
+            xlsx_workbook: None,
+        };
+        let bytes = OoxmlSerializer::new()
+            .serialize(&doc)
+            .expect("the docx serializes");
+        let reparsed = OoxmlParser::new().parse(&bytes).expect("re-parses");
+        let body = reparsed.docx_body.expect("a docx has a body");
+        let s = body.settings.as_ref().expect("the settings survive");
+        assert_eq!(s.auto_hyphenation, Some(true), "{}", s.raw_xml.as_deref().unwrap_or(""));
+        assert_eq!(
+            s.do_not_hyphenate_caps, Some(true),
+            "caps OFF rode doNotHyphenateCaps through the round trip"
+        );
+        // The reloaded document lays out hyphenated (the narrow page of the layout test).
+        let mut engine = crate::layout::LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 280.0);
+        let hyphenated: Vec<String> = pages
+            .iter()
+            .flat_map(|p| p.paragraphs.iter())
+            .flat_map(|para| para.lines.iter())
+            .map(|l| l.chars.iter().map(|c| c.ch).collect::<String>())
+            .filter(|t| t.ends_with('-'))
+            .collect();
+        assert!(
+            !hyphenated.is_empty(),
+            "the reloaded document lays out hyphenated: {hyphenated:?}"
+        );
+        assert!(
+            hyphenated.iter().any(|t| t.contains("extraordi-")),
+            "the break is the dictionary's di|nary point: {hyphenated:?}"
+        );
+    }
+
     /// A name outside `OPS` is nobody's op — refused, never applied.
     #[test]
     fn a_foreign_op_is_refused() {
@@ -199,12 +380,14 @@ mod lang_tests {
     }
 
     /// A refusal touches nothing: the body is byte-for-byte the same after every op
-    /// (the applied op — `set-columns` — is exercised in its own tests above).
+    /// (the applied ops — `set-columns`, `set-hyphenation` — are exercised in their own
+    /// tests above).
     #[test]
     fn a_refusal_leaves_the_body_alone() {
         let mut ctx = ctx();
         let before = serde_json::to_string(ctx.body).unwrap();
-        for op in OPS.iter().filter(|op| **op != "set-columns") {
+        let stubs = ["set-columns", "set-hyphenation"];
+        for op in OPS.iter().filter(|op| !stubs.contains(op)) {
             let _ = apply(op, "2", &mut ctx);
         }
         assert_eq!(serde_json::to_string(ctx.body).unwrap(), before);
@@ -310,13 +493,19 @@ mod lang_tests {
         assert!(!has_key_naming(&settings, "lang"), "{settings}");
     }
 
-    /// `set-hyphenation`: the settings keep `w:autoHyphenation` verbatim only.
+    /// `set-hyphenation`: the tripwire FLIPPED (R-HYPHENATION) — the day the parser grew
+    /// the typed pair, this test was the tripwire that fired. The new truth: the parsed
+    /// settings carry the typed pair (auto on per the tripwire doc's bare element, caps
+    /// NOT hyphenated per the absence default), and the raw capture still rides along.
     #[test]
-    fn the_model_has_no_hyphenation() {
+    fn the_model_types_the_hyphenation_pair() {
         let body = tripwire_docx();
         let settings = body.settings.expect("settings parsed");
-        let typed = serde_json::to_value(&settings).unwrap();
-        assert!(!has_key_naming(&typed, "hyphen"), "{typed}");
+        assert_eq!(settings.auto_hyphenation, Some(true), "the bare element is on");
+        assert_eq!(
+            settings.do_not_hyphenate_caps, None,
+            "absent = Word's unticked CAPS box (do not hyphenate caps)"
+        );
         assert!(settings
             .raw_xml
             .as_deref()
