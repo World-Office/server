@@ -2,9 +2,11 @@
 // (ops/fields.rs on the engine's insert-field / insert-page-number). What the MODEL says
 // decides — the header is not part of the body layout — plus the dialog's own DOM: the Field
 // button opens it, the named field lands at the caret (begin/instruction/separate/result/end
-// runs in the model, the cached result visible on the page), the page number lands in the
-// header as `Page PAGE of NUMPAGES`. The References tab's caption / cross-reference stay
-// honestly unavailable. Exit code is the gate result; every check asserts.
+// runs in the model, the cached result visible on the page, Word's field-shading grey painted
+// behind exactly that computed result), the page number lands in the header as
+// `Page PAGE of NUMPAGES`. The References tab's caption / cross-reference are LIVE: the bare
+// buttons open the shared dialog in their own mode and a valued submit lands a SEQ-numbered
+// caption / a REF field through the engine. Exit code is the gate result; every check asserts.
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -96,6 +98,12 @@ const url = process.argv[2];
     for (let y = Math.max(0, top - 2); y < top; y++) n += rows[y][1];
     return n;
   };
+  // Whole-canvas shade count. The old band scan (rows above the page's FIRST ink) was written
+  // before the header furniture painted on the page: with "Page 1 of 1" in the header band the
+  // first ink row sits in the header, two rows above it hold none of the body field's shade
+  // (measured: the NUMPAGES result carries 1274 shade px in its line box, 0 above the
+  // header's ink). The baseline checks below still pin the ABSENCE cases to the same scan.
+  const shadeTotal = (rows) => rows.reduce((n, [, s]) => n + s, 0);
   // The runs of the first body paragraph, as {text, field} pairs.
   const runs = async () =>
     (await model()).blocks[0].runs.map((r) => ({ text: r.text, field: r.field }));
@@ -254,8 +262,8 @@ const url = process.argv[2];
     `before ${inkBefore}, after ${inkAfter}`,
   );
   // …and it draws AS a field: Word's field-shading grey behind exactly the computed result's
-  // text, never behind the plain runs around it (measured above the glyph ink).
-  const fieldShade = shadeAboveInk(await canvasScan());
+  // text, never behind the plain runs around it (whole-canvas scan — see shadeTotal).
+  const fieldShade = shadeTotal(await canvasScan());
   check(
     "the computed result shows as a field (field shading behind it)",
     fieldShade >= 100,
@@ -275,29 +283,76 @@ const url = process.argv[2];
     typedToc === 'abc defNUMPAGESTOC',
     typedToc,
   );
-  const tocShade = shadeAboveInk(await canvasScan());
+  const tocShade = shadeTotal(await canvasScan());
   check(
     'the TOC result text shows as a field too',
     tocShade > fieldShade + 30,
     `field ${fieldShade}, + TOC ${tocShade}`,
   );
 
-  // ── 6. References: caption and cross-reference stay honestly unavailable
+  // ── 6. References: caption and cross-reference are LIVE. They were honest stubs when this
+  //        probe was written ("not available — …"); the bare buttons now open the shared
+  //        dialog in their own mode and a valued submit lands through the engine. Assert the
+  //        real round trip: the prompt, a numbered caption with its SEQ field in the model,
+  //        and the cross-reference's REF field resolving a bookmark created through the UI.
   await page.click('[role=tab]#tab-references');
   s = await clickStatus('#insert-caption');
+  check('insertCaption opens the caption dialog', s === 'insertCaption ok (type the caption)', s);
+  s = await submit('Figure: the text');
   check(
-    'insertCaption says what is missing',
-    s ===
-      'insertCaption (not available — captions need fields — not in the engine (a caption numbers through a SEQ field))',
+    'insertCaption lands the numbered caption',
+    s === 'insertCaption ok (inserted "Figure: the text" as a numbered caption after the caret)',
     s,
+  );
+  const caption = (await model()).blocks.find(
+    (b) => (b.runs || []).map((r) => r.text).join('') === 'Figure 1: the text',
+  );
+  const seq = caption
+    ? caption.runs.some(
+        (r) => r.field && typeof r.field === 'object' && r.field.Instruction === ' SEQ Figure \\* ARABIC ',
+      )
+    : false;
+  check(
+    'the caption carries its SEQ field (numbered by the engine)',
+    seq,
+    JSON.stringify(caption ? caption.runs.filter((r) => r.field) : caption),
+  );
+
+  // A cross-reference resolves a bookmark: create one through the tab's own Bookmark button.
+  s = await clickStatus('#insert-bookmark');
+  check('insertBookmark opens the bookmark dialog', s === 'insertBookmark ok (type a bookmark name)', s);
+  await page.fill('#link-value', 'refTarget');
+  {
+    const prev = await status();
+    await page.press('#link-value', 'Enter');
+    await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev);
+  }
+  check(
+    'the bookmark lands',
+    (await status()) === 'insertBookmark ok (bookmark "refTarget")',
+    await status(),
   );
   s = await clickStatus('#insert-cross-reference');
+  check('insertCrossReference opens the reference dialog', s === 'insertCrossReference ok (name the bookmark)', s);
+  s = await submit('noSuchBookmark');
   check(
-    'insertCrossReference says what is missing',
-    s ===
-      'insertCrossReference (not available — cross-references need bookmarks and fields — not in the engine)',
+    'an unknown bookmark name is refused honestly',
+    s === 'insertCrossReference failed — no bookmark named `noSuchBookmark` in this document — Insert > Bookmark creates one',
     s,
   );
+  s = await submit('refTarget');
+  check(
+    'insertCrossReference lands the REF field',
+    s === 'insertCrossReference ok (inserted a reference to bookmark "refTarget" at the caret)',
+    s,
+  );
+  const refField = (await model()).blocks.some(
+    (b) =>
+      (b.runs || []).some(
+        (r) => r.field && typeof r.field === 'object' && r.field.Instruction === ' REF refTarget \\h ',
+      ),
+  );
+  check('the model carries the REF field (instruction " REF refTarget \\h ")', refField);
 
   // ── 7. A click outside closes the dialog; typing works after
   await page.click('[role=tab]#tab-layout');

@@ -27,6 +27,10 @@ const pixels = (page) => page.evaluate(() => {
   }
   return { w: c.width, h: c.height, dark, white, total: d.length / 4 }
 })
+// The page's caret element. Bare `.caret` stopped being unique when Dropdown controls grew
+// their chevron affordance (`<span class="caret">▾</span>` in the ribbon) — the page caret
+// is the one DIV directly under `.page`, so scope to it and keep every count exact.
+const caret = (page) => page.locator('.page > .caret')
 const status = (page) => page.textContent('#status')
 
 ;(async () => {
@@ -52,7 +56,7 @@ const status = (page) => page.textContent('#status')
   await canvas.click({ position: { x: 100, y: 100 } })
   await page.waitForTimeout(100)
   check('click on empty page is an honest miss', (await status(page)) === 'click missed the text', await status(page))
-  check('no caret drawn for a miss', await page.locator('.caret').count() === 0)
+  check('no caret drawn for a miss', await caret(page).count() === 0)
   check('input textarea has focus after click', await page.evaluate(() => document.activeElement?.id) === 'ime-bridge')
 
   // ── 3. typed text reaches the document: glyphs appear (fonts render under wasm), caret shown ──
@@ -61,18 +65,18 @@ const status = (page) => page.textContent('#status')
   check('typed text reported ok (input-event path)', (await status(page)) === 'insert ok', await status(page))
   const p1 = await pixels(page)
   check('typing paints glyphs', p1.dark > 50, `dark ${p0.dark} → ${p1.dark}`)
-  check('caret is drawn after typing', await page.locator('.caret').count() === 1)
+  check('caret is drawn after typing', await caret(page).count() === 1)
 
   // ── 4. click on the text → hit-test → caret placed there ──
   await canvas.click({ position: { x: 100, y: 100 } })
   await page.waitForTimeout(100)
   check('click on text hits the line', (await status(page)).startsWith('click ok'), await status(page))
-  check('caret stays visible after the click', await page.locator('.caret').count() === 1)
+  check('caret stays visible after the click', await caret(page).count() === 1)
 
   // ── 5. blinking (530 ms period; sample until both phases are seen — a fixed wait can straddle two ticks) ──
   const phases = new Set()
   for (let i = 0; i < 30 && phases.size < 2; i++) {
-    phases.add(await page.locator('.caret').evaluate((el) => el.classList.contains('off')))
+    phases.add(await caret(page).evaluate((el) => el.classList.contains('off')))
     await page.waitForTimeout(50)
   }
   check('caret blinks', phases.size === 2, `phases seen: ${[...phases].join(',')}`)
@@ -115,11 +119,11 @@ const status = (page) => page.textContent('#status')
   await page.waitForTimeout(150)
   const sels = await page.locator('.sel').count()
   check('ctrl+a draws selection rects', sels > 0 && (await status(page)).startsWith('key a ok'), `rects=${sels}, ${await status(page)}`)
-  check('no caret while selecting', await page.locator('.caret').count() === 0)
+  check('no caret while selecting', await caret(page).count() === 0)
   await page.keyboard.press('ArrowLeft')
   await page.waitForTimeout(150)
   check('ArrowLeft ends the selection', await page.locator('.sel').count() === 0)
-  check('caret is back after the selection ends', await page.locator('.caret').count() === 1)
+  check('caret is back after the selection ends', await caret(page).count() === 1)
 
   // ── 9. IME: real composition events through CDP → commit inserts into the document ──
   const cdp = await page.context().newCDPSession(page)
