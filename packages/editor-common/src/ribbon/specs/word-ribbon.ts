@@ -507,6 +507,13 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Paragraph ...",
               command: "paragraphSettings",
             },
+            {
+              id: "list-settings-dialog",
+              type: "button",
+              icon: "List",
+              label: "List settings ...",
+              command: "listSettings",
+            },
           ],
         },
         {

@@ -10,6 +10,7 @@
 pub mod canvas_bridge;
 pub mod events;
 pub mod layout;
+pub mod list_settings;
 pub mod odt_bridge;
 pub mod ops;
 pub mod props;
@@ -17,6 +18,10 @@ pub mod search;
 pub mod session;
 pub mod stub_model;
 pub mod theme;
+
+// The wasm exports live in their feature modules; the root re-exports keep the one call
+// shape (`wo_renderer_wasm::<name>` — engine.rs and the gates).
+pub use list_settings::{apply_list_settings, get_list_settings};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1675,6 +1680,11 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                             "height": (para.height * 100.0).round() / 100.0,
                             "outlineLevel": outline_level,
                             "text": text,
+                            // DD-LIST: the list marker the canvas paints in the gutter and
+                            // its x (px) — what the List settings gate asserts. Null for a
+                            // plain paragraph.
+                            "listMarker": para.list_marker,
+                            "markerX": (para.marker_x * 100.0).round() / 100.0,
                         })
                     })
                     .collect();
@@ -3800,6 +3810,21 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
 
     let mut original_zip = zip::ZipArchive::new(Cursor::new(original.to_vec()))
         .map_err(|e| format!("original zip: {e}"))?;
+    // Parts the EDIT gained and the original never carried — a minted word/numbering.xml
+    // (DD-LIST: the List settings dialog creates the list's definition on a document that
+    // had no numbering part) must reach the saved package, not vanish with the minimal
+    // one. Each gained part needs its [Content_Types] Override patched in (the original's
+    // is kept verbatim otherwise).
+    let original_names: Vec<String> = (0..original_zip.len())
+        .filter_map(|i| original_zip.by_index(i).ok().map(|e| e.name().to_string()))
+        .collect();
+    let mut gained_numbering = false;
+    if !original_names.iter().any(|n| n == "word/numbering.xml")
+        && edited_zip.by_name("word/numbering.xml").is_ok()
+    {
+        gained_numbering = true;
+    }
+
     let mut buf = Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(&mut buf);
     let opts = zip::write::SimpleFileOptions::default()
@@ -3823,10 +3848,32 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(merged.as_bytes())
                 .map_err(|e| e.to_string())?;
+        } else if name == "[Content_Types].xml" && gained_numbering {
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
+            drop(entry);
+            if !xml.contains("numbering+xml") {
+                const NUMBERING_OVERRIDE: &str = "\n  <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
+                if let Some(pos) = xml.rfind("</Types>") {
+                    xml.insert_str(pos, NUMBERING_OVERRIDE);
+                }
+            }
+            out.start_file(&name, opts).map_err(|e| e.to_string())?;
+            out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
         } else {
             // copy_entry preserves compression metadata per part
             out.raw_copy_file(entry).map_err(|e| e.to_string())?;
         }
+    }
+    if gained_numbering {
+        let mut numbering_xml = Vec::new();
+        edited_zip
+            .by_name("word/numbering.xml")
+            .map_err(|e| format!("edited numbering.xml: {e}"))?
+            .read_to_end(&mut numbering_xml)
+            .map_err(|e| e.to_string())?;
+        out.start_file("word/numbering.xml", opts).map_err(|e| e.to_string())?;
+        out.write_all(&numbering_xml).map_err(|e| e.to_string())?;
     }
     if !original_has_rels && !edited_rels.is_empty() {
         out.start_file("word/_rels/document.xml.rels", opts)

@@ -699,206 +699,198 @@
       "locale": "DE.Views.ListSettingsDialog",
       "title": "List settings",
       "entries": [
-        "Home > Bullets/Numbering dropdown > List settings (controller/Toolbar.js)"
+        "Home > Paragraph > List settings ... (the WO ribbon button — OO reaches the same dialog from the bullets/numbering dropdown, controller/Toolbar.js, and the WO ribbon has no dropdown)"
       ],
-      "open": [],
+      "open": [
+        [
+          "[role=tab]#tab-home",
+          "#list-settings-dialog"
+        ]
+      ],
       "fields": [
-        {
-          "key": "textAuto",
-          "label": "Automatic",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textBold",
-          "label": "Bold",
-          "kind": "choice",
-          "wo": ""
-        },
         {
           "key": "textCenter",
           "label": "Center",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textHide",
-          "label": "Hide settings",
-          "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textItalic",
-          "label": "Italic",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#list-align"
         },
         {
           "key": "textLeft",
           "label": "Left",
           "kind": "choice",
-          "wo": ""
-        },
-        {
-          "key": "textMore",
-          "label": "Show more settings",
-          "kind": "choice",
-          "wo": ""
+          "wo": "#list-align"
         },
         {
           "key": "textPreview",
           "label": "Preview",
           "kind": "choice",
-          "wo": ""
+          "wo": "#list-preview"
         },
         {
           "key": "textRight",
           "label": "Right",
           "kind": "choice",
-          "wo": ""
+          "wo": "#list-align"
         },
         {
           "key": "textSelectLevel",
           "label": "Select level",
           "kind": "choice",
-          "wo": ""
+          "wo": "#list-level"
         },
         {
           "key": "textSpace",
           "label": "Space",
           "kind": "choice",
-          "wo": ""
+          "wo": "#list-follow"
         },
         {
           "key": "textTab",
           "label": "Tab character",
           "kind": "choice",
-          "wo": ""
+          "wo": "#list-follow"
         },
         {
           "key": "txtAlign",
           "label": "Alignment",
           "kind": "text",
-          "wo": ""
+          "wo": "#list-align"
         },
         {
           "key": "txtAlignAt",
           "label": "at",
           "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtColor",
-          "label": "Color",
-          "kind": "text",
-          "wo": ""
+          "wo": "#list-align-at"
         },
         {
           "key": "txtFollow",
           "label": "Follow number with",
           "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtFontName",
-          "label": "Font",
-          "kind": "text",
-          "wo": ""
+          "wo": "#list-follow"
         },
         {
           "key": "txtInclcudeLevel",
           "label": "Include level number",
           "kind": "text",
-          "wo": ""
+          "wo": "#list-include-level"
         },
         {
           "key": "txtIndent",
           "label": "Text indent",
           "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtLikeText",
-          "label": "Like a text",
-          "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtMoreTypes",
-          "label": "More types",
-          "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtNewBullet",
-          "label": "New bullet",
-          "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtNone",
-          "label": "None",
-          "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtNumFormat",
-          "label": "txtNumFormat",
-          "kind": "text",
-          "wo": ""
+          "wo": "#list-indent"
         },
         {
           "key": "txtNumFormatString",
           "label": "Number format",
           "kind": "text",
-          "wo": ""
+          "wo": "#list-format"
         },
         {
           "key": "txtRestart",
           "label": "Restart list",
           "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtSize",
-          "label": "Size",
-          "kind": "text",
-          "wo": ""
+          "wo": "#list-restart"
         },
         {
           "key": "txtStart",
           "label": "Start at",
           "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtSymbol",
-          "label": "Symbol",
-          "kind": "text",
-          "wo": ""
-        },
-        {
-          "key": "txtTabStop",
-          "label": "Add tab stop at",
-          "kind": "text",
-          "wo": ""
+          "wo": "#list-start"
         },
         {
           "key": "txtTitle",
           "label": "List settings",
           "kind": "text",
-          "wo": ""
+          "wo": "#dialog-title",
+          "via": "title:0"
         },
         {
           "key": "txtType",
           "label": "Type",
           "kind": "text",
-          "wo": ""
+          "wo": "#list-type"
         }
       ],
-      "deferred": [],
+      "deferred": [
+        {
+          "key": "textAuto",
+          "label": "Automatic",
+          "reason": "a bullet-font choice in the symbol picker (Wingdings \"Automatic\"); the engine has no symbol picker"
+        },
+        {
+          "key": "textBold",
+          "label": "Bold",
+          "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+        },
+        {
+          "key": "textHide",
+          "label": "Hide settings",
+          "reason": "OO's collapse toggle for its two-pane dialog; the WO dialog is one pane showing everything it honours"
+        },
+        {
+          "key": "textItalic",
+          "label": "Italic",
+          "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+        },
+        {
+          "key": "textMore",
+          "label": "Show more settings",
+          "reason": "OO's expand toggle (the same pane switch as textHide); the WO dialog shows everything it honours at once"
+        },
+        {
+          "key": "txtColor",
+          "label": "Color",
+          "reason": "the number's color lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+        },
+        {
+          "key": "txtFontName",
+          "label": "Font",
+          "reason": "the number's typeface lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+        },
+        {
+          "key": "txtLikeText",
+          "label": "Like a text",
+          "reason": "a symbol-picker option (enter a text as the bullet); the engine has no symbol picker"
+        },
+        {
+          "key": "txtMoreTypes",
+          "label": "More types",
+          "reason": "OO's extra-format picker entry; the engine spells exactly the five counter families plus the bullet glyphs, which the Number format combo shows in full"
+        },
+        {
+          "key": "txtNewBullet",
+          "label": "New bullet",
+          "reason": "OO's symbol-picker section (a Wingdings character grid); the engine has no symbol picker"
+        },
+        {
+          "key": "txtNone",
+          "label": "None",
+          "reason": "a bullet-picker choice (no marker at all); the model's bullet families are what the layout draws and no 'none' bullet exists in the picker"
+        },
+        {
+          "key": "txtNumFormat",
+          "label": "txtNumFormat",
+          "reason": "an internal OO field id with no visible label in the dialog (the locale has no key for it); the WO dialog has ONE visible Number format combo (txtNumFormatString) for the same picker"
+        },
+        {
+          "key": "txtSize",
+          "label": "Size",
+          "reason": "the bullet character's font size lives in the level's w:rPr, which the numbering model (DocxNumLevel) does not carry — the serializer would drop it"
+        },
+        {
+          "key": "txtSymbol",
+          "label": "Symbol",
+          "reason": "the engine has no symbol picker; the bullet glyphs are the renderer's fixed •◦▪ cycle, offered directly in the Number format combo"
+        },
+        {
+          "key": "txtTabStop",
+          "label": "Add tab stop at",
+          "reason": "the tab stop would live on the level paragraph properties, which DocxNumLevel does not carry (the serializer would drop it)"
+        }
+      ],
       "oo_key_count": 32,
-      "status": "pending"
+      "status": "shipped"
     },
     "toc": {
       "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js",

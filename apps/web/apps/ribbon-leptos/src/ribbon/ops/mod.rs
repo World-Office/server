@@ -28,6 +28,7 @@ pub mod headers;
 pub mod insert_text;
 pub mod lang;
 pub mod links;
+pub mod list_settings;
 pub mod marks;
 pub mod multipage;
 pub mod navigation;
@@ -101,6 +102,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (para_deco::OWNED, para_deco::exec),
     (para_text::OWNED, para_text::exec),
     (links::OWNED, links::exec),
+    (list_settings::OWNED, list_settings::exec),
     (font::OWNED, font::exec),
     (marks::OWNED, marks::exec),
     (multipage::OWNED, multipage::exec),
@@ -197,6 +199,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <para_deco::Panel ui/>
         <para_text::Panel ui/>
         <links::Panel ui/>
+        <list_settings::Panel ui/>
         <tools::Panel ui/>
         <plugins::Panel ui/>
         <insert_text::Panel ui/>
@@ -260,6 +263,7 @@ mod tests {
             ("para_deco", para_deco::OWNED),
             ("para_text", para_text::OWNED),
             ("links", links::OWNED),
+            ("list_settings", list_settings::OWNED),
             ("font", font::OWNED),
             ("marks", marks::OWNED),
             ("multipage", multipage::OWNED),
