@@ -3134,6 +3134,7 @@ mod wrap_mode {
             width_emu,
             height_emu,
             wrap_mode: wrap_mode_str.to_string(),
+            float: None, // inline (71cc0bc54 added the field; this test helper never got it)
         }
     }
 
