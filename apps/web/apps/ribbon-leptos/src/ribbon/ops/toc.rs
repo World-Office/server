@@ -26,6 +26,9 @@ pub const OWNED: &[&str] = &[
     "insertIndexEntry",
     "updateIndex",
     "insertTableOfFigures",
+    // The depth-6 dialog (DD-TOC) — a NEW name (ADR-F3): the engine-mapped toc op names
+    // above stay this module's, the dialog is one more.
+    "tocDialog",
 ];
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<&'static str>, RwSignal<String>)>>;
@@ -109,6 +112,12 @@ fn panel_mode(command: &str) -> Option<(&'static str, &'static str)> {
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
+    }
+    if cmd.command == "tocDialog" {
+        return Some(match open_dialog(ui) {
+            Ok(s) => Ok(s),
+            Err(e) => Err(e),
+        });
     }
     Some(match (cmd.command, cmd.value.as_deref()) {
         // The bare buttons of the panel-opening commands open the panel in their mode; a
