@@ -28,9 +28,7 @@
 use crate::layout::{BlockPath, LaidOutPage};
 use crate::{layout_engine_with_fonts, layout_pages_with_geometry, paragraph_at_mut};
 use std::collections::BTreeMap;
-use wo_ooxml::model::{
-    BookmarkMarker, DocxBlock, DocxBookmark, DocxBody, DocxRun, FieldKind,
-};
+use wo_ooxml::model::{BookmarkMarker, DocxBlock, DocxBody, DocxBookmark, DocxRun, FieldKind};
 
 /// How the builder renders a row's page-number part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,11 +206,7 @@ pub(crate) fn ensure_heading_bookmarks(body: &mut DocxBody, blocks: &[usize]) ->
 /// inline), entry runs hyperlinked when `links` and the entry carries an anchor. Returns
 /// `(cached result text, result runs)` — the exact same content in both shapes, so the
 /// model, the serializer and the renderer never disagree.
-pub(crate) fn build_rows(
-    entries: &[RowEntry],
-    base: u32,
-    opts: RowOpts,
-) -> (String, Vec<DocxRun>) {
+pub(crate) fn build_rows(entries: &[RowEntry], base: u32, opts: RowOpts) -> (String, Vec<DocxRun>) {
     let mut text = String::new();
     let mut runs: Vec<DocxRun> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
@@ -370,7 +364,10 @@ mod tests {
         // u32::MAX never has a geometry record: the legacy tuple decides. Alpha is the
         // first paragraph, Beta sits past the first overflow, Gamma past the second.
         assert_eq!(pages.get(&0), Some(&1));
-        assert!(pages.get(&51).copied().unwrap_or(0) > 1, "Beta is past page 1");
+        assert!(
+            pages.get(&51).copied().unwrap_or(0) > 1,
+            "Beta is past page 1"
+        );
         let hs = headings_with_pages(&body, u32::MAX);
         assert_eq!(hs.len(), 3, "{hs:?}");
         assert_eq!((hs[0].1, hs[0].2.as_str(), hs[0].3), (1, "Alpha", 1));

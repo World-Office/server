@@ -216,7 +216,7 @@ fn insert_cross_reference(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         ));
     };
     let field = make_field(&format!(" REF {name} \\h "), &shown);
-    super::toc::insert_field_at_caret(ctx, field, Some(&shown), false)
+    super::toc::insert_field_at_caret(ctx, field, super::toc::FieldResult::Text(&shown), false)
 }
 
 /// The text between a bookmark's Start and End markers (runs in flow order), or `None` when
