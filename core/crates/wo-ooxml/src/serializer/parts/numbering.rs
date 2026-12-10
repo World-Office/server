@@ -17,15 +17,6 @@ impl OoxmlSerializer {
     /// Levels 0..5 indent 720+360*lvl with a hanging 360. Used by the
     /// editor's Bullets and Numbering dialog via css list-style-type.
     ///
-    /// P2-05: the numFmt values now match the css registry (3 lowerAlpha,
-    /// 4 lowerRoman, ...) so a round trip through the typed parser yields
-    /// the same css list-style-type the registry pins. This template is
-    /// the html->docx fallback; documents that carry their own
-    /// numbering.xml go through `build_numbering_xml_from` instead.
-    pub(crate) fn build_numbering_xml(&self) -> String {
-        self.build_numbering_xml_with_starts(&[])
-    }
-
     /// LIST-START-EMIT: the same fixed template, but levels named by
     /// `(numId, ilvl, start)` triples carry `<w:start w:val="N"/>` on their
     /// abstractNum level. The template maps numId N onto abstractNum N 1:1,

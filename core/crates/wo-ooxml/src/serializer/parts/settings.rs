@@ -32,13 +32,9 @@ impl OoxmlSerializer {
             if let (Some(ref hash), Some(ref salt)) =
                 (&settings.protection_hash, &settings.protection_salt)
             {
-                xml.push_str(&format!(
-                    r#" w:enforcement="1" w:cryptProviderType="rsaFull""#
-                ));
+                xml.push_str(r#" w:enforcement="1" w:cryptProviderType="rsaFull""#);
                 xml.push_str(r#" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny""#);
-                xml.push_str(&format!(
-                    r#" w:cryptAlgorithmSid="14" w:cryptSpinCount="100000""#
-                ));
+                xml.push_str(r#" w:cryptAlgorithmSid="14" w:cryptSpinCount="100000""#);
                 xml.push_str(&format!(r#" w:hash="{hash}" w:salt="{salt}""#));
             }
             xml.push_str("/>");

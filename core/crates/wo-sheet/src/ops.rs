@@ -159,9 +159,9 @@ fn check_merge_overlap(existing: &[MergeRange], new_range: &MergeRange) -> bool 
 fn used_extent(sheet: &Sheet) -> (u32, u32) {
     let mut max_row = 0u32;
     let mut max_col = 0u32;
-    for ((r, c), _) in sheet.cells.iter() {
-        max_row = max_row.max(*r);
-        max_col = max_col.max(*c);
+    for &(r, c) in sheet.cells.keys() {
+        max_row = max_row.max(r);
+        max_col = max_col.max(c);
     }
     (max_row, max_col)
 }

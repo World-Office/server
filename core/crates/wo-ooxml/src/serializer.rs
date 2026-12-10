@@ -46,7 +46,7 @@ mod parts_split_regression;
 mod tests {
     use super::*;
     use crate::model::*;
-    use std::io::Write as IoWrite;
+    
     use wo_common::units;
 
     fn make_minimal_doc() -> OoxmlDocument {

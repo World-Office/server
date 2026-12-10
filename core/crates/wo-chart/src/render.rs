@@ -244,7 +244,7 @@ pub fn render_3d(
             let fbr = p(front_bottom_right);
             let ftr = p(front_top_right);
             let ftl = p(front_top_left);
-            let bbl = p(back_bottom_left);
+            let _bbl = p(back_bottom_left);
             let bbr = p(back_bottom_right);
             let btr = p(back_top_right);
             let btl = p(back_top_left);
@@ -1431,7 +1431,7 @@ mod tests {
             );
             let pixels = canvas.to_rgba_bytes();
             let non_white = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
                 .count();
             assert!(non_white > 100, "3-D columns painted {non_white} non-white pixels");

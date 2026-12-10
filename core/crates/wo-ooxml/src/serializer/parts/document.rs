@@ -85,7 +85,7 @@ impl OoxmlSerializer {
                                 r#"<w:drawing><wp:anchor xmlns:wp="{}" distT="0" distB="0" distL="0" distR="0" simplePos="false" relativeHeight="0" behindDoc="false" locked="false" layoutInCell="true" allowOverlap="false">"#,
                                 WP_NS
                             ));
-                            xml.push_str(&format!(r#"<wp:simplePos x="0" y="0"/>"#));
+                            xml.push_str(r#"<wp:simplePos x="0" y="0"/>"#);
                             xml.push_str(&format!(
                                 r#"<wp:positionH relativeFrom="page">{}</wp:positionH>"#,
                                 if float.align == "left" {
@@ -94,9 +94,7 @@ impl OoxmlSerializer {
                                     "<wp:align>right</wp:align>"
                                 }
                             ));
-                            xml.push_str(&format!(
-                                r#"<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>"#
-                            ));
+                            xml.push_str(r#"<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>"#);
                             xml.push_str(&format!(
                                 r#"<wp:extent cx="{}" cy="{}"/>"#,
                                 emu_to_twips(image.width_emu),

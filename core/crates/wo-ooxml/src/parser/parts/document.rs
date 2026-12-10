@@ -1171,8 +1171,10 @@ impl OoxmlParser {
             n.tag_name().namespace() == Some(Self::WPS_NS) && n.tag_name().name() == "wsp"
         })?;
 
-        let mut shape = DocxShape::default();
-        shape.wrap_mode = "square".to_string();
+        let mut shape = DocxShape {
+            wrap_mode: "square".to_string(),
+            ..Default::default()
+        };
 
         // Display extents (the same wp:extent the image path reads).
         if let Some(extent) = anchor.descendants().find(|n| n.has_tag_name("extent")) {
@@ -1203,8 +1205,10 @@ impl OoxmlParser {
         shape.verbatim = xml[r.start..r.end].to_string();
 
         // Float positioning from the anchor (positionH align/posOffset, positionV posOffset).
-        let mut float = DocxShapeFloat::default();
-        float.align = "left".to_string();
+        let mut float = DocxShapeFloat {
+            align: "left".to_string(),
+            ..Default::default()
+        };
         for child in anchor.children() {
             if !child.is_element() {
                 continue;
@@ -1304,7 +1308,7 @@ impl OoxmlParser {
     /// Parse a block-level `<w:drawing>` element, which may contain a floating image
     /// (`<wp:anchor>`) or an inline image (`<wp:inline>`). Returns `None` if the drawing
     /// cannot be parsed as an image.
-    pub(crate) fn parse_block_drawing(&self, drawing_node: &roxmltree::Node, xml: &str) -> Option<DocxImage> {
+    pub(crate) fn parse_block_drawing(&self, drawing_node: &roxmltree::Node, _xml: &str) -> Option<DocxImage> {
         const WP_NS: &str =
             "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 
@@ -1319,10 +1323,10 @@ impl OoxmlParser {
         let mut image = DocxImage::default();
 
         // Parse extent (required for both inline and anchor)
-        if let Some(extent) = drawing_node
-            .descendants()
-            .find(|n| n.has_tag_name("extent"))
         {
+            let extent = drawing_node
+            .descendants()
+            .find(|n| n.has_tag_name("extent"))?;
             if let (Some(cx), Some(cy)) = (
                 extent.attribute("cx").and_then(|v| v.parse().ok()),
                 extent.attribute("cy").and_then(|v| v.parse().ok()),
@@ -1332,8 +1336,6 @@ impl OoxmlParser {
             } else {
                 return None;
             }
-        } else {
-            return None;
         }
 
         // Parse wrap mode and float information

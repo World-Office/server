@@ -12,8 +12,8 @@ use crate::model::*;
 fn pictures_path(href: &str) -> String {
     if href.starts_with("Pictures/") {
         href.to_string()
-    } else if href.starts_with('/') {
-        format!("Pictures/{}", &href[1..])
+    } else if let Some(rest) = href.strip_prefix('/') {
+        format!("Pictures/{}", rest)
     } else {
         format!("Pictures/{}", href)
     }
