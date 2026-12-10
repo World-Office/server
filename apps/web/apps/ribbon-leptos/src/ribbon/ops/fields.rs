@@ -21,8 +21,9 @@
 //! plumbing (begin / instruction / end) never shows.
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use crate::ribbon::dialog::{self, DialogSpec};
 use leptos::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
@@ -31,6 +32,9 @@ pub const OWNED: &[&str] = &[
     "insertPageNumber",
     "insertCaption",
     "insertCrossReference",
+    // The References-depth dialog (R-CAPTION) — a NEW name (ADR-F3): the engine-mapped
+    // insert-caption stays this module's op, the dialog is one more command.
+    "captionDialog",
 ];
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<String>, RwSignal<&'static str>)>>;
@@ -80,6 +84,9 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
+    }
+    if cmd.command == "captionDialog" {
+        return Some(open_caption_dialog());
     }
     Some(match (cmd.command, cmd.value.as_deref()) {
         // The bare ribbon buttons open the dialog in their own mode — Apply runs that command.
@@ -177,6 +184,17 @@ color:inherit;background:#fff;border:1px solid #ccc;border-radius:3px;cursor:poi
     let value = RwSignal::new(String::new());
     let mode = RwSignal::new("insertField");
     STATE.with(|s| *s.borrow_mut() = Some((open, value, mode)));
+    // The caption dialog's signals (created once) and its form + OK hook, registered with
+    // the shared shell (the DialogHost is mounted once in ops::Panels).
+    LABEL.set(Some(RwSignal::new("Figure".to_string())));
+    TEXT.set(Some(RwSignal::new(String::new())));
+    NUMBERING.set(Some(RwSignal::new("ARABIC".to_string())));
+    EXCLUDE.set(Some(RwSignal::new(false)));
+    INCLUDE_CHAPTER.set(Some(RwSignal::new(false)));
+    CHAPTER_STYLE.set(Some(RwSignal::new("Heading1".to_string())));
+    SEPARATOR.set(Some(RwSignal::new(": ".to_string())));
+    dialog::register_body(DIALOG_ID, caption_body);
+    dialog::register_on_ok(DIALOG_ID, on_caption_ok);
 
     let status = ui.status;
     let submit = move || {
@@ -281,9 +299,264 @@ where
     Ok(())
 }
 
+// ── the caption dialog (R-CAPTION) ──────────────────────────────────────────────────────────
+
+const DIALOG_ID: &'static str = "caption";
+
+thread_local! {
+    /// The dialog's fields, created once by the Panel (host tests run without one).
+    static LABEL: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static TEXT: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static NUMBERING: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static EXCLUDE: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static INCLUDE_CHAPTER: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    static CHAPTER_STYLE: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static SEPARATOR: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+}
+
+/// The signal `cell` was given on mount (`Panel`) — none off-wasm.
+fn sig_str(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<String>>>>) -> RwSignal<String> {
+    cell.with(|c| c.get().expect("signal mounted"))
+}
+/// [`sig_str`] for a bool.
+fn sig_bool(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<bool>>>>) -> RwSignal<bool> {
+    cell.with(|c| c.get().expect("signal mounted"))
+}
+
+/// `captionDialog`: open the dialog (the census's tabs are EMPTY — one panel), prefilled
+/// with the defaults the engine spells (`: ` separator, ARABIC, no chapter number).
+fn open_caption_dialog() -> Result<String, String> {
+    if TEXT.with(Cell::get).is_none() {
+        return Err("the caption dialog is not mounted".into());
+    }
+    sig_str(&LABEL).set("Figure".to_string());
+    sig_str(&TEXT).set(String::new());
+    sig_str(&NUMBERING).set("ARABIC".to_string());
+    sig_bool(&EXCLUDE).set(false);
+    sig_bool(&INCLUDE_CHAPTER).set(false);
+    sig_str(&CHAPTER_STYLE).set("Heading1".to_string());
+    sig_str(&SEPARATOR).set(": ".to_string());
+    dialog::open(DialogSpec {
+        id: DIALOG_ID,
+        title: "Insert caption",
+        tabs: &[],
+    });
+    Ok("captionDialog ok (dialog open)".into())
+}
+
+/// The composed caption JSON — the engine's `insert-caption` structured value.
+fn compose_caption_spec() -> String {
+    caption_spec_json(
+        &sig_str(&LABEL).get(),
+        &sig_str(&TEXT).get(),
+        &sig_str(&NUMBERING).get(),
+        sig_bool(&EXCLUDE).get(),
+        sig_bool(&INCLUDE_CHAPTER).get(),
+        &sig_str(&CHAPTER_STYLE).get(),
+        &sig_str(&SEPARATOR).get(),
+    )
+}
+
+/// The engine's `insert-caption` structured value for these dialog fields — split from the
+/// signals so host tests (no shell) can pin what OK sends.
+fn caption_spec_json(
+    label: &str,
+    text: &str,
+    numbering: &str,
+    exclude_label: bool,
+    include_chapter: bool,
+    chapter_style: &str,
+    separator: &str,
+) -> String {
+    serde_json::json!({
+        "label": label,
+        "text": text,
+        "numbering": numbering,
+        "excludeLabel": exclude_label,
+        "includeChapter": include_chapter,
+        "chapterStyle": chapter_style,
+        "separator": separator,
+    })
+    .to_string()
+}
+
+/// The dialog's OK: insert the composed caption after the caret's block, refresh, close.
+/// Errors surface verbatim and the dialog STAYS open (the toc dialog's rule).
+fn on_caption_ok(ui: &Ui) {
+    let applied = (|| -> Result<String, String> {
+        let spec = compose_caption_spec();
+        let layout = ui.doc().structure_value("insert-caption", &spec)?;
+        ui.refresh(&layout);
+        Ok("captionDialog ok (caption inserted)".to_string())
+    })();
+    match applied {
+        Ok(status) => {
+            ui.status.set(status);
+            dialog::close();
+        }
+        Err(e) => ui.status.set(format!("captionDialog failed — {e}")),
+    }
+}
+
+/// A checkbox with its label (the OO ch…CheckBox rows).
+fn caption_check(id: &'static str, label: &'static str, sig: RwSignal<bool>) -> impl IntoView {
+    let on_change = move |e: web_sys::Event| {
+        let checked = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|i| i.checked())
+            .unwrap_or(false);
+        sig.set(checked);
+    };
+    view! {
+        <div class="dlg-check">
+            <input type="checkbox" id=id prop:checked=move || sig.get() on:change=on_change />
+            <label for=id>{label}</label>
+        </div>
+    }
+}
+
+/// A select with its label; `options` = (value, text).
+fn caption_select(
+    id: &'static str,
+    label: &'static str,
+    sig: RwSignal<String>,
+    options: &[(&'static str, &'static str)],
+) -> impl IntoView {
+    let on_input = move |e: web_sys::Event| sig.set(event_target_value(&e));
+    view! {
+        <div class="dlg-row">
+            <label for=id>{label}</label>
+            <select id=id prop:value=move || sig.get() on:input=on_input>
+                {options.iter().map(|(v, text)| view! { <option value=*v>{*text}</option> }).collect_view()}
+            </select>
+        </div>
+    }
+}
+
+/// A text field with its label, DISABLED while `enabled` says so (OO disables the chapter
+/// style + separator combos until "Include chapter number" is checked).
+fn caption_text(
+    id: &'static str,
+    label: &'static str,
+    sig: RwSignal<String>,
+    enabled: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let on_input = move |e: web_sys::Event| sig.set(event_target_value(&e));
+    view! {
+        <div class="dlg-row">
+            <label for=id>{label}</label>
+            <input type="text" id=id prop:value=move || sig.get() on:input=on_input
+                prop:disabled=move || enabled.map(|e| !e.get()).unwrap_or(false) />
+        </div>
+    }
+}
+
+/// The registered caption form — the census's 8 fields minus the two the engine cannot
+/// honour (`Insert` placement and OO's label-table buttons are declared deferred in the
+/// golden). ids = the contract's `wo` selectors; every input has a real `<label for>`.
+fn caption_body(_ui: Ui) -> AnyView {
+    view! {
+        <div class="dlg-row">
+            <label for="caption-text">"Caption"</label>
+            <input type="text" id="caption-text"
+                prop:value=move || sig_str(&TEXT).get()
+                on:input=move |e: web_sys::Event| sig_str(&TEXT).set(event_target_value(&e)) />
+        </div>
+        {caption_select(
+            "caption-label",
+            "Label",
+            sig_str(&LABEL),
+            &[("Figure", "Figure"), ("Table", "Table"), ("Equation", "Equation")],
+        )}
+        {caption_check(
+            "caption-exclude-label",
+            "Exclude label from caption",
+            sig_bool(&EXCLUDE),
+        )}
+        {caption_select(
+            "caption-numbering",
+            "Numbering",
+            sig_str(&NUMBERING),
+            &[
+                ("ARABIC", "1, 2, 3,..."),
+                ("alphabetic", "a, b, c,..."),
+                ("roman", "i, ii, iii,..."),
+                ("ROMAN", "I, II, III,..."),
+            ],
+        )}
+        {caption_check(
+            "caption-include-chapter",
+            "Include chapter number",
+            sig_bool(&INCLUDE_CHAPTER),
+        )}
+        {caption_text(
+            "caption-chapter-style",
+            "Chapter starts with style",
+            sig_str(&CHAPTER_STYLE),
+            Some(sig_bool(&INCLUDE_CHAPTER)),
+        )}
+        {caption_select(
+            "caption-separator",
+            "Use separator",
+            sig_str(&SEPARATOR),
+            &[
+                (": ", ": (colon)"),
+                (". ", ". (period)"),
+                ("- ", "- (hyphen)"),
+                ("— ", "— (long dash)"),
+                ("– ", "– (dash)"),
+            ],
+        )}
+    }
+    .into_any()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The caption dialog is honest about its mounting (host tests have no shell) and the
+    /// composed JSON it sends is the engine's structured caption value: OK with the
+    /// defaults lands "Figure 1: text" exactly like the plain panel's string; the chapter
+    /// fields ride the JSON keys the engine unit-tests pin.
+    #[test]
+    fn the_caption_dialog_composes_the_engine_spec() {
+        let ui = ui();
+        // Not mounted: one honest err (the Panel registers the form in the shell).
+        let cmd = |command: &'static str| Cmd {
+            id: "x",
+            command,
+            value: None,
+        };
+        assert_eq!(
+            exec(&cmd("captionDialog"), &ui),
+            Some(Err("the caption dialog is not mounted".into()))
+        );
+
+        // The defaults compose a caption the engine spells like the panel's plain string.
+        let spec =
+            caption_spec_json("Figure", "Results", "ARABIC", false, false, "Heading1", ": ");
+        ui.doc()
+            .structure_value("insert-caption", &spec)
+            .expect("caption");
+        let model = ui.doc().model().expect("model");
+        assert!(model.contains(" SEQ Figure "), "{model}");
+        assert!(model.contains(" ARABIC "), "{model}");
+        assert!(model.contains(": Results"), "{model}");
+
+        // The dialog's other fields travel in the same keys the engine unit-tests pin.
+        let spec = caption_spec_json("Table", "Prices", "roman", true, false, "Heading1", ". ");
+        ui.doc()
+            .structure_value("insert-caption", &spec)
+            .expect("caption");
+        let model = ui.doc().model().expect("model");
+        assert!(model.contains(" SEQ Table "), "{model}");
+        assert!(model.contains(" roman "), "{model}");
+        // The excluded label leaves no "Table " run; the separator rides verbatim.
+        assert!(!model.contains("\"text\":\"Table \""), "{model}");
+        assert!(model.contains(". Prices"), "{model}");
+    }
 
     /// The bare buttons answer or refuse honestly: insertField opens the dialog (or says it is
     /// not mounted), insertPageNumber runs the engine op with no dialog, a bad field name is
