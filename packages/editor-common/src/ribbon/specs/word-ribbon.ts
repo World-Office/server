@@ -1231,6 +1231,13 @@ export const wordRibbonSpec: RibbonSpec = {
           label: "Table of Contents",
           controls: [
             {
+              id: "toc-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Table of contents ...",
+              command: "tocDialog",
+            },
+            {
               id: "insert-toc",
               type: "button",
               icon: "List",
