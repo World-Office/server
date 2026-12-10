@@ -2596,6 +2596,14 @@ impl LayoutEngine {
         // number (the right tab + leader Word's own TOC styles draw). Plain paragraphs
         // keep today's tab glyph; the row text itself is the model's truth.
         let is_toc_row = para.fields.iter().any(|f| f.kind == FieldKind::Toc);
+        // The leader the field spells (the dialog's Leader "none"): ` \p "none" ` — the
+        // toc builder's one private spelling (Word's separator switch) — means the
+        // right-aligned cell keeps its position but the painter draws NO dot band. Any
+        // other instruction carries the default dots.
+        let toc_dots = !is_toc_row
+            || !para.fields.iter().any(|f| {
+                f.kind == FieldKind::Toc && f.instruction.contains(r#"\p "none""#)
+            });
         // `(chars index the cell starts at, pen x where it started)` — `None` before the
         // tab. The cell never wraps and is finalized (shifted) when the line flushes.
         let mut number_cell: Option<(usize, f32)> = None;
@@ -2647,6 +2655,7 @@ impl LayoutEngine {
                     if !current_line_chars.is_empty() {
                         let leader =
                             finish_number_cell(&mut current_line_chars, number_cell, cur_x, current_bounds.0 + current_bounds.1);
+                        let leader = if toc_dots { leader } else { None };
                         number_cell = None;
                         lines.push(LaidOutLine {
                             chars: std::mem::take(&mut current_line_chars),
@@ -2851,6 +2860,7 @@ impl LayoutEngine {
                 cur_x,
                 current_bounds.0 + current_bounds.1,
             );
+            let leader = if toc_dots { leader } else { None };
             lines.push(LaidOutLine {
                 chars: std::mem::take(&mut current_line_chars),
                 x: current_bounds.0,
@@ -4572,6 +4582,66 @@ mod tests {
         assert!(
             (line.chars.last().unwrap().x - right).abs() > 8.0,
             "an inline number stays inline"
+        );
+    }
+
+    /// The figures dialog's Leader "none" (R-FIGURES): the instruction's ` \p "none" ` —
+    /// the toc builder's one private spelling — keeps the right-aligned number cell but
+    /// records NO leader band, so the painter draws no dots.
+    #[test]
+    fn test_toc_row_leader_none_keeps_the_cell_without_the_band() {
+        use wo_ooxml::model::{DocxBlock, DocxField};
+
+        let toc_para = |instruction: &str| {
+            let mut para = DocxParagraph::default();
+            para.runs.push(field_run(
+                Some(FieldMarker::Begin {
+                    dirty: false,
+                    locked: false,
+                }),
+                "",
+            ));
+            para.runs
+                .push(field_run(Some(FieldMarker::Instruction(instruction.into())), ""));
+            para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+            para.runs.push(field_run(None, "Figure 1\t"));
+            para.runs.push(field_run(None, "7"));
+            para.runs.push(field_run(Some(FieldMarker::End), ""));
+            para.fields.push(DocxField::new(instruction));
+            para
+        };
+
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(toc_para(
+            r#" TOC \c "Figure" \h \p "none" "#,
+        )));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        let right = pages[0].layout.content_x + pages[0].layout.content_width;
+        let line = &laid.lines[0];
+        // The cell still right-aligns (the number's right edge on the column edge)…
+        let last = line.chars.last().unwrap();
+        let advance = engine
+            .font_library
+            .char_advance(last.ch, last.font_size_pt)
+            * PT_TO_PX;
+        assert!(
+            (last.x + advance - right).abs() < 1.0,
+            "leader none keeps the right-aligned cell: {} vs {right}",
+            last.x + advance
+        );
+        // …but no band is recorded, so paint draws no dots.
+        assert!(line.leader.is_none(), "leader none records no leader band");
+
+        // The default spelling (no ` \p ` switch) keeps the band.
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(DocxBlock::Paragraph(toc_para(r#" TOC \c "Figure" \h "#)));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert!(
+            pages[0].paragraphs[0].lines[0].leader.is_some(),
+            "the default leader is dots"
         );
     }
 

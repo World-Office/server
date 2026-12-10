@@ -1229,6 +1229,79 @@
    "deferred": [],
    "oo_key_count": 5,
    "status": "shipped"
+  },
+  "figures": {
+   "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js (type 1 \u2014 the same view, the figures window)",
+   "locale": "DE.Views.TableOfContentsSettings",
+   "title": "Table of figures",
+   "dom": "toc",
+   "entries": [
+    "References > Captions > Table of Figures (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO figures tab of the Table of contents dialog (one window, two tabs \u2014 OO's two windows share this shell)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#toc-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "strShowPages",
+     "label": "Show page numbers",
+     "kind": "bool",
+     "wo": "#tof-show-pages",
+     "tab": 1
+    },
+    {
+     "key": "strAlign",
+     "label": "Right align page numbers",
+     "kind": "bool",
+     "wo": "#tof-right-align",
+     "tab": 1
+    },
+    {
+     "key": "textLeader",
+     "label": "Leader",
+     "kind": "choice",
+     "wo": "#tof-leader",
+     "tab": 1
+    },
+    {
+     "key": "strLinksOF",
+     "label": "Format table of figures as links",
+     "kind": "bool",
+     "wo": "#toc-links-of",
+     "tab": 1
+    },
+    {
+     "key": "textBuildTableOF",
+     "label": "Build table of figures from",
+     "kind": "choice",
+     "wo": "#tof-build-caption",
+     "tab": 1
+    },
+    {
+     "key": "strFullCaption",
+     "label": "Include label and number",
+     "kind": "bool",
+     "wo": "#toc-full-caption",
+     "tab": 1
+    }
+   ],
+   "extra_inputs": [
+    "#toc-caption"
+   ],
+   "notes": "the census records the build-from radio branch as one key (textBuildTableOF); the caption-label combo that branch reveals (Figure / Equation / Table) is the extra input #toc-caption, its option labels the census's textFigure / textEquation / textTable strings",
+   "deferred": [
+    {
+     "key": "textStyles",
+     "label": "Styles",
+     "reason": "the engine collects the captions of one named label (the TOC \\c / \\a pair); building the table from paragraphs flagged with a chosen style is not implemented, so the Style branch of the build-from radio and the style list are not offered"
+    }
+   ],
+   "oo_key_count": 7,
+   "status": "shipped"
   }
  }
 }

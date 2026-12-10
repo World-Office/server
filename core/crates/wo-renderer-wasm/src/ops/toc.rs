@@ -576,6 +576,10 @@ struct TocSpec {
     /// A figures table: the caption label + whether rows carry label and number (` \c `
     /// vs ` \a `, the real Word pair the dialog's "Include label and number" picks).
     caption: Option<(String, bool)>,
+    /// The leader between entry text and page number: dots (the default band the layout
+    /// paints) or none (` \p "none" ` — the one private spelling, Word's separator
+    /// switch, read back by the layout and the rebuilds so an OFF leader survives them).
+    leader_none: bool,
 }
 
 /// Parse the op value: `None` for the legacy string shapes, `Some(spec)` for the dialog's
@@ -607,6 +611,37 @@ fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
         )),
         Some(_) => return Err("the caption label is a string (Figure, Table …)".into()),
     };
+    // The figures table's Leader ("dots" — the default band — or "none") and the "Build
+    // table of figures from" radio: `caption` is the branch the engine honours; the
+    // style branch is refused loudly instead of building a table from nothing.
+    let leader_none = match j.get("leader") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(s)) => match s.as_str() {
+            "dots" => false,
+            "none" => true,
+            other => {
+                return Err(format!("the leader is \"dots\" or \"none\" (got \"{other}\")"))
+            }
+        },
+        Some(_) => return Err("the leader is \"dots\" or \"none\"".into()),
+    };
+    match j.get("buildFrom") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(s)) => match s.as_str() {
+            "" | "caption" => {}
+            "style" => {
+                return Err(
+                    "collecting the table of figures from a named style is not implemented — build it from a caption label".into(),
+                )
+            }
+            other => {
+                return Err(format!(
+                    "the table is built from \"caption\" or \"style\" (got \"{other}\")"
+                ))
+            }
+        },
+        Some(_) => return Err("buildFrom is \"caption\" or \"style\"".into()),
+    }
     Ok(Some(TocSpec {
         levels,
         pages: j.get("pages").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -616,6 +651,7 @@ fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
             .unwrap_or(false),
         links: j.get("links").and_then(|v| v.as_bool()).unwrap_or(false),
         caption,
+        leader_none,
     }))
 }
 
@@ -634,11 +670,15 @@ fn parse_range(s: &str) -> Result<(u32, u32), String> {
 /// instruction is the field's persisted definition; the rows are rebuilt from it.
 fn compose_instruction(spec: &TocSpec) -> String {
     let links = if spec.links { r#" \h"# } else { "" };
+    // The leader is not a Word switch (Word's TOC styles carry the tab leader): an OFF
+    // leader spells the one private ` \p "none" ` — Word's separator switch, read back by
+    // the layout and the rebuilds. Dots (the default) spell nothing.
+    let leader = if spec.leader_none { r#" \p "none""# } else { "" };
     match (&spec.caption, spec.levels) {
-        (Some((label, true)), _) => format!(r#" TOC \c "{label}"{links} "#),
-        (Some((label, false)), _) => format!(r#" TOC \a "{label}"{links} "#),
-        (None, Some((lo, hi))) => format!(r#" TOC \o "{lo}-{hi}"{links} "#),
-        (None, None) => format!(r#" TOC \o "1-3"{links} "#),
+        (Some((label, true)), _) => format!(r#" TOC \c "{label}"{links}{leader} "#),
+        (Some((label, false)), _) => format!(r#" TOC \a "{label}"{links}{leader} "#),
+        (None, Some((lo, hi))) => format!(r#" TOC \o "{lo}-{hi}"{links}{leader} "#),
+        (None, None) => format!(r#" TOC \o "1-3"{links}{leader} "#),
     }
 }
 
@@ -678,9 +718,13 @@ fn heading_entries(
 
 /// The figures entries: the captions of `label`, numbered by
 /// [`number_captions_with_blocks`], their `Label N ` prefix stripped when `full` is false
-/// (the ` TOC \a ` shape). Returns the entries and the caption count (0 = the placeholder).
+/// (the ` TOC \a ` shape). `pages` on (`opts.pages`) measures each caption's 1-based page
+/// through the SAME two-pass layout the plain TOC's rows get
+/// ([`toc_pages::block_pages`] — the body AS IT IS, after the renumbering). Returns the
+/// entries and the caption count (0 = the placeholder).
 fn figure_entries(
     body: &mut DocxBody,
+    doc_handle: u32,
     label: &str,
     full: bool,
     opts: RowOpts,
@@ -698,17 +742,24 @@ fn figure_entries(
     } else {
         Vec::new()
     };
+    // The two-pass page numbers (the dialog's "Show page numbers"): measured after the
+    // renumbering and the bookmarks, so the layout sees the body as it will render.
+    let pages = if opts.pages {
+        toc_pages::block_pages(body, doc_handle)
+    } else {
+        BTreeMap::new()
+    };
     let entries = numbered
         .into_iter()
         .enumerate()
-        .map(|(i, (_, line))| RowEntry {
+        .map(|(i, (bi, line))| RowEntry {
             level: 0,
             text: if full {
                 line
             } else {
                 strip_caption_label(&line, label)
             },
-            page: None,
+            page: pages.get(&bi).copied(),
             anchor: anchors.get(i).cloned(),
         })
         .collect();
@@ -739,6 +790,20 @@ fn strip_caption_label(line: &str, label: &str) -> String {
 /// hyperlinks (`links`). The cached result spells exactly what renders.
 fn insert_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let spec = parse_spec(value)?;
+    // The dialog's figures tab (DD-TOC): a caption spec IS a table of figures — the same
+    // landing `insert-table-of-figures` uses, not a heading table with a ` \c ` instruction.
+    if let Some(s) = &spec {
+        if let Some((label, full)) = &s.caption {
+            check_figure_label(label)?;
+            let opts = RowOpts {
+                pages: s.pages,
+                right_align: s.right_align,
+                links: s.links,
+                leader: !s.leader_none,
+            };
+            return insert_figures_rows(label, *full, opts, &compose_instruction(s), ctx);
+        }
+    }
     let (lo, hi) = match &spec {
         None => match value.trim() {
             "" => (1, 3),
@@ -751,12 +816,14 @@ fn insert_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             pages: s.pages,
             right_align: s.right_align,
             links: s.links,
+            leader: !s.leader_none,
         },
         // The legacy shape: the instruction always carried ` \h `, no numbers.
         None => RowOpts {
             pages: false,
             right_align: false,
             links: true,
+            leader: true,
         },
     };
     let entries = heading_entries(ctx.body, ctx.doc_handle, lo, hi, opts);
@@ -845,9 +912,10 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                 Some(s) => match &s.caption {
                     Some((label, full)) => (
                         RowOpts {
-                            pages: false,
-                            right_align: false,
+                            pages: s.pages,
+                            right_align: s.right_align,
                             links: s.links,
+                            leader: !s.leader_none,
                         },
                         *full,
                         true,
@@ -860,6 +928,7 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                             pages: s.pages,
                             right_align: s.right_align,
                             links: s.links,
+                            leader: !s.leader_none,
                         },
                         true,
                         false,
@@ -880,7 +949,10 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                         _ => String::new(),
                     };
                     let row = toc_pages::flags_from_result(&current_cached);
-                    let opts = RowOpts { links, ..row };
+                    // The leader is not text-detectable: the instruction's ` \p "none" `
+                    // (compose_instruction's private spelling) is the persisted truth.
+                    let leader = quoted_switch(&instruction, 'p').as_deref() != Some("none");
+                    let opts = RowOpts { links, leader, ..row };
                     if let Some(label) = quoted_switch(&instruction, 'c') {
                         (opts, true, true, label, instruction.clone(), None)
                     } else if let Some(label) = quoted_switch(&instruction, 'a') {
@@ -894,7 +966,7 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             // both body mutations, done before the field rewrite below).
             let levels = levels.unwrap_or_else(|| toc_range(&instruction));
             let (cached, rows) = if figures {
-                let (entries, count) = figure_entries(ctx.body, &label, full, opts);
+                let (entries, count) = figure_entries(ctx.body, ctx.doc_handle, &label, full, opts);
                 if count == 0 {
                     (
                         "No table of figures entries found.".to_string(),
@@ -1007,35 +1079,65 @@ fn update_index(ctx: &mut OpCtx) -> Result<(), String> {
 /// `insert-table-of-figures`: the ` TOC \c "label" ` field at the caret over the captions
 /// (the ` SEQ <label> ` fields), which it numbers first — the captions' numbering. The
 /// cached result lists the numbered caption lines; the dialog's JSON shapes them
-/// (`caption`, `fullCaption` — ` \c ` vs ` \a `, `links`).
+/// (`caption`, `fullCaption` — ` \c ` vs ` \a `, `links`, the two-pass page numbers
+/// (`pages`, right-aligned cells (`rightAlign`) and the leader (`leader`).
 fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     const NO_LABEL: &str = "type the caption label the table collects (Figure, Table …)";
     let spec = parse_spec(value)?;
-    let (label, full, links) = match &spec {
-        None => {
-            let label = value.trim();
-            if label.is_empty() || label.contains('"') || label.contains('\\') {
-                return Err(NO_LABEL.into());
-            }
-            (label.to_string(), true, true)
+    let Some(s) = &spec else {
+        // The legacy string shape (the panel's label): rows without numbers, ` \h ` on —
+        // exactly yesterday's behaviour.
+        let label = value.trim();
+        if label.is_empty() || label.contains('"') || label.contains('\\') {
+            return Err(NO_LABEL.into());
         }
-        Some(s) => {
-            let (label, full) = s
-                .caption
-                .clone()
-                .ok_or("the table of figures needs a caption label (Figure, Table …)")?;
-            if label.is_empty() || label.contains('"') || label.contains('\\') {
-                return Err(NO_LABEL.into());
-            }
-            (label, full, s.links)
-        }
+        let opts = RowOpts {
+            pages: false,
+            right_align: false,
+            links: true,
+            leader: true,
+        };
+        return insert_figures_rows(
+            &label,
+            true,
+            opts,
+            &format!(r#" TOC \c "{label}" \h "#),
+            ctx,
+        );
     };
+    let (label, full) = s
+        .caption
+        .clone()
+        .ok_or("the table of figures needs a caption label (Figure, Table …)")?;
+    check_figure_label(&label)?;
     let opts = RowOpts {
-        pages: false,
-        right_align: false,
-        links,
+        pages: s.pages,
+        right_align: s.right_align,
+        links: s.links,
+        leader: !s.leader_none,
     };
-    let (entries, count) = figure_entries(ctx.body, &label, full, opts);
+    insert_figures_rows(&label, full, opts, &compose_instruction(s), ctx)
+}
+
+/// The caption label the figures table collects (a bare label — it lands inside ` \c "…" `).
+fn check_figure_label(label: &str) -> Result<(), String> {
+    if label.is_empty() || label.contains('"') || label.contains('\\') {
+        return Err("type the caption label the table collects (Figure, Table …)".into());
+    }
+    Ok(())
+}
+
+/// The shared figures-table landing (the dialog's spec path and the legacy label string):
+/// number the captions, build the rows (`opts.pages` measures the two-pass page numbers)
+/// and insert the field at the caret.
+fn insert_figures_rows(
+    label: &str,
+    full: bool,
+    opts: RowOpts,
+    instruction: &str,
+    ctx: &mut OpCtx,
+) -> Result<(), String> {
+    let (entries, count) = figure_entries(ctx.body, ctx.doc_handle, label, full, opts);
     let (cached, rows) = if count == 0 {
         (
             "No table of figures entries found.".to_string(),
@@ -1045,11 +1147,7 @@ fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         let (text, runs) = toc_pages::build_rows(&entries, 0, opts);
         (text, FieldResult::Rows(runs))
     };
-    let instruction = match &spec {
-        Some(s) => compose_instruction(s),
-        None => format!(r#" TOC \c "{label}" \h "#),
-    };
-    insert_field_at_caret(ctx, make_field(&instruction, &cached), rows, true)
+    insert_field_at_caret(ctx, make_field(instruction, &cached), rows, true)
 }
 
 #[cfg(test)]
@@ -1468,6 +1566,99 @@ mod toc_tests {
             "{xml}"
         );
         assert!(xml.contains(">Figure 1<"), "{xml}");
+    }
+
+    /// The dialog's settings JSON (R-FIGURES): the figures table honours the two-pass page
+    /// numbers, the right-aligned leader cells and the Leader switch — a `style`
+    /// buildFrom is refused loudly instead of building a table from nothing — and the
+    /// plain `insert-toc` op lands the same table for the dialog's figures tab.
+    #[test]
+    fn the_figures_dialog_json_builds_numbered_leader_rows() {
+        let mut body = body_of(&[
+            ("Alpha", Some(1)),
+            ("", None),
+            ("Figure ", None),
+            ("", None),
+            ("Figure ", None),
+            ("", None),
+        ]);
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[2] {
+            *p = caption_para("Figure ");
+        }
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[4] {
+            *p = caption_para("Figure ");
+        }
+        let mut ctx = ctx_at(&mut body, 5, 0);
+        let spec = r#"{"caption":"Figure","fullCaption":true,"links":true,"pages":true,"rightAlign":true,"leader":"dots","buildFrom":"caption"}"#;
+        apply("insert-table-of-figures", spec, &mut ctx).expect("figures");
+        drop(ctx);
+        let p = para(&body, 6);
+        assert_eq!(p.fields[0].instruction, r#" TOC \c "Figure" \h "#);
+        // The two-pass page numbers: both captions measure onto page 1 (a one-page body),
+        // right-aligned behind a tab, the entries hyperlinked to their minted bookmarks.
+        assert_eq!(result_of(p), "Figure 1\t1\nFigure 2\t1", "{p:?}");
+        assert!(p.runs.iter().any(|r| r.hyperlink_anchor.is_some()));
+
+        // The rebuild to Leader "none" (the dialog's other Leader value): the instruction
+        // spells the one private ` \p "none" ` and the rebuild keeps the switch shape.
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let spec_none = r#"{"caption":"Figure","fullCaption":true,"links":true,"pages":true,"rightAlign":true,"leader":"none","buildFrom":"caption"}"#;
+        apply("update-toc", spec_none, &mut ctx).expect("update");
+        drop(ctx);
+        let p = para(&body, 6);
+        assert_eq!(p.fields[0].instruction, r#" TOC \c "Figure" \h \p "none" "#);
+        assert_eq!(result_of(p), "Figure 1\t1\nFigure 2\t1");
+
+        // The LEGACY rebuild (the bare Update button) reads the instruction back: the
+        // numbers and the tab cells survive, and so does the OFF leader.
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        apply("update-toc", "", &mut ctx).expect("legacy update");
+        drop(ctx);
+        let p = para(&body, 6);
+        assert_eq!(
+            p.fields[0].instruction,
+            r#" TOC \c "Figure" \h \p "none" "#,
+            "the legacy rebuild keeps the instruction"
+        );
+        assert_eq!(result_of(p), "Figure 1\t1\nFigure 2\t1");
+
+        // A `style` buildFrom is refused honestly — nothing lands.
+        let mut ctx = ctx_at(&mut body, 5, 0);
+        let e = apply(
+            "insert-table-of-figures",
+            r#"{"caption":"Figure","buildFrom":"style"}"#,
+            &mut ctx,
+        )
+        .expect_err("style collection is not implemented");
+        assert!(e.contains("style"), "{e}");
+        // A bad Leader value is refused too.
+        let e = apply(
+            "insert-table-of-figures",
+            r#"{"caption":"Figure","leader":"dash"}"#,
+            &mut ctx,
+        )
+        .expect_err("no dash leader");
+        assert!(e.contains("leader"), "{e}");
+    }
+
+    /// The dialog's figures tab with NO table in the document yet: its OK runs
+    /// `insert-toc`, and a caption spec lands the same figures table (the ` \a ` entries
+    /// shape strips the labels), not a heading table with a ` \c ` instruction.
+    #[test]
+    fn insert_toc_with_a_caption_spec_lands_the_figures_table() {
+        let mut body = body_of(&[("", None), ("Figure ", None), ("", None)]);
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[1] {
+            *p = caption_para("Figure ");
+        }
+        let mut ctx = ctx_at(&mut body, 2, 0);
+        let spec = r#"{"caption":"Figure","fullCaption":false,"links":true}"#;
+        apply("insert-toc", spec, &mut ctx).expect("figures");
+        let p = para(&body, 3);
+        assert_eq!(p.fields[0].instruction, r#" TOC \a "Figure" \h "#);
+        // The ` \a ` row: the caption's text without its "Label N " prefix — here the
+        // bare caption carries no text after the number, so the row lists nothing and the
+        // entry is dropped (the ` \a ` shape).
+        assert_eq!(result_of(p), "No table of figures entries found.", "{p:?}");
     }
 
     /// The caption dialog's SEQ switches: ` \r 2 ` restarts the running counter at 2 (the

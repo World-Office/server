@@ -112,7 +112,11 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   );
 
   const overlay = () => page.locator('#dialog-overlay');
-  const dialogBox = () => page.locator(`#dialog-${DIALOG}`);
+  // The golden's dialog id keys the results row AND the golden; `dom` names the DOM id the
+  // shell renders (`#dialog-<dom>`) when the OO window is one shell dialog's TAB (the
+  // figures golden describes the toc dialog's figures tab).
+  const DOM = spec.dom || DIALOG;
+  const dialogBox = () => page.locator(`#dialog-${DOM}`);
 
   // Open the dialog the way a user does: the contract's REAL-click steps. A step prefixed
   // `contextmenu:` is a RIGHT-click on the selector (the context menu's opener); the step
@@ -187,11 +191,17 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await openVia(parseInt(f.via.slice(6), 10));
       await checkField(f);
     }
-    await openVia(0); // back to the full dialog for the behaviour probe
 
     // No undeclared form fields: every input/select/textarea inside the dialog must be one
     // of the contract's wo selectors (a dead field cannot sneak in). `extra_inputs` names
     // the alive inputs OO labels from its HTML template (no locale key to map them to).
+    // A tabbed dialog renders only the ACTIVE tab — so the scan runs on the tab this
+    // golden's fields point at (a tab golden describes ONE tab of a shared shell; the
+    // plain dialog's fields are tab 0, exactly what the open above left showing).
+    const scanTab = (fields || []).map((f) => f.tab).find((t) => typeof t === 'number');
+    if (typeof scanTab === 'number') {
+      await page.click(`[role=tab]#dialog-${DOM}-tab-${scanTab}`);
+    }
     const declared = new Set([
       ...fields.map((f) => f.wo),
       ...((spec.extra_inputs || [])),
@@ -211,13 +221,14 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       undeclared.length === 0,
       undeclared.join(','),
     );
+    await openVia(0); // back to the full dialog for the behaviour probe
   }
 
   async function checkField(f) {
     // A tabbed dialog renders only the ACTIVE tab's fields — a field entry carries the
     // `tab` to click first (the OO dialog's own tablist, driven by real clicks).
     if (typeof f.tab === 'number') {
-      await page.click(`[role=tab]#dialog-${DIALOG}-tab-${f.tab}`);
+      await page.click(`[role=tab]#dialog-${DOM}-tab-${f.tab}`);
     }
     const el = page.locator(f.wo);
     const n = await el.count();
@@ -299,6 +310,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     }
     if (DIALOG === 'crossref') {
       await runCrossrefBehaviour();
+      return;
+    }
+    if (DIALOG === 'figures') {
+      await runFiguresBehaviour();
       return;
     }
   }
@@ -1334,6 +1349,190 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     const n = (await refsOf()).filter((f) => (f.instruction || '').startsWith(' REF ')).length;
     check('Escape closes the dialog and lands nothing more', (await overlay().count()) === 0 && n === 1, `refs=${n}`);
+  }
+
+  // ── the behaviour probe for `figures` (the toc dialog's figures tab) ──────────────────────
+  async function runFiguresBehaviour() {
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    const isChecked = (sel) => page.locator(sel).isChecked();
+    const status = () => page.textContent('#status');
+    // The document's figures table: a TOC field over a ` \c ` / ` \a ` caption label.
+    const figuresOf = async () => {
+      const m = await model();
+      for (const b of m.blocks || []) {
+        const f = (b.fields || []).find(
+          (f) => f.kind === 'Toc' && (f.instruction || '').includes('\\c'),
+        );
+        if (f) return { field: f, runs: b.runs || [] };
+      }
+      return null;
+    };
+    // The live layout lines whose joined chars start with `prefix` (the figures rows AND
+    // the caption paragraphs above them spell the same words — the row is the line that
+    // also carries the shifted number, matched below by its leader band).
+    const linesWith = (prefix) =>
+      page.evaluate((p) => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        const out = [];
+        for (let i = 0; i < pages.length; i++) {
+          for (const para of pages[i].paragraphs || []) {
+            for (const l of para.lines || []) {
+              const t = (l.chars || []).map((c) => c.ch).join('');
+              if (t.startsWith(p)) {
+                const last = l.chars[l.chars.length - 1] || {};
+                out.push({ page: i, text: t, leader: l.leader || null, lastX: last.x || 0, width: pages[i].width, margin: pages[i].marginPx });
+              }
+            }
+          }
+        }
+        return out;
+      }, prefix);
+
+    // The contract pass left the dialog open (tab 0). The figures tab: OO's own defaults —
+    // page numbers + right align + dots leader, links on, the Caption label branch.
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    check(
+      'a fresh figures tab prefills pages / right align / dots / links / Caption',
+      (await isChecked('#tof-show-pages')) &&
+        (await isChecked('#tof-right-align')) &&
+        (await inputValue('#tof-leader')) === 'dots' &&
+        (await isChecked('#toc-links-of')) &&
+        (await inputValue('#toc-caption')) === 'Figure' &&
+        (await isChecked('#toc-full-caption')) &&
+        (await page.locator('#tof-build-caption').isChecked()),
+      `pages=${await isChecked('#tof-show-pages')} right=${await isChecked('#tof-right-align')} leader=${JSON.stringify(await inputValue('#tof-leader'))}`,
+    );
+
+    // Escape closes (before the document is built).
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+
+    // Two "Figure" captions through the caption dialog (the real path a user takes).
+    const addCaption = async (needle, text) => {
+      const spot = await page.evaluate((n) => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        for (let i = 0; i < pages.length; i++) {
+          for (const p of pages[i].paragraphs || []) {
+            for (const l of p.lines || []) {
+              const t = (l.chars || []).map((c) => c.ch).join('');
+              if (t.trim() === n) return { page: i, y: (l.y || 0) + (l.height || 18) / 2 };
+            }
+          }
+        }
+        return null;
+      }, needle);
+      if (spot) {
+        await page.locator('.page canvas').nth(spot.page).click({ position: { x: 100, y: spot.y } });
+        await page.keyboard.press('End');
+      } else {
+        await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+      }
+      await page.click('[role=tab]#tab-references');
+      await page.click('#caption-dialog');
+      await overlay().waitFor({ state: 'visible', timeout: 8000 });
+      await page.fill('#caption-text', text);
+      await page.click('#dialog-ok');
+      await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    };
+    await addCaption('the cat and the hat', 'the first');
+    await addCaption('The end', 'the second');
+    const captions = await page.evaluate(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks || [])
+        .filter((b) => (b.fields || []).some((f) => (f.instruction || '').includes('SEQ')))
+        .map((b) => (b.runs || []).map((r) => r.text).join(''));
+    });
+    check(
+      'two Figure captions are in the document',
+      captions.filter((t) => t.startsWith('Figure ') && t.includes(': the')).length === 2,
+      JSON.stringify(captions),
+    );
+
+    // OK on the figures tab inserts the table (no figures table in the document yet).
+    await openVia(0);
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks || []).some(
+        (b) => (b.fields || []).some((f) => f.kind === 'Toc' && (f.instruction || '').includes('\\c')),
+      );
+    }, null, { timeout: 8000 });
+    const fig = await figuresOf();
+    check(
+      'OK inserts the figures table ( TOC \\c "Figure" \\h, rows label + two-pass page number)',
+      !!fig &&
+        fig.field.instruction === ' TOC \\c "Figure" \\h ' &&
+        fig.field.cached_result === 'Figure 1: the first\t1\nFigure 2: the second\t1',
+      JSON.stringify(fig && fig.field),
+    );
+    check(
+      'the rows are bookmark links (the entry runs carry the _Toc anchors)',
+      (fig?.runs || []).some(
+        (r) => typeof r.hyperlink_anchor === 'string' && r.hyperlink_anchor.startsWith('_Toc'),
+      ),
+      JSON.stringify((fig?.runs || []).map((r) => [r.text, r.hyperlink_anchor])),
+    );
+
+    // The live layout: "Right align page numbers" ON — the row's number cell is shifted
+    // to the column's right edge and the leader band is recorded (the painter's dots).
+    // The ROW is matched by its leader band — the caption lines above spell the same
+    // words and carry none.
+    const rowOn = (await linesWith('Figure 1: the first')).find((l) => l.leader);
+    check(
+      'right-aligned rows: the number cell sits at the column edge behind a leader band',
+      !!rowOn &&
+        rowOn.leader[1] - rowOn.leader[0] >= 6 &&
+        rowOn.width - rowOn.margin - rowOn.lastX < 12,
+      JSON.stringify(rowOn),
+    );
+
+    // Right align OFF → OK rebuilds: the numbers go inline (two spaces), no tab cell, no
+    // leader band.
+    await openVia(0);
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    await page.uncheck('#tof-right-align');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(
+      () => {
+        const m = JSON.parse(window.woProbe('model'));
+        const f = (m.blocks || [])
+          .flatMap((b) => b.fields || [])
+          .find((f) => f.kind === 'Toc' && (f.instruction || '').includes('\\c'));
+        return f && f.cached_result === 'Figure 1: the first  1\nFigure 2: the second  1';
+      },
+      null,
+      { timeout: 8000 },
+    );
+    const rowOff = await linesWith('Figure 1: the first  1');
+    check(
+      'right align off: the numbers are inline and no leader band is recorded',
+      rowOff.length > 0 && rowOff.every((l) => !l.leader),
+      JSON.stringify(rowOff),
+    );
+
+    // Reopen: the prefill reads the rebuilt rows (pages + inline numbers, dots back).
+    await openVia(0);
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    check(
+      'the rebuild prefill: page numbers on, right align off, Caption kept',
+      (await isChecked('#tof-show-pages')) &&
+        !(await isChecked('#tof-right-align')) &&
+        (await inputValue('#toc-caption')) === 'Figure',
+      `pages=${await isChecked('#tof-show-pages')} right=${await isChecked('#tof-right-align')}`,
+    );
+    check(
+      'OK is honest about what landed',
+      (await status()).startsWith('tocDialog ok'),
+      await status(),
+    );
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog at the end too', (await overlay().count()) === 0);
   }
 
   async function runColumnsBehaviour() {
