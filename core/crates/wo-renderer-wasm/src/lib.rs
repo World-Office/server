@@ -1675,6 +1675,12 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                                         "y": (line.y * 100.0).round() / 100.0,
                                         "width": (line.width * 100.0).round() / 100.0,
                                         "height": (line.height * 100.0).round() / 100.0,
+                                        // The TOC row's dot-leader band (DD-TOC): [from_x,
+                                        // to_x] in page px, null for plain lines.
+                                        "leader": line.leader.map(|(a, b)| [
+                                            (a * 100.0).round() / 100.0,
+                                            (b * 100.0).round() / 100.0,
+                                        ]),
                                     })
                                 })
                                 .collect();
