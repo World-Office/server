@@ -2361,6 +2361,8 @@ impl LayoutEngine {
     }
 
     /// Layout a single paragraph into lines with character-level positioning.
+    // The paragraph, its y, the line geometry and the float rects are each distinct
+    // inputs to one painter; a struct would just relocate this list to its constructor.
     #[allow(clippy::too_many_arguments)]
     /// Place the inline pictures of a paragraph (`DocxRun.image_rid` + `image_width_emu` /
     /// `image_height_emu`, captured at parse time) after the paragraph's text, each on its own
