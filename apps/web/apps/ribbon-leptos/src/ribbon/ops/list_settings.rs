@@ -366,7 +366,18 @@ fn select_field(
 fn dialog_body(_ui: Ui) -> AnyView {
     let type_sig = sig_str(&TYPE);
     let on_type = move |e: Event| {
-        type_sig.set(event_target_value(&e));
+        let next = event_target_value(&e);
+        type_sig.set(next.clone());
+        // The format combo follows the type: snap to the family's first entry so the
+        // value is always one the engine spells (a stale "lowerLetter" under a bullet
+        // would compose a bullet with a counter mask).
+        sig_str(&FORMAT).set(
+            if next == "bullet" {
+                BULLET_FORMATS[0].0.to_string()
+            } else {
+                NUMBER_FORMATS[0].0.to_string()
+            },
+        );
     };
     let preview = move || preview_text();
     view! {

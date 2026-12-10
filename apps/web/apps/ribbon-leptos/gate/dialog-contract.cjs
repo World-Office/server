@@ -281,6 +281,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runSizeBehaviour();
       return;
     }
+    if (DIALOG === 'list') {
+      await runListBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -660,8 +664,7 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   }
 
   // ── the behaviour probe for `size` (DD-PAGE) ─────────────────────────────────────────────
-  async function runSizeBehaviour() {
-    const geometry = () =>
+  async function runSizeBehaviour() {    const geometry = () =>
       page.evaluate(() => JSON.parse(window.woProbe('geometry')));
     const inputValue = (sel) => page.locator(sel).inputValue();
 
@@ -710,6 +713,112 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
 
     // Escape closes.
     await openVia(0);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `list` (DD-LIST) ────────────────────────────────────────────
+  async function runListBehaviour() {
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+
+    // The caret sits at the end of "The end" — a plain paragraph: the prefill is the
+    // engine's own defaults.
+    check(
+      'a plain paragraph prefills Number / 1, 2, 3… / Start at 1',
+      (await inputValue('#list-type')) === 'number' &&
+        (await inputValue('#list-format')) === 'decimal' &&
+        (await inputValue('#list-start')) === '1',
+      `type=${JSON.stringify(await inputValue('#list-type'))} format=${JSON.stringify(await inputValue('#list-format'))} start=${JSON.stringify(await inputValue('#list-start'))}`,
+    );
+
+    // Type Bullet snaps the format combo to the glyph cycle and the preview follows.
+    await page.selectOption('#list-type', 'bullet');
+    check(
+      'Type Bullet snaps the format combo to the glyph cycle',
+      (await inputValue('#list-format')) === 'bullet\u2022',
+      JSON.stringify(await inputValue('#list-format')),
+    );
+    check(
+      'the preview spells the bullet',
+      (await page.textContent('#list-preview')) === '\u2022  Sample text',
+      JSON.stringify(await page.textContent('#list-preview')),
+    );
+
+    // a,b,c + Start at 3 + Text indent 1 cm → OK. The minted level IS the model: numFmt
+    // lowerLetter, start 3, indent_left 567 twips (the shell's ONE cm conversion).
+    await page.selectOption('#list-type', 'number');
+    await page.waitForTimeout(50);
+    await page.selectOption('#list-format', 'lowerLetter');
+    await page.fill('#list-start', '3');
+    await page.fill('#list-indent', '1');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.numbering?.abstract_nums || []).some((a) =>
+        (a.levels || []).some((l) => l.num_fmt === 'lowerLetter'),
+      );
+    }, null, { timeout: 8000 });
+    const m1 = await model();
+    const lvl = (m1.numbering?.abstract_nums || [])
+      .flatMap((a) => a.levels || [])
+      .find((l) => l.num_fmt === 'lowerLetter');
+    check(
+      'OK applies: the minted level carries numFmt lowerLetter, start 3, indent_left 567 twips (1 cm)',
+      !!lvl && lvl.start === 3 && lvl.indent_left === 567 && lvl.lvl_text === '%1.',
+      JSON.stringify(lvl),
+    );
+    const listed = (m1.blocks || []).filter((b) => b.properties && b.properties.num_id != null);
+    check(
+      'the caret paragraph carries the minted numId (4 — 1..=3 stay reserved for the legacy synthesis)',
+      listed.length === 1 && listed[0].properties.num_id === 4,
+      JSON.stringify(listed.map((b) => b.properties.num_id)),
+    );
+
+    // The layout spells "c." for the first item (a,b,c with Start at 3) and puts the text
+    // at the level indent: 567 twips = 28.35 pt = 37.8 px from the 96 px margin.
+    await page.waitForFunction(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      return (pages[0]?.paragraphs || []).some((p) => p.listMarker === 'c.');
+    }, null, { timeout: 8000 });
+    const laid = await page.evaluate(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      return pages[0].paragraphs.find((p) => p.listMarker != null);
+    });
+    check(
+      'the paragraph renders "c." in the gutter, its text at 1 cm',
+      !!laid &&
+        laid.listMarker === 'c.' &&
+        Math.abs(laid.lines[0].x - (96 + (567 / 20) * (96 / 72))) < 1.5,
+      JSON.stringify({ marker: laid && laid.listMarker, x: laid && laid.lines && laid.lines[0] && laid.lines[0].x }),
+    );
+
+    // PERSISTENCE: save → re-open → the fresh handle's model carries the same level AND
+    // the same stamp (the numbering.xml round trip — nothing shown that the engine
+    // ignores).
+    const rt = await page.evaluate(() => JSON.parse(window.woProbe('list-roundtrip')));
+    const lvl2 = (rt.numbering?.abstract_nums || [])
+      .flatMap((a) => a.levels || [])
+      .find((l) => l.num_fmt === 'lowerLetter');
+    const stamps = (rt.blocks || []).filter((b) => b.properties && b.properties.num_id != null);
+    check(
+      'save/reload keeps the level + the stamp (the numbering.xml round trip)',
+      !!lvl2 && lvl2.start === 3 && lvl2.indent_left === 567 &&
+        stamps.length === 1 && stamps[0].properties.num_id === 4,
+      JSON.stringify({ lvl: lvl2, stamps: stamps.map((b) => b.properties.num_id) }),
+    );
+
+    // Reopen → prefilled with the applied values; Escape closes cleanly.
+    await openVia(0);
+    check(
+      'reopen prefills a, b, c… / Start at 3 / Text indent 1',
+      (await inputValue('#list-format')) === 'lowerLetter' &&
+        (await inputValue('#list-start')) === '3' &&
+        (await inputValue('#list-indent')) === '1',
+      `format=${JSON.stringify(await inputValue('#list-format'))} start=${JSON.stringify(await inputValue('#list-start'))} indent=${JSON.stringify(await inputValue('#list-indent'))}`,
+    );
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog', (await overlay().count()) === 0);

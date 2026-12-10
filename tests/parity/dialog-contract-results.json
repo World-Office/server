@@ -89,6 +89,32 @@
       "behaviour": "pass",
       "checks": 17,
       "notes": ""
+    },
+    "list": {
+      "fields_total": 32,
+      "covered": 17,
+      "deferred": [
+        "textAuto",
+        "textBold",
+        "textHide",
+        "textItalic",
+        "textMore",
+        "txtColor",
+        "txtFontName",
+        "txtLikeText",
+        "txtMoreTypes",
+        "txtNewBullet",
+        "txtNone",
+        "txtNumFormat",
+        "txtSize",
+        "txtSymbol",
+        "txtTabStop"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 31,
+      "notes": ""
     }
   }
 }

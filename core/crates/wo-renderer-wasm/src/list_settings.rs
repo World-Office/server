@@ -728,6 +728,35 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_sequence_round_trips() {
+        // The contract probe's exact sequence: type two paragraphs (the caret ends in the
+        // SECOND), apply on the caret, then save → re-open and check the re-parsed model.
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "the cat and the hat", GEOM.0, GEOM.1, GEOM.2).unwrap();
+        insert_text(h, "\n", GEOM.0, GEOM.1, GEOM.2).unwrap();
+        insert_text(h, "The end", GEOM.0, GEOM.1, GEOM.2).unwrap();
+        apply_list_settings(h, &alpha_start3(567), GEOM.0, GEOM.1, GEOM.2).unwrap();
+        let bytes = crate::serialize_document(h).unwrap();
+        let h2 = create_document(&bytes, "docx").unwrap();
+        let m: serde_json::Value = serde_json::from_str(&dump_model(h2).unwrap()).unwrap();
+        let lvl = m["numbering"]["abstract_nums"]
+            .as_array()
+            .and_then(|a| a.iter().flat_map(|x| x["levels"].as_array().cloned().unwrap_or_default()).find(|l| l["num_fmt"] == serde_json::json!("lowerLetter")))
+            .expect("the minted level survives the round trip");
+        assert_eq!(lvl["start"], serde_json::json!(3));
+        assert_eq!(lvl["indent_left"], serde_json::json!(567));
+        let blocks = m["blocks"].as_array().unwrap();
+        let stamps: Vec<usize> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !b["properties"]["num_id"].is_null())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(stamps, vec![1], "exactly the caret paragraph (the second) carries the list");
+        assert_eq!(blocks[1]["properties"]["num_id"], serde_json::json!(4));
+    }
+
+    #[test]
     fn the_settings_survive_the_doc_round_trip() {
         let h = three_paras(0);
         apply_list_settings(h, &alpha_start3(567), GEOM.0, GEOM.1, GEOM.2).unwrap();
