@@ -1457,66 +1457,97 @@ impl LayoutEngine {
                     let num_id = para.properties.num_id;
                     let ilvl = para.properties.ilvl.unwrap_or(0);
 
+                    // DD-LIST: the paragraph's OWN numbering definition drives the list when
+                    // the document carries one — numFmt/lvlText/start/isLgl spell the marker,
+                    // w:ind places the marker (left − hanging) and the text (left). A list
+                    // with no definition keeps the legacy synthesis below byte-for-byte
+                    // (`legacy_level` mirrors it exactly: 1=•◦▪ bullet, 2=decimal "%1.",
+                    // 3=task ☐, 18 pt + 18 pt per level with an 18 pt hanging).
+                    let num_level = num_id
+                        .and_then(|nid| {
+                            crate::list_settings::resolved_level(
+                                body.numbering.as_ref(),
+                                nid,
+                                ilvl as u8,
+                            )
+                        })
+                        .or_else(|| {
+                            num_id.and_then(|nid| crate::list_settings::legacy_level(nid, ilvl as u8))
+                        });
+                    // The counter fmts spell numbers; bullet/none render the glyph only.
+                    let counter_fmt = num_level
+                        .as_ref()
+                        .map(|l| {
+                            if l.is_lgl {
+                                "decimal"
+                            } else {
+                                l.num_fmt.as_deref().unwrap_or("decimal")
+                            }
+                        })
+                        .filter(|f| *f != "bullet" && *f != "none")
+                        .map(String::from);
+
                     // The floats are passed straight to `layout_paragraph`; per line it narrows
                     // only over each rect's vertical band (so lines below a float resume the
                     // full content width). The paragraph's own width is the full content width.
                     let (laid_paras, para_h, indent_left_px, indent_first_px, max_row_w) =
                         if is_list {
-                            // List paragraph: use special indent based on ilvl
-                            // text_left = 18 pt + 18 pt * ilvl (0.25" + 0.25" per level)
-                            let list_indent_pt = 18.0 + 18.0 * ilvl as f32;
+                            // List paragraph. Geometry comes from the level's `w:ind` when the
+                            // definition carries one — text at `w:left`, marker at
+                            // `w:left − w:hanging` (a `w:firstLine` level rides its line
+                            // indent). No ind on the level → the legacy geometry:
+                            // text_left = 18 pt + 18 pt * ilvl (0.25" + 0.25" per level),
+                            // marker 18 pt * ilvl.
+                            let (list_indent_pt, marker_indent_pt, level_start) = num_level
+                                .as_ref()
+                                .map(|l| {
+                                    let left =
+                                        l.indent_left.unwrap_or(360 + 360 * ilvl as i32) as f32 / 20.0;
+                                    let marker = match (l.indent_hanging, l.indent_first_line) {
+                                        (Some(h), _) => (left - h as f32 / 20.0).max(0.0),
+                                        (_, Some(_)) => left,
+                                        _ => left - 18.0,
+                                    };
+                                    (left, marker, l.start)
+                                })
+                                .unwrap_or((18.0 + 18.0 * ilvl as f32, 18.0 * ilvl as f32, 1));
                             let list_indent_px = list_indent_pt * PT_TO_PX;
 
-                            // Generate list marker
-                            let marker: String = match num_id.unwrap_or(1) {
-                                1 => {
-                                    // bullet list
-                                    // bullets cycle through "•" "◦" "▪" by ilvl % 3
-                                    match ilvl % 3 {
-                                        0 => "•",
-                                        1 => "◦",
-                                        2 => "▪",
-                                        _ => "•",
-                                    }
-                                    .to_string()
-                                }
-                                2 => {
-                                    // ordered list (decimal)
-                                    // Running counter per (num_id, ilvl)
-                                    let level = ilvl as usize;
-                                    if level < list_counters.len() {
-                                        // Reset counters when changing list or moving to shallower level
-                                        if let (Some(prev_nid), Some(prev_lvl)) =
-                                            (prev_num_id, prev_ilvl)
-                                        {
-                                            if prev_nid != num_id.unwrap() {
-                                                // Different list - reset counters for this and higher levels
-                                                for item in list_counters.iter_mut().skip(level) {
-                                                    *item = 0;
-                                                }
-                                            } else if prev_lvl > ilvl {
-                                                // Moved to shallower level - reset counters for this and higher levels
-                                                for item in list_counters.iter_mut().skip(level) {
-                                                    *item = 0;
-                                                }
+                            // Generate list marker. Counter formats (decimal, lowerLetter,
+                            // roman, …) run the per-level counter — seeded with the level's
+                            // `w:start` when the list (or a shallower level) begins, +1 while
+                            // it continues; bullets / `none` render the glyph alone.
+                            let level = ilvl as usize;
+                            let marker: Option<String> = match (counter_fmt.as_deref(), num_level.as_ref()) {
+                                (Some(fmt), Some(lvl)) if level < list_counters.len() => {
+                                    // Reset counters when changing list or moving to a shallower
+                                    // level (this level and the deeper ones start over).
+                                    if let (Some(prev_nid), Some(prev_lvl)) = (prev_num_id, prev_ilvl)
+                                    {
+                                        if prev_nid != num_id.unwrap_or(0) || prev_lvl > ilvl {
+                                            for item in list_counters.iter_mut().skip(level) {
+                                                *item = 0;
                                             }
-                                            // If prev_lvl < ilvl: going deeper, no reset
-                                            // If prev_lvl == ilvl: continuing at same level, no reset
                                         }
-                                        // Increment counter for this level
-                                        list_counters[level] += 1;
-                                        format!("{}.", list_counters[level])
-                                    } else {
-                                        "1.".to_string()
+                                        // prev_lvl < ilvl: going deeper, no reset;
+                                        // prev_lvl == ilvl: continuing at the same level.
                                     }
+                                    list_counters[level] = if list_counters[level] == 0 {
+                                        level_start.max(1)
+                                    } else {
+                                        list_counters[level] + 1
+                                    };
+                                    crate::list_settings::marker_text(lvl, &list_counters, level)
+                                        .or_else(|| Some(crate::list_settings::format_counter(
+                                            list_counters[level].max(1),
+                                            fmt,
+                                        )))
                                 }
-                                3 => {
-                                    // task list
-                                    // U+2610 BALLOT BOX
-                                    "☐".to_string()
-                                }
-                                _ => "•".to_string(),
+                                (_, lvl) => lvl.and_then(|l| {
+                                    crate::list_settings::marker_text(l, &list_counters, level)
+                                }),
                             };
+                            let marker = marker.unwrap_or_default();
 
                             // Update previous list state
                             prev_num_id = num_id;
@@ -1524,14 +1555,20 @@ impl LayoutEngine {
 
                             // Layout with list indent
                             // For list paragraphs, all lines start at list_indent_px from content_x
-                            // (no first-line indent), and the marker is drawn separately at content_x
+                            // (plus a `w:firstLine` level's first-line offset), and the marker is
+                            // drawn separately at content_x + marker_indent_px.
+                            let first_line_px = num_level
+                                .as_ref()
+                                .and_then(|l| l.indent_first_line)
+                                .map(|f| f as f32 * PT_TO_PX / 20.0)
+                                .unwrap_or(0.0);
                             let max_row_w = pl.content_width - list_indent_px;
                             let (mut laid_paras, para_h) = self.layout_paragraph(
                                 para,
                                 BlockPath::BodyBlock(bi),
                                 cursor_y,
                                 pl.content_x + list_indent_px,
-                                0.0, // no first-line indent for list paragraphs
+                                first_line_px,
                                 max_row_w,
                                 max_content_y,
                                 default_fs,
@@ -1539,20 +1576,25 @@ impl LayoutEngine {
                                 &active_floats,
                             );
 
-                            // Add list marker info to the paragraph
-                            // Marker is drawn at content_x + 18pt * ilvl (moves with indent level)
-                            let marker_x = pl.content_x + (18.0 * ilvl as f32) * PT_TO_PX;
+                            // Add list marker info to the paragraph (`none` numFmt draws no
+                            // marker — the empty string stays unset). The marker is drawn at
+                            // content_x + marker_indent_px.
+                            let marker_x = pl.content_x + marker_indent_pt * PT_TO_PX;
                             for p in &mut laid_paras {
-                                p.list_marker = Some(marker.to_string());
-                                p.marker_x = marker_x;
-                                p.marker_font_size_pt = default_fs;
+                                if marker.is_empty() {
+                                    p.list_marker = None;
+                                } else {
+                                    p.list_marker = Some(marker.to_string());
+                                    p.marker_x = marker_x;
+                                    p.marker_font_size_pt = default_fs;
+                                }
                             }
 
                             (
                                 laid_paras,
                                 para_h,
                                 list_indent_px,
-                                list_indent_px,
+                                if first_line_px > 0.0 { list_indent_px + first_line_px } else { list_indent_px },
                                 max_row_w,
                             )
                         } else {
