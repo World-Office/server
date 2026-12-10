@@ -13,8 +13,9 @@
 //! the op at once.
 use super::Ui;
 use crate::ribbon::control::Cmd;
+use crate::ribbon::dialog::{self, DialogSpec};
 use leptos::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsCast;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
@@ -26,6 +27,9 @@ pub const OWNED: &[&str] = &[
     "insertIndexEntry",
     "updateIndex",
     "insertTableOfFigures",
+    // The depth-6 dialog (DD-TOC) — a NEW name (ADR-F3): the engine-mapped toc op names
+    // above stay this module's, the dialog is one more.
+    "tocDialog",
 ];
 
 type PanelState = RefCell<Option<(RwSignal<bool>, RwSignal<&'static str>, RwSignal<String>)>>;
@@ -110,6 +114,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
     }
+    if cmd.command == "tocDialog" {
+        return Some(match open_dialog(ui) {
+            Ok(s) => Ok(s),
+            Err(e) => Err(e),
+        });
+    }
     Some(match (cmd.command, cmd.value.as_deref()) {
         // The bare buttons of the panel-opening commands open the panel in their mode; a
         // valued dispatch (the panel's submit, or a valued `Doc::exec`) runs the op.
@@ -126,6 +136,253 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             out
         }
     })
+}
+
+// ── the depth-6 dialog (DD-TOC): the Table of contents / Table of figures window ───────────
+//
+// OO's `TableOfContentsSettings` (gate/dialogs/oo-contract.json, 24 keys): one window whose
+// top chooser picks WHICH table to build — the shell's two tabs here. OK composes ONE
+// settings JSON the engine's `insert-toc` / `update-toc` ops parse (`parse_spec` in core
+// …/ops/toc.rs): the two-pass page numbers (`pages`), the right-aligned tab cells
+// (`rightAlign`), the ` \h ` bookmark hyperlinks (`links`), the ` \o ` range (`levels`) and
+// the figures pair ` \c ` / ` \a ` (`caption` + `fullCaption`). The keys the engine cannot
+// honour — the style-based collection, the presentation presets, a label-less figures
+// table — are NOT shown: they are declared deferred in the golden with their reasons.
+
+/// The dialog's id in the shell (the contract's key).
+const DIALOG_ID: &str = "toc";
+
+thread_local! {
+    /// "Show page numbers" — rows carry the two-pass page numbers.
+    static SHOW_PAGES: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// "Right align page numbers" — the number is a tab-separated cell (the layout draws
+    /// the dot leader).
+    static RIGHT_ALIGN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// "Format … as links" — ONE flag for both tabs (the engine carries one ` \h ` switch:
+    /// the entry runs become internal hyperlinks to the entries' bookmarks).
+    static LINKS: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// "Outline levels" — the ` TOC \o ` range the dialog offers ("1-3" / "1-9").
+    static LEVELS: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    /// "Caption" — the label whose `SEQ` captions the ` TOC \c ` table collects.
+    static CAPTION: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    /// "Include label and number" — ` TOC \c ` (on) vs ` TOC \a ` (entries only).
+    static FULL_CAPTION: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// Whether the document already carries a TOC field — OK then UPDATES the first one
+    /// (the engine rebuilds it to the composed spec) instead of inserting a second.
+    static HAS_TOC: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+}
+
+fn sig_bool(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<bool>>>>) -> RwSignal<bool> {
+    cell.with(Cell::get).expect("dialog signals created by Panel")
+}
+fn sig_str(cell: &'static std::thread::LocalKey<Cell<Option<RwSignal<String>>>>) -> RwSignal<String> {
+    cell.with(Cell::get).expect("dialog signals created by Panel")
+}
+
+/// A ` TOC ` field's dialog switches out of an instruction: `(levels, caption, links)` —
+/// `caption` is `Some((label, full))` (` \c ` spells the full caption, ` \a ` entries only).
+fn parse_toc_instruction(instruction: &str) -> (Option<String>, Option<(String, bool)>, bool) {
+    let caption = quoted_switch(instruction, 'c')
+        .map(|l| (l, true))
+        .or_else(|| quoted_switch(instruction, 'a').map(|l| (l, false)));
+    (quoted_switch(instruction, 'o'), caption, instruction.contains(r"\h"))
+}
+
+/// The switch's quoted argument: ` \x "arg" ` → `arg` (the first occurrence).
+fn quoted_switch(instruction: &str, switch: char) -> Option<String> {
+    let marker = format!("\\{}", switch);
+    let at = instruction.find(&marker)?;
+    let rest = instruction[at + marker.len()..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// The row flags the CURRENT cached result spells: rows carry page numbers when a row ends
+/// in a digit, and the number is a right-aligned tab cell when a row holds a tab.
+fn row_flags(cached: &str) -> (bool, bool) {
+    let pages = cached
+        .lines()
+        .any(|l| l.chars().last().is_some_and(|c| c.is_ascii_digit()));
+    (pages, cached.contains('\t'))
+}
+
+/// Prefill from the document's FIRST TOC field (the model's truth); the dialog's defaults
+/// when there is none yet (pages + right-align + links on over levels 1-3 — Word's own
+/// defaults, and exactly what OK will compose).
+fn prefill(ui: &Ui) {
+    let model: serde_json::Value = serde_json::from_str(&ui.doc().model().unwrap_or_default())
+        .unwrap_or(serde_json::Value::Null);
+    let field = model["blocks"].as_array().and_then(|blocks| {
+        blocks
+            .iter()
+            .find_map(|b| {
+                b["fields"]
+                    .as_array()?
+                    .iter()
+                    .find(|f| f["kind"] == serde_json::json!("Toc"))
+                    .cloned()
+            })
+    });
+    let (pages, right, links, levels, caption, full, has) = match &field {
+        Some(f) => {
+            let instruction = f["instruction"].as_str().unwrap_or_default();
+            let cached = f["cached_result"].as_str().unwrap_or_default();
+            let (levels, cap, links) = parse_toc_instruction(instruction);
+            let (pages, right) = row_flags(cached);
+            let full = cap.as_ref().map(|c| c.1).unwrap_or(true);
+            let label = cap.map(|c| c.0).unwrap_or_else(|| "Figure".into());
+            // The select offers the two ranges the engine documents ("1-3" / "1-9"); any
+            // other range keeps the default rather than a value OK would silently change.
+            let levels = levels
+                .filter(|l| l == "1-3" || l == "1-9")
+                .unwrap_or_else(|| "1-3".into());
+            (pages, right, links, levels, label, full, true)
+        }
+        None => (true, true, true, "1-3".to_string(), "Figure".to_string(), true, false),
+    };
+    sig_bool(&SHOW_PAGES).set(pages);
+    sig_bool(&RIGHT_ALIGN).set(right);
+    sig_bool(&LINKS).set(links);
+    sig_str(&LEVELS).set(levels);
+    sig_str(&CAPTION).set(caption);
+    sig_bool(&FULL_CAPTION).set(full);
+    sig_bool(&HAS_TOC).set(has);
+}
+
+/// `tocDialog`: open the dialog (tabs: Table of contents / Table of figures), prefilled
+/// from the document's own TOC.
+fn open_dialog(ui: &Ui) -> Result<String, String> {
+    if SHOW_PAGES.with(Cell::get).is_none() {
+        return Err("the toc dialog is not mounted".into());
+    }
+    prefill(ui);
+    dialog::open(DialogSpec {
+        id: DIALOG_ID,
+        title: "Table of contents",
+        tabs: &["Table of contents", "Table of figures"],
+    });
+    Ok("tocDialog ok (dialog open)".into())
+}
+
+/// The composed settings JSON — the engine's `insert-toc` / `update-toc` contract. Tab 0
+/// composes the plain TOC's switches, tab 1 the figures table's ` \c ` / ` \a ` pair.
+fn compose_spec() -> String {
+    let active = dialog::active_tab(DIALOG_ID).unwrap_or(0);
+    if active == 1 {
+        serde_json::json!({
+            "caption": sig_str(&CAPTION).get(),
+            "fullCaption": sig_bool(&FULL_CAPTION).get(),
+            "links": sig_bool(&LINKS).get(),
+        })
+    } else {
+        serde_json::json!({
+            "levels": sig_str(&LEVELS).get(),
+            "pages": sig_bool(&SHOW_PAGES).get(),
+            "rightAlign": sig_bool(&RIGHT_ALIGN).get(),
+            "links": sig_bool(&LINKS).get(),
+        })
+    }
+    .to_string()
+}
+
+/// The dialog's OK: insert the table at the caret (no TOC in the document yet) or update
+/// the FIRST one to the composed spec — one engine call, one refresh, close. Errors stay
+/// honest: the status line names them and the dialog STAYS open.
+fn on_ok(ui: &Ui) {
+    let op = if sig_bool(&HAS_TOC).get() {
+        "update-toc"
+    } else {
+        "insert-toc"
+    };
+    let applied = (|| -> Result<String, String> {
+        let spec = compose_spec();
+        let layout = ui.doc().structure_value(op, &spec)?;
+        ui.refresh(&layout);
+        Ok(if op == "update-toc" {
+            "tocDialog ok (the table of contents is current)".to_string()
+        } else {
+            "tocDialog ok (table of contents inserted)".to_string()
+        })
+    })();
+    match applied {
+        Ok(status) => {
+            ui.status.set(status);
+            dialog::close();
+        }
+        Err(e) => ui.status.set(format!("tocDialog failed — {e}")),
+    }
+}
+
+/// A checkbox with its label (the OO ch…CheckBox rows).
+fn check_field(id: &'static str, label: &'static str, sig: RwSignal<bool>) -> impl IntoView {
+    let on_change = move |e: web_sys::Event| {
+        let checked = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|i| i.checked())
+            .unwrap_or(false);
+        sig.set(checked);
+    };
+    view! {
+        <div class="dlg-check">
+            <input type="checkbox" id=id prop:checked=move || sig.get() on:change=on_change />
+            <label for=id>{label}</label>
+        </div>
+    }
+}
+
+/// A select with its label; `options` = (value, text).
+fn select_field(
+    id: &'static str,
+    label: &'static str,
+    sig: RwSignal<String>,
+    options: &[(&'static str, &'static str)],
+) -> impl IntoView {
+    let on_input = move |e: web_sys::Event| sig.set(event_target_value(&e));
+    view! {
+        <div class="dlg-row">
+            <label for=id>{label}</label>
+            <select id=id prop:value=move || sig.get() on:input=on_input>
+                {options.iter().map(|(v, text)| view! { <option value=*v>{*text}</option> }).collect_view()}
+            </select>
+        </div>
+    }
+}
+
+/// The registered dialog form — only the ACTIVE tab's fields render (a real tablist, like
+/// OO). ids = the contract's `wo` selectors; every input has a real `<label for>`. The
+/// keys the engine cannot honour are NOT here: they are declared deferred in the golden.
+fn dialog_body(_ui: Ui) -> AnyView {
+    let Some(active) = dialog::active_tab(DIALOG_ID) else {
+        return ().into_any();
+    };
+    if active == 0 {
+        view! {
+            {check_field("toc-show-pages", "Show page numbers", sig_bool(&SHOW_PAGES))}
+            {check_field("toc-right-align", "Right align page numbers", sig_bool(&RIGHT_ALIGN))}
+            {check_field("toc-links", "Format table of contents as links", sig_bool(&LINKS))}
+            {select_field(
+                "toc-levels",
+                "Outline levels",
+                sig_str(&LEVELS),
+                &[("1-3", "1-3"), ("1-9", "1-9")],
+            )}
+        }
+        .into_any()
+    } else {
+        view! {
+            {select_field(
+                "toc-caption",
+                "Caption",
+                sig_str(&CAPTION),
+                &[("Figure", "Figure"), ("Equation", "Equation"), ("Table", "Table")],
+            )}
+            {check_field("toc-full-caption", "Include label and number", sig_bool(&FULL_CAPTION))}
+            {check_field("toc-links-of", "Format table of figures as links", sig_bool(&LINKS))}
+        }
+        .into_any()
+    }
 }
 
 /// Show the panel in `mode`; `text` is the status to show when that worked.
@@ -192,6 +449,19 @@ fn mode_texts(mode: &'static str) -> (&'static str, &'static str, &'static str, 
 
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
+    // The dialog's signals are created once (the `PanelState` pattern every ops module
+    // uses) and the form + OK hook registered with the shell (DialogHost is mounted once
+    // in ops::Panels).
+    SHOW_PAGES.set(Some(RwSignal::new(true)));
+    RIGHT_ALIGN.set(Some(RwSignal::new(true)));
+    LINKS.set(Some(RwSignal::new(true)));
+    LEVELS.set(Some(RwSignal::new("1-3".to_string())));
+    CAPTION.set(Some(RwSignal::new("Figure".to_string())));
+    FULL_CAPTION.set(Some(RwSignal::new(true)));
+    HAS_TOC.set(Some(RwSignal::new(false)));
+    dialog::register_body(DIALOG_ID, dialog_body);
+    dialog::register_on_ok(DIALOG_ID, on_ok);
+
     // The panel's own styles (inline — the module owns nothing outside its source file).
     const CSS: &str = ".ops-panel#ops-toc{display:none;position:absolute;top:150px;left:0;\
 z-index:100;width:280px;padding:10px;box-sizing:border-box;background:var(--wo-bg-panel,#f9f9f9);\
@@ -338,6 +608,11 @@ mod tests {
                 "{command}"
             );
         }
+        // The depth-6 dialog is honest about its mounting too (host tests have no shell).
+        assert_eq!(
+            exec(&cmd("tocDialog", None), &ui),
+            Some(Err("the toc dialog is not mounted".into()))
+        );
         // updateToc with no TOC in the document is an honest refusal, not a fake ok.
         assert_eq!(
             exec(&cmd("updateToc", None), &ui),
@@ -455,7 +730,9 @@ mod tests {
                 .iter()
                 .map(|r| r["text"].as_str().unwrap_or(""))
                 .collect::<Vec<_>>(),
-            vec!["Figure ", "", "", "", "1", ""],
+            // The ` \h ` table mints the caption's `_Toc…` bookmark: the empty runs before
+            // "Figure " and after "1" carry its Start/End markers (DD-TOC row links).
+            vec!["", "Figure ", "", "", "", "1", "", ""],
             "{caption}"
         );
         let figures = &model["blocks"][6];
@@ -503,6 +780,34 @@ mod tests {
                 "type the caption label the table collects (Figure, Table …)".into()
             ))
         );
+    }
+
+    /// The dialog's pure helpers: the instruction switches the prefill reads and the row
+    /// flags the cached result spells (the browser gate covers the form itself).
+    #[test]
+    fn the_dialog_helpers_read_the_field_truth() {
+        // ` TOC \o "1-3" \h `: levels, no caption, links on.
+        let (levels, caption, links) = parse_toc_instruction(r#" TOC \o "1-3" \h "#);
+        assert_eq!(levels.as_deref(), Some("1-3"));
+        assert_eq!(caption, None);
+        assert!(links);
+        // The figures pair: ` \c ` = full captions, ` \a ` = entries only.
+        let (levels, caption, links) = parse_toc_instruction(r#" TOC \c "Table" "#);
+        assert_eq!(levels, None);
+        assert_eq!(caption, Some(("Table".to_string(), true)));
+        assert!(!links);
+        let (_, caption, _) = parse_toc_instruction(r#" TOC \a "Figure" "#);
+        assert_eq!(caption, Some(("Figure".to_string(), false)));
+        // A switch that is not there answers None (the ` \h ` check is a plain substring).
+        let (levels, _, _) = parse_toc_instruction(" TOC \\o \"1-9\" ");
+        assert_eq!(levels.as_deref(), Some("1-9"));
+        let (levels, _, _) = parse_toc_instruction(" TOC ");
+        assert_eq!(levels, None);
+
+        // The row flags: tab cells = right-aligned; a digit-final row = page numbers.
+        assert_eq!(row_flags("Alpha\t1\n  Beta\t2"), (true, true));
+        assert_eq!(row_flags("Alpha\n  Beta"), (false, false));
+        assert_eq!(row_flags("Alpha 1\n  Beta 2"), (true, false));
     }
 
     fn ui() -> Ui {

@@ -20,6 +20,7 @@
 //! name; unit tests live in [`toc_tests`] (inline — a separate `toc_tests.rs` would not be
 //! this family's file).
 use super::OpCtx;
+use crate::toc_pages::{self, RowEntry, RowOpts};
 use crate::{flat_paragraphs, paragraph_at_mut, split_run_at};
 use std::collections::{BTreeMap, HashSet};
 use wo_ooxml::model::{
@@ -42,7 +43,7 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     match op {
         "insert-toc" => insert_toc(value, ctx),
         "add-toc-text" => add_toc_text(value, ctx),
-        "update-toc" => update_toc(ctx),
+        "update-toc" => update_toc(value, ctx),
         "insert-index" => insert_index(ctx),
         "insert-index-entry" => insert_index_entry(value, ctx),
         "update-index" => update_index(ctx),
@@ -128,21 +129,36 @@ fn field_span(
 /// Put the new cached result `text` into the field at `span`: the runs between `separate`
 /// and `end` become one result run (a field without a separate gains one before its end).
 fn rewrite_result(para: &mut DocxParagraph, span: (usize, Option<usize>, usize), text: &str) {
+    rewrite_result_runs(
+        para,
+        span,
+        vec![DocxRun {
+            text: text.to_string(),
+            ..Default::default()
+        }],
+    );
+}
+
+/// [`rewrite_result`] for a MULTI-run result — the TOC rows (an entry run and its page
+/// number run each) the two-pass builder writes; the runs land between `separate` and
+/// `end` verbatim, hyperlinks included.
+fn rewrite_result_runs(
+    para: &mut DocxParagraph,
+    span: (usize, Option<usize>, usize),
+    runs: Vec<DocxRun>,
+) {
     let (instr, separate, end) = span;
-    let result = DocxRun {
-        text: text.to_string(),
-        ..Default::default()
-    };
     match separate {
         Some(sep) => {
-            para.runs.splice(sep + 1..end, [result]);
+            para.runs.splice(sep + 1..end, runs);
         }
         None => {
             let separate = DocxRun {
                 field: Some(FieldMarker::Separate),
                 ..Default::default()
             };
-            para.runs.splice(instr + 1..end, [separate, result]);
+            para.runs.splice(instr + 1..end, [separate]);
+            para.runs.splice(instr + 2..instr + 2, runs);
         }
     }
 }
@@ -181,12 +197,27 @@ fn toc_range(instruction: &str) -> (u32, u32) {
 /// outline level is in range (the Heading buttons set it) — skipping the paragraphs that
 /// carry a TOC themselves (an updated TOC must never collect its own lines as entries).
 fn collect_headings(body: &DocxBody, lo: u32, hi: u32) -> Vec<(u32, String)> {
-    body.paragraphs()
+    collect_headings_with_blocks(body, lo, hi)
         .into_iter()
-        .filter(|p| !p.fields.iter().any(|f| f.kind == FieldKind::Toc))
-        .filter_map(|p| {
+        .map(|(_, level, text)| (level, text))
+        .collect()
+}
+
+/// [`collect_headings`] with the block index each heading lives at — the bookmark mint
+/// and the page measurement are block-indexed.
+fn collect_headings_with_blocks(body: &DocxBody, lo: u32, hi: u32) -> Vec<(usize, u32, String)> {
+    body.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(bi, b)| {
+            let DocxBlock::Paragraph(p) = b else {
+                return None;
+            };
+            if p.fields.iter().any(|f| f.kind == FieldKind::Toc) {
+                return None;
+            }
             let level = p.properties.outline_level?;
-            (lo <= level && level <= hi).then_some((level, para_text(p).trim().to_string()))
+            (lo <= level && level <= hi).then_some({ (bi, level, para_text(p).trim().to_string()) })
         })
         .collect()
 }
@@ -239,12 +270,27 @@ fn toc_paras(body: &DocxBody) -> Vec<usize> {
 /// to its 1-based number — the caption line then reads "Figure 1 …" — and is returned in
 /// order, the lines a table of figures lists.
 pub(super) fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
+    number_captions_with_blocks(body, label)
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// [`number_captions`] with the caption paragraph's block index (the bookmark mint and
+/// the two-pass page measurement are block-indexed).
+pub(super) fn number_captions_with_blocks(
+    body: &mut DocxBody,
+    label: &str,
+) -> Vec<(usize, String)> {
     let want = label.trim().to_ascii_uppercase();
     let names_it = |f: &DocxField| {
         f.kind == FieldKind::Seq && f.instruction.to_ascii_uppercase().contains(&want)
     };
     let mut captions = Vec::new();
-    for para in body.paragraphs_mut() {
+    for (bi, block) in body.blocks.iter_mut().enumerate() {
+        let DocxBlock::Paragraph(para) = block else {
+            continue;
+        };
         if !para.fields.iter().any(names_it) {
             continue;
         }
@@ -271,7 +317,7 @@ pub(super) fn number_captions(body: &mut DocxBody, label: &str) -> Vec<String> {
         if let Some(f) = para.fields.iter_mut().find(|f| names_it(f)) {
             f.cached_result = Some(number);
         }
-        captions.push(para_text(para).trim().to_string());
+        captions.push((bi, para_text(para).trim().to_string()));
     }
     captions
 }
@@ -353,11 +399,75 @@ fn index_result(entries: &[(String, String)]) -> String {
 /// the container never collects foreign text. An INLINE field (an XE mark) splices its runs
 /// in at the caret, after any zero-width marker runs already there (a second field lands
 /// AFTER the first one's end, never inside it). The typed catalogue gains the field either
-/// way; the block container is never a heading.
+/// way; the block container is never a heading. The cached result is the plain text
+/// ([`FieldResult::Text`], one result run) or the builder's multi-run rows
+/// ([`FieldResult::Rows`]).
+pub(super) enum FieldResult<'a> {
+    Text(&'a str),
+    Rows(Vec<DocxRun>),
+    /// No result at all (an XE mark — invisible, like Word's).
+    Mark,
+}
+
+impl FieldResult<'_> {
+    /// The complete run sequence of a complex field with this result.
+    fn runs_of(self, instruction: &str) -> Vec<DocxRun> {
+        let mut runs = vec![
+            DocxRun {
+                field: Some(FieldMarker::Begin {
+                    dirty: false,
+                    locked: false,
+                }),
+                ..Default::default()
+            },
+            DocxRun {
+                field: Some(FieldMarker::Instruction(instruction.to_string())),
+                ..Default::default()
+            },
+        ];
+        match self {
+            FieldResult::Text(text) => {
+                runs.push(DocxRun {
+                    field: Some(FieldMarker::Separate),
+                    ..Default::default()
+                });
+                runs.push(DocxRun {
+                    text: text.to_string(),
+                    ..Default::default()
+                });
+            }
+            FieldResult::Rows(rows) => {
+                runs.push(DocxRun {
+                    field: Some(FieldMarker::Separate),
+                    ..Default::default()
+                });
+                runs.extend(rows);
+            }
+            FieldResult::Mark => {}
+        }
+        runs.push(DocxRun {
+            field: Some(FieldMarker::End),
+            ..Default::default()
+        });
+        runs
+    }
+}
+
 pub(super) fn insert_field_at_caret(
     ctx: &mut OpCtx,
     field: DocxField,
-    shown: Option<&str>,
+    shown: FieldResult<'_>,
+    block: bool,
+) -> Result<(), String> {
+    let runs = shown.runs_of(&field.instruction);
+    insert_field_runs_at_caret(ctx, field, runs, block)
+}
+
+/// [`insert_field_at_caret`] with the run sequence already built (the rows' shape).
+pub(super) fn insert_field_runs_at_caret(
+    ctx: &mut OpCtx,
+    field: DocxField,
+    runs: Vec<DocxRun>,
     block: bool,
 ) -> Result<(), String> {
     let missing = || "there is no paragraph at the caret".to_string();
@@ -365,7 +475,6 @@ pub(super) fn insert_field_at_caret(
     let Some(path) = flat.get(ctx.cursor.para).copied() else {
         return Err(missing());
     };
-    let runs = field_runs(&field.instruction, shown);
     if block {
         if let crate::BlockPath::BodyBlock(b) = path {
             let at = (b + 1).min(ctx.body.blocks.len());
@@ -393,30 +502,220 @@ pub(super) fn insert_field_at_caret(
 
 // ── the ops ─────────────────────────────────────────────────────────────────────────────
 
-/// `insert-toc`: the table of contents at the caret. `value` carries the heading range as
-/// "1-3" (the panel's default; anything malformed is refused — the instruction must say what
-/// it collects). The cached result is the collected heading text, one line per entry.
-fn insert_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let (lo, hi) = match value.trim() {
-        "" => (1, 3),
-        range => {
-            let parsed = range.split_once('-').and_then(|(a, b)| {
-                Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
-            });
-            match parsed {
-                Some((lo, hi)) if (1..=9).contains(&lo) && lo <= hi && hi <= 9 => (lo, hi),
-                _ => {
-                    return Err(
-                        "the heading levels look like \"1-3\" (two numbers, low first)".into(),
-                    )
-                }
-            }
+/// The dialog's composed value (DD-TOC): the settings JSON the Table-of-contents dialog
+/// sends on OK. The legacy string values (`"1-3"`, a caption label) stay `None` — the
+/// panel's old shape, exactly today's behaviour (text-only rows, links per ` \h `).
+#[derive(Debug, Clone)]
+struct TocSpec {
+    /// ` TOC \o ` heading range (a plain TOC).
+    levels: Option<(u32, u32)>,
+    /// Rows carry the two-pass page numbers.
+    pages: bool,
+    /// The number is a right-aligned cell (tab) — the layout draws the leader.
+    right_align: bool,
+    /// Entry runs are internal hyperlinks (` \h `).
+    links: bool,
+    /// A figures table: the caption label + whether rows carry label and number (` \c `
+    /// vs ` \a `, the real Word pair the dialog's "Include label and number" picks).
+    caption: Option<(String, bool)>,
+}
+
+/// Parse the op value: `None` for the legacy string shapes, `Some(spec)` for the dialog's
+/// JSON. A `{`-shaped value that is not valid JSON is an honest `Err`.
+fn parse_spec(value: &str) -> Result<Option<TocSpec>, String> {
+    let t = value.trim();
+    if t.is_empty() || !t.starts_with('{') {
+        return Ok(None);
+    }
+    let j: serde_json::Value = serde_json::from_str(t)
+        .map_err(|_| "the settings look like {\"levels\":\"1-3\", …} (JSON)".to_string())?;
+    let levels = match j.get("levels") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => match parse_range(s) {
+            Ok(range) => Some(range),
+            Err(e) => return Err(e),
+        },
+        Some(_) => {
+            return Err("the heading levels look like \"1-3\" (two numbers, low first)".into())
         }
     };
-    let headings = collect_headings(ctx.body, lo, hi);
-    let result = toc_result(&headings, lo);
-    let instruction = format!(r#" TOC \o "{lo}-{hi}" \h "#);
-    insert_field_at_caret(ctx, make_field(&instruction, &result), Some(&result), true)
+    let caption = match j.get("caption") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some((
+            s.clone(),
+            j.get("fullCaption")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        )),
+        Some(_) => return Err("the caption label is a string (Figure, Table …)".into()),
+    };
+    Ok(Some(TocSpec {
+        levels,
+        pages: j.get("pages").and_then(|v| v.as_bool()).unwrap_or(false),
+        right_align: j
+            .get("rightAlign")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        links: j.get("links").and_then(|v| v.as_bool()).unwrap_or(false),
+        caption,
+    }))
+}
+
+/// The heading range "1-3" (two numbers, low first, both 1..=9).
+fn parse_range(s: &str) -> Result<(u32, u32), String> {
+    let parsed = s
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)));
+    match parsed {
+        Some((lo, hi)) if (1..=9).contains(&lo) && lo <= hi && hi <= 9 => Ok((lo, hi)),
+        _ => Err("the heading levels look like \"1-3\" (two numbers, low first)".into()),
+    }
+}
+
+/// The instruction the spec spells — the real Word switches and nothing else. The
+/// instruction is the field's persisted definition; the rows are rebuilt from it.
+fn compose_instruction(spec: &TocSpec) -> String {
+    let links = if spec.links { r#" \h"# } else { "" };
+    match (&spec.caption, spec.levels) {
+        (Some((label, true)), _) => format!(r#" TOC \c "{label}"{links} "#),
+        (Some((label, false)), _) => format!(r#" TOC \a "{label}"{links} "#),
+        (None, Some((lo, hi))) => format!(r#" TOC \o "{lo}-{hi}"{links} "#),
+        (None, None) => format!(r#" TOC \o "1-3"{links} "#),
+    }
+}
+
+/// The TOC entries for a plain TOC over `lo..=hi` — headings with their two-pass page
+/// numbers and the ` \h ` bookmark anchors minted as `opts` asks (Word's hidden `_Toc…`
+/// marks; see `toc_pages`).
+fn heading_entries(
+    body: &mut DocxBody,
+    doc_handle: u32,
+    lo: u32,
+    hi: u32,
+    opts: RowOpts,
+) -> Vec<RowEntry> {
+    let blocks = collect_headings_with_blocks(body, lo, hi);
+    let bis: Vec<usize> = blocks.iter().map(|(bi, _, _)| *bi).collect();
+    let anchors = if opts.links {
+        toc_pages::ensure_heading_bookmarks(body, &bis)
+    } else {
+        Vec::new()
+    };
+    let pages = if opts.pages {
+        toc_pages::block_pages(body, doc_handle)
+    } else {
+        BTreeMap::new()
+    };
+    blocks
+        .into_iter()
+        .enumerate()
+        .map(|(i, (bi, level, text))| RowEntry {
+            level,
+            text,
+            page: pages.get(&bi).copied(),
+            anchor: anchors.get(i).cloned(),
+        })
+        .collect()
+}
+
+/// The figures entries: the captions of `label`, numbered by
+/// [`number_captions_with_blocks`], their `Label N ` prefix stripped when `full` is false
+/// (the ` TOC \a ` shape). Returns the entries and the caption count (0 = the placeholder).
+fn figure_entries(
+    body: &mut DocxBody,
+    label: &str,
+    full: bool,
+    opts: RowOpts,
+) -> (Vec<RowEntry>, usize) {
+    let numbered = number_captions_with_blocks(body, label);
+    // A caption with no text after its "Label N " lists nothing in the ` \a ` shape.
+    let numbered: Vec<(usize, String)> = numbered
+        .into_iter()
+        .filter(|(_, line)| full || !strip_caption_label(line, label).is_empty())
+        .collect();
+    let count = numbered.len();
+    let bis: Vec<usize> = numbered.iter().map(|(bi, _)| *bi).collect();
+    let anchors = if opts.links {
+        toc_pages::ensure_heading_bookmarks(body, &bis)
+    } else {
+        Vec::new()
+    };
+    let entries = numbered
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, line))| RowEntry {
+            level: 0,
+            text: if full {
+                line
+            } else {
+                strip_caption_label(&line, label)
+            },
+            page: None,
+            anchor: anchors.get(i).cloned(),
+        })
+        .collect();
+    (entries, count)
+}
+
+/// The caption line without its `Label N ` prefix (the ` TOC \a ` row shape — Word's
+/// "include caption label and number" unchecked).
+fn strip_caption_label(line: &str, label: &str) -> String {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix(label)
+        .map(|r| r.trim_start())
+        .unwrap_or(trimmed);
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        // "Label N" consumed — the row text is whatever follows, possibly nothing (a
+        // bare caption lists nothing in the \a shape).
+        return rest[digits.len()..].trim_start().to_string();
+    }
+    rest.to_string()
+}
+
+/// `insert-toc`: the table of contents at the caret. `value` carries the heading range as
+/// "1-3" (the panel's default; anything malformed is refused — the instruction must say what
+/// it collects) or the dialog's settings JSON: with it the rows carry the two-pass page
+/// numbers (`pages`), the right-aligned number cells (`rightAlign`) and the `\h` bookmark
+/// hyperlinks (`links`). The cached result spells exactly what renders.
+fn insert_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let spec = parse_spec(value)?;
+    let (lo, hi) = match &spec {
+        None => match value.trim() {
+            "" => (1, 3),
+            range => parse_range(range)?,
+        },
+        Some(s) => s.levels.unwrap_or((1, 3)),
+    };
+    let opts = match &spec {
+        Some(s) => RowOpts {
+            pages: s.pages,
+            right_align: s.right_align,
+            links: s.links,
+        },
+        // The legacy shape: the instruction always carried ` \h `, no numbers.
+        None => RowOpts {
+            pages: false,
+            right_align: false,
+            links: true,
+        },
+    };
+    let entries = heading_entries(ctx.body, ctx.doc_handle, lo, hi, opts);
+    let (cached, rows) = if entries.is_empty() {
+        (
+            "No table of contents entries found.".to_string(),
+            FieldResult::Text("No table of contents entries found."),
+        )
+    } else {
+        let (text, runs) = toc_pages::build_rows(&entries, lo, opts);
+        (text, FieldResult::Rows(runs))
+    };
+    let instruction = match &spec {
+        Some(s) => compose_instruction(s),
+        None => format!(r#" TOC \o "{lo}-{hi}" \h "#),
+    };
+    insert_field_at_caret(ctx, make_field(&instruction, &cached), rows, true)
 }
 
 /// `add-toc-text`: append one line to the table of contents' cached result — the text the
@@ -451,14 +750,18 @@ fn add_toc_text(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// `update-toc`: rebuild every TOC's cached result from the document — a plain TOC
-/// re-collects the headings of its `\o` range, a `\c` table re-numbers the captions and
-/// re-collects their lines. Nothing to update is an honest `Err`.
-fn update_toc(ctx: &mut OpCtx) -> Result<(), String> {
+/// `update-toc`: rebuild every TOC's cached result from the document. With the legacy
+/// empty value each field keeps its own instruction — a plain TOC re-collects the headings
+/// of its `\o` range (page numbers kept when the rows spell them), a `\c` table re-numbers
+/// the captions; with the dialog's JSON the FIRST field is rebuilt to the composed spec
+/// (instruction switches included). Nothing to update is an honest `Err`.
+fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
+    let spec = parse_spec(value)?;
     let indexes = toc_paras(ctx.body);
     if indexes.is_empty() {
         return Err("there is no table of contents to update".into());
     }
+    let mut first = true;
     for index in indexes {
         let instructions: Vec<String> = match ctx.body.blocks.get(index) {
             Some(DocxBlock::Paragraph(p)) => p
@@ -470,34 +773,115 @@ fn update_toc(ctx: &mut OpCtx) -> Result<(), String> {
             _ => continue,
         };
         for instruction in instructions {
-            // A `\c` table re-numbers the captions first, so its lines list current numbers;
-            // a plain TOC re-collects the headings of its range.
-            let (result, cached) = match quoted_switch(&instruction, 'c') {
-                Some(label) => {
-                    let mut captions = number_captions(ctx.body, &label);
-                    if captions.is_empty() {
-                        captions.push("No table of figures entries found.".into());
-                    }
-                    let result = captions.join("\n");
-                    (result.clone(), result)
-                }
+            // The dialog's JSON targets the FIRST toc field; the rest keep their own.
+            let apply_spec = if first {
+                first = false;
+                spec.clone()
+            } else {
+                None
+            };
+            // What the rebuild keeps: the spec's flags, or — legacy update — the links
+            // switch of the instruction and the row shape the CURRENT result spells (a
+            // field that never had page numbers keeps none).
+            let (opts, full, figures, label, new_instruction, levels) = match &apply_spec {
+                Some(s) => match &s.caption {
+                    Some((label, full)) => (
+                        RowOpts {
+                            pages: false,
+                            right_align: false,
+                            links: s.links,
+                        },
+                        *full,
+                        true,
+                        label.clone(),
+                        compose_instruction(s),
+                        None,
+                    ),
+                    None => (
+                        RowOpts {
+                            pages: s.pages,
+                            right_align: s.right_align,
+                            links: s.links,
+                        },
+                        true,
+                        false,
+                        String::new(),
+                        compose_instruction(s),
+                        s.levels,
+                    ),
+                },
                 None => {
-                    let (lo, hi) = toc_range(&instruction);
-                    let result = toc_result(&collect_headings(ctx.body, lo, hi), lo);
-                    (result.clone(), result)
+                    let links = instruction.contains(r"\h");
+                    let current_cached = match ctx.body.blocks.get(index) {
+                        Some(DocxBlock::Paragraph(p)) => p
+                            .fields
+                            .iter()
+                            .find(|f| f.kind == FieldKind::Toc && f.instruction == instruction)
+                            .and_then(|f| f.cached_result.clone())
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let row = toc_pages::flags_from_result(&current_cached);
+                    let opts = RowOpts { links, ..row };
+                    if let Some(label) = quoted_switch(&instruction, 'c') {
+                        (opts, true, true, label, instruction.clone(), None)
+                    } else if let Some(label) = quoted_switch(&instruction, 'a') {
+                        (opts, false, true, label, instruction.clone(), None)
+                    } else {
+                        (opts, true, false, String::new(), instruction.clone(), None)
+                    }
+                }
+            };
+            // Build the rows (this may re-number the captions and mint the bookmarks —
+            // both body mutations, done before the field rewrite below).
+            let levels = levels.unwrap_or_else(|| toc_range(&instruction));
+            let (cached, rows) = if figures {
+                let (entries, count) = figure_entries(ctx.body, &label, full, opts);
+                if count == 0 {
+                    (
+                        "No table of figures entries found.".to_string(),
+                        FieldResult::Text("No table of figures entries found."),
+                    )
+                } else {
+                    let (text, runs) = toc_pages::build_rows(&entries, 0, opts);
+                    (text, FieldResult::Rows(runs))
+                }
+            } else {
+                let (lo, hi) = levels;
+                let entries = heading_entries(ctx.body, ctx.doc_handle, lo, hi, opts);
+                if entries.is_empty() {
+                    (
+                        "No table of contents entries found.".to_string(),
+                        FieldResult::Text("No table of contents entries found."),
+                    )
+                } else {
+                    let (text, runs) = toc_pages::build_rows(&entries, lo, opts);
+                    (text, FieldResult::Rows(runs))
                 }
             };
             let Some(DocxBlock::Paragraph(para)) = ctx.body.blocks.get_mut(index) else {
                 continue;
             };
             if let Some(span) = field_span(&para.runs.clone(), |t| *t == instruction) {
-                rewrite_result(para, span, &result);
+                rewrite_result_runs(
+                    para,
+                    span,
+                    match rows {
+                        FieldResult::Text(t) => vec![DocxRun {
+                            text: t.to_string(),
+                            ..Default::default()
+                        }],
+                        FieldResult::Rows(runs) => runs,
+                        FieldResult::Mark => Vec::new(),
+                    },
+                );
             }
             if let Some(f) = para
                 .fields
                 .iter_mut()
                 .find(|f| f.kind == FieldKind::Toc && f.instruction == instruction)
             {
+                f.instruction = new_instruction;
                 f.cached_result = Some(cached);
             }
         }
@@ -509,7 +893,12 @@ fn update_toc(ctx: &mut OpCtx) -> Result<(), String> {
 /// `update-index` compiles the XE marks.
 fn insert_index(ctx: &mut OpCtx) -> Result<(), String> {
     let result = "No index entries found.";
-    insert_field_at_caret(ctx, make_field(" INDEX ", result), Some(result), true)
+    insert_field_at_caret(
+        ctx,
+        make_field(" INDEX ", result),
+        FieldResult::Text(result),
+        true,
+    )
 }
 
 /// `insert-index-entry`: an `XE "term"` mark at the caret (the panel's term; a "term:sub"
@@ -524,7 +913,7 @@ fn insert_index_entry(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         complex: true,
         ..DocxField::new(&instruction)
     };
-    insert_field_at_caret(ctx, field, None, false)
+    insert_field_at_caret(ctx, field, FieldResult::Mark, false)
 }
 
 /// `update-index`: recompile the first INDEX's cached result from the document's XE marks —
@@ -559,19 +948,50 @@ fn update_index(ctx: &mut OpCtx) -> Result<(), String> {
 
 /// `insert-table-of-figures`: the ` TOC \c "label" ` field at the caret over the captions
 /// (the ` SEQ <label> ` fields), which it numbers first — the captions' numbering. The
-/// cached result lists the numbered caption lines.
+/// cached result lists the numbered caption lines; the dialog's JSON shapes them
+/// (`caption`, `fullCaption` — ` \c ` vs ` \a `, `links`).
 fn insert_table_of_figures(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let label = value.trim();
-    if label.is_empty() || label.contains('"') || label.contains('\\') {
-        return Err("type the caption label the table collects (Figure, Table …)".into());
-    }
-    let mut captions = number_captions(ctx.body, label);
-    if captions.is_empty() {
-        captions.push("No table of figures entries found.".into());
-    }
-    let result = captions.join("\n");
-    let instruction = format!(r#" TOC \c "{label}" \h "#);
-    insert_field_at_caret(ctx, make_field(&instruction, &result), Some(&result), true)
+    const NO_LABEL: &str = "type the caption label the table collects (Figure, Table …)";
+    let spec = parse_spec(value)?;
+    let (label, full, links) = match &spec {
+        None => {
+            let label = value.trim();
+            if label.is_empty() || label.contains('"') || label.contains('\\') {
+                return Err(NO_LABEL.into());
+            }
+            (label.to_string(), true, true)
+        }
+        Some(s) => {
+            let (label, full) = s
+                .caption
+                .clone()
+                .ok_or("the table of figures needs a caption label (Figure, Table …)")?;
+            if label.is_empty() || label.contains('"') || label.contains('\\') {
+                return Err(NO_LABEL.into());
+            }
+            (label, full, s.links)
+        }
+    };
+    let opts = RowOpts {
+        pages: false,
+        right_align: false,
+        links,
+    };
+    let (entries, count) = figure_entries(ctx.body, &label, full, opts);
+    let (cached, rows) = if count == 0 {
+        (
+            "No table of figures entries found.".to_string(),
+            FieldResult::Text("No table of figures entries found."),
+        )
+    } else {
+        let (text, runs) = toc_pages::build_rows(&entries, 0, opts);
+        (text, FieldResult::Rows(runs))
+    };
+    let instruction = match &spec {
+        Some(s) => compose_instruction(s),
+        None => format!(r#" TOC \c "{label}" \h "#),
+    };
+    insert_field_at_caret(ctx, make_field(&instruction, &cached), rows, true)
 }
 
 #[cfg(test)]
@@ -579,9 +999,37 @@ mod toc_tests {
     //! Unit tests of the toc family engine ops.
 
     use super::*;
-    use crate::CursorPos;
-    use wo_ooxml::model::{DocxParagraphProperties, OoxmlDocument, OoxmlFormat};
+    use crate::set_cursor;
+    use crate::{CursorPos, DOC_MODEL_STORE, NEXT_DOC_HANDLE};
+    use std::collections::HashMap;
+    use std::sync::{atomic::Ordering, Mutex};
+    use wo_ooxml::model::{BookmarkMarker, DocxParagraphProperties, OoxmlDocument, OoxmlFormat};
     use wo_ooxml::serializer::OoxmlSerializer;
+
+    /// Seed `body` into the model store under a fresh handle — the export path
+    /// (`toc_page_numbers`) reads DOC_STORE, the ops take a body directly.
+    fn seed_model(body: DocxBody) -> u32 {
+        let handle = NEXT_DOC_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let doc = OoxmlDocument {
+            format: OoxmlFormat::Unknown,
+            version: "1.0".to_string(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(body),
+            xlsx_workbook: None,
+        };
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(handle, doc);
+        set_cursor(handle, CursorPos::default());
+        handle
+    }
 
     /// A body of `(text, outline level)` paragraphs — level `None` is a plain one.
     fn body_of(paras: &[(&str, Option<u32>)]) -> DocxBody {
@@ -643,14 +1091,25 @@ mod toc_tests {
             .collect()
     }
 
-    /// The cached-result run of a complete complex field (the run before the end marker).
-    fn result_of(para: &DocxParagraph) -> &str {
+    /// The text a complete complex field renders: the result runs between the separate
+    /// and the end marker, joined (the rows are one run per entry since DD-TOC's links).
+    fn result_of(para: &DocxParagraph) -> String {
+        let Some(instr) = para
+            .runs
+            .iter()
+            .position(|r| matches!(r.field, Some(FieldMarker::Separate)))
+        else {
+            return String::new();
+        };
         let end = para
             .runs
             .iter()
             .position(|r| matches!(r.field, Some(FieldMarker::End)))
             .unwrap_or(para.runs.len());
-        para.runs[end.saturating_sub(1)].text.as_str()
+        para.runs[instr + 1..end]
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect()
     }
 
     /// The docx bytes of `body`, unzipped: word/document.xml.
@@ -992,6 +1451,258 @@ mod toc_tests {
         assert_eq!(result_of(para(&body, 3)), "Figure 1\nGrowth 2");
         // The second caption's SEQ carries its number too.
         assert_eq!(para(&body, 4).fields[0].cached_result.as_deref(), Some("2"));
+    }
+
+    // ── DD-TOC: two-pass page numbers + row links (the dialog's settings JSON) ──────────
+
+    /// A body whose headings land on different pages: each heading followed by enough
+    /// one-line filler to overflow the page (A4 at 72 pt margins fits ~46 lines).
+    fn multi_page_body() -> DocxBody {
+        let mut blocks = vec![DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Alpha".into(),
+                ..Default::default()
+            }],
+            properties: DocxParagraphProperties {
+                outline_level: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        })];
+        for i in 0..55 {
+            blocks.push(DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: format!("filler {i}"),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }
+        blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Beta".into(),
+                ..Default::default()
+            }],
+            properties: DocxParagraphProperties {
+                outline_level: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        DocxBody {
+            blocks,
+            ..Default::default()
+        }
+    }
+
+    /// The dialog's settings JSON: pages ON, right-aligned cells, links — the rows carry
+    /// "text\tN", the entry runs point at the minted `_Toc…` bookmarks, the cached result
+    /// spells exactly the rows, and `toc_page_numbers` measures the same pages.
+    #[test]
+    fn the_dialog_value_builds_page_numbers_and_links() {
+        let mut body = multi_page_body();
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply(
+            "insert-toc",
+            r#"{"levels":"1-3","pages":true,"rightAlign":true,"links":true}"#,
+            &mut ctx,
+        )
+        .expect("insert");
+        drop(ctx);
+        let p = para(&body, 2); // the table right after the caret's paragraph
+        assert_eq!(
+            p.fields[0].instruction, r#" TOC \o "1-3" \h "#,
+            "links on spells the real switch"
+        );
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("Alpha\t1\n  Beta\t2")
+        );
+        // The rows: one anchored entry run + one number run per heading.
+        let texts: Vec<&str> = p
+            .runs
+            .iter()
+            .filter(|r| r.field.is_none())
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["Alpha\t", "1\n", "  Beta\t", "2"], "{texts:?}");
+        let anchors: Vec<Option<&str>> = p
+            .runs
+            .iter()
+            .filter(|r| r.field.is_none())
+            .map(|r| r.hyperlink_anchor.as_deref())
+            .collect();
+        assert_eq!(
+            anchors,
+            vec![Some("_Toc1000000"), None, Some("_Toc1000056"), None],
+            "the entry runs carry the heading bookmarks: {anchors:?}"
+        );
+        // The bookmarks exist in the catalogue AND on the heading paragraphs.
+        assert_eq!(body.bookmarks.len(), 2);
+        if let DocxBlock::Paragraph(h) = &body.blocks[0] {
+            assert!(matches!(h.runs[0].bookmark, Some(BookmarkMarker::Start(_))));
+        }
+
+        // The export measures the same pages the rows spell.
+        let handle = seed_model(body.clone());
+        let out = crate::toc_pages::toc_page_numbers(handle).expect("export");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(v[0]["text"], "Alpha");
+        assert_eq!(v[0]["page"], 1);
+        assert_eq!(v[1]["text"], "Beta");
+        assert_eq!(v[1]["page"], 2, "{v}");
+    }
+
+    /// "Format as links" off = plain rows, and the instruction loses ` \h `.
+    #[test]
+    fn links_off_spells_plain_rows_without_the_switch() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("Beta", Some(2))]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply(
+            "insert-toc",
+            r#"{"levels":"1-3","pages":true,"rightAlign":false,"links":false}"#,
+            &mut ctx,
+        )
+        .expect("insert");
+        drop(ctx);
+        let p = para(&body, 2);
+        assert_eq!(p.fields[0].instruction, r#" TOC \o "1-3" "#);
+        assert_eq!(
+            result_of(p),
+            "Alpha  1\n  Beta  1",
+            "inline numbers (one page), no links"
+        );
+        assert!(
+            p.runs.iter().all(|r| r.hyperlink_anchor.is_none()),
+            "no anchors when links are off"
+        );
+        assert!(body.bookmarks.is_empty(), "no bookmarks minted");
+    }
+
+    /// A bare update (the panel's Update Table button) keeps the row shape the field
+    /// already spells and re-measures the numbers after the document moved.
+    #[test]
+    fn a_bare_update_keeps_the_numbers_and_refreshes_them() {
+        let mut body = multi_page_body();
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply(
+            "insert-toc",
+            r#"{"levels":"1-3","pages":true,"rightAlign":true,"links":true}"#,
+            &mut ctx,
+        )
+        .expect("insert");
+        drop(ctx);
+        // The heading moves one page down: filler before it pushes Beta off page 2.
+        let more: Vec<DocxBlock> = (0..60)
+            .map(|i| {
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: format!("extra {i}"),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            })
+            .collect();
+        body.blocks.splice(1..1, more);
+        // Bare update: no value — the legacy path. The instruction keeps ` \h `, the rows
+        // keep the tab cells, the numbers re-measure (Beta is now on page 3).
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("update-toc", "", &mut ctx).expect("update");
+        drop(ctx);
+        // The table sits right after the caret paragraph (block 2 at insert time), now
+        // pushed down by the 60 extras.
+        let toc_at = body
+            .blocks
+            .iter()
+            .position(|b| matches!(b, DocxBlock::Paragraph(p) if p.fields.iter().any(|f| f.kind == FieldKind::Toc)))
+            .expect("the table is still there");
+        let p = para(&body, toc_at);
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("Alpha\t1\n  Beta\t3"),
+            "the refresh re-measured Beta's page"
+        );
+        assert_eq!(p.fields[0].instruction, r#" TOC \o "1-3" \h "#);
+    }
+
+    /// The dialog's OK on an EXISTING table rewrites the field to the composed spec —
+    /// switches included (` \h ` dropped when links go off).
+    #[test]
+    fn the_dialog_update_rewrites_the_switches() {
+        let mut body = body_of(&[("Alpha", Some(1)), ("Beta", Some(2))]);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply("insert-toc", "1-3", &mut ctx).expect("legacy insert");
+        drop(ctx);
+        let mut ctx = ctx_at(&mut body, 1, 0);
+        apply(
+            "update-toc",
+            r#"{"levels":"1-9","pages":true,"rightAlign":true,"links":false}"#,
+            &mut ctx,
+        )
+        .expect("dialog update");
+        drop(ctx);
+        let p = para(&body, 2);
+        assert_eq!(p.fields[0].instruction, r#" TOC \o "1-9" "#);
+        assert_eq!(
+            result_of(p),
+            "Alpha\t1\n  Beta\t1",
+            "right-aligned tab cells, no anchors"
+        );
+        assert_eq!(
+            p.fields[0].cached_result.as_deref(),
+            Some("Alpha\t1\n  Beta\t1")
+        );
+    }
+
+    /// "Include label and number" off turns the figures table into the ` \a ` shape —
+    /// the rows spell the caption text without its "Label N " prefix.
+    #[test]
+    fn full_caption_off_uses_the_a_switch_and_strips_the_label() {
+        let mut body = body_of(&[("", None), ("Figure ", None), ("", None)]);
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[1] {
+            *p = caption_para("Figure ");
+        }
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "the growth chart".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        if let DocxBlock::Paragraph(p) = &mut body.blocks[2] {
+            let mut seq = caption_para("Figure ");
+            seq.runs.push(DocxRun {
+                text: " the growth chart".into(),
+                ..Default::default()
+            });
+            *p = seq;
+        }
+        let mut ctx = ctx_at(&mut body, 3, 0);
+        apply(
+            "insert-table-of-figures",
+            r#"{"caption":"Figure","fullCaption":false,"links":false}"#,
+            &mut ctx,
+        )
+        .expect("figures");
+        drop(ctx);
+        let p = para(&body, 4);
+        assert_eq!(
+            p.fields[0].instruction, r#" TOC \a "Figure" "#,
+            "label+number off spells the real \\a switch"
+        );
+        assert_eq!(result_of(p), "the growth chart");
+    }
+
+    /// A malformed settings JSON is refused (the dialog always composes valid JSON —
+    /// a corrupted value must not silently become a legacy insert).
+    #[test]
+    fn a_malformed_settings_json_is_refused() {
+        let mut body = body_of(&[("Alpha", Some(1))]);
+        let mut ctx = ctx_at(&mut body, 0, 0);
+        let e = apply("insert-toc", "{\"pages\": tru", &mut ctx).expect_err("bad JSON");
+        assert!(!e.starts_with("insert-toc"), "{e}");
+        assert!(e.contains("JSON"), "{e}");
     }
 
     #[test]

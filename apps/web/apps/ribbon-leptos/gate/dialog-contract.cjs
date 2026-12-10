@@ -285,6 +285,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runListBehaviour();
       return;
     }
+    if (DIALOG === 'toc') {
+      await runTocBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -819,6 +823,272 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
         (await inputValue('#list-indent')) === '1',
       `format=${JSON.stringify(await inputValue('#list-format'))} start=${JSON.stringify(await inputValue('#list-start'))} indent=${JSON.stringify(await inputValue('#list-indent'))}`,
     );
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `toc` (DD-TOC) ───────────────────────────────────────────────
+  async function runTocBehaviour() {
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    // The live layout: the 1-based page of the line whose text is EXACTLY `needle`
+    // (a TOC row spells "text" + the shifted digits — one string, never equal to the
+    // heading line, so the oracle cannot hit the table's own rows).
+    const pageOf = (needle) =>
+      page.evaluate((n) => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        for (let i = 0; i < pages.length; i++) {
+          for (const p of pages[i].paragraphs || []) {
+            for (const l of p.lines || []) {
+              const t = (l.chars || []).map((c) => c.ch).join('');
+              if (t.trim() === n) return i + 1;
+            }
+          }
+        }
+        return -1;
+      }, needle);
+    const tocOf = (m) => {
+      const b = (m.blocks || []).find((b) => (b.fields || []).some((f) => f.kind === 'Toc'));
+      return b ? { block: b, field: b.fields.find((f) => f.kind === 'Toc'), runs: b.runs || [] } : null;
+    };
+    const cached = async () => tocOf(await model())?.field?.cached_result ?? '';
+    const instruction = async () => tocOf(await model())?.field?.instruction ?? '';
+    // Click the caret onto the line whose trimmed text is `needle` (reading the line's
+    // page + y from the layout — real canvas coordinates).
+    const clickLine = async (needle) => {
+      const spot = await page.evaluate((n) => {
+        const pages = JSON.parse(window.woProbe('layout'));
+        for (let i = 0; i < pages.length; i++) {
+          for (const p of pages[i].paragraphs || []) {
+            for (const l of p.lines || []) {
+              const t = (l.chars || []).map((c) => c.ch).join('');
+              if (t.trim() === n) {
+                return { page: i, y: (l.y || 0) + (l.height || 18) / 2 };
+              }
+            }
+          }
+        }
+        return null;
+      }, needle);
+      if (!spot) return false;
+      await page.locator('.page canvas').nth(spot.page).click({ position: { x: 100, y: spot.y } });
+      return true;
+    };
+
+    // The dialog is open (the contract pass left it on tab 0): a fresh document has no
+    // TOC, so the prefill is the defaults — pages + right align + links, levels 1-3.
+    check(
+      'a fresh document prefills pages / right align / links / levels 1-3',
+      (await page.locator('#toc-show-pages').isChecked()) &&
+        (await page.locator('#toc-right-align').isChecked()) &&
+        (await page.locator('#toc-links').isChecked()) &&
+        (await inputValue('#toc-levels')) === '1-3',
+      `pages=${await page.locator('#toc-show-pages').isChecked()} right=${await page.locator('#toc-right-align').isChecked()} links=${await page.locator('#toc-links').isChecked()} levels=${JSON.stringify(await inputValue('#toc-levels'))}`,
+    );
+    // The figures tab: the caption chooser offers Figure / Equation / Table.
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    const caps = await page.locator('#toc-caption').evaluate(
+      (s) => [...s.options].map((o) => o.textContent));
+    check('the figures tab offers Figure / Equation / Table captions',
+      ['Figure', 'Equation', 'Table'].every((t) => caps.includes(t)),
+      JSON.stringify(caps));
+    await page.click('[role=tab]#dialog-toc-tab-0');
+
+    // Escape closes (before the document is built).
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+
+    // Build: the boot paragraph becomes Heading 1 ("the cat and the hat"), the TOC goes
+    // right under it, then the document grows around it — ~55 fillers push "Beta" and
+    // "Gamma" (Heading 2, typed after) onto page 2.
+    await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+    await page.click('[role=tab]#tab-home');
+    await page.click('#heading1');
+    await page.keyboard.press('End'); // the heading line's end — the TOC lands right after
+    await openVia(0);
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      return (m.blocks || []).some((b) => (b.fields || []).some((f) => f.kind === 'Toc'));
+    }, null, { timeout: 8000 });
+    check(
+      'OK inserts: the field spells the real switches TOC \\o "1-3" \\h',
+      (await instruction()) === ' TOC \\o "1-3" \\h ',
+      JSON.stringify(await instruction()),
+    );
+    check(
+      'the row carries the two-pass page number and the bookmark link',
+      (await cached()) === 'the cat and the hat\t1' &&
+        (tocOf(await model()).runs || []).some(
+          (r) => r.text === 'the cat and the hat\t' && typeof r.hyperlink_anchor === 'string' &&
+            r.hyperlink_anchor.startsWith('_Toc')) &&
+        (tocOf(await model()).runs || []).some((r) => r.text === '1'),
+      JSON.stringify({ cached: await cached(), runs: tocOf(await model()).runs.map((r) => [r.text, r.hyperlink_anchor]) }),
+    );
+
+    // Grow the document under the TOC: caret onto "The end" (a plain paragraph), then
+    // fillers + the two Heading-2 paragraphs.
+    if (!(await clickLine('The end'))) {
+      check('the probe finds "The end" in the layout', false);
+      return;
+    }
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 55; i++) {
+      await page.keyboard.type('filler');
+      await page.keyboard.press('Enter');
+    }
+    await page.keyboard.type('Beta');
+    await page.click('[role=tab]#tab-home'); // openVia left the References tab active
+    await page.click('#heading2');
+    await page.keyboard.press('Enter'); // inherits Heading 2
+    await page.keyboard.type('Gamma');
+    const betaPage = await pageOf('Beta');
+    const gammaPage = await pageOf('Gamma');
+    const homePage = await pageOf('the cat and the hat');
+    check(
+      'the document is two pages: the heading on page 1, Beta and Gamma on page 2',
+      homePage === 1 && betaPage === 2 && gammaPage === 2,
+      `home=${homePage} beta=${betaPage} gamma=${gammaPage}`,
+    );
+
+    // Reopen → prefilled FROM THE FIELD (links from \h, the tab cells from the rows);
+    // OK UPDATES the first TOC to the composed spec: rows re-collect with pages.
+    await openVia(0);
+    check(
+      'reopen prefills from the field: levels / pages / right align / links',
+      (await inputValue('#toc-levels')) === '1-3' &&
+        (await page.locator('#toc-show-pages').isChecked()) &&
+        (await page.locator('#toc-right-align').isChecked()) &&
+        (await page.locator('#toc-links').isChecked()),
+      `levels=${JSON.stringify(await inputValue('#toc-levels'))} pages=${await page.locator('#toc-show-pages').isChecked()} right=${await page.locator('#toc-right-align').isChecked()} links=${await page.locator('#toc-links').isChecked()}`,
+    );
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      const f = (m.blocks || []).flatMap((b) => b.fields || []).find((f) => f.kind === 'Toc');
+      return f && (f.cached_result || '').includes('Beta');
+    }, null, { timeout: 8000 });
+    check(
+      'the update re-collects every heading with its two-pass page number',
+      (await cached()) === 'the cat and the hat\t1\n  Beta\t2\n  Gamma\t2',
+      JSON.stringify(await cached()),
+    );
+    const anchors = (tocOf(await model()).runs || [])
+      .filter((r) => r.hyperlink_anchor).map((r) => r.hyperlink_anchor);
+    check(
+      'all three entry runs carry _Toc bookmarks (the model stores the links)',
+      anchors.length === 3 && anchors.every((a) => a.startsWith('_Toc')),
+      JSON.stringify(anchors),
+    );
+    // The layout honours the right-aligned cells: the digits' last glyph sits on the
+    // column's right edge and the line records the dot-leader band.
+    const rowGeom = await page.evaluate(() => {
+      const pages = JSON.parse(window.woProbe('layout'));
+      // The TOC row reads "the cat and the hat1" (heading text + the number cell, the tab
+      // skipped at layout); the HEADING paragraph above it reads "the cat and the hat".
+      // Both start with the same text — take the row that carries the leader band (the
+      // heading never does), not the first text match.
+      const matches = [];
+      for (const pg of pages) {
+        for (const p of pg.paragraphs || []) {
+          for (const l of p.lines || []) {
+            const t = (l.chars || []).map((c) => c.ch).join('');
+            if (t.startsWith('the cat and the hat')) {
+              matches.push({
+                right: pg.width - pg.marginPx,
+                lastX: l.chars[l.chars.length - 1].x,
+                leader: l.leader || null,
+                w: pg.width,
+              });
+            }
+          }
+        }
+      }
+      return matches.find((m) => m.leader) || matches[matches.length - 1] || null;
+    });
+    check(
+      'the page number is right-aligned with a dot leader band',
+      !!rowGeom && Math.abs(rowGeom.lastX + 7 - rowGeom.right) < 12 && !!rowGeom.leader,
+      JSON.stringify(rowGeom),
+    );
+
+    // "Format as links" OFF = plain rows: the instruction loses \h, the runs lose anchors.
+    await openVia(0);
+    await page.uncheck('#toc-links');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(
+      (want) => {
+        const m = JSON.parse(window.woProbe('model'));
+        const f = (m.blocks || []).flatMap((b) => b.fields || []).find((f) => f.kind === 'Toc');
+        return f && f.instruction === want;
+      },
+      ' TOC \\o "1-3" ',
+      { timeout: 8000 },
+    );
+    check(
+      'links off: the instruction loses \\h and the rows lose the anchors',
+      (await instruction()) === ' TOC \\o "1-3" ' &&
+        (tocOf(await model()).runs || []).every((r) => !r.hyperlink_anchor),
+      JSON.stringify([await instruction(), tocOf(await model()).runs.filter((r) => r.hyperlink_anchor).length]),
+    );
+
+    // Links back on (the next probes read a linked table).
+    await openVia(0);
+    await page.check('#toc-links');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      const f = (m.blocks || []).flatMap((b) => b.fields || []).find((f) => f.kind === 'Toc');
+      return f && f.instruction === ' TOC \\o "1-3" \\h ';
+    }, null, { timeout: 8000 });
+
+    // A caption (SEQ Figure) joins the plain region — the figures table collects it.
+    if (!(await clickLine('filler'))) {
+      check('the probe finds a filler line in the layout', false);
+      return;
+    }
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Figure ');
+    await page.click('[role=tab]#tab-layout');
+    await page.click('#insert-field');
+    await page.waitForSelector('#ops-fields.open');
+    await page.fill('#field-value', 'SEQ Figure');
+    await page.press('#field-value', 'Enter');
+    await page.waitForFunction(
+      () => document.querySelector('#status')?.textContent === 'insertField ok (field "SEQ FIGURE")',
+      null,
+      { timeout: 8000 },
+    );
+    // The figures tab: OK updates the first TOC field to the \c table.
+    await openVia(0);
+    await page.click('[role=tab]#dialog-toc-tab-1');
+    check('the figures tab prefills the Figure caption',
+      (await inputValue('#toc-caption')) === 'Figure' &&
+        (await page.locator('#toc-full-caption').isChecked()),
+      `caption=${JSON.stringify(await inputValue('#toc-caption'))}`);
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.waitForFunction(() => {
+      const m = JSON.parse(window.woProbe('model'));
+      const f = (m.blocks || []).flatMap((b) => b.fields || []).find((f) => f.kind === 'Toc');
+      return f && (f.instruction || '').includes('\\c');
+    }, null, { timeout: 8000 });
+    check(
+      'the figures tab composes TOC \\c "Figure" and lists the numbered caption',
+      (await instruction()) === ' TOC \\c "Figure" \\h ' && (await cached()).includes('Figure 1'),
+      JSON.stringify([await instruction(), await cached()]),
+    );
+
+    // Escape closes cleanly after all of it.
+    await openVia(0);
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog', (await overlay().count()) === 0);

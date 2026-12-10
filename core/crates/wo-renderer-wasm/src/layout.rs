@@ -8,8 +8,8 @@
 use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
-    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, DocxShape, FieldMarker, HeaderFooter,
-    LineSpacingRule, RevisionKind, RevisionMarker, VerticalAlignment,
+    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, DocxShape, FieldKind, FieldMarker,
+    HeaderFooter, LineSpacingRule, RevisionKind, RevisionMarker, VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -194,6 +194,10 @@ pub struct LaidOutLine {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// The TOC row's dot-leader band (DD-TOC): `(from_x, to_x)` in page px between the
+    /// entry text and its right-aligned page number — the painter draws the dots, the
+    /// chars carry none of them (a leader is ink, not text). `None` for plain lines.
+    pub leader: Option<(f32, f32)>,
 }
 
 /// A laid-out paragraph.
@@ -2304,6 +2308,7 @@ impl LayoutEngine {
                 y: cursor_y + base_lh_px * 0.8,
                 width: 0.0,
                 height: base_lh_px,
+                leader: None,
             };
             return (
                 vec![LaidOutParagraph {
@@ -2327,6 +2332,35 @@ impl LayoutEngine {
         // whose band the line overlaps), `current_bounds.1` the width it may run past that.
         let mut cur_x = current_bounds.0;
 
+        // The TOC row's page-number cell (DD-TOC): a paragraph carrying a TOC field is a
+        // row table the engine's builder wrote, and a literal tab inside it starts the
+        // RIGHT-ALIGNED number cell — every char after the tab shifts so its last glyph
+        // lands on the content box's right edge, with a dot leader between text and
+        // number (the right tab + leader Word's own TOC styles draw). Plain paragraphs
+        // keep today's tab glyph; the row text itself is the model's truth.
+        let is_toc_row = para.fields.iter().any(|f| f.kind == FieldKind::Toc);
+        // `(chars index the cell starts at, pen x where it started)` — `None` before the
+        // tab. The cell never wraps and is finalized (shifted) when the line flushes.
+        let mut number_cell: Option<(usize, f32)> = None;
+        // Flush the cell of the line that is about to be pushed: shift the number chars
+        // right so the cell ends on the column's right edge and report the leader band.
+        // A cell wider than the column (a number that cannot fit) stays inline.
+        let finish_number_cell =
+            |chars: &mut Vec<LaidOutChar>, cell: Option<(usize, f32)>, cur_x: f32, right: f32| -> Option<(f32, f32)> {
+                let (start, cell_x) = cell?;
+                let cell_w = cur_x - cell_x;
+                if cell_w <= 0.0 || cell_x + cell_w > right {
+                    return None;
+                }
+                let delta = right - cur_x;
+                for c in chars[start..].iter_mut() {
+                    c.x += delta;
+                }
+                // The leader band: from the (unmoved) text's end to the shifted cell's
+                // start — the gap the painter fills with dots.
+                Some((cell_x, right - cell_w))
+            };
+
         for (chunk_i, chunk) in chunks.iter().enumerate() {
             let last_chunk = chunk_i + 1 == chunks.len();
             let _line_h_chunk_px = chunk.font_size_pt * LINE_HEIGHT_FACTOR * PT_TO_PX;
@@ -2341,16 +2375,29 @@ impl LayoutEngine {
 
                 let ch = chars[ci];
 
+                // The TOC row's tab starts the right-aligned number cell (nothing is
+                // drawn for it — the leader is the painter's ink, the cell's chars shift
+                // at the flush). Other paragraphs keep today's tab glyph.
+                if ch == '\t' && is_toc_row {
+                    number_cell = Some((current_line_chars.len(), cur_x));
+                    ci += 1;
+                    continue;
+                }
+
                 if ch == '\n' {
                     // Force line break
                     let line_w = cur_x - current_bounds.0;
                     if !current_line_chars.is_empty() {
+                        let leader =
+                            finish_number_cell(&mut current_line_chars, number_cell, cur_x, current_bounds.0 + current_bounds.1);
+                        number_cell = None;
                         lines.push(LaidOutLine {
                             chars: std::mem::take(&mut current_line_chars),
                             x: current_bounds.0,
                             y: cursor_y,
                             width: line_w.max(0.0),
                             height: base_lh_px,
+                            leader,
                         });
                         cursor_y += base_lh_px;
                         line_num += 1;
@@ -2371,9 +2418,11 @@ impl LayoutEngine {
 
                 let ch_w = self.font_library.char_advance(ch, chunk.font_size_pt) * PT_TO_PX;
 
-                // Check if we need to wrap (for space characters)
+                // Check if we need to wrap (for space characters) — never inside the
+                // number cell (the cell belongs to THIS line; it shifts, not wraps).
                 if ch == ' '
                     && !current_line_chars.is_empty()
+                    && number_cell.is_none()
                     && cur_x + ch_w > current_bounds.0 + current_bounds.1
                 {
                     // Wrap at this space
@@ -2384,6 +2433,7 @@ impl LayoutEngine {
                             y: cursor_y,
                             width: cur_x - current_bounds.0,
                             height: base_lh_px,
+                            leader: None,
                         });
                         cursor_y += base_lh_px;
                         line_num += 1;
@@ -2402,8 +2452,10 @@ impl LayoutEngine {
                     continue;
                 }
 
-                // For non-space: check if word exceeds line width
+                // For non-space: check if word exceeds line width (the number cell's
+                // digits never wrap — see the space branch above).
                 if ch != ' '
+                    && number_cell.is_none()
                     && cur_x + ch_w > current_bounds.0 + current_bounds.1
                     && !current_line_chars.is_empty()
                 {
@@ -2445,6 +2497,7 @@ impl LayoutEngine {
                                     y: cursor_y,
                                     width: line_w,
                                     height: base_lh_px,
+                                    leader: None,
                                 });
                             }
                             cursor_y += base_lh_px;
@@ -2485,6 +2538,7 @@ impl LayoutEngine {
                                     y: cursor_y,
                                     width: line_w,
                                     height: base_lh_px,
+                                    leader: None,
                                 });
                                 cursor_y += base_lh_px;
                                 line_num += 1;
@@ -2534,12 +2588,19 @@ impl LayoutEngine {
                 .iter()
                 .map(|lc| self.font_library.char_advance(lc.ch, lc.font_size_pt) * PT_TO_PX)
                 .sum();
+            let leader = finish_number_cell(
+                &mut current_line_chars,
+                number_cell,
+                cur_x,
+                current_bounds.0 + current_bounds.1,
+            );
             lines.push(LaidOutLine {
                 chars: std::mem::take(&mut current_line_chars),
                 x: current_bounds.0,
                 y: cursor_y,
                 width: line_w,
                 height: base_lh_px,
+                leader,
             });
             cursor_y += base_lh_px;
         }
@@ -2886,6 +2947,32 @@ impl LayoutEngine {
     /// glyph, the underline rule under the baseline, then the ink — the body's own three
     /// passes, on a line that is not body flow.
     fn paint_line(&self, canvas: &mut Canvas, line: &LaidOutLine) {
+        // The TOC row's dot leader (DD-TOC): ink between the entry text and its
+        // right-aligned page number — the band the layout recorded when it shifted the
+        // number cell. Word's right tab leader, drawn at paint time (leader dots are not
+        // text: the model, the selection and the caret never see them).
+        if let Some((from, to)) = line.leader {
+            let first = line.chars.first();
+            let color = first
+                .map(|c| parse_color_hex(&c.color).unwrap_or(Color::BLACK))
+                .unwrap_or(Color::BLACK);
+            let fs = first.map(|c| c.font_size_pt).unwrap_or(12.0);
+            let y_pos = (first.map(|c| c.y).unwrap_or(line.y) + fs * PT_TO_PX * 0.8) as f64;
+            let pitch = 6.0_f32.max(fs * PT_TO_PX * 0.5);
+            let mut x = from + pitch * 0.75;
+            while x + pitch <= to {
+                canvas.draw_text_weighted(
+                    ".",
+                    x as f64,
+                    y_pos,
+                    (fs * PT_TO_PX) as f64,
+                    "sans-serif",
+                    color,
+                    false,
+                );
+                x += pitch;
+            }
+        }
         for lc in &line.chars {
             let color = parse_color_hex(&lc.color).unwrap_or(Color::BLACK);
             let text = lc.ch.to_string();
@@ -4101,6 +4188,116 @@ mod tests {
             assert!((m.y - l.y).abs() < 0.01);
             assert!((m.x - l.chars[0].x).abs() < 0.01);
         }
+    }
+
+    /// The TOC row's page-number cell (DD-TOC): in a paragraph carrying a TOC field the
+    /// engine's row builder separates the entry text from the number with a literal tab;
+    /// the layout reads the tab as "the rest of this line is the right-aligned number
+    /// cell" — the digits shift so their last glyph lands on the content box's right
+    /// edge, the line records the dot-leader band, and the painter draws dots in it. A
+    /// row without a tab (inline numbers, or the legacy no-numbers rows) lays out plain.
+    #[test]
+    fn test_toc_row_page_number_is_right_aligned_with_a_leader() {
+        use wo_ooxml::model::{DocxBlock, DocxField};
+
+        let toc_para = |rows: &[&str]| {
+            let mut para = DocxParagraph::default();
+            para.runs.push(field_run(
+                Some(FieldMarker::Begin {
+                    dirty: false,
+                    locked: false,
+                }),
+                "",
+            ));
+            para.runs.push(field_run(
+                Some(FieldMarker::Instruction(" TOC \\o \"1-3\" \\h ".into())),
+                "",
+            ));
+            para.runs.push(field_run(Some(FieldMarker::Separate), ""));
+            let mut first = true;
+            for row in rows {
+                if !first {
+                    para.runs.push(field_run(None, "\n"));
+                }
+                // "entry\tN" — the row the builder writes: the entry run ENDS with the
+                // tab, the number is its own run. An inline row ("entry  N") has no tab.
+                match row.split_once('\t') {
+                    Some((text, num)) => {
+                        para.runs.push(field_run(None, &format!("{text}\t")));
+                        para.runs.push(field_run(None, num));
+                    }
+                    None => para.runs.push(field_run(None, row)),
+                }
+                first = false;
+            }
+            para.runs.push(field_run(Some(FieldMarker::End), ""));
+            para.fields.push(DocxField::new(r#" TOC \o "1-3" \h "#));
+            para
+        };
+
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(DocxBlock::Paragraph(toc_para(&["Alpha\t1", "  Beta\t12"])));
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        assert_eq!(laid.lines.len(), 2, "one row per entry");
+        let right = pages[0].layout.content_x + pages[0].layout.content_width;
+        for line in &laid.lines {
+            // The last char of the row is the number's last digit, its RIGHT edge ON the
+            // column edge (x is the glyph's left edge — add its advance).
+            let last = line.chars.last().unwrap();
+            let advance = engine
+                .font_library
+                .char_advance(last.ch, last.font_size_pt)
+                * PT_TO_PX;
+            assert!(
+                (last.x + advance - right).abs() < 1.0,
+                "the number's right edge is the column edge: {} vs {right} (char {:?})",
+                last.x + advance,
+                last.ch
+            );
+            let leader = line.leader.expect("the row records its leader band");
+            assert!(leader.0 > line.chars[0].x, "the band starts after the text");
+            assert!(leader.1 <= right + 0.5);
+        }
+
+        // The painter draws the dots: the band between text and number carries ink on a
+        // painted canvas where the model's own chars put none.
+        let mut canvas = Canvas::new(pages[0].layout.width_px, pages[0].layout.height_px);
+        engine.render_page_to_canvas(
+            &pages[0],
+            engine.comment_marks(0),
+            engine.revision_marks(0),
+            engine.field_marks(0),
+            engine.note_area(0),
+            engine.furniture(0),
+            &mut canvas,
+        );
+        // The painter's dots: the recorded band is what paint_line walks — wide enough
+        // for at least one leader dot, inside the column, after the text. (The host
+        // test canvas has no font library — draw_text_weighted is a no-op there — so
+        // the ink itself is the browser gate's pixel check.)
+        let line = &laid.lines[0];
+        let leader = line.leader.unwrap();
+        assert!(
+            leader.1 - leader.0 >= 6.0,
+            "the band fits a dot pitch: {:?}",
+            leader
+        );
+        assert!(leader.0 > line.chars[0].x, "the band starts after the text");
+
+        // Without the tab the row lays out plain: no cell, no leader, no shift.
+        let mut body = DocxBody::default();
+        body.blocks
+            .push(DocxBlock::Paragraph(toc_para(&["Alpha  1"])));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+        assert!(line.leader.is_none(), "an inline row has no leader band");
+        assert!(
+            (line.chars.last().unwrap().x - right).abs() > 8.0,
+            "an inline number stays inline"
+        );
     }
 
     // ── Notes: reference marks and the notes area at the page foot ──────

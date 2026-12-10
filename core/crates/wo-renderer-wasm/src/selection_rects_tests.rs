@@ -31,6 +31,7 @@ fn line(y: f32, word_len: usize) -> LaidOutLine {
         y,
         width: word_len as f32 * 10.0,
         height: 20.0,
+        leader: None,
     }
 }
 
