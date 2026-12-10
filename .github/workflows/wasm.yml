@@ -19,6 +19,16 @@ jobs:
         uses: actions/checkout@v4
         timeout-minutes: 5
 
+      # gen-ribbon-spec.mjs emits rustfmt-canonical text (it shells out to `rustfmt`),
+      # so this job needs a toolchain with the rustfmt component — the other jobs in
+      # this file install one, this job never did.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rustfmt
+        timeout-minutes: 10
+
       # pnpm is not on the runner PATH by default — ci.yml's TypeScript jobs put
       # pnpm/action-setup before setup-node for the same reason.
       - name: Setup pnpm
