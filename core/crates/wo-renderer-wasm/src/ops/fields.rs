@@ -335,45 +335,207 @@ fn chapter_number(body: &DocxBody, block: usize, style: &str) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
-/// A cross-reference to a bookmark: a `REF <bookmark> \h` field at the caret whose cached
+/// A cross-reference to a bookmark: a `REF <bookmark>` field at the caret whose cached
 /// result is the bookmark's text (what renders until a consumer updates it). `value` is the
-/// bookmark's name; blank is refused, and so is a name no bookmark in this document carries —
-/// a reference to nothing would render nothing and pretend to work. Bookmarks are made by
-/// `insert-bookmark` (lib.rs, selection-aware); this reads what it writes.
+/// bookmark's name — or, since the cross-reference dialog (R-CROSSREF), that dialog's JSON
+/// `{target, referenceTo, asLink, includeAboveBelow, separateNumbers}`: `referenceTo` picks
+/// what the field resolves to — bookmark text (` REF `), the target's paragraph number
+/// (` \n `, or ` \w ` full context with `separateNumbers` — a numbered item is the ` \w `
+/// form) or a heading, matched by its text and outline level as ` STYLEREF "Heading N" `;
+/// `asLink` adds ` \h ` and `includeAboveBelow` ` \p `, whose cached result becomes Word's
+/// above/below wording (computable from the bookmark's block against the caret's). The plain
+/// name keeps working and means `{"target": name, "asLink": true}` — today's shape. Blank is
+/// refused, and so is a name no bookmark in this document carries — a reference to nothing
+/// would render nothing and pretend to work. Bookmarks are made by `insert-bookmark`
+/// (lib.rs, selection-aware); this reads what it writes.
 fn insert_cross_reference(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let name = value.trim();
-    if name.is_empty() {
+    if let Some(spec) = parse_cross_reference_spec(value) {
+        return cross_reference(&spec, ctx);
+    }
+    // The panel's plain bookmark-name string — today's shape, which pre-links (` \h `) the
+    // way the dialog's checkbox defaults on.
+    cross_reference(
+        &CrossRefSpec {
+            target: Some(value.to_string()),
+            as_link: Some(true),
+            ..CrossRefSpec::default()
+        },
+        ctx,
+    )
+}
+
+/// The cross-reference dialog's structured value (see [`insert_cross_reference`]).
+struct CrossRefSpec {
+    target: Option<String>,
+    reference_to: Option<String>,
+    as_link: Option<bool>,
+    include_above_below: Option<bool>,
+    separate_numbers: Option<bool>,
+}
+
+impl Default for CrossRefSpec {
+    fn default() -> Self {
+        Self {
+            target: None,
+            reference_to: None,
+            as_link: None,
+            include_above_below: None,
+            separate_numbers: None,
+        }
+    }
+}
+
+/// The dialog JSON, when `value` IS one: a JSON object carrying any of `target` /
+/// `referenceTo` / `asLink` / `includeAboveBelow` / `separateNumbers` (unknown keys ignored).
+/// Anything else — including a plain name that merely starts with `{` — is `None` and the
+/// plain parse takes it.
+fn parse_cross_reference_spec(value: &str) -> Option<CrossRefSpec> {
+    let v: serde_json::Value = serde_json::from_str(value).ok()?;
+    let o = v.as_object()?;
+    let str_of = |k: &str| o.get(k).and_then(|x| x.as_str()).map(Into::into);
+    Some(CrossRefSpec {
+        target: str_of("target"),
+        reference_to: str_of("referenceTo"),
+        as_link: o.get("asLink").and_then(|x| x.as_bool()),
+        include_above_below: o.get("includeAboveBelow").and_then(|x| x.as_bool()),
+        separate_numbers: o.get("separateNumbers").and_then(|x| x.as_bool()),
+    })
+}
+
+/// Resolve and land one cross-reference (the JSON body; the plain string funnels here).
+fn cross_reference(spec: &CrossRefSpec, ctx: &mut OpCtx) -> Result<(), String> {
+    let target = spec.target.as_deref().unwrap_or("").trim();
+    if target.is_empty() {
         return Err("name the bookmark to reference (Insert > Bookmark creates one)".into());
     }
-    let target = bookmark_text(ctx.body, name);
-    let Some(shown) = target else {
+    let as_link = spec.as_link.unwrap_or(false);
+    let above_below = spec.include_above_below.unwrap_or(false);
+    let separate = spec.separate_numbers.unwrap_or(false);
+
+    // A heading resolves by its text: ` STYLEREF "Heading <level>" ` picks the level's
+    // nearest paragraph up wherever it sits, no bookmark needed. A bookmark that happens to
+    // share the heading's name never enters this arm — the heading is the target here.
+    if spec.reference_to.as_deref().map(str::trim) == Some("heading") {
+        if above_below {
+            return Err(
+                "the STYLEREF field has no above/below switch — leave \"Include above/below\" off"
+                    .into(),
+            );
+        }
+        if separate {
+            return Err(
+                "separate numbers needs a paragraph-number reference, not a heading".into(),
+            );
+        }
+        for block in ctx.body.blocks.iter() {
+            let DocxBlock::Paragraph(p) = block else {
+                continue;
+            };
+            let Some(level) = p.properties.outline_level else {
+                continue;
+            };
+            let text = p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+            if text.trim() != target {
+                continue;
+            }
+            let mut instruction = format!(" STYLEREF \"Heading {level}\" ");
+            if as_link {
+                instruction.push_str("\\h ");
+            }
+            let shown = text.trim().to_string();
+            let field = make_field(&instruction, &shown);
+            return super::toc::insert_field_at_caret(
+                ctx,
+                field,
+                super::toc::FieldResult::Text(&shown),
+                false,
+            );
+        }
         return Err(format!(
-            "no bookmark named `{name}` in this document — Insert > Bookmark creates one"
+            "no heading `{target}` in this document — the Heading buttons set the outline levels"
+        ));
+    }
+
+    // The REF family: `referenceTo` picks the number switches of Word's field syntax
+    // (` \n ` bare paragraph number, ` \w ` full context — what `separateNumbers` asks for).
+    let number_switch = match spec.reference_to.as_deref().map(str::trim) {
+        None | Some("bookmark text") => None,
+        Some("paragraph number") => Some(if separate { "\\w" } else { "\\n" }),
+        Some("numbered item") => Some("\\w"),
+        Some(other) => {
+            return Err(format!(
+                "unknown referenceTo `{other}` — bookmark text, numbered item, paragraph number or heading"
+            ))
+        }
+    };
+    if separate && number_switch.is_none() {
+        return Err(
+            "`separateNumbers` needs a paragraph-number reference — it is the ` \\w ` switch of a REF"
+                .into(),
+        );
+    }
+    let Some((block, shown)) = bookmark_text_at(ctx.body, target) else {
+        return Err(format!(
+            "no bookmark named `{target}` in this document — Insert > Bookmark creates one"
         ));
     };
-    let field = make_field(&format!(" REF {name} \\h "), &shown);
-    super::toc::insert_field_at_caret(ctx, field, super::toc::FieldResult::Text(&shown), false)
+    let mut instruction = format!(" REF {target} ");
+    if above_below {
+        instruction.push_str("\\p ");
+    }
+    if let Some(sw) = number_switch {
+        instruction.push_str(sw);
+        instruction.push(' ');
+    }
+    if as_link {
+        instruction.push_str("\\h ");
+    }
+    // Word's ` \p ` renders the target's position as the word "above" or "below" — where the
+    // bookmark sits against the caret's block decides it, so the cached result says which
+    // until a consumer updates the field. Any other form caches the bookmark's text.
+    let cached = if above_below && block > ctx.cursor.para {
+        "below".to_string()
+    } else if above_below {
+        "above".to_string()
+    } else {
+        shown.clone()
+    };
+    let field = make_field(&instruction, &cached);
+    super::toc::insert_field_at_caret(ctx, field, super::toc::FieldResult::Text(&cached), false)
 }
 
 /// The text between a bookmark's Start and End markers (runs in flow order), or `None` when
 /// no bookmark of that name exists. Reads the model the parser fills
 /// (`collect_bookmarks`) and `insert-bookmark` writes.
 fn bookmark_text(body: &DocxBody, name: &str) -> Option<String> {
-    let mut open = false;
+    bookmark_text_at(body, name).map(|(_, text)| text)
+}
+
+/// [`bookmark_text`] with the Start marker's block index — the ` \p ` switch's above/below
+/// compares it against the caret's block. An unclosed bookmark still yields what it wraps.
+fn bookmark_text_at(body: &DocxBody, name: &str) -> Option<(usize, String)> {
+    let mut started: Option<usize> = None;
     let mut text = String::new();
-    for para in body.paragraphs() {
+    for (bi, block) in body.blocks.iter().enumerate() {
+        let DocxBlock::Paragraph(para) = block else {
+            continue;
+        };
         for run in &para.runs {
             match &run.bookmark {
-                Some(BookmarkMarker::Start(b)) if b.name.as_deref() == Some(name) => open = true,
-                Some(BookmarkMarker::End(_)) if open => return Some(text),
+                Some(BookmarkMarker::Start(b)) if b.name.as_deref() == Some(name) => {
+                    started = Some(bi)
+                }
+                Some(BookmarkMarker::End(_)) if started.is_some() => {
+                    return Some((started.unwrap_or_default(), text))
+                }
                 _ => {}
             }
-            if open {
+            if started.is_some() {
                 text.push_str(&run.text);
             }
         }
     }
-    open.then_some(text)
+    started.map(|bi| (bi, text))
 }
 
 #[cfg(test)]
@@ -594,6 +756,228 @@ mod fields_tests {
         assert!(para(ctx.body).runs.len() == 1, "nothing landed");
         let e = apply("insert-cross-reference", "", &mut ctx).expect_err("blank");
         assert!(e.contains("name the bookmark"), "{e}");
+        // The JSON shape refuses exactly the same way — one honest voice.
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"my bookmark"}"#,
+            &mut ctx,
+        )
+        .expect_err("no such bookmark (json)");
+        assert!(e.contains("no bookmark named `my bookmark`"), "{e}");
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"  ","asLink":true}"#,
+            &mut ctx,
+        )
+        .expect_err("blank (json)");
+        assert!(e.contains("name the bookmark"), "{e}");
+    }
+
+    /// The cross-reference dialog's JSON widens the op: `asLink` spells the plain string's
+    /// field byte-for-byte, `referenceTo` picks the number switches, and the unknown or
+    /// impossible combinations are honest `Err`s naming what is wrong.
+    #[test]
+    fn the_dialog_json_widens_the_reference() {
+        let mut ctx = ctx_with("one two three", 7);
+        ctx.ranged = Some(CursorPos {
+            char_idx: 4,
+            ..ctx.cursor
+        });
+        crate::insert_bookmark(ctx.body, ctx.ranged, ctx.cursor, "target").expect("bookmark");
+
+        // `{"target": t, "asLink": true}` is the plain string, byte-for-byte.
+        apply(
+            "insert-cross-reference",
+            r#"{"target":"target","asLink":true}"#,
+            &mut ctx,
+        )
+        .expect("asLink");
+        let r = para(ctx.body)
+            .fields
+            .iter()
+            .find(|f| f.instruction.starts_with(" REF "))
+            .expect("the REF field");
+        assert_eq!(r.instruction, " REF target \\h ");
+        assert_eq!(r.cached_result.as_deref(), Some("two"));
+
+        // `referenceTo` picks what the field resolves to: the bare paragraph number
+        // (` \n `), the same one with separate numbers as Word's full context (` \w `),
+        // and a numbered item outright (` \w ` — the numbered item's number is the
+        // full-context form). The FIRST REF (the asLink insert above) stays ` \h `.
+        for (json, switch) in [
+            (
+                r#"{"target":"target","referenceTo":"paragraph number"}"#,
+                " REF target \\n ",
+            ),
+            (
+                r#"{"target":"target","referenceTo":"paragraph number","separateNumbers":true}"#,
+                " REF target \\w ",
+            ),
+            (
+                r#"{"target":"target","referenceTo":"numbered item"}"#,
+                " REF target \\w ",
+            ),
+        ] {
+            apply("insert-cross-reference", json, &mut ctx).expect("referenceTo");
+            let r = para(ctx.body)
+                .fields
+                .last()
+                .expect("the REF field just inserted");
+            assert_eq!(r.instruction, switch, "{json}");
+            // The cached result is the bookmark's text until a consumer updates the field —
+            // never empty.
+            assert_eq!(r.cached_result.as_deref(), Some("two"));
+        }
+        // The asLink REF from the top is untouched.
+        assert_eq!(para(ctx.body).fields[0].instruction, " REF target \\h ");
+
+        // The impossible combinations are honest errors naming the piece that cannot work.
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"target","referenceTo":"page number"}"#,
+            &mut ctx,
+        )
+        .expect_err("unknown referenceTo");
+        assert!(e.contains("unknown referenceTo `page number`"), "{e}");
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"target","separateNumbers":true}"#,
+            &mut ctx,
+        )
+        .expect_err("separate without a number form");
+        assert!(e.contains("paragraph-number reference"), "{e}");
+        // Nothing of that landed beyond the two REF fields above.
+        assert_eq!(para(ctx.body).fields.len(), 4);
+    }
+
+    /// `includeAboveBelow` is Word's ` \p ` switch: the instruction carries it and the cached
+    /// result becomes the word "above" or "below" — decided by where the bookmark sits
+    /// against the caret's block.
+    #[test]
+    fn include_above_below_says_which_way() {
+        let mut ctx = ctx_with("first", 0);
+        // A plain middle paragraph (the caret's) between a bookmarked "first" ABOVE and a
+        // bookmarked "after" BELOW.
+        let marked = |id: &str, name: &str, text: &str| {
+            DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![
+                    DocxRun {
+                        bookmark: Some(BookmarkMarker::Start(wo_ooxml::model::DocxBookmark {
+                            id: id.into(),
+                            name: Some(name.into()),
+                        })),
+                        ..Default::default()
+                    },
+                    DocxRun {
+                        text: text.into(),
+                        ..Default::default()
+                    },
+                    DocxRun {
+                        bookmark: Some(BookmarkMarker::End(id.into())),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+        };
+        ctx.body.blocks = vec![
+            marked("2", "early", "first"),
+            DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: "middle".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            marked("1", "later", "after"),
+        ];
+        ctx.cursor.para = 1;
+        // The bookmark BELOW the caret reads "below".
+        apply(
+            "insert-cross-reference",
+            r#"{"target":"later","includeAboveBelow":true}"#,
+            &mut ctx,
+        )
+        .expect("below");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("the caret paragraph")
+        };
+        assert_eq!(p.fields[0].instruction, " REF later \\p ");
+        assert_eq!(p.fields[0].cached_result.as_deref(), Some("below"));
+        let shown: String = rendered(ctx.body);
+        assert!(shown.contains("below"), "{shown}");
+
+        // The bookmark ABOVE the caret reads "above"; `asLink` rides along.
+        apply(
+            "insert-cross-reference",
+            r#"{"target":"early","includeAboveBelow":true,"asLink":true}"#,
+            &mut ctx,
+        )
+        .expect("above");
+        let DocxBlock::Paragraph(p) = &ctx.body.blocks[1] else {
+            panic!("the caret paragraph")
+        };
+        assert_eq!(p.fields[1].instruction, " REF early \\p \\h ");
+        assert_eq!(p.fields[1].cached_result.as_deref(), Some("above"));
+    }
+
+    /// A heading reference resolves the heading by its text and outline level into
+    /// ` STYLEREF "Heading <level>" ` — no bookmark involved. A heading the document does
+    /// not carry is refused by name; the switches STYLEREF cannot carry are honest errors.
+    #[test]
+    fn a_heading_reference_is_a_styleref_field() {
+        let mut ctx = ctx_with("intro", 5);
+        ctx.body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Related work".into(),
+                ..Default::default()
+            }],
+            properties: wo_ooxml::model::DocxParagraphProperties {
+                outline_level: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        apply(
+            "insert-cross-reference",
+            r#"{"target":"Related work","referenceTo":"heading","asLink":true}"#,
+            &mut ctx,
+        )
+        .expect("styleref");
+        let r = para(ctx.body)
+            .fields
+            .iter()
+            .find(|f| f.instruction.starts_with(" STYLEREF "))
+            .expect("the STYLEREF field");
+        assert_eq!(r.instruction, " STYLEREF \"Heading 2\" \\h ");
+        assert_eq!(r.cached_result.as_deref(), Some("Related work"));
+
+        // A heading without the outline level is not a heading: `Heading1` text alone
+        // resolves to nothing and the op refuses — the honest voice.
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"intro","referenceTo":"heading"}"#,
+            &mut ctx,
+        )
+        .expect_err("no such heading");
+        assert!(e.contains("no heading `intro`"), "{e}");
+        // The switches STYLEREF cannot carry are named.
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"Related work","referenceTo":"heading","includeAboveBelow":true}"#,
+            &mut ctx,
+        )
+        .expect_err("above/below on STYLEREF");
+        assert!(e.contains("no above/below switch"), "{e}");
+        let e = apply(
+            "insert-cross-reference",
+            r#"{"target":"Related work","referenceTo":"heading","separateNumbers":true}"#,
+            &mut ctx,
+        )
+        .expect_err("separate on STYLEREF");
+        assert!(e.contains("paragraph-number reference"), "{e}");
+        // Only the STYLEREF landed.
+        assert_eq!(para(ctx.body).fields.len(), 1);
     }
 
     /// insert-bookmark wraps the caret's word in Start/End markers, registers it on the body,

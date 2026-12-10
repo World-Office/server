@@ -1179,6 +1179,56 @@
    ],
    "oo_key_count": 8,
    "status": "shipped"
+  },
+  "crossref": {
+   "oo": "web-apps/documenteditor/main/app/view/CrossReferenceDialog.js",
+   "locale": "DE.Views.CrossReferenceDialog",
+   "title": "Cross-reference",
+   "entries": [
+    "References > Cross-reference (the OO dialog this golden measures, census-oo-dialogs.json)",
+    "the WO ribbon button References > Cross-reference ... next to insertCrossReference"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#crossref-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "txtType",
+     "label": "Reference type",
+     "kind": "choice",
+     "wo": "#crossref-type"
+    },
+    {
+     "key": "txtReference",
+     "label": "Insert reference to",
+     "kind": "choice",
+     "wo": "#crossref-target"
+    },
+    {
+     "key": "textInsertAs",
+     "label": "Insert as link",
+     "kind": "bool",
+     "wo": "#crossref-link"
+    },
+    {
+     "key": "textIncludeAbove",
+     "label": "Include above/below",
+     "kind": "bool",
+     "wo": "#crossref-above-below"
+    },
+    {
+     "key": "textSeparate",
+     "label": "Separate numbers with",
+     "kind": "bool",
+     "wo": "#crossref-separate"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 5,
+   "status": "shipped"
   }
  }
 }

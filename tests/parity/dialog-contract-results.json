@@ -160,6 +160,16 @@
       "behaviour": "pass",
       "checks": 20,
       "notes": ""
+    },
+    "crossref": {
+      "fields_total": 5,
+      "covered": 5,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 18,
+      "notes": ""
     }
   }
 }

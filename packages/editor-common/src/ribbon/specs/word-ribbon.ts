@@ -1327,6 +1327,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "insertCrossReference",
             },
             {
+              id: "crossref-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Cross-reference ...",
+              command: "crossrefDialog",
+            },
+            {
               id: "insert-table-of-figures",
               type: "button",
               icon: "Table2",
