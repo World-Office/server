@@ -293,6 +293,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await runColumnsBehaviour();
       return;
     }
+    if (DIALOG === 'caption') {
+      await runCaptionBehaviour();
+      return;
+    }
   }
 
   async function runSearchBehaviour() {
@@ -1096,6 +1100,131 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     await page.keyboard.press('Escape');
     await overlay().waitFor({ state: 'detached', timeout: 8000 });
     check('Escape closes the dialog', (await overlay().count()) === 0);
+  }
+
+  // ── the behaviour probe for `caption` (R-CAPTION) ─────────────────────────────────────────
+  async function runCaptionBehaviour() {
+    const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
+    const inputValue = (sel) => page.locator(sel).inputValue();
+    // The caption paragraphs of the model: runs joined + the typed SEQ fields.
+    const captionsOf = async () => {
+      const m = await model();
+      return (m.blocks || [])
+        .map((b) => ({
+          runs: (b.runs || []).map((r) => r.text).join(''),
+          runList: (b.runs || []).map((r) => r.text),
+          fields: b.fields || [],
+        }))
+        .filter((p) => p.fields.some((f) => (f.instruction || '').includes('SEQ')));
+    };
+
+    // The contract pass left the dialog open (open[0]): a fresh dialog carries the engine's
+    // defaults — label Figure, ARABIC numbering, `: ` separator, chapter unchecked (and the
+    // chapter style combo disabled, OO's own rule).
+    check(
+      'a fresh dialog prefills Figure / ARABIC / ": " / no chapter',
+      (await inputValue('#caption-label')) === 'Figure' &&
+        (await inputValue('#caption-numbering')) === 'ARABIC' &&
+        (await inputValue('#caption-separator')) === ': ' &&
+        !(await page.locator('#caption-include-chapter').isChecked()) &&
+        !(await page.locator('#caption-exclude-label').isChecked()),
+      `label=${JSON.stringify(await inputValue('#caption-label'))} numbering=${JSON.stringify(await inputValue('#caption-numbering'))}`,
+    );
+    check(
+      'the chapter style combo is disabled until Include chapter number',
+      await page.locator('#caption-chapter-style').isDisabled(),
+    );
+    await page.locator('#caption-include-chapter').check();
+    check(
+      'checking Include chapter number enables it',
+      !(await page.locator('#caption-chapter-style').isDisabled()),
+    );
+    await page.locator('#caption-include-chapter').uncheck();
+    check(
+      'unchecking disables it again',
+      await page.locator('#caption-chapter-style').isDisabled(),
+    );
+
+    // Type "Prices" with label Table; OK lands the caption after the caret's block: the
+    // label run, a ` SEQ Table \* ARABIC ` field numbered 1 and the text ": Prices".
+    await page.fill('#caption-text', 'Prices');
+    await page.selectOption('#caption-label', 'Table');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    let table = (await captionsOf()).find((p) =>
+      p.fields.some((f) => (f.instruction || '').includes('SEQ Table')),
+    );
+    check(
+      'OK inserts the caption ( SEQ Table \\* ARABIC , number 1, ": Prices")',
+      !!table &&
+        table.fields.some(
+          (f) => f.instruction === ' SEQ Table \\* ARABIC ' && f.cached_result === '1',
+        ) &&
+        table.runList.includes('Table ') &&
+        table.runList.some((r) => r.endsWith(': Prices')),
+      JSON.stringify(table && table.runList),
+    );
+
+    // A second caption of the same label numbers up (number_captions): the newest sits
+    // right after the caret (number 1), the older one renumbers to 2 — document order.
+    await openVia(0);
+    await page.fill('#caption-text', 'Costs');
+    await page.selectOption('#caption-label', 'Table');
+    await page.click('#dialog-ok');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const newest = (await captionsOf()).find((p) =>
+      p.runList.some((r) => r.endsWith(': Costs')),
+    );
+    const older = (await captionsOf()).find((p) =>
+      p.runList.some((r) => r.endsWith(': Prices')),
+    );
+    check(
+      'a second caption numbers up (newest 1, the older renumbered 2)',
+      !!newest &&
+        newest.fields.some((f) => f.cached_result === '1') &&
+        !!older &&
+        older.fields.some((f) => f.cached_result === '2'),
+      `newest=${JSON.stringify(newest && newest.fields.map((f) => f.cached_result))} older=${JSON.stringify(older && older.fields.map((f) => f.cached_result))}`,
+    );
+
+    // Escape closes without landing anything.
+    await openVia(0);
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    const n = (await captionsOf()).length;
+    check('Escape closes the dialog and lands nothing', (await overlay().count()) === 0 && n === 2, `captions=${n}`);
+
+    // The plain-string path still works: the old panel's insertCaption value ("Plain note"
+    // — label defaults to Figure) lands a ` SEQ Figure \* ARABIC ` caption.
+    await page.click('#insert-caption');
+    await page.waitForSelector('#ops-fields.open');
+    await page.fill('#field-value', 'Plain note');
+    await page.click('#field-apply');
+    await page.waitForFunction(
+      () => {
+        try {
+          const m = JSON.parse(window.woProbe('model'));
+          return (m.blocks || []).some((b) =>
+            (b.runs || []).some((r) => (r.text || '').endsWith(': Plain note')),
+          );
+        } catch {
+          return false;
+        }
+      },
+      null,
+      { timeout: 8000 },
+    );
+    const plain = (await captionsOf()).find((p) =>
+      p.runList.some((r) => r.includes(': Plain note')),
+    );
+    check(
+      'the plain-string path still works ( SEQ Figure \\* ARABIC , number 1)',
+      !!plain &&
+        plain.fields.some(
+          (f) => f.instruction === ' SEQ Figure \\* ARABIC ' && f.cached_result === '1',
+        ),
+      JSON.stringify(plain && plain.fields),
+    );
   }
 
   async function runColumnsBehaviour() {

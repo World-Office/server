@@ -1,10 +1,10 @@
 {
- "note": "Re-baked 2026-12-07: File tab now carries Open/Save/Download-As (spec-driven); the floating file-menu overlay over the tab strip is gone. File:file-export is a docserver-dependent err (no session in the static sweep), registered HONEST like the other state-empty refusals. Re-baked 2026-12-09 (DD-PARAGRAPH): Home gains the 'Paragraph ...' launcher (paragraphSettings, ok — the dialog opens) making 197 controls; find/replace answer find ok/replace ok since the DD-SEARCH dialog replaced their old statuses (two other→ok flips). | Re-baked 2026-12-10 (wo-dialog-depth): the 4 dialog-launcher controls the depth campaign added (Home:para-settings, Home:list-settings-dialog, Layout:page-margins-dialog, Layout:page-size-dialog, References:toc-dialog — the Layout/References dialog buttons + Home list-settings) moved controls 197->201 and ok 150->154; every per-class row already matched, only the two totals were stale.",
+ "note": "Re-baked 2026-12-07: File tab now carries Open/Save/Download-As (spec-driven); the floating file-menu overlay over the tab strip is gone. File:file-export is a docserver-dependent err (no session in the static sweep), registered HONEST like the other state-empty refusals. Re-baked 2026-12-09 (DD-PARAGRAPH): Home gains the 'Paragraph ...' launcher (paragraphSettings, ok — the dialog opens) making 197 controls; find/replace answer find ok/replace ok since the DD-SEARCH dialog replaced their old statuses (two other→ok flips). | Re-baked 2026-12-10 (wo-dialog-depth): the 4 dialog-launcher controls the depth campaign added (Home:para-settings, Home:list-settings-dialog, Layout:page-margins-dialog, Layout:page-size-dialog, References:toc-dialog — the Layout/References dialog buttons + Home list-settings) moved controls 197->201 and ok 150->154; every per-class row already matched, only the two totals were stale. | Re-baked 2026-12-10 (R-CAPTION): the References tab gains the 'Caption ...' dialog launcher (captionDialog, ok — the dialog opens) next to insertCaption, controls 201->202, ok 154->155; every per-class row already matched, only the two totals were stale.",
  "counts": {
-  "controls": 201,
+  "controls": 202,
   "DEAD": 0,
   "err": 1,
-  "ok": 154,
+  "ok": 155,
   "other": 46,
   "NO-DISPATCH": 0
  },

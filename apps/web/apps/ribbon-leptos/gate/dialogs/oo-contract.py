@@ -32,6 +32,7 @@ DIALOGS = [
     ("list", "documenteditor/main/app/view/ListSettingsDialog.js", "DE.Views.ListSettingsDialog"),
     ("toc", "documenteditor/main/app/view/TableOfContentsSettings.js", "DE.Views.TableOfContentsSettings"),
     ("columns", "documenteditor/main/app/view/CustomColumnsDialog.js", "DE.Views.CustomColumnsDialog"),
+    ("caption", "documenteditor/main/app/view/CaptionDialog.js", "DE.Views.CaptionDialog"),
 ]
 
 
