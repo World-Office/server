@@ -678,23 +678,20 @@ fn bm_refocus_dialog() {}
 /// settle into #status — the pending "copying…" line is never the last word.
 #[cfg(target_arch = "wasm32")]
 fn copy_link_to_clipboard(ui: Ui, link: String) {
-    let Some(p) = web_sys::window().and_then(|w| {
-        w.navigator()
-            .clipboard()
-            .write_text(&link)
-            .ok()
-    }) else {
+    let Some(window) = web_sys::window() else {
         ui.status.set(format!(
             "bookmarksDialog failed — link \"{link}\": this environment has no clipboard"
         ));
         return;
     };
+    let p = window.navigator().clipboard().write_text(&link);
+    let ok_link = link.clone();
     super::clipboard::settle(
         p,
         ui,
         move |ui, _| {
             ui.status.set(format!(
-                "bookmarksDialog ok (link \"{link}\" copied to the clipboard)"
+                "bookmarksDialog ok (link \"{ok_link}\" copied to the clipboard)"
             ));
         },
         move |ui, err| {

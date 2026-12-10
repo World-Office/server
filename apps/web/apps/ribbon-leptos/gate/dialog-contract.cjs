@@ -57,7 +57,14 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   }
 
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  // The Bookmarks dialog's Get link writes the async clipboard (copy/cut's own path) — a
+  // headless context grants the clipboard like the sweep's context does, else the honest
+  // "refused" branch is the only one a gate can ever see.
+  const context = await browser.newContext({
+    viewport: { width: 1600, height: 1000 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -314,6 +321,10 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     }
     if (DIALOG === 'figures') {
       await runFiguresBehaviour();
+      return;
+    }
+    if (DIALOG === 'bookmarks') {
+      await runBookmarksBehaviour();
       return;
     }
   }
@@ -1352,6 +1363,129 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
   }
 
   // ── the behaviour probe for `figures` (the toc dialog's figures tab) ──────────────────────
+  // ── the behaviour probe for `bookmarks` ───────────────────────────────────────────────────
+  // OO's window-bookmarks: a bookmark made on a word lists; Go to lands the selection on it;
+  // Get link names the copied link in #status; Delete takes it out of the list AND the model;
+  // Escape closes. The five buttons are probed by real clicks.
+  async function runBookmarksBehaviour() {
+    const selected = () => page.evaluate(() => window.woProbe('selected'));
+    const bookmarks = () => page.evaluate(() => JSON.parse(window.woProbe('bookmarks')));
+    const modelBookmarks = async () =>
+      (await page.evaluate(() => JSON.parse(window.woProbe('model')))).bookmarks || [];
+    const status = () => page.textContent('#status');
+    const options = () =>
+      page.locator('#bookmarks-list').evaluate((s) => [...s.options].map((o) => o.value));
+    // "the cat and the hat": Home + 4×ArrowRight + 3×Shift selects "cat" (the link probe's
+    // selectRange — the same real-keyboard mechanics).
+    const selectCat = async () => {
+      await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+      await page.keyboard.press('Home');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+      for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
+    };
+    const waitForStatus = (part) =>
+      page.waitForFunction((p) => document.querySelector('#status')?.textContent?.includes(p), part,
+        { timeout: 8000 });
+
+    // The contract pass left the dialog open. Escape closes it — the empty catalogue first.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog', (await overlay().count()) === 0);
+    check('the empty document lists no bookmarks', JSON.stringify(await bookmarks()) === '[]',
+      await page.evaluate(() => window.woProbe('bookmarks')));
+
+    // Add: select "cat", open, name it, click Add — the command wraps insertBookmark and
+    // the list carries the bookmark without closing the dialog.
+    await selectCat();
+    await openVia(0);
+    check('the selection is "cat"', (await selected()) === 'cat', JSON.stringify(await selected()));
+    await page.fill('#bookmarks-name', 'bmCat');
+    await page.click('#bookmarks-add');
+    await waitForStatus('insertBookmark ok (bookmark "bmCat")');
+    check('Add wraps insertBookmark (the status names the command)',
+      (await status()).includes('insertBookmark ok (bookmark "bmCat")'), await status());
+    check('Add lists the bookmark without closing the dialog',
+      (await options()).includes('bmCat') && (await overlay().count()) === 1,
+      JSON.stringify(await options()));
+    check('the engine catalogue has it (the dialog\u2019s data: position + hidden)',
+      JSON.stringify(await bookmarks()) ===
+        '[{"id":"1","name":"bmCat","para":0,"offset":4,"hidden":false}]',
+      await page.evaluate(() => window.woProbe('bookmarks')));
+
+    // A bad name is refused honestly and the dialog stays.
+    await page.fill('#bookmarks-name', '2bad');
+    await page.click('#bookmarks-add');
+    await waitForStatus('bookmarksDialog failed —');
+    check('a bad name is refused, the dialog stays',
+      (await status()).includes('a bookmark name starts with a letter') &&
+        (await overlay().count()) === 1,
+      await status());
+    await page.fill('#bookmarks-name', 'bmCat');
+
+    // The switches: the sort radio and the hidden flag re-render the list (the bookmark
+    // stays listed under both sorts; the flag flips back — no hidden bookmarks here).
+    await page.check('#bookmarks-position');
+    check('Sort by position keeps the bookmark listed', (await options()).includes('bmCat'),
+      JSON.stringify(await options()));
+    await page.check('#bookmarks-sort');
+    check('Sort by name is the default radio again',
+      await page.locator('#bookmarks-sort').isChecked());
+
+    // Go to: close the dialog, park the caret away from the bookmark, reopen, Go to —
+    // the dialog closes and the selection lands ON the bookmarked word.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await page.locator('.page canvas').first().click({ position: { x: 100, y: 100 } });
+    await page.keyboard.press('Home');
+    await page.keyboard.press('End');
+    check('the selection moved away first', (await selected()) === '', JSON.stringify(await selected()));
+    await openVia(0);
+    await page.selectOption('#bookmarks-list', 'bmCat');
+    check('picking a list entry fills the name input',
+      (await page.inputValue('#bookmarks-name')) === 'bmCat',
+      JSON.stringify(await page.inputValue('#bookmarks-name')));
+    await page.click('#bookmarks-goto');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    await waitForStatus('bookmarksDialog ok (go to "bmCat")');
+    check('Go to closes the dialog with the selection on the bookmarked text',
+      (await selected()) === 'cat' && (await overlay().count()) === 0,
+      `selected=${JSON.stringify(await selected())}`);
+
+    // Get link: #status names the copied link (the Link dialog's internal spelling). The
+    // copy settles asynchronously — wait for the settled line (copied | refused), then the
+    // check demands the honest success.
+    await openVia(0);
+    await page.selectOption('#bookmarks-list', 'bmCat');
+    await page.click('#bookmarks-link');
+    await page.waitForFunction(
+      () => {
+        const t = document.querySelector('#status')?.textContent || '';
+        return t.includes('copied') || t.includes('refused');
+      },
+      null,
+      { timeout: 8000 },
+    );
+    const linkStatus = await status();
+    check('Get link names the copied link in #status',
+      linkStatus.includes('link "#bmCat"') && linkStatus.includes('copied'), linkStatus);
+
+    // Delete: out of the list AND out of the model.
+    await page.click('#bookmarks-delete');
+    await waitForStatus('bookmarksDialog ok (bookmark "bmCat" deleted)');
+    check('Delete reports the removal',
+      (await status()).includes('bookmarksDialog ok (bookmark "bmCat" deleted)'), await status());
+    check('Delete empties the list and the name input',
+      !(await options()).includes('bmCat') && (await page.inputValue('#bookmarks-name')) === '',
+      JSON.stringify(await options()));
+    check('Delete takes the bookmark out of the model', (await modelBookmarks()).length === 0,
+      JSON.stringify(await modelBookmarks()));
+
+    // Escape closes the emptied dialog.
+    await page.keyboard.press('Escape');
+    await overlay().waitFor({ state: 'detached', timeout: 8000 });
+    check('Escape closes the dialog again', (await overlay().count()) === 0);
+  }
+
   async function runFiguresBehaviour() {
     const model = () => page.evaluate(() => JSON.parse(window.woProbe('model')));
     const inputValue = (sel) => page.locator(sel).inputValue();

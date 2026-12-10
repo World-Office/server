@@ -1306,6 +1306,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "insertBookmark",
             },
             {
+              id: "bookmarks-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Bookmarks ...",
+              command: "bookmarksDialog",
+            },
+            {
               id: "insert-caption",
               type: "button",
               icon: "MessageSquare",
