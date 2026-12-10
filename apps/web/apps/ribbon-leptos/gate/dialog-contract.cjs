@@ -942,6 +942,7 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
       await page.keyboard.press('Enter');
     }
     await page.keyboard.type('Beta');
+    await page.click('[role=tab]#tab-home'); // openVia left the References tab active
     await page.click('#heading2');
     await page.keyboard.press('Enter'); // inherits Heading 2
     await page.keyboard.type('Gamma');
@@ -988,19 +989,27 @@ const RESULTS = path.join(__dirname, '..', '..', '..', '..', '..', 'tests', 'par
     // column's right edge and the line records the dot-leader band.
     const rowGeom = await page.evaluate(() => {
       const pages = JSON.parse(window.woProbe('layout'));
+      // The TOC row reads "the cat and the hat1" (heading text + the number cell, the tab
+      // skipped at layout); the HEADING paragraph above it reads "the cat and the hat".
+      // Both start with the same text — take the row that carries the leader band (the
+      // heading never does), not the first text match.
+      const matches = [];
       for (const pg of pages) {
         for (const p of pg.paragraphs || []) {
           for (const l of p.lines || []) {
             const t = (l.chars || []).map((c) => c.ch).join('');
             if (t.startsWith('the cat and the hat')) {
-              const right = pg.width - pg.marginPx;
-              const last = l.chars[l.chars.length - 1];
-              return { right, lastX: last.x, leader: l.leader || null, w: pg.width };
+              matches.push({
+                right: pg.width - pg.marginPx,
+                lastX: l.chars[l.chars.length - 1].x,
+                leader: l.leader || null,
+                w: pg.width,
+              });
             }
           }
         }
       }
-      return null;
+      return matches.find((m) => m.leader) || matches[matches.length - 1] || null;
     });
     check(
       'the page number is right-aligned with a dot leader band',

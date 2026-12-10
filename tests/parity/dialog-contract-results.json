@@ -115,6 +115,29 @@
       "behaviour": "pass",
       "checks": 31,
       "notes": ""
+    },
+    "toc": {
+      "fields_total": 24,
+      "covered": 12,
+      "deferred": [
+        "textRadioStyles",
+        "textRadioStyle",
+        "txtCurrent",
+        "txtSimple",
+        "txtOnline",
+        "txtClassic",
+        "txtDistinctive",
+        "txtCentered",
+        "txtFormal",
+        "txtStandard",
+        "txtModern",
+        "textNone"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 31,
+      "notes": ""
     }
   }
 }
