@@ -1,0 +1,297 @@
+/* ribbon/ops module "theme": CSS variables and overrides for interface theming.
+   The existing rules in index.html use hard-coded colours, so we override them with
+   attribute selectors that outrank the inline styles.
+   
+   Strategy: Define CSS variables on :root for the default (office/light) theme,
+   then override them for each theme. Use !important on the overrides to ensure
+   they beat the inline styles in index.html.
+*/
+
+:root {
+    /* Office (Light) theme - default */
+    --wo-chrome-bg: #f4f4f4;
+    --wo-chrome-fg: #333;
+    --wo-chrome-muted: #444;
+    --wo-chrome-border: #d1d1d1;
+    --wo-chrome-accent: #2f6fed;
+    --wo-chrome-active-tab: #fff;
+    --wo-chrome-fg-strong: #000;
+    --wo-bg-panel: #f9f9f9;
+}
+
+/* Classic Light theme */
+[data-theme="classic"] {
+    --wo-chrome-bg: #fff !important;
+    --wo-chrome-fg: #000 !important;
+    --wo-chrome-muted: #555 !important;
+    --wo-chrome-border: #ccc !important;
+    --wo-chrome-accent: #0078d7 !important;
+    --wo-chrome-active-tab: #f0f0f0 !important;
+    --wo-chrome-fg-strong: #000 !important;
+    --wo-bg-panel: #f9f9f9 !important;
+}
+
+/* Dark theme */
+[data-theme="dark"] {
+    --wo-chrome-bg: #1d1d1d !important;
+    --wo-chrome-fg: #e8e8e8 !important;
+    --wo-chrome-muted: #b0b0b0 !important;
+    --wo-chrome-border: #3d3d3d !important;
+    --wo-chrome-accent: #0078d7 !important;
+    --wo-chrome-active-tab: #2d2d2d !important;
+    --wo-chrome-fg-strong: #fff !important;
+    --wo-bg-panel: #2d2d2d !important;
+}
+
+/* Contrast Black theme */
+[data-theme="contrast"] {
+    --wo-chrome-bg: #000 !important;
+    --wo-chrome-fg: #fff !important;
+    --wo-chrome-muted: #ddd !important;
+    --wo-chrome-border: #444 !important;
+    --wo-chrome-accent: #ffff00 !important;
+    --wo-chrome-active-tab: #333 !important;
+    --wo-chrome-fg-strong: #fff !important;
+    --wo-bg-panel: #000 !important;
+}
+
+/* Override hard-coded colours in index.html inline styles with attribute selectors */
+/* Use !important to beat inline styles */
+
+/* html/body background */
+html,
+body {
+    background: var(--wo-chrome-bg) !important;
+}
+
+/* Toolbar background and border */
+#toolbar {
+    background: var(--wo-chrome-bg) !important;
+    border-bottom: 1px solid var(--wo-chrome-border) !important;
+}
+
+/* Pages container follows the chrome — except under View › Dark Document, whose own rule
+   (.dark-document .pages in ops-view.css) keeps the inverted paper. */
+body:not(.dark-document) .pages {
+    background: var(--wo-chrome-bg);
+}
+
+/* Tab strip */
+#ribbon-tabs {
+    background: var(--wo-chrome-bg) !important;
+}
+
+/* Tab styling */
+#ribbon-tabs .tab {
+    color: var(--wo-chrome-fg) !important;
+    border-color: transparent !important;
+}
+
+/* OO's active tab is NOT a boxed tab: it is transparent like the others, only the text goes
+   full-strength. (The panel below is what turns white.) The MS-Office "tab" box was removed. */
+#ribbon-tabs .tab.active {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: var(--wo-chrome-fg-strong) !important;
+}
+
+/* Panel (group body) */
+.panel {
+    background: #fff;
+}
+[data-theme="office"] .panel {
+    background: #fff !important;
+}
+[data-theme="classic"] .panel {
+    background: #fff !important;
+}
+[data-theme="dark"] .panel {
+    background: #2d2d2d !important;
+}
+[data-theme="contrast"] .panel {
+    background: #000 !important;
+}
+
+/* Group borders */
+.group {
+    border-right: 1px solid var(--wo-chrome-border) !important;
+}
+
+/* Button styling */
+.btn {
+    color: var(--wo-chrome-fg) !important;
+}
+
+.btn:hover {
+    border-color: var(--wo-chrome-border) !important;
+    background: var(--wo-chrome-bg) !important;
+}
+
+[data-theme="dark"] .btn:hover {
+    background: #3d3d3d !important;
+}
+
+[data-theme="contrast"] .btn:hover {
+    background: #444 !important;
+}
+
+.btn[aria-pressed="true"] {
+    background: var(--wo-chrome-accent) !important;
+    border-color: var(--wo-chrome-accent) !important;
+    color: #fff !important;
+}
+
+[data-theme="classic"] .btn[aria-pressed="true"] {
+    background: #dbe9f9 !important;
+    border-color: #8da3c5 !important;
+    color: #000 !important;
+}
+
+[data-theme="dark"] .btn[aria-pressed="true"] {
+    background: #0a3d8a !important;
+    border-color: #4d78c5 !important;
+    color: #fff !important;
+}
+
+[data-theme="contrast"] .btn[aria-pressed="true"] {
+    background: #ffff00 !important;
+    border-color: #ffff00 !important;
+    color: #000 !important;
+}
+
+/* Group label */
+.group-label {
+    color: var(--wo-chrome-muted) !important;
+}
+
+/* Status bar: the bar AND its status line follow the chrome colour (the theme gate reads
+   #status's own background), the counters are transparent segments inside it. */
+#statusbar, #status {
+    background: var(--wo-chrome-bg) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+#statusbar {
+    border-color: var(--wo-chrome-border) !important;
+}
+.sb-item {
+    color: var(--wo-chrome-fg) !important;
+    background: transparent !important;
+}
+.sb-btn {
+    color: var(--wo-chrome-fg) !important;
+}
+.sb-btn:hover {
+    background: var(--wo-chrome-bg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+/* Ops panels (dropdowns/popups from modules). Module CSS hard-codes light
+   colours (#222/#666/#fff), so the panel's text and controls must follow the theme. */
+.ops-panel {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ops-panel h3,
+.ops-panel label {
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ops-panel p {
+    color: var(--wo-chrome-muted) !important;
+}
+
+.ops-panel button {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+.ops-panel button:hover {
+    background: var(--wo-chrome-bg) !important;
+}
+
+/* Left rail + the left panel it opens follow the theme too. OO's panel body is the PAGE
+   colour (white in light themes), the rail is the chrome colour. */
+#wo-left-rail, #wo-right-rail {
+    background: var(--wo-chrome-bg) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+#wo-right-rail button:disabled {
+    color: var(--wo-chrome-fg-muted, #b5b5b5) !important;
+}
+#wo-left-rail button.active {
+    background: var(--wo-chrome-active-tab) !important;
+}
+#wo-ruler-h, #wo-ruler-v {
+    background: var(--wo-chrome-bg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+#ctx-sidebar {
+    background: var(--wo-chrome-active-tab) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+#ctx-sidebar h2,
+.ctx-stats dt,
+.ctx-author,
+.ctx-empty {
+    color: var(--wo-chrome-muted) !important;
+}
+
+.ctx-thread {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+.ctx-text {
+    color: var(--wo-chrome-fg) !important;
+}
+
+.ctx-sidebar-btn {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+/* Resolved threads are muted by colour, not by opacity (opacity lowers contrast). */
+.ctx-thread.resolved {
+    opacity: 1 !important;
+}
+
+.ctx-thread.resolved .ctx-author,
+.ctx-thread.resolved .ctx-text {
+    color: var(--wo-chrome-muted) !important;
+}
+
+[data-theme="dark"] .ops-panel,
+[data-theme="contrast"] .ops-panel {
+    border-color: var(--wo-chrome-border) !important;
+}
+
+[data-theme="contrast"] .ops-panel {
+    border-color: #fff !important;
+}
+
+/* Select dropdown background */
+.btn[data-kind=select],
+select {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+}
+
+/* Input fields */
+input,
+textarea {
+    background: var(--wo-bg-panel) !important;
+    color: var(--wo-chrome-fg) !important;
+    border-color: var(--wo-chrome-border) !important;
+}
+
+[data-theme="classic"] input,
+[data-theme="classic"] textarea {
+    background: #fff !important;
+    color: #000 !important;
+}

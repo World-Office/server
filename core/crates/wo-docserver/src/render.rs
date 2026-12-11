@@ -370,6 +370,8 @@ mod tests {
             data_dir: data_dir.to_string(),
             wopi_token_mode: "jwt".into(),
             wopi_insecure: false,
+            auth_enabled: false,
+            api_token: String::new(),
         }
     }
 

@@ -70,6 +70,21 @@ function lowerConstFn(fn, where) {
 const rsStr = (s) => JSON.stringify(String(s)) // JSON string escaping is valid Rust
 const rsOpt = (v) => (v == null ? "None" : `Some(${rsStr(v)})`)
 
+// The command a select / colour-picker / checkbox dispatches is the one its `onChange` closure
+// sends (`onChange: (v) => emit({ command: "fontSize", value: v })`) — NOT its id. The React
+// renderer called `spec.onChange(value)`; the port must dispatch the same name or the handler
+// never sees it (`font-size` reached nobody while `font.rs` waited for `fontSize`). A closure
+// without a `command: "…"` literal (the no-op `() => {}` checkboxes) dispatches the id.
+function onChangeCommand(c, where) {
+  const src = c.onChange.toString()
+  const m = /command:\s*"([^"]+)"/.exec(src)
+  if (!m) {
+    if (/^\(\)\s*=>\s*\{\s*\}$/.test(src.trim())) return c.id
+    throw new Error(`gen-ribbon-spec: onChange without a command literal at ${where}: ${src.trim().slice(0, 60)}`)
+  }
+  return m[1]
+}
+
 function control(c, tabId, groupId) {
   const where = `${tabId}/${groupId}/${c.id}`
   const base = `id: ${rsStr(c.id)}, label: ${rsOpt(c.label)}, tooltip: ${rsOpt(c.tooltip ?? c.label)}`
@@ -82,17 +97,17 @@ function control(c, tabId, groupId) {
     }
     case "checkbox": {
       const checked = lowerCond(c.checked, where + ".checked")
-      const cmd = c.command ? `Some(${rsStr(c.command)})` : "None"
+      const cmd = c.command ? `Some(${rsStr(c.command)})` : `Some(${rsStr(onChangeCommand(c, where))})`
       return `Control { ${base}, when: ${when}, kind: Kind::Checkbox { command: ${cmd}, checked_when: ${checked} } }`
     }
     case "select": {
       const opts = c.options.map((o) => `SelectOption { value: ${rsStr(o.value)}, label: ${rsStr(o.label)} }`).join(", ")
       const value = lowerConstFn(c.value, where + ".value")
-      return `Control { ${base}, when: ${when}, kind: Kind::Select { options: vec![${opts}], value: ${rsStr(value)}, command: ${rsOpt(c.id)} } }`
+      return `Control { ${base}, when: ${when}, kind: Kind::Select { options: vec![${opts}], value: ${rsStr(value)}, command: ${rsOpt(onChangeCommand(c, where))} } }`
     }
     case "color-picker": {
       const color = lowerConstFn(c.color, where + ".color")
-      return `Control { ${base}, when: ${when}, kind: Kind::ColorPicker { color: ${rsStr(color)}, command: ${rsStr(c.id)} } }`
+      return `Control { ${base}, when: ${when}, kind: Kind::ColorPicker { color: ${rsStr(color)}, command: ${rsStr(onChangeCommand(c, where))} } }`
     }
     case "dropdown": {
       const items = (c.items ?? []).map((it) => `DropdownItem { id: ${rsStr(it.id)}, label: ${rsStr(it.label)}, command: ${rsOpt(it.command)} }`).join(", ")

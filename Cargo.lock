@@ -5674,6 +5674,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-core-math"
+version = "0.1.0"
+
+[[package]]
 name = "wo-djvu"
 version = "0.1.0"
 dependencies = [
@@ -5924,6 +5928,7 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "wo-common",
+ "wo-odf",
  "wo-ooxml",
  "wo-ooxml-ops",
  "wo-renderer",

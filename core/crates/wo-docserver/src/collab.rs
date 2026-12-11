@@ -14,20 +14,181 @@
 //!   delete: {"t":"delete","s":site,"ids":[["site",seq],...]}
 //!   state:  {"doc_id","rev","text","ops":[...],"clients":[{...}]}
 //!
-//! ponytail: the op log `<->> stored document are re-conciled by `resync`
-//! (full-text rebase); item-granular CRDT merge semantics from Python are
-//! intentionally not ported because the browser path never emits raw CRDT
-//! ops — it only ever ships full-text snapshots. Add the tombstone RGA if a
-//! native CRDT client ever appears.
+//! DURABILITY: the hub is no longer purely in-memory. `sync_text` /
+//! `apply_ops` / `resync` mirror every op onto a tombstone-RGA (`RgaSeq`)
+//! that is persisted to `{DOCSERVER_DATA_DIR}/collab/<doc_id>.json` and
+//! re-loaded on the first collab request after a docserver restart. That
+//! closes the historical "restart clobbers the live session" gap (the hub
+//! used to be re-seeded from the older stored docx, wiping unsaved edits):
+//! the durable snapshot now wins over the stored-doc baseline. The full-text
+//! wire contract is unchanged — `text` stays the projection of the live RGA.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+// ── Tombstone-RGA (Replicated Growable Array) — durable CRDT substrate ──
+//
+// Every insert/delete op the hub applies is mirrored onto an array of
+// `RgaNode`s so the op log is truly mergeable (item-granular CRDT semantics
+// the Python port deliberately skipped). A delete never physically removes a
+// node — it flips the node's `tombstone` flag, so a remote insert anchored
+// at a deleted position still resolves deterministically. `Doc.text` is the
+// projection of the live (non-tombstone) nodes and remains the wire truth.
+
+/// One RGA element: a char run created by replica `site` at its local `seq`.
+/// Deleted nodes stay in the sequence with `tombstone: true`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct RgaNode {
+    /// Replica id that created this node.
+    site: String,
+    /// Per-replica monotonically increasing sequence number.
+    seq: u64,
+    /// Character run stored at this node (RGA groups siblings; this port
+    /// keeps one char per node so partial deletes never need node splitting).
+    chars: String,
+    /// Tombstone: deleted but retained for CRDT ordering.
+    tombstone: bool,
+    /// Anchor (site, seq) of the predecessor node this insert attaches
+    /// after; `None` = head of the array.
+    after: Option<(String, u64)>,
+}
+
+/// Sequence of RGA nodes (the durable CRDT state of one document).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RgaSeq {
+    /// Nodes in array order — live elements interleaved with tombstones.
+    nodes: Vec<RgaNode>,
+    /// This hub replica's local clock (next node seq).
+    seq: u64,
+}
+
+impl RgaSeq {
+    /// Local replica id used for nodes this hub creates itself.
+    const SITE: &'static str = "hub";
+
+    /// Build an RGA from authoritative full text (one node per char).
+    fn from_text(text: &str) -> Self {
+        let mut rga = RgaSeq::default();
+        if text.is_empty() {
+            return rga;
+        }
+        let mut after = None;
+        for c in text.chars() {
+            rga.seq += 1;
+            let node = RgaNode {
+                site: Self::SITE.to_string(),
+                seq: rga.seq,
+                chars: c.to_string(),
+                tombstone: false,
+                after,
+            };
+            rga.nodes.push(node);
+            after = Some((Self::SITE.to_string(), rga.seq));
+        }
+        rga
+    }
+
+    /// Projection of the live (non-tombstone) nodes — the hub's `text`.
+    fn text(&self) -> String {
+        self.nodes
+            .iter()
+            .filter(|n| !n.tombstone)
+            .map(|n| n.chars.as_str())
+            .collect()
+    }
+
+    /// (array_index, node_id) of the live node at projected position `pos`,
+    /// or `None` when `pos` is past the end.
+    fn live_node(&self, pos: usize) -> Option<(usize, (String, u64))> {
+        let mut live = 0usize;
+        for (i, n) in self.nodes.iter().enumerate() {
+            if n.tombstone {
+                continue;
+            }
+            if live == pos {
+                return Some((i, (n.site.clone(), n.seq)));
+            }
+            live += 1;
+        }
+        None
+    }
+
+    /// Insert `chars` at projected position `at`, chaining one node per char
+    /// after the live predecessor node (or at the head when `at == 0`).
+    fn insert(&mut self, site: &str, at: usize, chars: &str) {
+        if chars.is_empty() {
+            return;
+        }
+        let mut arr_pos = 0usize;
+        let mut after: Option<(String, u64)> = None;
+        if at > 0 {
+            if let Some((ai, id)) = self.live_node(at - 1) {
+                after = Some(id);
+                arr_pos = ai + 1;
+            }
+        }
+        for c in chars.chars() {
+            self.seq += 1;
+            let id = (site.to_string(), self.seq);
+            self.nodes.insert(
+                arr_pos,
+                RgaNode {
+                    site: site.to_string(),
+                    seq: self.seq,
+                    chars: c.to_string(),
+                    tombstone: false,
+                    after,
+                },
+            );
+            after = Some(id);
+            arr_pos += 1;
+        }
+    }
+
+    /// Tombstone the live node at projected position `pos` (cannot unwrite).
+    fn delete_at(&mut self, pos: usize) {
+        if let Some((ai, _)) = self.live_node(pos) {
+            self.nodes[ai].tombstone = true;
+        }
+    }
+
+    /// Mirror one wire op onto the RGA, using the same positional semantics
+    /// as `project_op` (insert at `op.b`, delete the ids' positional hints).
+    fn apply_op(&mut self, site: &str, op: &Value) {
+        match op["t"].as_str() {
+            Some("insert") => {
+                let at = op["b"].as_u64().unwrap_or(0) as usize;
+                let chars: &str = op["chars"].as_str().unwrap_or("");
+                if at <= self.text().len() {
+                    self.insert(site, at, chars);
+                }
+            }
+            Some("delete") => {
+                if let Some(ids) = op["ids"].as_array() {
+                    let mut idxs: Vec<usize> = ids
+                        .iter()
+                        .filter_map(|v| v.get(1)?.as_u64().map(|u| u as usize))
+                        .collect();
+                    // Highest-first so lower live positions never shift,
+                    // exactly like `project_op`.
+                    idxs.sort_unstable_by(|a, b| b.cmp(a));
+                    for idx in idxs {
+                        self.delete_at(idx);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One in-flight collaboration document state.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CollabDoc {
     rev: usize,
     text: String,
@@ -36,6 +197,19 @@ struct CollabDoc {
     /// Dedup keys of applied ops (canonical string form of op identity).
     seen: std::collections::HashSet<String>,
     presence: HashMap<String, Value>,
+    /// Durable tombstone-RGA mirror of the op log (element-granular CRDT).
+    rga: RgaSeq,
+}
+
+/// Snapshot written to disk under `{DOCSERVER_DATA_DIR}/collab/<doc_id>.json`
+/// so a docserver restart can restore the collab session instead of
+/// re-seeding from the (older) stored document.
+#[derive(Debug, Serialize, Deserialize)]
+struct CollabSnapshot {
+    doc_id: String,
+    doc: CollabDoc,
+    /// Written time (informational; presence is pruned on restore).
+    saved_at: f64,
 }
 
 fn now_f64() -> f64 {
@@ -51,11 +225,96 @@ pub struct CollabHub {
     docs: Mutex<HashMap<String, CollabDoc>>,
     /// Event fan-out: per-doc broadcast channel sender (created lazily).
     tx: Mutex<HashMap<String, tokio::sync::broadcast::Sender<String>>>,
+    /// Durable snapshot dir (`{DOCSERVER_DATA_DIR}/collab`); `None` = the
+    /// hub is memory-only (unit tests / no data dir configured).
+    persist_dir: Option<PathBuf>,
 }
 
 impl CollabHub {
+    /// Hub whose collab snapshots are persisted under
+    /// `{DOCSERVER_DATA_DIR}/collab` — the same env var the docserver config
+    /// reads — so a restart restores the live collab state, not the stored
+    /// docx baseline.
     pub fn new() -> Self {
-        Self::default()
+        let persist_dir = std::env::var("DOCSERVER_DATA_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .map(|d| PathBuf::from(d).join("collab"));
+        Self {
+            docs: Mutex::new(HashMap::new()),
+            tx: Mutex::new(HashMap::new()),
+            persist_dir,
+        }
+    }
+
+    /// Path of a document's durable snapshot, or `None` when not persisted.
+    fn persist_path(&self, doc_id: &str) -> Option<PathBuf> {
+        self.persist_dir
+            .as_ref()
+            .map(|d| d.join(format!("{doc_id}.json")))
+    }
+
+    /// Write the document's durable snapshot (RGA + text + op log) to disk.
+    /// Best-effort: an I/O failure must never fail the collab request.
+    pub async fn persist(&self, doc_id: &str) {
+        let Some(path) = self.persist_path(doc_id) else {
+            return;
+        };
+        let snapshot = {
+            let docs = self.docs.lock().unwrap();
+            let Some(doc) = docs.get(doc_id) else {
+                return;
+            };
+            let snap = CollabSnapshot {
+                doc_id: doc_id.to_string(),
+                doc: doc.clone(),
+                saved_at: now_f64(),
+            };
+            match serde_json::to_string_pretty(&snap) {
+                Ok(json) => json,
+                Err(e) => {
+                    tracing::warn!("collab persist serialize {doc_id}: {e}");
+                    return;
+                }
+            }
+        };
+        if let Some(dir) = path.parent() {
+            if let Err(e) = tokio::fs::create_dir_all(dir).await {
+                tracing::warn!("collab persist mkdir {doc_id}: {e}");
+                return;
+            }
+        }
+        if let Err(e) = tokio::fs::write(&path, snapshot).await {
+            tracing::warn!("collab persist write {doc_id}: {e}");
+        }
+    }
+
+    /// Restore a document's collab state from its durable snapshot. Returns
+    /// true when a valid snapshot (rev > 0 or non-empty text) was loaded.
+    /// Signatures/presence are transient and dropped (clients re-announce).
+    pub async fn restore(&self, doc_id: &str) -> bool {
+        let Some(path) = self.persist_path(doc_id) else {
+            return false;
+        };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            return false;
+        };
+        let Ok(snap) = serde_json::from_slice::<CollabSnapshot>(&bytes) else {
+            return false;
+        };
+        if snap.doc.rev == 0 && snap.doc.text.is_empty() {
+            return false;
+        }
+        let mut doc = snap.doc;
+        doc.presence.clear(); // timestamps are stale after a restart
+        let mut docs = self.docs.lock().unwrap();
+        // A concurrent in-flight session (live presence) outranks the disk.
+        if docs.get(doc_id).is_some_and(|d| d.rev > 0) {
+            return false;
+        }
+        let mut restored = doc.clone();
+        docs.insert(doc_id.to_string(), std::mem::take(&mut restored));
+        true
     }
 
     fn ensure_locked<'a>(
@@ -155,6 +414,8 @@ impl CollabHub {
             doc.seen.insert(key);
             // best-effort text projection: apply the op to local text
             project_op(&mut doc.text, op);
+            // mirror onto the durable tombstone-RGA (same positions)
+            doc.rga.apply_op(client_id, op);
             doc.log.push(op.clone());
             doc.rev += 1;
             applied.push(op.clone());
@@ -242,6 +503,7 @@ impl CollabHub {
             if let Some(key) = Self::op_key(&op) {
                 if doc.seen.insert(key) {
                     project_op(&mut doc.text, &op);
+                    doc.rga.apply_op(_client_id, &op);
                     doc.log.push(op.clone());
                     doc.rev += 1;
                     applied.push(op);
@@ -271,6 +533,7 @@ impl CollabHub {
                 log: Vec::new(),
                 seen: std::collections::HashSet::new(),
                 presence: HashMap::new(),
+                rga: RgaSeq::from_text(text),
             };
             docs.insert(doc_id.to_string(), doc);
         }
@@ -477,5 +740,90 @@ mod tests {
         assert_eq!(clients.len(), 2);
         let bob = clients.iter().find(|c| c["client"] == "c2").unwrap();
         assert!(bob.get("avatar").is_none());
+    }
+
+    #[test]
+    fn rga_mirror_tracks_text_after_sync_and_delete() {
+        let hub = CollabHub::new();
+        hub.sync_text("doc-rga", "c1", "hello world");
+        hub.sync_text("doc-rga", "c2", "hello brave new world");
+        {
+            let docs = hub.docs.lock().unwrap();
+            let d = docs.get("doc-rga").unwrap();
+            assert_eq!(d.rga.text(), d.text, "RGA projection must equal hub text");
+            assert!(d.rga.nodes.iter().any(|n| !n.tombstone));
+        }
+        // Delete the extra words back out: nodes are tombstoned, never removed.
+        hub.sync_text("doc-rga", "c1", "hello world");
+        {
+            let docs = hub.docs.lock().unwrap();
+            let d = docs.get("doc-rga").unwrap();
+            assert_eq!(d.rga.text(), d.text);
+            assert!(
+                d.rga.nodes.iter().any(|n| n.tombstone),
+                "deletes must leave tombstones, not shrink the RGA"
+            );
+        }
+    }
+
+    #[test]
+    fn rga_applies_external_ops_with_tombstones() {
+        let hub = CollabHub::new();
+        let op1 =
+            json!({"t":"insert","s":"a","b":0,"n":5,"chars":"hello","originSite":"","originSeq":0});
+        hub.apply_ops("doc-op", "a", std::slice::from_ref(&op1), None);
+        let del = json!({"t":"delete","s":"b","ids":[["0-1",1],["0-3",3]]});
+        hub.apply_ops("doc-op", "b", std::slice::from_ref(&del), None);
+        {
+            let docs = hub.docs.lock().unwrap();
+            let d = docs.get("doc-op").unwrap();
+            assert_eq!(d.text, "hlo");
+            assert_eq!(d.rga.text(), d.text);
+            assert_eq!(d.rga.nodes.len(), 5, "tombstones stay in the RGA");
+            assert_eq!(d.rga.nodes.iter().filter(|n| n.tombstone).count(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_snapshot_restores_after_restart() {
+        let dir = std::env::temp_dir()
+            .join("wo-collab-test")
+            .join(format!("{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let persist_dir = dir.join("collab");
+
+        let hub = CollabHub {
+            docs: Mutex::new(HashMap::new()),
+            tx: Mutex::new(HashMap::new()),
+            persist_dir: Some(persist_dir.clone()),
+        };
+        hub.sync_text("doc-d", "c1", "durable text");
+        hub.sync_text("doc-d", "c2", "durable edited text");
+        assert_eq!(hub.rev("doc-d"), 2);
+        hub.persist("doc-d").await;
+        assert!(
+            persist_dir.join("doc-d.json").exists(),
+            "snapshot file must be written"
+        );
+
+        // Simulate a docserver restart: a fresh hub with the same data dir.
+        let hub2 = CollabHub {
+            docs: Mutex::new(HashMap::new()),
+            tx: Mutex::new(HashMap::new()),
+            persist_dir: Some(persist_dir.clone()),
+        };
+        assert!(
+            hub2.restore("doc-d").await,
+            "restore must load the snapshot"
+        );
+        assert_eq!(hub2.rev("doc-d"), 2);
+        assert_eq!(hub2.state("doc-d")["text"], "durable edited text");
+        // Dedup keys survive: re-applying an already-seen op is a no-op.
+        let op = json!({"t":"insert","s":"c2","b":8,"n":7,"chars":"edited ","originSite":"","originSeq":0});
+        let r = hub2.apply_ops("doc-d", "c2", std::slice::from_ref(&op), None);
+        assert_eq!(r["applied"].as_array().unwrap().len(), 0);
+        assert_eq!(hub2.rev("doc-d"), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

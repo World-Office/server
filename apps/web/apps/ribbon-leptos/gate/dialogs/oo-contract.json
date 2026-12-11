@@ -1,0 +1,1411 @@
+{
+ "version": 1,
+ "dialogs": {
+  "search": {
+   "oo": "web-apps/common/main/lib/view/SearchDialog.js",
+   "locale": "Common.UI.SearchDialog",
+   "title": "Find and replace",
+   "entries": [
+    "Toolbar Find button (Common.Controllers.Find, Ctrl+F)",
+    "Toolbar Replace button (Common.Controllers.Find, Ctrl+H)"
+   ],
+   "open": [
+    [
+     "#replace"
+    ],
+    [
+     "#find"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textHighlight",
+     "label": "Highlight results",
+     "kind": "choice",
+     "wo": "#find-highlight"
+    },
+    {
+     "key": "textMatchCase",
+     "label": "Case sensitive",
+     "kind": "bool",
+     "wo": "#find-case"
+    },
+    {
+     "key": "textReplaceDef",
+     "label": "Enter the replacement text",
+     "kind": "text",
+     "wo": "#replace-with",
+     "via": "placeholder"
+    },
+    {
+     "key": "textSearchStart",
+     "label": "Enter your text here",
+     "kind": "text",
+     "wo": "#find-what",
+     "via": "placeholder"
+    },
+    {
+     "key": "textTitle",
+     "label": "Find and replace",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
+    },
+    {
+     "key": "textTitle2",
+     "label": "Find",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:1"
+    },
+    {
+     "key": "textWholeWords",
+     "label": "Whole words only",
+     "kind": "bool",
+     "wo": "#find-whole"
+    },
+    {
+     "key": "txtBtnHideReplace",
+     "label": "Hide Replace",
+     "kind": "button",
+     "wo": "#find-hide-replace"
+    },
+    {
+     "key": "txtBtnReplace",
+     "label": "Replace",
+     "kind": "button",
+     "wo": "#replace-once"
+    },
+    {
+     "key": "txtBtnReplaceAll",
+     "label": "Replace all",
+     "kind": "button",
+     "wo": "#replace-all"
+    },
+    {
+     "key": "txtReplace",
+     "label": "Replace",
+     "kind": "text",
+     "wo": "#replace-with"
+    },
+    {
+     "key": "txtSearch",
+     "label": "Search",
+     "kind": "text",
+     "wo": "#find-what"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 12,
+   "status": "shipped"
+  },
+  "paragraph": {
+   "oo": "web-apps/documenteditor/main/app/view/ParagraphSettingsAdvanced.js",
+   "locale": "DE.Views.ParagraphSettingsAdvanced",
+   "title": "Paragraph - advanced settings",
+   "entries": [
+    "Right panel 'Show advanced settings' (view/ParagraphSettings.js)",
+    "Context menu 'Advanced settings' (controller/DocumentHolderExt.js)"
+   ],
+   "open": [
+    [
+     "contextmenu:.page canvas",
+     "#ctx-menu [role=menuitem]:has-text('Paragraph advanced settings')"
+    ],
+    [
+     "[role=tab]#tab-home",
+     "#para-settings"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "strBreakBefore",
+     "label": "Page break before",
+     "kind": "bool",
+     "wo": "#para-page-break-before",
+     "tab": 1
+    },
+    {
+     "key": "strIndentsLeftText",
+     "label": "Left",
+     "kind": "bool",
+     "wo": "#para-indent-left",
+     "tab": 0
+    },
+    {
+     "key": "strIndentsRightText",
+     "label": "Right",
+     "kind": "bool",
+     "wo": "#para-indent-right",
+     "tab": 0
+    },
+    {
+     "key": "strIndentsSpacingAfter",
+     "label": "After",
+     "kind": "bool",
+     "wo": "#para-space-after",
+     "tab": 0
+    },
+    {
+     "key": "strIndentsSpacingBefore",
+     "label": "Before",
+     "kind": "bool",
+     "wo": "#para-space-before",
+     "tab": 0
+    },
+    {
+     "key": "strKeepLines",
+     "label": "Keep lines together",
+     "kind": "bool",
+     "wo": "#para-keep-lines",
+     "tab": 1
+    },
+    {
+     "key": "strKeepNext",
+     "label": "Keep with next",
+     "kind": "bool",
+     "wo": "#para-keep-next",
+     "tab": 1
+    },
+    {
+     "key": "strOrphan",
+     "label": "Orphan control",
+     "kind": "bool",
+     "wo": "#para-orphan-control",
+     "tab": 1
+    },
+    {
+     "key": "strParagraphIndents",
+     "label": "Indents & spacing",
+     "kind": "bool",
+     "wo": "#dialog-paragraph-tab-0"
+    },
+    {
+     "key": "strParagraphLine",
+     "label": "Line & page breaks",
+     "kind": "bool",
+     "wo": "#dialog-paragraph-tab-1"
+    },
+    {
+     "key": "strSomeParagraphSpace",
+     "label": "Don't add interval between paragraphs of the same style",
+     "kind": "bool",
+     "wo": "#para-no-interval",
+     "tab": 0
+    },
+    {
+     "key": "textAtLeast",
+     "label": "At least",
+     "kind": "choice",
+     "wo": "#para-line-rule",
+     "tab": 0
+    },
+    {
+     "key": "textAuto",
+     "label": "Multiple",
+     "kind": "choice",
+     "wo": "#para-line-rule",
+     "tab": 0
+    },
+    {
+     "key": "textExact",
+     "label": "Exactly",
+     "kind": "choice",
+     "wo": "#para-line-rule",
+     "tab": 0
+    },
+    {
+     "key": "textFirstLine",
+     "label": "First line",
+     "kind": "choice",
+     "wo": "#para-special",
+     "tab": 0
+    },
+    {
+     "key": "textHanging",
+     "label": "Hanging",
+     "kind": "choice",
+     "wo": "#para-special",
+     "tab": 0
+    },
+    {
+     "key": "textJustified",
+     "label": "Justified",
+     "kind": "choice",
+     "wo": "#para-align",
+     "tab": 0
+    },
+    {
+     "key": "textNoneSpecial",
+     "label": "(none)",
+     "kind": "choice",
+     "wo": "#para-special",
+     "tab": 0
+    },
+    {
+     "key": "textTabCenter",
+     "label": "Center",
+     "kind": "choice",
+     "wo": "#para-align",
+     "tab": 0
+    },
+    {
+     "key": "textTabLeft",
+     "label": "Left",
+     "kind": "choice",
+     "wo": "#para-align",
+     "tab": 0
+    },
+    {
+     "key": "textTabRight",
+     "label": "Right",
+     "kind": "choice",
+     "wo": "#para-align",
+     "tab": 0
+    },
+    {
+     "key": "textTitle",
+     "label": "Paragraph - advanced settings",
+     "kind": "choice",
+     "wo": "#dialog-title"
+    },
+    {
+     "key": "txtAutoText",
+     "label": "Auto",
+     "kind": "text",
+     "wo": "#para-space-before",
+     "tab": 0,
+     "via": "placeholder"
+    }
+   ],
+   "deferred": [
+    {
+     "key": "strAllCaps",
+     "label": "All caps",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strBorders",
+     "label": "Borders & Fill",
+     "reason": "the Borders & Fill tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+    },
+    {
+     "key": "strDoubleStrike",
+     "label": "Double strikethrough",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strMargins",
+     "label": "Paddings",
+     "reason": "the Paddings tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+    },
+    {
+     "key": "strParagraphFont",
+     "label": "Font",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+    },
+    {
+     "key": "strSmallCaps",
+     "label": "Small caps",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strStrike",
+     "label": "Strikethrough",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strSubscript",
+     "label": "Subscript",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strSuperscript",
+     "label": "Superscript",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "strSuppressLineNumbers",
+     "label": "Suppress line numbers",
+     "reason": "the layout has no line numbering to suppress, so a field would be ignored (honesty rule)"
+    },
+    {
+     "key": "strTabs",
+     "label": "Tabs",
+     "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+    },
+    {
+     "key": "textAll",
+     "label": "All",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textBodyText",
+     "label": "Basic text",
+     "reason": "Outline level: the model carries outline_level but neither the paragraph serializer (w:outlineLvl) nor the layout consume it, so a field would be ignored (honesty rule)"
+    },
+    {
+     "key": "textContext",
+     "label": "Contextual",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textContextDiscret",
+     "label": "Contextual and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textContextHistDiscret",
+     "label": "Contextual, historical and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textContextHistorical",
+     "label": "Contextual and historical",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textDirLtr",
+     "label": "Left-to-right",
+     "reason": "Text direction: the engine parses w:bidi but the line breaker renders no RTL direction, so a field would be ignored (honesty rule)"
+    },
+    {
+     "key": "textDirRtl",
+     "label": "Right-to-left",
+     "reason": "Text direction: the engine parses w:bidi but the line breaker renders no RTL direction, so a field would be ignored (honesty rule)"
+    },
+    {
+     "key": "textDiscret",
+     "label": "Discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textHistorical",
+     "label": "Historical",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textHistoricalDiscret",
+     "label": "Historical and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textLevel",
+     "label": "Level",
+     "reason": "Outline level: the model carries outline_level but neither the paragraph serializer (w:outlineLvl) nor the layout consume it, so a field would be ignored (honesty rule)"
+    },
+    {
+     "key": "textNone",
+     "label": "None",
+     "reason": "the Tabs tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only)"
+    },
+    {
+     "key": "textStandard",
+     "label": "Standard only",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardContext",
+     "label": "Standard and contextual",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardContextDiscret",
+     "label": "Standard, contextual and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardContextHist",
+     "label": "Standard, contextual and historical",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardDiscret",
+     "label": "Standard and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardHistDiscret",
+     "label": "Standard, historical and discretionary",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    },
+    {
+     "key": "textStandardHistorical",
+     "label": "Standard and historical",
+     "reason": "the Font tab is deferred by the spec (Spec §5 D2 ships Indents & spacing + Line & page breaks only); the run-font family lives on the ribbon's Font group"
+    }
+   ],
+   "oo_key_count": 54,
+   "status": "shipped",
+   "extra_inputs": [
+    "#para-special-by",
+    "#para-line-value"
+   ],
+   "extra_inputs_note": "OO labels these two spinners from its HTML template (numSpecialBy, the line-rule value) — they carry no DE.Views.ParagraphSettingsAdvanced locale key, so they are declared here instead of in fields."
+  },
+  "link": {
+   "oo": "web-apps/documenteditor/main/app/view/HyperlinkSettingsDialog.js",
+   "locale": "DE.Views.HyperlinkSettingsDialog",
+   "title": "Link settings",
+   "entries": [
+    "Insert > Link (controller/Toolbar.js)",
+    "Context menu Hyperlink / Edit Hyperlink (controller/Links.js)"
+   ],
+   "open": [
+    [
+     "contextmenu:.page canvas",
+     "#ctx-menu [role=menuitem]:has-text('Link')"
+    ],
+    [
+     "[role=tab]#tab-insert",
+     "#insert-link"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textDefault",
+     "label": "Selected text fragment",
+     "kind": "choice",
+     "wo": "#link-place"
+    },
+    {
+     "key": "textDisplay",
+     "label": "Display",
+     "kind": "choice",
+     "wo": "#link-display"
+    },
+    {
+     "key": "textExternal",
+     "label": "External link",
+     "kind": "choice",
+     "wo": "#link-external"
+    },
+    {
+     "key": "textInternal",
+     "label": "Place in document",
+     "kind": "choice",
+     "wo": "#link-internal"
+    },
+    {
+     "key": "textTitle",
+     "label": "Link settings",
+     "kind": "choice",
+     "wo": "#dialog-title"
+    },
+    {
+     "key": "textTooltip",
+     "label": "ScreenTip text",
+     "kind": "choice",
+     "wo": "#link-tooltip"
+    },
+    {
+     "key": "textUrl",
+     "label": "Link to",
+     "kind": "choice",
+     "wo": "#link-address"
+    },
+    {
+     "key": "txtBeginning",
+     "label": "Beginning of document",
+     "kind": "text",
+     "wo": "#link-place"
+    },
+    {
+     "key": "txtBookmarks",
+     "label": "Bookmarks",
+     "kind": "text",
+     "wo": "#link-place"
+    },
+    {
+     "key": "txtHeadings",
+     "label": "Headings",
+     "kind": "text",
+     "wo": "#link-place"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 10,
+   "status": "shipped"
+  },
+  "margins": {
+   "oo": "web-apps/documenteditor/main/app/view/PageMarginsDialog.js",
+   "locale": "DE.Views.PageMarginsDialog",
+   "title": "Margins",
+   "entries": [
+    "Layout > Margins dropdown, last item (controller/Toolbar.js)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#page-margins-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textBottom",
+     "label": "Bottom",
+     "kind": "number",
+     "wo": "#margins-bottom"
+    },
+    {
+     "key": "textLandscape",
+     "label": "Landscape",
+     "kind": "choice",
+     "wo": "#margins-orientation"
+    },
+    {
+     "key": "textLeft",
+     "label": "Left",
+     "kind": "number",
+     "wo": "#margins-left"
+    },
+    {
+     "key": "textMultiplePages",
+     "label": "Multiple pages",
+     "kind": "choice",
+     "wo": "#margins-multiple"
+    },
+    {
+     "key": "textNormal",
+     "label": "Normal",
+     "kind": "choice",
+     "wo": "#margins-multiple"
+    },
+    {
+     "key": "textOrientation",
+     "label": "Orientation",
+     "kind": "choice",
+     "wo": "#margins-orientation"
+    },
+    {
+     "key": "textPortrait",
+     "label": "Portrait",
+     "kind": "choice",
+     "wo": "#margins-orientation"
+    },
+    {
+     "key": "textPreview",
+     "label": "Preview",
+     "kind": "choice",
+     "wo": "#margins-preview"
+    },
+    {
+     "key": "textRight",
+     "label": "Right",
+     "kind": "number",
+     "wo": "#margins-right"
+    },
+    {
+     "key": "textTitle",
+     "label": "Margins",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
+    },
+    {
+     "key": "textTop",
+     "label": "Top",
+     "kind": "number",
+     "wo": "#margins-top"
+    }
+   ],
+   "deferred": [
+    {
+     "key": "textGutterPosition",
+     "label": "Gutter position",
+     "reason": "the engine lays out no gutter (the geometry record and the persisted sectPr keep w:gutter 0), so a gutter-position choice would be a field the engine ignores (honesty rule)"
+    },
+    {
+     "key": "textInside",
+     "label": "Inside",
+     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
+    },
+    {
+     "key": "textMirrorMargins",
+     "label": "Mirror margins",
+     "reason": "Mirror margins is a per-page alternating inside/outside margin layout; the engine's layout has one margin per side and no inside/outside pair, so the choice would be a dead field (honesty rule)"
+    },
+    {
+     "key": "textOutside",
+     "label": "Outside",
+     "reason": "Inside/Outside margins only exist under Mirror margins, which the engine cannot honour (see textMirrorMargins) — declared, not shown"
+    },
+    {
+     "key": "txtMarginsH",
+     "label": "Top and bottom margins are too high for a given page height",
+     "reason": "OO's validation warning when the top+bottom margins exceed the page height; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
+    },
+    {
+     "key": "txtMarginsW",
+     "label": "Left and right margins are too wide for a given page width",
+     "reason": "OO's validation warning when the left+right margins exceed the page width; the engine lays out oversized margins with a clamped content box and no warning — not implemented"
+    }
+   ],
+   "oo_key_count": 17,
+   "status": "shipped"
+  },
+  "size": {
+   "oo": "web-apps/documenteditor/main/app/view/PageSizeDialog.js",
+   "locale": "DE.Views.PageSizeDialog",
+   "title": "Page size",
+   "entries": [
+    "Layout > Size dropdown, last item (controller/Toolbar.js)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#page-size-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textHeight",
+     "label": "Height",
+     "kind": "number",
+     "wo": "#size-height"
+    },
+    {
+     "key": "textPreset",
+     "label": "Preset",
+     "kind": "choice",
+     "wo": "#size-preset"
+    },
+    {
+     "key": "textTitle",
+     "label": "Page size",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
+    },
+    {
+     "key": "textWidth",
+     "label": "Width",
+     "kind": "number",
+     "wo": "#size-width"
+    },
+    {
+     "key": "txtCustom",
+     "label": "Custom",
+     "kind": "text",
+     "wo": "#size-preset"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 5,
+   "status": "shipped"
+  },
+  "list": {
+   "oo": "web-apps/documenteditor/main/app/view/ListSettingsDialog.js",
+   "locale": "DE.Views.ListSettingsDialog",
+   "title": "List settings",
+   "entries": [
+    "Home > Paragraph > List settings ... (the WO ribbon button — OO reaches the same dialog from the bullets/numbering dropdown, controller/Toolbar.js, and the WO ribbon has no dropdown)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-home",
+     "#list-settings-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textCenter",
+     "label": "Center",
+     "kind": "choice",
+     "wo": "#list-align"
+    },
+    {
+     "key": "textLeft",
+     "label": "Left",
+     "kind": "choice",
+     "wo": "#list-align"
+    },
+    {
+     "key": "textPreview",
+     "label": "Preview",
+     "kind": "choice",
+     "wo": "#list-preview"
+    },
+    {
+     "key": "textRight",
+     "label": "Right",
+     "kind": "choice",
+     "wo": "#list-align"
+    },
+    {
+     "key": "textSelectLevel",
+     "label": "Select level",
+     "kind": "choice",
+     "wo": "#list-level"
+    },
+    {
+     "key": "textSpace",
+     "label": "Space",
+     "kind": "choice",
+     "wo": "#list-follow"
+    },
+    {
+     "key": "textTab",
+     "label": "Tab character",
+     "kind": "choice",
+     "wo": "#list-follow"
+    },
+    {
+     "key": "txtAlign",
+     "label": "Alignment",
+     "kind": "text",
+     "wo": "#list-align"
+    },
+    {
+     "key": "txtAlignAt",
+     "label": "at",
+     "kind": "text",
+     "wo": "#list-align-at"
+    },
+    {
+     "key": "txtFollow",
+     "label": "Follow number with",
+     "kind": "text",
+     "wo": "#list-follow"
+    },
+    {
+     "key": "txtInclcudeLevel",
+     "label": "Include level number",
+     "kind": "text",
+     "wo": "#list-include-level"
+    },
+    {
+     "key": "txtIndent",
+     "label": "Text indent",
+     "kind": "text",
+     "wo": "#list-indent"
+    },
+    {
+     "key": "txtNumFormatString",
+     "label": "Number format",
+     "kind": "text",
+     "wo": "#list-format"
+    },
+    {
+     "key": "txtRestart",
+     "label": "Restart list",
+     "kind": "text",
+     "wo": "#list-restart"
+    },
+    {
+     "key": "txtStart",
+     "label": "Start at",
+     "kind": "text",
+     "wo": "#list-start"
+    },
+    {
+     "key": "txtTitle",
+     "label": "List settings",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
+    },
+    {
+     "key": "txtType",
+     "label": "Type",
+     "kind": "text",
+     "wo": "#list-type"
+    }
+   ],
+   "deferred": [
+    {
+     "key": "textAuto",
+     "label": "Automatic",
+     "reason": "a bullet-font choice in the symbol picker (Wingdings \"Automatic\"); the engine has no symbol picker"
+    },
+    {
+     "key": "textBold",
+     "label": "Bold",
+     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+    },
+    {
+     "key": "textHide",
+     "label": "Hide settings",
+     "reason": "OO's collapse toggle for its two-pane dialog; the WO dialog is one pane showing everything it honours"
+    },
+    {
+     "key": "textItalic",
+     "label": "Italic",
+     "reason": "the number's font style lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+    },
+    {
+     "key": "textMore",
+     "label": "Show more settings",
+     "reason": "OO's expand toggle (the same pane switch as textHide); the WO dialog shows everything it honours at once"
+    },
+    {
+     "key": "txtColor",
+     "label": "Color",
+     "reason": "the number's color lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+    },
+    {
+     "key": "txtFontName",
+     "label": "Font",
+     "reason": "the number's typeface lives in the level's w:rPr, which the numbering model does not carry — the serializer would drop it"
+    },
+    {
+     "key": "txtLikeText",
+     "label": "Like a text",
+     "reason": "a symbol-picker option (enter a text as the bullet); the engine has no symbol picker"
+    },
+    {
+     "key": "txtMoreTypes",
+     "label": "More types",
+     "reason": "OO's extra-format picker entry; the engine spells exactly the five counter families plus the bullet glyphs, which the Number format combo shows in full"
+    },
+    {
+     "key": "txtNewBullet",
+     "label": "New bullet",
+     "reason": "OO's symbol-picker section (a Wingdings character grid); the engine has no symbol picker"
+    },
+    {
+     "key": "txtNone",
+     "label": "None",
+     "reason": "a bullet-picker choice (no marker at all); the model's bullet families are what the layout draws and no 'none' bullet exists in the picker"
+    },
+    {
+     "key": "txtNumFormat",
+     "label": "txtNumFormat",
+     "reason": "an internal OO field id with no visible label in the dialog (the locale has no key for it); the WO dialog has ONE visible Number format combo (txtNumFormatString) for the same picker"
+    },
+    {
+     "key": "txtSize",
+     "label": "Size",
+     "reason": "the bullet character's font size lives in the level's w:rPr, which the numbering model (DocxNumLevel) does not carry — the serializer would drop it"
+    },
+    {
+     "key": "txtSymbol",
+     "label": "Symbol",
+     "reason": "the engine has no symbol picker; the bullet glyphs are the renderer's fixed •◦▪ cycle, offered directly in the Number format combo"
+    },
+    {
+     "key": "txtTabStop",
+     "label": "Add tab stop at",
+     "reason": "the tab stop would live on the level paragraph properties, which DocxNumLevel does not carry (the serializer would drop it)"
+    }
+   ],
+   "oo_key_count": 32,
+   "status": "shipped"
+  },
+  "toc": {
+   "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js",
+   "locale": "DE.Views.TableOfContentsSettings",
+   "title": "Table of contents",
+   "entries": [
+    "References > Table of Contents > the dialog command (controller/Links.js)",
+    "the WO ribbon button References > Table of contents ... next to insertToc"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#toc-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "strShowPages",
+     "label": "Show page numbers",
+     "kind": "bool",
+     "wo": "#toc-show-pages",
+     "tab": 0
+    },
+    {
+     "key": "strAlign",
+     "label": "Right align page numbers",
+     "kind": "bool",
+     "wo": "#toc-right-align",
+     "tab": 0
+    },
+    {
+     "key": "strLinks",
+     "label": "Format table of contents as links",
+     "kind": "bool",
+     "wo": "#toc-links",
+     "tab": 0
+    },
+    {
+     "key": "textRadioLevels",
+     "label": "Outline levels",
+     "kind": "choice",
+     "wo": "#toc-levels",
+     "tab": 0
+    },
+    {
+     "key": "textTitle",
+     "label": "Table of contents",
+     "kind": "choice",
+     "wo": "#dialog-toc-tab-0"
+    },
+    {
+     "key": "textTitleTOF",
+     "label": "Table of figures",
+     "kind": "choice",
+     "wo": "#dialog-toc-tab-1"
+    },
+    {
+     "key": "textRadioCaption",
+     "label": "Caption",
+     "kind": "choice",
+     "wo": "#toc-caption",
+     "tab": 1
+    },
+    {
+     "key": "textFigure",
+     "label": "Figure",
+     "kind": "choice",
+     "wo": "#toc-caption",
+     "tab": 1
+    },
+    {
+     "key": "textEquation",
+     "label": "Equation",
+     "kind": "choice",
+     "wo": "#toc-caption",
+     "tab": 1
+    },
+    {
+     "key": "textTable",
+     "label": "Table",
+     "kind": "choice",
+     "wo": "#toc-caption",
+     "tab": 1
+    },
+    {
+     "key": "strFullCaption",
+     "label": "Include label and number",
+     "kind": "bool",
+     "wo": "#toc-full-caption",
+     "tab": 1
+    },
+    {
+     "key": "strLinksOF",
+     "label": "Format table of figures as links",
+     "kind": "bool",
+     "wo": "#toc-links-of",
+     "tab": 1
+    }
+   ],
+   "deferred": [
+    {
+     "key": "textRadioStyles",
+     "label": "Selected styles",
+     "reason": "the engine collects entries from the paragraphs' outline levels only; building the table from arbitrarily chosen named styles is not implemented"
+    },
+    {
+     "key": "textRadioStyle",
+     "label": "Style",
+     "reason": "same collection limit as Selected styles — the table is built from outline levels, not from per-style mappings"
+    },
+    {
+     "key": "txtCurrent",
+     "label": "Current",
+     "reason": "the Format presets are presentation-only in the engine: the row builder has no format variants, so no preset (including keeping a current one) is honoured"
+    },
+    {
+     "key": "txtSimple",
+     "label": "Simple",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtOnline",
+     "label": "Online",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtClassic",
+     "label": "Classic",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtDistinctive",
+     "label": "Distinctive",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtCentered",
+     "label": "Centered",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtFormal",
+     "label": "Formal",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtStandard",
+     "label": "Standard",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "txtModern",
+     "label": "Modern",
+     "reason": "presentation preset the engine cannot apply as a row format"
+    },
+    {
+     "key": "textNone",
+     "label": "None",
+     "reason": "a label-less table of figures is not offered — the engine collects the captions of one named label ( TOC \\c / \\a )"
+    }
+   ],
+   "oo_key_count": 24,
+   "status": "shipped"
+  },
+  "columns": {
+   "oo": "web-apps/documenteditor/main/app/view/CustomColumnsDialog.js",
+   "locale": "DE.Views.CustomColumnsDialog",
+   "title": "Columns",
+   "entries": [
+    "Layout > Columns (controller/Toolbar.js)",
+    "Context menu Columns (DocumentHolderExt.js)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#columns"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textColumns",
+     "label": "Number of columns",
+     "kind": "choice",
+     "wo": "#columns-count"
+    },
+    {
+     "key": "textWidth",
+     "label": "Width",
+     "kind": "number",
+     "wo": "#columns-width"
+    },
+    {
+     "key": "textTitleSpacing",
+     "label": "Spacing",
+     "kind": "number",
+     "wo": "#columns-spacing"
+    },
+    {
+     "key": "textEqualWidth",
+     "label": "Equal column width",
+     "kind": "bool",
+     "wo": "#columns-equal"
+    },
+    {
+     "key": "textSeparator",
+     "label": "Column divider",
+     "kind": "bool",
+     "wo": "#columns-divider"
+    },
+    {
+     "key": "textTitle",
+     "label": "Columns",
+     "kind": "text",
+     "wo": "#dialog-title",
+     "via": "title:0"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 6,
+   "status": "shipped"
+  },
+  "caption": {
+   "oo": "web-apps/documenteditor/main/app/view/CaptionDialog.js",
+   "locale": "DE.Views.CaptionDialog",
+   "title": "Insert caption",
+   "entries": [
+    "References > Insert Caption (the OO dialog this golden measures, census-oo-dialogs.json)",
+    "the WO ribbon button References > Caption ... next to insertCaption"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#caption-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textCaption",
+     "label": "Caption",
+     "kind": "text",
+     "wo": "#caption-text"
+    },
+    {
+     "key": "textLabel",
+     "label": "Label",
+     "kind": "choice",
+     "wo": "#caption-label"
+    },
+    {
+     "key": "textExclude",
+     "label": "Exclude label from caption",
+     "kind": "bool",
+     "wo": "#caption-exclude-label"
+    },
+    {
+     "key": "textNumbering",
+     "label": "Numbering",
+     "kind": "choice",
+     "wo": "#caption-numbering"
+    },
+    {
+     "key": "textChapterInc",
+     "label": "Include chapter number",
+     "kind": "bool",
+     "wo": "#caption-include-chapter"
+    },
+    {
+     "key": "textChapter",
+     "label": "Chapter starts with style",
+     "kind": "text",
+     "wo": "#caption-chapter-style"
+    },
+    {
+     "key": "textSeparator",
+     "label": "Use separator",
+     "kind": "choice",
+     "wo": "#caption-separator"
+    }
+   ],
+   "deferred": [
+    {
+     "key": "textInsert",
+     "label": "Insert",
+     "reason": "the engine lands the caption after the caret's block (OO's 'after' position); a before-the-current-paragraph placement is not implemented"
+    }
+   ],
+   "oo_key_count": 8,
+   "status": "shipped"
+  },
+  "crossref": {
+   "oo": "web-apps/documenteditor/main/app/view/CrossReferenceDialog.js",
+   "locale": "DE.Views.CrossReferenceDialog",
+   "title": "Cross-reference",
+   "entries": [
+    "References > Cross-reference (the OO dialog this golden measures, census-oo-dialogs.json)",
+    "the WO ribbon button References > Cross-reference ... next to insertCrossReference"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#crossref-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "txtType",
+     "label": "Reference type",
+     "kind": "choice",
+     "wo": "#crossref-type"
+    },
+    {
+     "key": "txtReference",
+     "label": "Insert reference to",
+     "kind": "choice",
+     "wo": "#crossref-target"
+    },
+    {
+     "key": "textInsertAs",
+     "label": "Insert as link",
+     "kind": "bool",
+     "wo": "#crossref-link"
+    },
+    {
+     "key": "textIncludeAbove",
+     "label": "Include above/below",
+     "kind": "bool",
+     "wo": "#crossref-above-below"
+    },
+    {
+     "key": "textSeparate",
+     "label": "Separate numbers with",
+     "kind": "bool",
+     "wo": "#crossref-separate"
+    }
+   ],
+   "deferred": [],
+   "oo_key_count": 5,
+   "status": "shipped"
+  },
+  "figures": {
+   "oo": "web-apps/documenteditor/main/app/view/TableOfContentsSettings.js (type 1 — the same view, the figures window)",
+   "locale": "DE.Views.TableOfContentsSettings",
+   "title": "Table of figures",
+   "dom": "toc",
+   "entries": [
+    "References > Captions > Table of Figures (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO figures tab of the Table of contents dialog (one window, two tabs — OO's two windows share this shell)"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#toc-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "strShowPages",
+     "label": "Show page numbers",
+     "kind": "bool",
+     "wo": "#tof-show-pages",
+     "tab": 1
+    },
+    {
+     "key": "strAlign",
+     "label": "Right align page numbers",
+     "kind": "bool",
+     "wo": "#tof-right-align",
+     "tab": 1
+    },
+    {
+     "key": "textLeader",
+     "label": "Leader",
+     "kind": "choice",
+     "wo": "#tof-leader",
+     "tab": 1
+    },
+    {
+     "key": "strLinksOF",
+     "label": "Format table of figures as links",
+     "kind": "bool",
+     "wo": "#toc-links-of",
+     "tab": 1
+    },
+    {
+     "key": "textBuildTableOF",
+     "label": "Build table of figures from",
+     "kind": "choice",
+     "wo": "#tof-build-caption",
+     "tab": 1
+    },
+    {
+     "key": "strFullCaption",
+     "label": "Include label and number",
+     "kind": "bool",
+     "wo": "#toc-full-caption",
+     "tab": 1
+    }
+   ],
+   "extra_inputs": [
+    "#toc-caption"
+   ],
+   "notes": "the census records the build-from radio branch as one key (textBuildTableOF); the caption-label combo that branch reveals (Figure / Equation / Table) is the extra input #toc-caption, its option labels the census's textFigure / textEquation / textTable strings",
+   "deferred": [
+    {
+     "key": "textStyles",
+     "label": "Styles",
+     "reason": "the engine collects the captions of one named label (the TOC \\c / \\a pair); building the table from paragraphs flagged with a chosen style is not implemented, so the Style branch of the build-from radio and the style list are not offered"
+    }
+   ],
+   "oo_key_count": 7,
+   "status": "shipped"
+  },
+  "bookmarks": {
+   "oo": "web-apps/documenteditor/main/app/view/BookmarksDialog.js (window-bookmarks)",
+   "locale": "DE.Views.BookmarksDialog",
+   "title": "Bookmarks",
+   "entries": [
+    "Insert > Link split button > Bookmark (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the References tab's 'Bookmarks ...' button next to Bookmark"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-references",
+     "#bookmarks-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textSort",
+     "label": "Sort by",
+     "kind": "choice",
+     "wo": "#bookmarks-sort"
+    },
+    {
+     "key": "textHidden",
+     "label": "Hidden bookmarks",
+     "kind": "bool",
+     "wo": "#bookmarks-hidden"
+    }
+   ],
+   "extra_inputs": [
+    "#bookmarks-name",
+    "#bookmarks-position",
+    "#bookmarks-list"
+   ],
+   "notes": "the census records the sort radio as ONE key (textSort — 'Sort by' is the group label; the options are textName/Name and textLocation/Location, so the second radio is #bookmarks-position) and the flag as the other; the name input (textBookmarkName) and the list (the view template's bookmarks-list) have no locale key, like the figures golden's caption combo — the five buttons (Add/Go to/Get link/Delete/Close) are probed in the behaviour",
+   "deferred": [],
+   "oo_key_count": 2,
+   "status": "shipped"
+  },
+  "datetime": {
+   "oo": "web-apps/documenteditor/main/app/view/DateTimeDialog.js (window-date-time)",
+   "locale": "DE.Views.DateTimeDialog",
+   "title": "Date & time",
+   "entries": [
+    "Insert > Text group > Date & time (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the Insert tab's 'Date and time ...' button in the Text group"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-insert",
+     "#date-time-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textFormat",
+     "label": "Formats",
+     "kind": "choice",
+     "wo": "#datetime-format"
+    },
+    {
+     "key": "textUpdate",
+     "label": "Update automatically",
+     "kind": "bool",
+     "wo": "#datetime-update"
+    }
+   ],
+   "notes": "the census records ONE key (textUpdate) — OO's format picker is a ListView whose entries are today's examples (no per-entry key), so the picker ships as the one declared WO field (textFormat, the dialog's Formats label); its option VALUES are the pictures the engine honours, its option texts the engine's own examples. WO offers OO's English list (c_oAscDateTimeFormat[0x0409]); the Language combo (textLang) is not shipped — the engine's picture rules are the English ones. 'Set as default' (#datetime-default, no locale key) is probed in the behaviour: reopening prefills it. OO persists the update flag in localStorage; WO starts each open unchecked.",
+   "deferred": [],
+   "oo_key_count": 2,
+   "status": "shipped"
+  },
+  "hyphenation": {
+   "oo": "web-apps/documenteditor/main/app/view/HyphenationDialog.js (window-hyphenation-dlg)",
+   "locale": "DE.Views.HyphenationDialog",
+   "title": "Hyphenation",
+   "entries": [
+    "Layout > Hyphenation menu > Hyphenation options (the OO window this golden measures, census-oo-dialogs.json)",
+    "the WO launcher is the Layout tab's 'Hyphenation ...' button next to Hyphenation"
+   ],
+   "open": [
+    [
+     "[role=tab]#tab-layout",
+     "#hyphenation-dialog"
+    ]
+   ],
+   "fields": [
+    {
+     "key": "textAuto",
+     "label": "Automatically hyphenate document",
+     "kind": "bool",
+     "wo": "#hyphen-auto"
+    },
+    {
+     "key": "textCaps",
+     "label": "Hyphenate words in CAPS",
+     "kind": "bool",
+     "wo": "#hyphen-caps"
+    }
+   ],
+   "notes": "the census records the two checkboxes; OO's zone spinner (textZone 'Hyphenation zone') and consecutive-hyphen limit (textLimit) are NOT census keys and not shipped — the layout carries no hyphenation zone (it honours the file's own LEFTHYPHENMIN 2 / RIGHTHYPHENMIN 3). Both boxes drive real document state: the engine's set-hyphenation op writes the typed pair (w:autoHyphenation + the NEGATIVE w:doNotHyphenateCaps) into settings.xml and the LAYOUT honours it — with auto on, an overflowing word breaks at the embedded en-US dictionary's points (other languages keep today's whole-word wrap until a per-language layout dictionary exists); caps words break only with the CAPS box ticked. A reopen prefills from the document's typed flags (Word's defaults: auto off, caps not hyphenated).",
+   "deferred": [],
+   "oo_key_count": 2,
+   "status": "shipped"
+  }
+ }
+}

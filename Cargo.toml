@@ -32,6 +32,7 @@ members = [
     "core/crates/wo-sheet",
     "core/crates/wo-spell",
     "core/crates/wo-slide",
+    "core/crates/wo-core-math",
     "services/api-gateway",
     "services/storage-service",
     "services/conversion-service",
@@ -48,6 +49,15 @@ members = [
     "core/crates/wo-docserver",
     "services-enterprise/audit-service",
 ]
+
+# core/crates/wo-editor-shell is deliberately NOT a member of THIS workspace: the
+# leptos/wasm editor substrate is a STANDALONE workspace (own Cargo.lock, own
+# leptos/wasm-bindgen pins — the exact isolation apps/web/apps/ribbon-leptos uses) so the
+# leptos stack never churns the server lockfile, and `cargo test` from its own directory
+# resolves against its own manifest instead of core/Cargo.toml. Excluding it here is what
+# keeps `cargo build --workspace` resolvable (a self-rooted crate listed as a member would
+# mean two workspace roots). The format apps import it as a path dependency.
+exclude = ["core/crates/wo-editor-shell"]
 
 [workspace.package]
 version = "0.1.0"

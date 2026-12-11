@@ -1,5 +1,8 @@
 //! RibbonGroup: `.group > .elset > .row-top/.row-bottom + .group-label`, filtered by `when`.
+//! Each mounted group registers with the page coordinator (ribbon::overflow), which collapses
+//! groups that do not fit behind the Mehr affordance at OO-style overflow widths.
 use crate::ribbon::control::{render_control, RibbonState};
+use crate::ribbon::overflow::{self, Mehr};
 use crate::types::{Group, Kind};
 use leptos::prelude::*;
 
@@ -21,6 +24,11 @@ const TOP_ROW_COMMANDS: &[&str] = &[
 
 #[component]
 pub fn RibbonGroup(group: Group, st: RibbonState) -> impl IntoView {
+    // Overflow coordinator: register the mounted group's natural width (post-layout), so
+    // settle() can collapse whatever does not fit behind the Mehr affordance. display:none
+    // (not unmount) keeps the measured width valid for the next re-settle.
+    let for_hook = group.clone();
+    let gid = group.id;
     // Two rows like OO. The spec has no size/placement field, so OO's convention is explicit data
     // here: pickers, menus and steppers go on TOP, plain toggle/action buttons BELOW. The set
     // below is read off the ONLYOFFICE golden (census-oo-deep.json, Home top row) and is exactly
@@ -38,9 +46,17 @@ pub fn RibbonGroup(group: Group, st: RibbonState) -> impl IntoView {
     let top = RwSignal::new(top);
     let bottom = RwSignal::new(bottom);
     let label = group.label;
-    let gid = group.id;
+    // Overflow coordinator: register the mounted group's natural width (post-layout), so
+    // settle() can collapse whatever does not fit behind the Mehr affordance. display:none
+    // (not unmount) keeps the measured width valid for the next re-settle.
+    let el = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        let Some(e) = el.get() else { return };
+        overflow::hook(&for_hook, e.as_ref());
+    });
+    on_cleanup(move || overflow::unhook(gid));
     view! {
-        <div class="group" data-group=gid>
+        <div class="group" data-group=gid node_ref=el style=move || overflow::hidden_style(gid)>
             <div class="elset">
                 <Show when=move || !top.with(|v| v.is_empty())>
                     <div class="row row-top">
@@ -55,5 +71,6 @@ pub fn RibbonGroup(group: Group, st: RibbonState) -> impl IntoView {
             </div>
             <span class="group-label">{label}</span>
         </div>
+        {move || overflow::anchors_mehr(gid).then(|| view! { <Mehr st/> })}
     }
 }

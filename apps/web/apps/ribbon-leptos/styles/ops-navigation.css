@@ -1,0 +1,99 @@
+/* ribbon/ops module "navigation": View > Navigation Pane — a 220 px column LEFT of the pages.
+   The module's <style> element loads this file; equal-or-later cascade position beats the base. */
+
+/* Hidden until the checkbox dispatches toggleNavigation (value "true"/"false"). */
+#ops-navigation {
+  display: none;
+}
+
+/* Shown: the pane and a class on the pages container's parent (`with-nav`, added by
+   src/ribbon/ops/navigation.rs) re-flow .app into [220 px pane | 16 px gap | pages]. Grid, not
+   a flex row, because the pages must KEEP the full remaining HEIGHT (a wrapped flex line sizes
+   itself to its tallest item — a long document would push the editor off-screen). The pages
+   container keeps its own `align-items: safe center` (index.html, untouched). */
+.app.with-nav {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+/* The ribbon is the first row and spans both columns; pane and pages share the second row. */
+.app.with-nav > #toolbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.app.with-nav > .pages {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+/* The find bar is a zero-height overlay root (its bar is absolutely positioned): keep it out of
+   the pane's column by spanning the row, so its bar stays where it was. */
+.app.with-nav > #ops-find-replace {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  align-self: start;
+}
+
+/* Panel roots that are still empty stubs (zero-width divs) must not join the pane's grid row:
+   hide them while the pane re-flows the app. Floating panels stay out of it on their own
+   (#ops-font/#ops-insert-text/#ops-page-setup/#ops-structure are position:absolute,
+   #ops-view is position:fixed, #ops-tools carries an inline display) — they are excluded here
+   so an open one is never closed by this rule. */
+.app.with-nav
+  > .ops-panel:not(#ops-navigation):not(#ops-find-replace):not(#ops-view):not(#ops-font):not(#ops-insert-text):not(#ops-page-setup):not(#ops-structure):not(#ops-tools) {
+  display: none;
+}
+
+/* The pane itself. */
+#ops-navigation.open {
+  display: block;
+  grid-column: 1;
+  grid-row: 2;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #d1d1d1;
+  border-radius: 4px;
+  font: 12px/20px "Segoe UI", Arial, sans-serif;
+  color: #333;
+}
+
+#ops-navigation .ops-nav-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #444;
+}
+
+#ops-navigation .ops-nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#ops-navigation li {
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#ops-navigation li:hover {
+  background: #e9e9e9;
+}
+
+/* Outline levels indent one step per level (level 1 flush, like Word's pane). */
+#ops-navigation li[data-level="2"] {
+  padding-left: 20px;
+}
+#ops-navigation li[data-level="3"] {
+  padding-left: 34px;
+}
+#ops-navigation li[data-level="4"] {
+  padding-left: 48px;
+}

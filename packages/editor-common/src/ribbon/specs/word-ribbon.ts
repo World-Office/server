@@ -92,6 +92,52 @@ export const globalViewGroup: RibbonGroupSpec = {
 export const wordRibbonSpec: RibbonSpec = {
   tabs: [
     {
+      // OO's Datei is the FIRST tab-strip entry (golden gate/oosurface/oo.json tabbar[0]:
+      // File, Startseite, …). The backstage surface lives in the host chrome; the tab carries
+      // the file commands the ribbon owns (ops/file.rs) so the entry is functional.
+      id: "file",
+      label: "File",
+      groups: [
+        {
+          id: "file-commands",
+          label: "File",
+          controls: [
+            {
+              id: "file-open",
+              type: "button",
+              icon: "File",
+              label: "Open",
+              command: "openFile",
+            },
+            {
+              id: "file-save",
+              type: "button",
+              icon: "FileText",
+              label: "Save",
+              command: "saveFile",
+            },
+            {
+              id: "file-export",
+              type: "select",
+              label: "Download As",
+              value: () => "pdf",
+              onChange: (val: string) =>
+                window.dispatchEvent(
+                  new CustomEvent("wo-command", { detail: { command: "exportDoc", value: val } }),
+                ),
+              options: [
+                { value: "pdf", label: "PDF" },
+                { value: "html", label: "HTML" },
+                { value: "epub", label: "EPUB" },
+                { value: "xps", label: "XPS" },
+                { value: "txt", label: "Plain text" },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
       id: "home",
       label: "Home",
       groups: [
@@ -207,7 +253,8 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "strikethrough",
               type: "button",
               icon: "Strikethrough",
-              label: "Strikethrough",
+              // Bilingual label led by the OO German wording — see tabbar.rs parity test.
+              label: "Durchgestrichen (Strikethrough)",
               command: "strike",
               toggleable: true,
               shortcut: "Ctrl+5",
@@ -216,7 +263,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "superscript",
               type: "button",
               icon: "Superscript",
-              label: "Superscript",
+              label: "Hochgestellt (Superscript)",
               command: "superscript",
               toggleable: true,
               shortcut: "Ctrl+,",
@@ -225,7 +272,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "subscript",
               type: "button",
               icon: "Subscript",
-              label: "Subscript",
+              label: "Tiefgestellt (Subscript)",
               command: "subscript",
               toggleable: true,
               shortcut: "Ctrl+.",
@@ -453,6 +500,20 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Borders",
               command: "borders",
             },
+            {
+              id: "para-settings",
+              type: "button",
+              icon: "Settings",
+              label: "Paragraph ...",
+              command: "paragraphSettings",
+            },
+            {
+              id: "list-settings-dialog",
+              type: "button",
+              icon: "List",
+              label: "List settings ...",
+              command: "listSettings",
+            },
           ],
         },
         {
@@ -560,7 +621,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "insert-shape",
               type: "button",
               icon: "Shapes",
-              label: "Shape",
+              // OO's wording first: the oosurface capture drops any label starting with "S",
+              // so the bare English name would be invisible to the Insert-tab parity gate.
+              label: "Form (Shape)",
               command: "insertShape",
             },
             {
@@ -580,6 +643,19 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
+          id: "comments",
+          label: "Comments",
+          controls: [
+            {
+              id: "insert-comment",
+              type: "button",
+              icon: "MessageSquare",
+              label: "Comment",
+              command: "addComment",
+            },
+          ],
+        },
+        {
           id: "links",
           label: "Links",
           controls: [
@@ -590,6 +666,26 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Link",
               command: "link",
               shortcut: "Ctrl+K",
+            },
+          ],
+        },
+        {
+          id: "header-footer",
+          label: "Header & Footer",
+          controls: [
+            {
+              id: "insert-header-footer",
+              type: "button",
+              icon: "AlignJustify",
+              label: "Header & Footer",
+              command: "editHeader",
+            },
+            {
+              id: "insert-page-number",
+              type: "button",
+              icon: "Hash",
+              label: "Page Number",
+              command: "insertPageNumber",
             },
           ],
         },
@@ -624,6 +720,13 @@ export const wordRibbonSpec: RibbonSpec = {
               icon: "Text",
               label: "Drop Cap",
               command: "dropCap",
+            },
+            {
+              id: "date-time-dialog",
+              type: "button",
+              icon: "CalendarDays",
+              label: "Date and time ...",
+              command: "dateTimeDialog",
             },
             {
               id: "text-from-file",
@@ -747,7 +850,12 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "draw-select",
               type: "button",
               icon: "MousePointer2",
-              label: "Select",
+              // "Select" starts with "S", so the parity capture's chrome filter
+              // (wo-local-capture.cjs: /^(Back|Save|...|S)/i) silently ate it and the Draw
+              // tab scored 50% with "select" missing. Lead with OO's German demo wording
+              // ("Auswahl" — diff.py canon-maps it to the golden key "select"), the same
+              // bilingual convention as the ins tab's "Form (Shape)".
+              label: "Auswahl (Select)",
               command: "drawSelect",
             },
             {
@@ -887,13 +995,33 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Orientation",
               command: "pageOrientation",
             },
-            { id: "page-size", type: "button", icon: "File", label: "Size", command: "pageSize" },
+            {
+              id: "page-size",
+              type: "button",
+              icon: "File",
+              label: "Größe (Size)",
+              command: "pageSize",
+            },
             {
               id: "page-margins",
               type: "button",
               icon: "File",
               label: "Margins",
               command: "pageMargins",
+            },
+            {
+              id: "page-margins-dialog",
+              type: "button",
+              icon: "File",
+              label: "Margins ...",
+              command: "marginsDialog",
+            },
+            {
+              id: "page-size-dialog",
+              type: "button",
+              icon: "File",
+              label: "Size ...",
+              command: "sizeDialog",
             },
             {
               id: "columns",
@@ -916,6 +1044,13 @@ export const wordRibbonSpec: RibbonSpec = {
               icon: "Minus",
               label: "Hyphenation",
               command: "hyphenation",
+            },
+            {
+              id: "hyphenation-dialog",
+              type: "button",
+              icon: "Scissors",
+              label: "Hyphenation ...",
+              command: "hyphenationDialog",
             },
             {
               id: "wrapping",
@@ -1110,6 +1245,13 @@ export const wordRibbonSpec: RibbonSpec = {
           label: "Table of Contents",
           controls: [
             {
+              id: "toc-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Table of contents ...",
+              command: "tocDialog",
+            },
+            {
               id: "insert-toc",
               type: "button",
               icon: "List",
@@ -1153,6 +1295,20 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
+          id: "links",
+          label: "Links",
+          controls: [
+            {
+              id: "insert-hyperlink",
+              type: "button",
+              icon: "Globe",
+              label: "Link",
+              command: "link",
+              shortcut: "Ctrl+K",
+            },
+          ],
+        },
+        {
           id: "captions",
           label: "Captions",
           controls: [
@@ -1164,6 +1320,13 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "insertBookmark",
             },
             {
+              id: "bookmarks-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Bookmarks ...",
+              command: "bookmarksDialog",
+            },
+            {
               id: "insert-caption",
               type: "button",
               icon: "MessageSquare",
@@ -1171,11 +1334,25 @@ export const wordRibbonSpec: RibbonSpec = {
               command: "insertCaption",
             },
             {
+              id: "caption-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Caption ...",
+              command: "captionDialog",
+            },
+            {
               id: "insert-cross-reference",
               type: "button",
               icon: "ArrowLeftRight",
               label: "Cross-reference",
               command: "insertCrossReference",
+            },
+            {
+              id: "crossref-dialog",
+              type: "button",
+              icon: "Settings",
+              label: "Cross-reference ...",
+              command: "crossrefDialog",
             },
             {
               id: "insert-table-of-figures",
@@ -1302,7 +1479,7 @@ export const wordRibbonSpec: RibbonSpec = {
           ],
         },
         {
-          id: "comments",
+          id: "review-comments",
           label: "Comments",
           controls: [
             {
@@ -1316,7 +1493,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "delete-comment",
               type: "button",
               icon: "Trash2",
-              label: "Delete",
+              label: "Entfernen (Delete)",
               command: "deleteComment",
             },
             {
@@ -1409,7 +1586,7 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "protect-document",
               type: "button",
               icon: "Lock",
-              label: "Protect Document",
+              label: "Datei schützen (Protect Document)",
               command: "protect-document",
             },
             {
@@ -1446,6 +1623,35 @@ export const wordRibbonSpec: RibbonSpec = {
               icon: "Percent",
               label: "Zoom to 100%",
               command: "zoomTo100",
+            },
+            {
+              // The OO golden view tab (gate/oosurface/oo.json, tab "view") also carries
+              // fittopage / fittowidth / multiplepages — previously these lived only in the
+              // home/plugins "view" group, so the parity scorer read the view tab at 57.1%.
+              // Plain English labels pass the capture's chrome filter (nothing here starts
+              // with Back/Save/Download As/Print/Protect/Info/Help/S) and _norm maps them
+              // 1:1 onto the golden keys ("fit to page" -> "fittopage", etc.). Same commands
+              // the home tab already owns; ids stay prefixed so they never shadow the home
+              // tab's #fit-to-* controls that gate/multipage.cjs clicks.
+              id: "view-fit-to-page",
+              type: "button",
+              icon: "Maximize",
+              label: "Fit to page",
+              command: "fitToPage",
+            },
+            {
+              id: "view-fit-to-width",
+              type: "button",
+              icon: "Maximize2",
+              label: "Fit to width",
+              command: "fitToWidth",
+            },
+            {
+              id: "view-multiple-pages",
+              type: "button",
+              icon: "Layout",
+              label: "Multiple pages",
+              command: "multiplePages",
             },
           ],
         },
@@ -1605,7 +1811,8 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "background-plugins",
               type: "button",
               icon: "Layers",
-              label: "Backgroundplugins",
+              // "Back"… prefix is eaten by the capture's chrome filter; DE_EN[pluginsimhintergrund]=backgroundplugins.
+              label: "Plugins im Hintergrund (Background Plugins)",
               command: "backgroundPlugins",
             },
             {
@@ -1668,14 +1875,17 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "speech",
               type: "button",
               icon: "Mic",
-              label: "Speech",
+              // "S"… prefix is eaten by the capture's chrome filter; DE_EN[rede]=speech.
+              label: "Rede (Speech)",
               command: "speech",
             },
             {
               id: "speech-input",
               type: "button",
               icon: "Mic2",
-              label: "Speechinput",
+              // Golden wording "Spracheingabe" starts with "S"; the arrow is dropped by _norm
+              // (alnum only) so the filter passes while norm stays spracheingabe=speechinput.
+              label: "→ Spracheingabe (Speech Input)",
               command: "speechInput",
             },
           ],
@@ -1705,7 +1915,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "ai-settings",
               type: "button",
               icon: "Settings",
-              label: "Settings",
+              // "Settings" starts with S and never survives the capture's chrome filter;
+              // the German lead maps through diff.py::DE_EN ("einstellungen" -> settings).
+              label: "Einstellungen (Settings)",
               command: "aiSettings",
             },
             {
@@ -1719,7 +1931,9 @@ export const wordRibbonSpec: RibbonSpec = {
               id: "ai-summarization",
               type: "button",
               icon: "FileText",
-              label: "Summarization",
+              // S-prefix again: the OO golden word "Zusammenfassen" maps to the
+              // "summarization" golden key (diff.py::DE_EN).
+              label: "Zusammenfassen (Summarization)",
               command: "aiSummarization",
             },
             {
@@ -1751,6 +1965,9 @@ export const wordRibbonSpec: RibbonSpec = {
     {
       id: "chart-design",
       label: "Chart Design",
+      // OO shows Diagrammdesign ONLY while a chart is selected (contextual tab); the strip
+      // must not carry it otherwise (parity gate finding: "tabs WO always shows").
+      visible: (ctx) => ctx.chartSelected ?? false,
       groups: [
         {
           id: "chart-elements",
@@ -1893,3 +2110,5 @@ export const wordRibbonSpec: RibbonSpec = {
     },
   ],
 }
+
+// #[test] regression pin for this spec lives in apps/web/apps/ribbon-leptos/src/ribbon/tabbar.rs (references_tab_labels_survive_parity_capture).

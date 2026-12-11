@@ -23,3 +23,6 @@ __pycache__/
 *.zip
 *.tar
 *.gz
+
+# trunk demo build output (trunk build --public-url … --dist dist-deploy)
+dist-deploy/

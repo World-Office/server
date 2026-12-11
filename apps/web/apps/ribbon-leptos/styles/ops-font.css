@@ -15,6 +15,30 @@
 .ops-panel#ops-font.open {
     display: block;
 }
+.color-title {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: #333;
+}
+
+/* Ribbon tab body (group.rs's `.group > .elset`, styled in index.html — which module tasks may not
+   edit, so this lives in the font module's linked stylesheet). ONLYOFFICE wraps the Draw tab's
+   groups into TWO rows; ours sat in one row of six. Here every Draw group takes a quarter of the
+   line (border-box, 1 px under so four always fit), so the flex line wraps 4 + 2 with a 4 px row
+   gap (the gap between the OO group rows); the group content stays centred in its quarter. The
+   other tabs fit one row and are untouched. */
+section.panel[data-tab="draw"] {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    row-gap: 4px;
+}
+section.panel[data-tab="draw"] > .group {
+    flex: 0 0 calc(25% - 1px);
+    box-sizing: border-box;
+}
+section.panel[data-tab="draw"] > .group:nth-child(4n) {
+    border-right: 0;
+}
 .color-palette {
     display: grid;
     grid-template-columns: repeat(4, 1fr);

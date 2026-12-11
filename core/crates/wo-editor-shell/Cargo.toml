@@ -1,0 +1,37 @@
+[package]
+name = "wo-editor-shell"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+publish = false
+description = "The generic Leptos editor substrate behind the World-Office format apps (word, sheet, slide, visio, pdf): docclient, canvas pages, command bus, app frame, conversion client."
+
+# Standalone crate inside the server/ workspace tree (the same trick as
+# apps/web/apps/ribbon-leptos): the leptos/wasm dependency stack gets its OWN resolution and
+# lockfile, so it never churns the server lockfile — and the shell's wasm-bindgen/leptos
+# versions can be pinned to what the trunk builds match without touching core's. The ROOT
+# workspace records this explicitly as an `exclude` entry; core/Cargo.toml owns the
+# core/crates/* membership.
+[workspace]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+web-sys = { version = "0.3", features = [
+  # canvas.rs: page raster upload + mouse/wheel coordinates + the CSS-scale correction
+  "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "MouseEvent", "WheelEvent",
+  "Element", "HtmlElement", "DomRect",
+  # docclient.rs: the one web-sys fetch (bytes both ways), `?doc=`/base_url window access
+  "Window", "Document", "Location", "Request", "RequestInit", "Response", "Headers",
+  # coedit.rs: the coauthoring-service WebSocket (frames both ways, open-state probe)
+  "WebSocket", "MessageEvent", "ErrorEvent", "CloseEvent", "BinaryType",
+] }

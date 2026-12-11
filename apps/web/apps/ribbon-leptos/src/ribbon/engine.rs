@@ -1,15 +1,84 @@
 //! Engine layer: owns the document handle and routes a ribbon `Cmd` to the engine crate.
 //! Every call is a plain Rust function call into `wo_renderer_wasm` — same wasm module.
 //!
-//! ponytail: one document, fixed A4/portrait/72pt. Page setup becomes a parameter when the
-//! Layout tab's page-size controls are wired (they exist in the spec as buttons today).
+//! The page setup (ADR-F6: size / orientation / margin_pt) is a PER-DOCUMENT value the Doc
+//! carries — default A4/portrait/72 pt (1"). Every layout-returning engine call reads it
+//! through [`Doc::page`]; the page-setup module (`ribbon::ops::page_setup`) changes it via
+//! [`Doc::set_page_setup`].
+//!
+//! # Phase 0 Ledger Awareness
+//! 
+//! This engine module is the gateway for multiple Phase 0 L0 ledger items:
+//! 
+//! 1. **Item**: `insert.insert-spreadsheet`
+//!    - **Description**: Embed spreadsheet object into document
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: N/A (not implemented)
+//!    - **Ribbon op file**: N/A (awaits spreadsheet engine op "insert-spreadsheet")
+//!    - **Acceptance criteria**: Insert > Spreadsheet opens DIALOG_IDS["InsertSpreadsheet"];
+//!      engine op returns embedded XLSX body part and layout update.
+//! 
+//! 2. **Item**: `file.home` (Backstage section)
+//!    - **Description**: OO File-screen Home section in backstage left rail
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: N/A (backstage chrome, not engine)
+//!    - **Ribbon op file**: N/A (backstage module owns this)
+//!    - **Acceptance criteria**: Backstage displays Info/Home/Layout/References/Collaboration
+//!      rail OR divergence declared in ledger with `divergence: OO sectioned backstage`.
+//! 
+//! 3. **Item**: `file.layout` (Backstage section)
+//!    - **Description**: OO File-screen Layout section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 4. **Item**: `file.references` (Backstage section)
+//!    - **Description**: OO File-screen References section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 5. **Item**: `file.collaboration` (Backstage section)
+//!    - **Description**: OO File-screen Collaboration section in backstage left rail
+//!    - **Same acceptance pattern as file.home**
+//! 
+//! 6. **Item**: `plugins.plugin-manager`
+//!    - **Description**: Plugin manager UI on top of the existing plugin-sdk package
+//!    - **Host crate**: `ribbon-leptos`
+//!    - **Host file**: `src/ribbon/ops/tools.rs`
+//!    - **Ribbon op file**: `src/ribbon/ops/tools.rs`
+//!    - **Acceptance criteria**: Plugins > Plugin Manager opens DIALOG_IDS["PluginManager"]
+//!      listing available plugins with enable/disable controls.
 
 use crate::ribbon::commands::{command_to_format, structure_op_for_command};
 use crate::ribbon::control::Cmd;
 use crate::ribbon::control::Pressed;
 
-/// Page setup shared by every layout-returning engine call.
-const PAGE: (&str, &str, f32) = ("A4", "portrait", 72.0);
+/// Page setup shared by every layout-returning engine call (ADR-F6). `size`/`orientation` are
+/// `&'static str` on purpose: every value comes from the page-setup module's static preset
+/// tables (A4/A3/Letter/Legal, portrait/landscape), so per-call reads are copies, not
+/// allocations — the engine's `page_dimensions_pt` falls back to A4 for unknown names anyway.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSetup {
+    pub size: &'static str,
+    pub orientation: &'static str,
+    pub margin_pt: f32,
+}
+
+impl Default for PageSetup {
+    fn default() -> Self {
+        Self {
+            size: "A4",
+            orientation: "portrait",
+            margin_pt: 72.0, // 1"
+        }
+    }
+}
+
+thread_local! {
+    /// Page setup PER DOCUMENT HANDLE. `Doc` is re-wrapped around the live handle all over the
+    /// app (`ui.doc()` builds a fresh wrapper per call), so the value cannot live in the
+    /// wrapper — it is keyed by the stable engine handle. Entries of released handles are not
+    /// cleaned (bounded by the handful of documents opened per page load).
+    static PAGE_SETUPS: std::cell::RefCell<std::collections::HashMap<u32, PageSetup>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
 
 /// A live document in the engine. Dropping it releases the engine-side model.
 pub struct Doc(u32, bool /* release_on_drop */);
@@ -18,6 +87,17 @@ impl Doc {
     /// Create from DOCX bytes. The engine parses and stores the model; we keep the handle.
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
         wo_renderer_wasm::create_document(bytes, "docx").map(|h| Self(h, true))
+    }
+
+    /// The edited document as DOCX bytes (layer 3a save): the engine's `serialize_document`.
+    #[allow(dead_code)] // the File menu's Save (layer 3a) is the caller
+    pub fn to_docx(&self) -> Result<Vec<u8>, String> {
+        wo_renderer_wasm::serialize_document(self.handle())
+    }
+
+    /// The engine's model (`DocxBody`) as JSON — the gates' model truth via `woProbe("model")`.
+    pub fn model(&self) -> Result<String, String> {
+        wo_renderer_wasm::dump_model(self.handle())
     }
 
     /// The engine's document handle.
@@ -35,22 +115,45 @@ impl Doc {
     /// DOC_STORE, not the edited model). Init only: calling it after an edit re-lays out the
     /// blank original and clobbers the engine's layout cache — the view goes white.
     pub fn layout(&self) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::layout_document(self.0, s, o, m)
+    }
+
+    /// Live layout JSON of the EDITED model (what every op returns), without changing anything:
+    /// for modules that need the layout between ops (ruler markers, the navigation pane). The
+    /// selection is kept. Use this — never `layout()` — once the document has been edited.
+    #[allow(dead_code)] // called by the ruler / navigation / marks modules
+    pub fn relayout(&self) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::relayout(self.0, s, o, m)
     }
 
     /// Execute a ribbon command against the document. Returns the new layout JSON on success.
     /// Commands the engine cannot execute (panels, store, UI) are `Ok(None)` — handled upstream.
     pub fn exec(&self, cmd: &Cmd, pressed: &Pressed) -> Result<Option<String>, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         let h = self.0;
         let v = cmd.value.as_deref();
+        // Viewing mode (Review > Display Mode): the editing engine commands refuse before they
+        // touch the document; the status line composes "<command> failed — …".
+        let edits = command_to_format(cmd.command, v).is_some()
+            || structure_op_for_command(cmd.command).is_some()
+            || matches!(cmd.command, "undo" | "redo");
+        if edits && !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
         let layout = if let Some(fmt) = command_to_format(cmd.command, v) {
             // Toggle semantics: applying "bold" to an already-bold run must un-bold it.
             let fmt = toggle_off_if_pressed(cmd, fmt, pressed);
-            wo_renderer_wasm::apply_formatting(h, &fmt, s, o, m)?
+            let layout = wo_renderer_wasm::apply_formatting(h, &fmt, s, o, m)?;
+            // CE-CLIENT: the formatting is a local model op — ship it to the session
+            // (format over the caret path, same attrs; a no-op when not in a session).
+            super::ops::coedit::publish_format(h, &fmt);
+            layout
         } else if let Some(op) = structure_op_for_command(cmd.command) {
-            wo_renderer_wasm::apply_structure_op(h, op, s, o, m)?
+            let layout = wo_renderer_wasm::apply_structure_op(h, op, s, o, m)?;
+            record_macro_step(op, v);
+            layout
         } else {
             match cmd.command {
                 "undo" => wo_renderer_wasm::undo(h, s, o, m)?,
@@ -63,10 +166,155 @@ impl Doc {
         Ok(Some(layout))
     }
 
+    // ── Page setup (ADR-F6): the per-document value the Layout tab's Page Setup group edits ──
+
+    /// The page setup this document is laid out with (default A4/portrait/72 pt).
+    pub fn page_setup(&self) -> PageSetup {
+        PAGE_SETUPS
+            .with(|m| m.borrow().get(&self.0).copied())
+            .unwrap_or_default()
+    }
+
+    /// `(size, orientation, margin_pt)` — the tuple every layout-returning engine call wants.
+    fn page(&self) -> (&'static str, &'static str, f32) {
+        let p = self.page_setup();
+        (p.size, p.orientation, p.margin_pt)
+    }
+
+    /// Change the page setup — partial: `None` keeps the current value. Stores it under the
+    /// handle and RE-LAYS OUT the edited model with the new geometry, returning the layout JSON
+    /// like every mutating call. The re-layout goes through a no-op `apply_formatting("{}")`
+    /// because the public `layout_document` reads the PRISTINE `DOC_STORE` bytes, not the
+    /// edited model (see [`Self::layout`]); an empty format object changes no run, so the
+    /// model is untouched. Like every formatting call it collapses a selection.
+    pub fn set_page_setup(
+        &self,
+        size: Option<&'static str>,
+        orientation: Option<&'static str>,
+        margin_pt: Option<f32>,
+    ) -> Result<String, String> {
+        let cur = self.page_setup();
+        let next = PageSetup {
+            size: size.unwrap_or(cur.size),
+            orientation: orientation.unwrap_or(cur.orientation),
+            margin_pt: margin_pt.unwrap_or(cur.margin_pt),
+        };
+        PAGE_SETUPS.with(|m| m.borrow_mut().insert(self.0, next));
+        // DD-PAGE: the tuple stays the LEGACY fallback, but the per-handle geometry
+        // record + the document's sectPr must never go stale behind it — a REAL change
+        // derives the record from the same engine table (one truth for "Letter"). A no-op
+        // re-layout (all-`None`, the canvas readers) persists nothing: a custom record the
+        // dialogs applied must not be clobbered by the fallback it shadows.
+        if next != cur {
+            wo_renderer_wasm::set_page_geometry_for_size(self.0, next.size, next.orientation, next.margin_pt)?;
+        }
+        wo_renderer_wasm::apply_formatting(
+            self.0,
+            "{}",
+            next.size,
+            next.orientation,
+            next.margin_pt,
+        )
+    }
+
+    /// Apply a FULL page-geometry record (points) — the page-setup dialogs' OK (DD-PAGE):
+    /// the engine stores it per handle (every layout prefers it), persists it into the
+    /// document's `sectPr` (`w:pgSz`/`w:pgMar`), and [`PAGE_SETUPS`] is re-derived so the
+    /// legacy tuple and the record tell the same story. Returns the new layout JSON like
+    /// every mutating call.
+    pub fn set_page_geometry(
+        &self,
+        w: f32,
+        h: f32,
+        t: f32,
+        b: f32,
+        l: f32,
+        r: f32,
+    ) -> Result<String, String> {
+        wo_renderer_wasm::set_page_geometry(self.0, w, h, t, b, l, r)?;
+        let next = super::ops::page_setup::page_setup_for(w, h, l, self.page_setup());
+        PAGE_SETUPS.with(|m| m.borrow_mut().insert(self.0, next));
+        wo_renderer_wasm::apply_formatting(self.0, "{}", next.size, next.orientation, next.margin_pt)
+    }
+
+    /// The handle's page geometry as JSON (`{w,h,t,b,l,r,orient}`, points) — the applied
+    /// record, else what the document's own sectPr carries (a re-opened file's persisted
+    /// page setup). The dialogs' prefill and the `woProbe("geometry")` gate hook.
+    pub fn page_geometry(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_page_geometry(self.0)
+    }
+
+    /// The document's column setup (DD-COLUMNS) as JSON `{num,space,sep,width}` (twips,
+    /// from its own sectPr — Word's one-column defaults when absent). The Columns
+    /// dialog's prefill.
+    pub fn columns(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_columns(self.0)
+    }
+
+    /// The caret/selection's list state as JSON (DD-LIST prefill): num_id/ilvl plus every
+    /// level property the model carries (num_fmt/lvl_text/start/lvl_jc/suff/is_lgl/ind),
+    /// resolved from the document's own numbering definition or the renderer's legacy
+    /// synthesis for a list with no definition.
+    pub fn get_list_settings(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_list_settings(self.0)
+    }
+
+    /// The List settings dialog's OK (DD-LIST): the composed spec JSON onto the
+    /// selection's paragraphs and their list definition — one engine mutate, one layout,
+    /// the viewing-mode refusal of every edit.
+    pub fn apply_list_settings(&self, json: &str) -> Result<String, String> {
+        if !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::apply_list_settings(self.0, json, s, o, m)
+    }
+
     /// Run formatting at the cursor, as the engine reports it (drives the toggled buttons).
     pub fn run_formatting(&self) -> Result<serde_json::Value, String> {
         wo_renderer_wasm::get_run_formatting(self.0)
             .and_then(|j| serde_json::from_str(&j).map_err(|e| e.to_string()))
+    }
+
+    /// A COMPOSED paragraph-format JSON (the Paragraph dialog's OK): the same path
+    /// `exec` takes for command formats — one `apply_formatting` call, one undo step,
+    /// the selection semantics included — with the coedit publish and the viewing-mode
+    /// refusal of every edit.
+    pub fn apply_format_raw(&self, fmt_json: &str) -> Result<String, String> {
+        if !crate::is_edit_mode() {
+            return Err("the document is in Viewing mode".into());
+        }
+        let (s, o, m) = self.page();
+        let layout = wo_renderer_wasm::apply_formatting(self.0, fmt_json, s, o, m)?;
+        super::ops::coedit::publish_format(self.0, fmt_json);
+        Ok(layout)
+    }
+
+    /// The paragraph index the caret sits in (the model's flat paragraph sequence —
+    /// `dump_model`'s paragraph `blocks` for a plain body). The Paragraph dialog prefills
+    /// from it and `keepLines` toggles on it.
+    pub fn cursor_para(&self) -> usize {
+        serde_json::from_str::<serde_json::Value>(&wo_renderer_wasm::get_cursor_position(self.0))
+            .ok()
+            .and_then(|v| v["para"].as_u64())
+            .unwrap_or(0) as usize
+    }
+
+    /// A structure op by its ENGINE name (`apply_structure_op`): "bullet-list", "ordered-list",
+    /// "task-list", "insert-table", "page-break", "horizontal-rule", … (see the engine's op
+    /// list). Returns the new layout JSON like every mutating call. The engine-mapped ribbon
+    /// commands go through `exec`; this is the direct path for modules that own a command the
+    /// engine maps under a DIFFERENT name (`structure.rs` owns `insertTable` → "insert-table").
+    pub fn structure(&self, op: &str) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::apply_structure_op(self.0, op, s, o, m)
+    }
+
+    /// [`Self::structure`] for the ops that take a value — `insert-hyperlink`'s address,
+    /// `insert-bookmark`'s name.
+    pub fn structure_value(&self, op: &str, value: &str) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::apply_structure_op_with_value(self.0, op, value, s, o, m)
     }
 
     // ── Editing: the canvas host's input path (same flow as the React CanvasEditor) ────────
@@ -75,14 +323,14 @@ impl Doc {
     /// which the engine interprets itself. Typed TEXT goes through [`Self::insert_text`]:
     /// `handle_key_event` only inserts single-BYTE keys, which silently drops "ü"/"é".
     pub fn key(&self, key: &str, ctrl: bool, shift: bool) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::handle_key_event(self.0, key, ctrl, shift, s, o, m)
     }
 
     /// Insert text at the cursor — the path for typed characters AND IME commits. '\n' breaks
     /// the paragraph. Pushes undo history.
     pub fn insert_text(&self, text: &str) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::insert_text(self.0, text, s, o, m)
     }
 
@@ -100,10 +348,29 @@ impl Doc {
     /// Caret position in canvas px, or None before the first edit/click. ponytail: the engine's
     /// cursor JSON has no `page` field, so the host keeps the page of the last click; a
     /// one-line engine addition (`"page": c.page`) would fix multi-page caret placement.
+    /// The select tool's hit-test: `draw-select` at `(page, x, y)` — the engine's own
+    /// shape-at-point op. `None` when the engine had no answer (no shape there) so the
+    /// caller can keep the text-click path; `Some(layout)` repaints with the selection.
+    pub fn draw_select(&self, x: f32, y: f32) -> Option<String> {
+        self.structure_value("draw-select", &format!("{},{}", x, y)).ok()
+    }
+
     pub fn caret_xy(&self) -> Option<(f32, f32)> {
         serde_json::from_str::<Caret>(&wo_renderer_wasm::get_cursor_position(self.0))
             .ok()
             .map(|c| (c.x, c.y))
+    }
+
+    /// The caret as a co-edit path (`{"kind":"text","para":…,"run":…,"char":…}`) — the
+    /// `wo_common::Path` Json that ops and cursor events are addressed by. The engine's
+    /// cursor JSON carries no run, so run is 0 (best-effort: the remote engine locates
+    /// the run from the char offset itself). `None` before the first click/edit.
+    pub fn cursor_path_json(&self) -> Option<String> {
+        let v: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::get_cursor_position(self.0)).ok()?;
+        let para = v["para"].as_u64()?;
+        let char = v["charIdx"].as_u64()?;
+        Some(crate::ribbon::ops::coedit::coedit_path(para, char).to_string())
     }
 
     /// Selection highlight rectangles, per page.
@@ -121,8 +388,77 @@ impl Doc {
 
     /// Delete the selection (cut, without the clipboard part).
     pub fn delete_selection(&self) -> Result<String, String> {
-        let (s, o, m) = PAGE;
+        let (s, o, m) = self.page();
         wo_renderer_wasm::delete_selection(self.0, s, o, m)
+    }
+
+    // ── Text search & replace (DD-SEARCH, dialog D1) ────────────────────────────────────────
+
+    /// All non-overlapping matches of `query` (flat paragraph + char offsets). Pure: the
+    /// document, the caret and the pixels are untouched.
+    pub fn search_document(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+    ) -> Result<Vec<SearchMatch>, String> {
+        let j = wo_renderer_wasm::search_document(self.0, query, case_sensitive, whole_words)?;
+        let v: serde_json::Value = serde_json::from_str(&j).map_err(|e| e.to_string())?;
+        let empty = Vec::new();
+        Ok(v["matches"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter_map(|m| serde_json::from_value(m.clone()).ok())
+            .collect())
+    }
+
+    /// Make `[start, end)` of flat paragraph `para` the real selection and re-layout. The
+    /// layout JSON comes back like every mutating call.
+    pub fn select_range(&self, para: usize, start: u32, end: u32) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::select_range(self.0, para as u32, start, end, s, o, m)
+    }
+
+    /// The Bookmarks dialog's Go to: select the bookmark's range (anchor at its start marker,
+    /// caret at its end — [`Self::select_range`]'s shape) and re-layout. An unknown name is
+    /// the engine's honest Err.
+    pub fn goto_bookmark(&self, name: &str) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::goto_bookmark(self.0, name, s, o, m)
+    }
+
+    /// Highlight rectangles for an explicit range (a match), per page — what the find dialog
+    /// draws when Highlight results is on.
+    pub fn range_rects(&self, para: usize, start: u32, end: u32) -> Vec<Vec<Rect>> {
+        wo_renderer_wasm::get_range_rects(self.0, para as u32, start, end)
+            .ok()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    /// Replace matches of `query` with `replacement`. `all = false` replaces the match that
+    /// equals the CURRENT selection; `all = true` replaces every match. One undo step. The
+    /// engine's Err ("no match selected" / "no matches") surfaces verbatim.
+    pub fn replace_matches(
+        &self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        whole_words: bool,
+        all: bool,
+    ) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::replace_matches(
+            self.0, query, replacement, case_sensitive, whole_words, all, s, o, m,
+        )
+    }
+
+    /// Collapse the active selection to its head (the caret stays where the match ended) —
+    /// the find dialog's Escape. Visual only: no text is deleted (the crate-internal
+    /// `collapse_selection` of the EDIT path is a different animal).
+    pub fn collapse_selection(&self) {
+        wo_renderer_wasm::search::collapse_selection(self.0);
     }
 
     /// Rasterize page `i` at `w×h` px as RGBA bytes. Runs on the host too (fonts only load
@@ -164,6 +500,14 @@ pub struct Rect {
     pub h: f32,
 }
 
+/// One text-search hit: flat paragraph + char offsets (the caret's indexing unit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SearchMatch {
+    pub para: usize,
+    pub start: u32,
+    pub end: u32,
+}
+
 /** `(width, height)` in canvas px of every page, from the layout JSON every mutating engine
 /// call returns: a top-level array of `{width, height, marginPx, paragraphs, selection_rects}`.
 /// Empty on malformed input: an unparseable layout must not become a crash. */
@@ -202,6 +546,25 @@ fn toggle_off_if_pressed(cmd: &Cmd, fmt: String, pressed: &Pressed) -> String {
         format!(r#"{{"{}":false}}"#, key)
     } else {
         fmt
+    }
+}
+
+/// Feed the engine's macro recorder (while its capture window is open): the structure op the
+/// command just applied, with the command's value — the engine replays steps through the very
+/// same `apply_structure_op_with_value` arms, so a formatting command or undo/redo is NOT
+/// recorded (it could only ever replay as failed). The engine's own rules decide kept vs
+/// dropped (a paused window drops, a closed window ignores); the recorder's errors are
+/// irrelevant here — a refused capture must never fail the command that landed.
+fn record_macro_step(op: &str, value: Option<&str>) {
+    let open = serde_json::from_str::<serde_json::Value>(
+        &wo_renderer_wasm::session::macro_status(),
+    )
+    .unwrap_or_default()
+    .get("recording")
+    .and_then(|r| r.as_bool())
+    .unwrap_or(false);
+    if open {
+        let _ = wo_renderer_wasm::session::macro_record_op(op, value.unwrap_or(""));
     }
 }
 
@@ -306,7 +669,7 @@ mod engine_roundtrip_tests {
     /// sends bold:false → unpressed. This is the contract the UI depends on.
     #[test]
     fn bold_toggles_through_the_real_engine() {
-        let d = Doc::open(BLANK_DOCX).expect("open");
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
         d.layout().expect("layout");
         let pressed = Pressed::default();
         let cmd = Cmd {
@@ -335,7 +698,7 @@ mod engine_roundtrip_tests {
 
     #[test]
     fn non_engine_commands_are_reported_unhandled_not_errors() {
-        let d = Doc::open(BLANK_DOCX).expect("open");
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
         d.layout().expect("layout");
         let pressed = Pressed::default();
         let cut = Cmd {
@@ -361,6 +724,7 @@ mod engine_roundtrip_tests {
 #[cfg(test)]
 mod host_tests {
     use super::*;
+    use serde_json::json;
 
     fn doc() -> Doc {
         let d = Doc::open(crate::BLANK_DOCX).expect("open");
@@ -483,6 +847,126 @@ mod host_tests {
         assert!(
             d.selected_text().contains("Hell"),
             "undo brought the 'o' back"
+        );
+    }
+
+    /// The rich fixture the parity sweep boots with (`?doc=`): the engine reads all three
+    /// document states back — the comment thread, the running footer and the TOC field —
+    /// and the fixture's ops do their job on them.
+    #[test]
+    fn the_rich_sweep_fixture_opens_with_footer_toc_and_comment() {
+        let d = Doc::open(crate::FIXTURE_DOCX).expect("open");
+        d.layout().expect("layout");
+
+        // the comments: catalogue entries + the anchored threads the panel lists
+        let ts = crate::ribbon::ops::comments::threads(&d);
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert_eq!(ts[0].id, "1");
+        assert_eq!(ts[0].author, "Ada Lovelace");
+        assert_eq!(ts[0].text, "Rewrite this opening.");
+        assert_eq!(ts[0].anchor, "alpha beta gamma");
+        let second = ts.iter().find(|t| t.id == "2").expect("thread 2");
+        assert_eq!(second.author, "Grace Hopper");
+        assert_eq!(second.text, "Tighten this sentence.");
+
+        // the TOC: update-toc rewrites the stale field result from the outline levels
+        let model = || -> serde_json::Value {
+            serde_json::from_str(&d.model().expect("model")).expect("model JSON")
+        };
+        assert_eq!(
+            model()["blocks"][1]["fields"][0]["cached_result"],
+            json!("First chapter"),
+            "the baked-in result is stale (Second chapter is missing)"
+        );
+        d.structure_value("update-toc", "").expect("update");
+        assert_eq!(
+            model()["blocks"][1]["fields"][0]["cached_result"],
+            json!("First chapter\nSecond chapter"),
+            "{:#?}",
+            model()["blocks"][1]["fields"]
+        );
+
+        // the footer: remove-footer clears the region the sectPr reference resolved
+        assert!(model()["footer"].is_object(), "{:#?}", model()["footer"]);
+        d.structure_value("remove-footer", "").expect("remove footer");
+        assert!(model()["footer"].is_null(), "{:#?}", model()["footer"]);
+    }
+
+    /// A structure op applied while the macro recorder's window is open is captured as a
+    /// replayable step (the browser's dispatch path now feeds the recorder; before this the
+    /// engine recorded nothing and every real playback refused "no macro recorded").
+    #[test]
+    fn a_structure_op_while_recording_is_captured_and_replays() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        d.layout().expect("layout");
+        d.insert_text("alpha").expect("type");
+
+        wo_renderer_wasm::session::macro_record_start().expect("start");
+        let out = d.exec(
+            &Cmd {
+                id: "bullet-list",
+                command: "bulletList",
+                value: None,
+            },
+            &Pressed::default(),
+        );
+        assert!(matches!(out, Ok(Some(_))), "the op lands: {out:?}");
+        assert_eq!(
+            wo_renderer_wasm::session::macro_record_stop().expect("stop"),
+            "macro recorded (1 ops)"
+        );
+
+        let st: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::session::macro_status()).unwrap();
+        assert_eq!(st["ops"], json!(["bullet-list"]));
+        let summary = wo_renderer_wasm::session::macro_playback(
+            d.handle(),
+            d.page_setup().size,
+            d.page_setup().orientation,
+            d.page_setup().margin_pt,
+        )
+        .expect("replay");
+        let v: serde_json::Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(v["applied"], json!(1), "{summary}");
+        assert_eq!(v["failed"], json!(0), "{summary}");
+    }
+
+    /// Nothing is captured outside a capture window, and a formatting command is never
+    /// recorded: the recorder replays through the engine's structure-op arms only, so a
+    /// formatting step could only ever replay as failed.
+    #[test]
+    fn nothing_is_captured_outside_a_window_and_formatting_is_never_recorded() {
+        let d = Doc::open(crate::BLANK_DOCX).expect("open");
+        d.layout().expect("layout");
+        d.insert_text("alpha").expect("type");
+
+        d.exec(
+            &Cmd {
+                id: "bullet-list",
+                command: "bulletList",
+                value: None,
+            },
+            &Pressed::default(),
+        )
+        .expect("lands");
+        let st: serde_json::Value =
+            serde_json::from_str(&wo_renderer_wasm::session::macro_status()).unwrap();
+        assert_eq!(st["steps"], json!(0), "a closed window records nothing");
+
+        wo_renderer_wasm::session::macro_record_start().expect("start");
+        d.exec(
+            &Cmd {
+                id: "bold",
+                command: "bold",
+                value: None,
+            },
+            &Pressed::default(),
+        )
+        .expect("lands");
+        assert_eq!(
+            wo_renderer_wasm::session::macro_record_stop().expect("stop"),
+            "macro recorded (0 ops)",
+            "formatting is not a replayable step"
         );
     }
 }

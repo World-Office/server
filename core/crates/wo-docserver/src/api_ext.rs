@@ -12,7 +12,8 @@ use axum::{
     response::Response,
     Json,
 };
-use serde::Deserialize;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{AppError, AppState};
@@ -89,12 +90,12 @@ pub async fn collab_apply_ops(
     let Some(ops) = payload.ops else {
         return Err(AppError::BadRequest("ops must be a list".into()));
     };
-    Ok(Json(state.collab.apply_ops(
-        &id,
-        &payload.client_id,
-        &ops,
-        payload.base_rev,
-    )))
+    let reply = state
+        .collab
+        .apply_ops(&id, &payload.client_id, &ops, payload.base_rev);
+    // Persist after every op batch so a restart restores the exact session.
+    state.collab.persist(&id).await;
+    Ok(Json(reply))
 }
 
 #[derive(Deserialize)]
@@ -121,7 +122,11 @@ pub async fn collab_sync(
     } else {
         &payload.client_id
     };
-    Ok(Json(state.collab.sync_text(&id, client_id, &payload.text)))
+    let reply = state.collab.sync_text(&id, client_id, &payload.text);
+    // Durable snapshot: the editor ships full-text syncs, so this is the
+    // main write point for the collab state.
+    state.collab.persist(&id).await;
+    Ok(Json(reply))
 }
 
 /// POST /api/documents/{id}/collab/resync
@@ -135,7 +140,10 @@ pub async fn collab_resync(
     }
     let payload: CollabSyncReq =
         serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("invalid JSON".into()))?;
-    Ok(Json(state.collab.resync(&id, &payload.text)))
+    let reply = state.collab.resync(&id, &payload.text);
+    // A resync rebases the durable snapshot onto the authoritative text.
+    state.collab.persist(&id).await;
+    Ok(Json(reply))
 }
 
 /// GET /api/documents/{id}/collab/stream — SSE live event stream.
@@ -235,6 +243,12 @@ pub async fn collab_presence_list(
 /// Seed a collab doc from the stored document's plain text (best-effort),
 /// mirroring Python `_collab_base_text`.
 async fn seed_collab(state: &AppState, doc_id: &str) {
+    // Durable restore first: a docserver restart must recover the previous
+    // collab session from disk rather than re-seeding the stored docx
+    // baseline (which used to clobber unsaved live edits).
+    if state.collab.restore(doc_id).await {
+        return;
+    }
     if state.collab.rev(doc_id) > 0
         || !state.collab.state(doc_id)["text"]
             .as_str()
@@ -257,8 +271,12 @@ async fn seed_collab(state: &AppState, doc_id: &str) {
     let Ok(Some(data)) = state.store.get_content(doc_id).await else {
         return;
     };
-    // docx -> html -> plain text (cheap tag/wsp strip)
-    let res = state.conversion_router.convert("docx", "html", &data);
+    // docx -> html -> plain text (cheap tag/wsp strip); ODT-saved documents
+    // (the canonical save format) convert from odt instead.
+    let res =
+        state
+            .conversion_router
+            .convert(crate::docx_util::doc_format_of(&data), "html", &data);
     let Ok(html) = (match res.status {
         wo_x2t::ConversionStatus::Success | wo_x2t::ConversionStatus::PartialSuccess => res
             .output
@@ -271,6 +289,8 @@ async fn seed_collab(state: &AppState, doc_id: &str) {
     let text = plain_text(&html);
     if !text.is_empty() {
         state.collab.resync(doc_id, &text);
+        // Persist the seeded baseline so later restarts restore it directly.
+        state.collab.persist(doc_id).await;
     }
 }
 
@@ -613,6 +633,92 @@ pub async fn ai_ocr(
         "content": content,
         "model": model,
     })))
+}
+
+// ── Conversion API (ported from the Python docserver) ──────────────────
+
+// ── Request / response types ────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConversionRequest {
+    source_format: String,
+    target_format: String,
+    data: String, // base64-encoded
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ConversionResponse {
+    pub(crate) status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<String>, // base64-encoded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+    pub(crate) duration_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FormatsResponse {
+    formats: Vec<[String; 2]>,
+}
+
+/// POST /api/conversion/convert  —  convert a document via wo-x2t
+pub(crate) async fn conversion_convert(
+    State(state): State<AppState>,
+    Json(req): Json<ConversionRequest>,
+) -> Result<Json<ConversionResponse>, AppError> {
+    let data = BASE64
+        .decode(&req.data)
+        .map_err(|e| AppError::BadRequest(format!("Invalid base64 data: {e}")))?;
+
+    let result = state
+        .conversion_router
+        .convert(&req.source_format, &req.target_format, &data);
+
+    let resp = match result.status {
+        wo_x2t::ConversionStatus::Success | wo_x2t::ConversionStatus::PartialSuccess => {
+            let output = result.output.ok_or_else(|| {
+                AppError::Conversion("Conversion succeeded but produced no output".into())
+            })?;
+            ConversionResponse {
+                status: "Success".into(),
+                data: Some(BASE64.encode(&output.data)),
+                format: Some(output.format),
+                error: None,
+                duration_ms: result.duration_ms,
+            }
+        }
+        wo_x2t::ConversionStatus::UnsupportedFormat => ConversionResponse {
+            status: "UnsupportedFormat".into(),
+            data: None,
+            format: None,
+            error: result.error,
+            duration_ms: result.duration_ms,
+        },
+        _ => ConversionResponse {
+            status: "Failed".into(),
+            data: None,
+            format: None,
+            error: result.error,
+            duration_ms: result.duration_ms,
+        },
+    };
+
+    Ok(Json(resp))
+}
+
+/// GET /api/conversion/formats  —  list supported conversion pairs
+pub(crate) async fn conversion_formats(State(state): State<AppState>) -> Json<FormatsResponse> {
+    let pairs = state
+        .conversion_router
+        .registry()
+        .registered_pairs()
+        .into_iter()
+        .map(|(s, t)| [s.to_string(), t.to_string()])
+        .collect();
+
+    Json(FormatsResponse { formats: pairs })
 }
 #[cfg(test)]
 mod tests {

@@ -3,13 +3,22 @@
 // Production hardening: timeouts, retry with exponential backoff,
 // and discovery response caching.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    response::Json,
+};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+
+use crate::AppError;
+use crate::AppState;
 
 /// JWT claims carried in access tokens issued by OCIS.
 ///
@@ -246,6 +255,75 @@ impl WopiClient {
         Ok(())
     }
 
+    /// User identity for a WOPI session, as the host's CheckFileInfo reports
+    /// it (UserId / UserFriendlyName / IsAnonymousUser / OwnerId). The
+    /// `GET /api/documents/{id}/user` endpoint serves these to the editor's
+    /// info panel; when the host does not carry a field we say so honestly
+    /// instead of fabricating one.
+    pub async fn user_identity(
+        &self,
+        file_id: &str,
+        access_token: &str,
+    ) -> Result<serde_json::Value> {
+        let info = self.check_file_info(file_id, access_token).await?;
+        Ok(serde_json::json!({
+            "wopi": true,
+            "user_id": info.get("UserId").cloned().unwrap_or(serde_json::Value::Null),
+            "user_name": info.get("UserFriendlyName").cloned().unwrap_or(serde_json::Value::Null),
+            "is_anonymous": info.get("IsAnonymousUser").cloned().unwrap_or(serde_json::Value::Bool(false)),
+            "owner_id": info.get("OwnerId").cloned().unwrap_or(serde_json::Value::Null),
+            "base_file_name": info.get("BaseFileName").cloned().unwrap_or(serde_json::Value::Null),
+        }))
+    }
+
+    /// Attempt to refresh a WOPI access token for a long-running session.
+    ///
+    /// The WOPI protocol does not define one universal renew endpoint —
+    /// renewal is a host capability. We probe the WOPI host once with the
+    /// standard `X-WOPI-Override: REFRESH_TOKEN` call against the file; a
+    /// host that implements renewal answers `200` with the fresh token in
+    /// the `X-WOPI-Token` response header.
+    ///
+    /// HONESTY: OpenCloud's collaboration service does NOT implement this
+    /// refresh verb (verified in earlier campaigns) — it returns non-2xx and
+    /// we return `Ok(None)` so the caller can tell the user "the session may
+    /// expire when the token's TTL passes" instead of pretending the token
+    /// was renewed. A transport error is still an `Err` (that is a real
+    /// failure, not a missing capability).
+    pub async fn refresh_token(&self, file_id: &str, access_token: &str) -> Result<Option<String>> {
+        let url = format!(
+            "{}/wopi/files/{}?access_token={}",
+            self.wopi_host_url, file_id, access_token
+        );
+        let http = self.http.clone();
+        let resp = http
+            .post(&url)
+            .header("X-WOPI-Override", "REFRESH_TOKEN")
+            .send()
+            .await
+            .context("wopi token refresh request")?;
+        if !resp.status().is_success() {
+            // Non-2xx = host does not expose renewal (the honest answer).
+            return Ok(None);
+        }
+        let refreshed = resp
+            .headers()
+            .get("x-wopi-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        Ok(refreshed)
+    }
+
+    /// Expiry (unix seconds) of an access token's `exp` claim, when it
+    /// decodes against the shared secret. Returns `None` when the token is
+    /// not a JWT we can read (e.g. passthrough mode or opaque tokens) —
+    /// callers use this to report "expires at T" on the refresh path.
+    pub fn token_expiry(access_token: &str, secret: &str) -> Option<usize> {
+        WopiClient::validate_token(access_token, secret)
+            .ok()
+            .map(|claims| claims.exp)
+    }
+
     /// Validate a JWT access token using the shared secret.
     pub fn validate_token(token: &str, secret: &str) -> Result<Claims> {
         let key = DecodingKey::from_secret(secret.as_bytes()).expect("jwt key");
@@ -283,29 +361,43 @@ impl WopiClient {
         // (plus optional lang/dchat params) itself via its addQueryToURL logic.
         // Including `?WOPISrc=<WOPISrc>` here would produce a malformed app_url with
         // a double WOPISrc parameter (`?WOPISrc=<WOPISrc>&WOPISrc=<actual>`).
+        // The `<policy>` block declares the WOPI capabilities this app actually
+        // implements (MS-WOPI discovery § policy elements), so the host can tell
+        // that editing + locking + save-as are supported and enable the edit/save UI.
+        //   Locks                  — put_file performs the Lock → PutFile → Unlock dance
+        //   UserCanSave            — PutFile (save) is implemented
+        //   SupportsRename         — PutRelativeFile rename is implemented
+        //   SupportsSaveAs         — PutRelativeFile save-as is implemented
+        //   ReadWrite              — both GetFile and PutFile are implemented
+        // (UserCanNotWriteRelative was dropped: PutRelativeFile is implemented at
+        //  POST /wopi/files/{id}/put_relative_file.)
+        // (Deliberately NOT advertised: RefreshToken/GetFileVersion/ContainerLocks —
+        //  those endpoints do not exist here.)
+        // Edit actions carry requires="locks,update" so hosts know they must provide
+        // WOPI Lock + PutFile (update) support for editing; view actions need neither.
         let xml = format!(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <wopi-discovery>
   <net-zone name="external-http">
     <app name="World Office Document Server" href="{base}">
       <!-- Word / Document -->
-      <action name="edit" ext="docx" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="odt" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="fodt" urlsrc="{base}/hosting/wopi/word/edit"/>
+      <action name="edit" ext="docx" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
+      <action name="edit" ext="odt" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
+      <action name="edit" ext="fodt" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
       <action name="view" ext="ott" urlsrc="{base}/hosting/wopi/word/edit"/>
-      <action name="edit" ext="rtf" urlsrc="{base}/hosting/wopi/word/edit"/>
+      <action name="edit" ext="rtf" urlsrc="{base}/hosting/wopi/word/edit" requires="locks,update"/>
       <!-- Spreadsheet -->
-      <action name="edit" ext="xlsx" urlsrc="{base}/hosting/wopi/sheet/edit"/>
-      <action name="edit" ext="ods" urlsrc="{base}/hosting/wopi/sheet/edit"/>
-      <action name="edit" ext="fods" urlsrc="{base}/hosting/wopi/sheet/edit"/>
+      <action name="edit" ext="xlsx" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
+      <action name="edit" ext="ods" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
+      <action name="edit" ext="fods" urlsrc="{base}/hosting/wopi/sheet/edit" requires="locks,update"/>
       <action name="view" ext="ots" urlsrc="{base}/hosting/wopi/sheet/edit"/>
       <!-- Presentation -->
-      <action name="edit" ext="pptx" urlsrc="{base}/hosting/wopi/slide/edit"/>
-      <action name="edit" ext="odp" urlsrc="{base}/hosting/wopi/slide/edit"/>
-      <action name="edit" ext="fodp" urlsrc="{base}/hosting/wopi/slide/edit"/>
+      <action name="edit" ext="pptx" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
+      <action name="edit" ext="odp" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
+      <action name="edit" ext="fodp" urlsrc="{base}/hosting/wopi/slide/edit" requires="locks,update"/>
       <action name="view" ext="otp" urlsrc="{base}/hosting/wopi/slide/edit"/>
       <!-- Diagram / Visio -->
-      <action name="edit" ext="vsdx" urlsrc="{base}/hosting/wopi/diagram/edit"/>
+      <action name="edit" ext="vsdx" urlsrc="{base}/hosting/wopi/diagram/edit" requires="locks,update"/>
       <action name="view" ext="vssx" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <action name="view" ext="vstx" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <action name="view" ext="vsdm" urlsrc="{base}/hosting/wopi/diagram/view"/>
@@ -313,6 +405,14 @@ impl WopiClient {
       <action name="view" ext="vstm" urlsrc="{base}/hosting/wopi/diagram/view"/>
       <!-- PDF -->
       <action name="view" ext="pdf" urlsrc="{base}/hosting/wopi/pdf/view"/>
+      <!-- Capabilities we honestly implement (see comment above the XML). -->
+      <policy>
+        <Locks/>
+        <UserCanSave/>
+        <SupportsRename/>
+        <SupportsSaveAs/>
+        <ReadWrite/>
+      </policy>
     </app>
   </net-zone>
 </wopi-discovery>
@@ -526,6 +626,66 @@ mod tests {
             "discovery urlsrc must not contain WOPISrc"
         );
         assert!(!xml.contains("localhost:8080"));
+    }
+
+    #[tokio::test]
+    async fn test_discovery_advertises_policy_and_requires_contract() {
+        // G3 (W2): the host (OpenCloud/MS/OO) reads the discovery's <policy> block
+        // and the action requires="..." to know whether the app supports editing,
+        // locking and saving. Both must be present or the host may never enable
+        // the edit/save UI for our app.
+        let client = WopiClient::new(
+            "http://ocis:9200".into(),
+            "https://editor.example.com".into(),
+            false,
+        );
+        let xml = client.get_discovery().await.unwrap();
+
+        // 1. A <policy> block declaring the capabilities we implement.
+        assert!(
+            xml.contains("<policy>"),
+            "discovery must declare a <policy> block: {xml}"
+        );
+        // Only capabilities that actually exist (lock dance + save + rename/save-as + read/write).
+        assert!(xml.contains("<Locks/>"), "policy must declare locks: {xml}");
+        assert!(
+            xml.contains("<UserCanSave/>"),
+            "policy must declare save: {xml}"
+        );
+        assert!(
+            xml.contains("<SupportsRename/>") && xml.contains("<SupportsSaveAs/>"),
+            "policy must declare rename/save-as (PutRelativeFile is implemented): {xml}"
+        );
+        assert!(
+            !xml.contains("UserCanNotWriteRelative"),
+            "no-relative-save is obsolete — PutRelativeFile exists: {xml}"
+        );
+        assert!(
+            xml.contains("<ReadWrite/>"),
+            "policy must declare read-write: {xml}"
+        );
+        // RefreshToken is deliberately NOT declared — docserver has no RenewAccessToken.
+
+        // 2. Every edit action requires locks + update so the host enables editing.
+        let requires_edit = xml.matches("requires=\"locks,update\"").count();
+        assert!(
+            requires_edit >= 1,
+            "discovery must carry requires=\"locks,update\" on edit actions: {xml}"
+        );
+        // ... and every one of the advertised edit actions carries it.
+        let edit_actions = xml.matches("name=\"edit\"").count();
+        assert_eq!(
+            edit_actions, requires_edit,
+            "every edit action must require lock+update (edit={edit_actions}, requires={requires_edit}): {xml}"
+        );
+
+        // 3. urlsrc values must be untouched — hosts append WOPISrc themselves.
+        for ext in ["docx", "xlsx", "pptx", "vsdx"] {
+            assert!(
+                xml.contains(&format!("ext=\"{ext}\"")),
+                "discovery must still advertise {ext}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1040,4 +1200,625 @@ mod lock_tests {
             "no PutFile attempt may be made when the lock cannot be acquired"
         );
     }
+}
+
+// ── Browser-facing WOPI proxy routes ────────────────────────────────────
+
+// ── Query parameter types ───────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TokenQuery {
+    access_token: String,
+}
+
+/// GET /wopi/files/:file_id  →  proxy CheckFileInfo to OCIS
+///
+/// Besides the host's answer, the proxy injects the docserver's own
+/// capabilities (see [`inject_lock_capabilities`]) and the concurrent-
+/// session visibility contract (see [`inject_concurrency_read_only`]):
+/// when another session currently holds the file's WOPI lock, this
+/// caller sees the MS-WOPI read-only contract instead of a writable one.
+pub(crate) async fn wopi_check_file_info(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let mut info = state
+        .wopi_client
+        .check_file_info(&file_id, &params.access_token)
+        .await?;
+    inject_lock_capabilities(&mut info);
+    let presented_lock = header_value(&headers, "x-wopi-lock");
+    inject_concurrency_read_only(&state, &file_id, &presented_lock, &mut info);
+    Ok(Json(info))
+}
+
+/// Advertise this docserver's capabilities in the CheckFileInfo payload we
+/// hand back to the WOPI client (MS-WOPI CheckFileInfo contract).
+///
+/// The upstream host's answer describes the HOST's capabilities; the verbs
+/// below are implemented by THIS docserver, so we always claim them
+/// regardless of what the host reported:
+///   * `SupportsLocks` gates the editor's save flow, `SupportsGetLock` the
+///     lock probe, and `SupportsExtendedLocks` (+ the `SupportsExtendedLock`
+///     alias seen in the wild) the RefreshLock extension.
+///   * `SupportsRename` / `SupportsSaveAs` and a false
+///     `UserCanNotWriteRelative` advertise the PutRelativeFile endpoint
+///     (`POST /wopi/files/{id}/put_relative_file`): editors may offer
+///     rename / save-as against this host.
+fn inject_lock_capabilities(info: &mut serde_json::Value) {
+    if let Some(obj) = info.as_object_mut() {
+        for key in [
+            "SupportsLocks",
+            "SupportsGetLock",
+            "SupportsExtendedLocks",
+            "SupportsExtendedLock",
+            "SupportsRename",
+            "SupportsSaveAs",
+        ] {
+            obj.insert(key.to_string(), serde_json::Value::Bool(true));
+        }
+        // We DO implement PutRelativeFile now — clear the host's "no
+        // write-relative" flag if it set one.
+        obj.insert(
+            "UserCanNotWriteRelative".to_string(),
+            serde_json::Value::Bool(false),
+        );
+    }
+}
+
+/// Concurrent sessions on one file — read-only vs 409 (WH-CONCURRENCY).
+///
+/// THE CHOICE (WOPI-spec behaviour, not "either/or"): MS-WOPI handles the
+/// two-editors-one-file case with BOTH a view-level signal and a bytes-level
+/// enforcement, and we implement the pair because the spec's lock contract
+/// only works when they agree:
+///
+///   1. *Read-only view* (CheckFileInfo, this function): the proxy always
+///      advertises `SupportsReadOnly: true`. When the file is currently
+///      held by a LIVE lock in [`WopiLockStore`] and the caller is NOT that
+///      holder, the CheckFileInfo payload flips to the MS-WOPI read-only
+///      contract — `ReadOnly: true`, `UserCanWrite: false`,
+///      `UserCanNotWriteRelative: true` — so the second session's editor
+///      renders a read-only view from the start instead of a doomed
+///      writable one.
+///   2. *409 Conflict* (PutFile, see [`wopi_put_file`]): enforcement stays
+///      at the bytes level regardless of what the client believed — an
+///      upload without the holder's `X-WOPI-Lock` is answered `409` with
+///      the current holder id in `X-WOPI-Lock` and a human reason in
+///      `X-WOPI-LockFailureReason` (MS-WOPI PutFile/Lock conflict
+///      semantics). The read-only signal is advisory; the 409 is the law.
+///
+/// On `UNLOCK` by the holder the file is writable again: the next
+/// CheckFileInfo carries no read-only flags and the second session can
+/// LOCK and save (unit-tested as both sessions' full lifecycle in
+/// `wopi_tests.rs`).
+///
+/// Holder identification: CheckFileInfo carries no lock header per spec,
+/// so by default ANY caller sees read-only while the file is locked —
+/// including a holder that re-checks mid-session (harmless: the editor's
+/// writes are gated by the lock, not by CheckFileInfo, and the holder's
+/// `LOCK`/`REFRESH_LOCK` with its id keeps succeeding). For callers that
+/// want an exact answer, the proxy honours an OPTIONAL `X-WOPI-Lock`
+/// request header: a caller presenting the holder's id is recognized and
+/// stays `UserCanWrite: true`.
+fn inject_concurrency_read_only(
+    state: &AppState,
+    file_id: &str,
+    presented_lock: &str,
+    info: &mut serde_json::Value,
+) {
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert(
+            "SupportsReadOnly".to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    // No live lock → everybody sees the file as the host described it.
+    let Some(holder) = state.wopi_locks.current(file_id) else {
+        return;
+    };
+    // The lock holder re-checking its own file stays writable.
+    if !presented_lock.is_empty() && presented_lock == holder {
+        return;
+    }
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert("ReadOnly".to_string(), serde_json::Value::Bool(true));
+        obj.insert("UserCanWrite".to_string(), serde_json::Value::Bool(false));
+        obj.insert(
+            "UserCanNotWriteRelative".to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
+}
+
+/// GET /wopi/files/:file_id/contents  →  proxy GetFile to OCIS
+pub(crate) async fn wopi_get_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+) -> Result<axum::body::Bytes, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let data = state
+        .wopi_client
+        .get_file(&file_id, &params.access_token)
+        .await?;
+    Ok(axum::body::Bytes::from(data))
+}
+
+/// POST /wopi/files/:file_id/contents  →  proxy PutFile to OCIS
+///
+/// Spec-shaped per MS-WOPI PutFile:
+///   * When THIS docserver holds a lock for the file (we are the lock
+///     authority — see `WopiLockStore`), the upload MUST present the
+///     matching `X-WOPI-Lock`; anything else is rejected with
+///     `409 Conflict` + `X-WOPI-Lock` (current holder) +
+///     `X-WOPI-LockFailureReason`. Unlocked files accept the save without
+///     a lock header, matching the pre-lock-proxy behaviour.
+///   * On success the response is `200 OK` carrying the new file size in
+///     `X-WOPI-FileSize` and a strong `ETag` over the saved bytes, plus a
+///     small JSON body (`Size` / `ETag`) so browser callers can read the
+///     result without sniffing headers.
+///
+/// Forwards WOPI headers (X-WOPI-Override, If-Match) from the browser
+/// request to the upstream OCIS collaboration service. OpenCloud's
+/// collaboration server requires X-WOPI-Override: PUT to identify this as
+/// a WOPI PutFile operation rather than a plain POST.
+pub(crate) async fn wopi_put_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<axum::response::Response, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    // Extract WOPI-relevant headers from the incoming browser request
+    let wopi_override = headers
+        .get("x-wopi-override")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let wopi_lock = header_value(&headers, "x-wopi-lock");
+    let if_match = headers
+        .get("if-match")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    // ── Lock validation against the local authority (MS-WOPI PutFile) ──
+    if let Some(holder) = state.wopi_locks.current(&file_id) {
+        if wopi_lock != holder {
+            return Ok(axum::http::Response::builder()
+                .status(axum::http::StatusCode::CONFLICT)
+                .header("X-WOPI-Lock", holder)
+                .header(
+                    "X-WOPI-LockFailureReason",
+                    "lock mismatch: the presented X-WOPI-Lock does not hold the file",
+                )
+                .body(axum::body::Body::empty())
+                .unwrap());
+        }
+    }
+
+    let size = body.len();
+    state
+        .wopi_client
+        .put_file(
+            &file_id,
+            &params.access_token,
+            body.to_vec(),
+            wopi_override,
+            Some(wopi_lock),
+            if_match,
+        )
+        .await?;
+
+    // ── 200 + the new size/etag contract ──
+    let etag = content_etag(&body);
+    Ok(axum::http::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header("X-WOPI-FileSize", size.to_string())
+        .header(axum::http::header::ETAG, etag.clone())
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({ "Size": size, "ETag": etag }).to_string(),
+        ))
+        .unwrap())
+}
+
+/// Strong etag over saved file bytes (sha256, hex, quoted).
+fn content_etag(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+/// POST /wopi/files/:file_id/put_relative_file  →  WOPI PutRelativeFile
+/// (save-as / rename target, MS-WOPI §PutRelativeFile).
+///
+/// Stores the uploaded bytes under `X-WOPI-FileName` in this docserver's
+/// local document store (colliding ids get a numeric suffix — the response
+/// reports the FINAL name) and returns the MS-WOPI PutRelativeFile payload:
+/// `Name`, `Url` / `HostEditUrl` / `HostViewUrl` plus a freshly minted
+/// `AccessToken`/`AccessTokenTtl` so the editor can immediately open the
+/// new file through the WOPI routes above.
+///
+/// Unsafe names are rejected with 400 (MS-WOPI §2.3 name rules): empty,
+/// path separators (`/` or `\`), traversal components (`.` / `..`),
+/// control characters, and Windows-reserved characters — a file can never
+/// escape the store's docs directory through this endpoint.
+pub(crate) async fn wopi_put_relative_file(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<(axum::http::StatusCode, axum::response::Response), AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+    let _ = file_id; // the new file is anchored beside the source in the store
+
+    let requested = headers
+        .get("x-wopi-file-name")
+        .and_then(|v| v.to_str().ok());
+    let name =
+        sanitize_relative_file_name(requested.unwrap_or_default()).map_err(AppError::BadRequest)?;
+
+    // Derive a filesystem-safe, unique doc id from the vetted name.
+    let doc_id = unique_doc_id(&state.store, &name).await?;
+    state.store.init(&doc_id, &name).await?;
+    state.store.put_content(&doc_id, &body).await?;
+    let size = body.len();
+
+    // Mint a real access token for the new file (1 hour TTL) so the
+    // returned URLs are directly usable through the WOPI proxy routes.
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize + 3600)
+        .unwrap_or(0);
+    let token = WopiClient::encode_token(
+        &Claims {
+            sub: doc_id.clone(),
+            exp,
+            iat: None,
+            user_id: None,
+        },
+        &state.config.jwt_secret,
+    )?;
+    let base = state.config.public_url.trim_end_matches('/');
+    let url = format!("{base}/wopi/files/{doc_id}");
+    let payload = serde_json::json!({
+        "Name": name,
+        "BaseFileName": name,
+        "Size": size,
+        "Url": url,
+        "HostEditUrl": url,
+        "HostViewUrl": url,
+        "AccessToken": token,
+        "AccessTokenTtl": exp as u128 * 1000, // unix ms per MS-WOPI
+    });
+    Ok((
+        axum::http::StatusCode::OK,
+        axum::response::IntoResponse::into_response((
+            [("X-WOPI-FileSize", size.to_string())],
+            axum::Json(payload),
+        )),
+    ))
+}
+
+/// Vet a client-supplied `X-WOPI-FileName` for PutRelativeFile.
+///
+/// Returns the trimmed file name, or a rejection reason. Anything that
+/// could escape the store (separators, traversal components, control or
+/// Windows-reserved characters) or that is empty is refused.
+fn sanitize_relative_file_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("X-WOPI-FileName is required for PutRelativeFile".into());
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(format!(
+            "X-WOPI-FileName must not contain path separators: {raw:?}"
+        ));
+    }
+    if name == "." || name == ".." {
+        return Err(format!(
+            "X-WOPI-FileName must not be a traversal path: {raw:?}"
+        ));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "X-WOPI-FileName must not contain control characters: {raw:?}"
+        ));
+    }
+    const WINDOWS_RESERVED: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
+    if name.chars().any(|c| WINDOWS_RESERVED.contains(&c)) {
+        return Err(format!(
+            "X-WOPI-FileName contains a reserved character: {raw:?}"
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// Derive a filesystem-safe doc id for `name`, appending `-2`, `-3`, …
+/// before the extension until the id is free in the store.
+async fn unique_doc_id(store: &crate::store::DocStore, name: &str) -> Result<String, AppError> {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_' // spaces and everything else exotic become path-safe
+            }
+        })
+        .collect();
+    let (stem, ext) = match safe.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (safe.clone(), String::new()),
+    };
+    let mut candidate = safe.clone();
+    let mut n = 1;
+    while store.get(&candidate).await?.is_some() || store.has_content(&candidate).await {
+        n += 1;
+        candidate = format!("{stem}-{n}{ext}");
+    }
+    Ok(candidate)
+}
+
+// ── WOPI lock store + Lock / Unlock / RefreshLock / GetLock endpoints ───
+
+/// How long a WOPI lock lives before it expires (MS-WOPI leaves the TTL to
+/// the host; editors renew via RefreshLock long before this passes).
+const WOPI_LOCK_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// A held WOPI lock: the lock id plus its expiry.
+#[derive(Debug, Clone)]
+struct WopiLock {
+    lock_id: String,
+    expires_at: Instant,
+}
+
+/// Outcome of a lock operation against [`WopiLockStore`].
+#[derive(Debug, PartialEq)]
+pub(crate) enum LockOutcome {
+    /// Succeeded (acquired / reaffirmed / released / refreshed).
+    Ok,
+    /// 409 Conflict. `current` is the live lock id the file is held by
+    /// (`None` when the file is not locked) — it goes into the X-WOPI-Lock
+    /// response header so the editor can take the lock over; `reason` goes
+    /// into X-WOPI-LockFailureReason.
+    Conflict {
+        current: Option<String>,
+        reason: &'static str,
+    },
+}
+
+/// In-memory WOPI lock registry, keyed by file id, with expiry.
+///
+/// This docserver acts as the lock authority for the files it serves: the
+/// editor's Lock/Unlock/RefreshLock calls land here instead of round-tripping
+/// to the OCIS collaboration service (which only knows the proxy's own
+/// PutFile lock dance). Expired locks are dropped lazily on every access, so
+/// a stale holder cannot block a new editor forever.
+#[derive(Clone)]
+pub struct WopiLockStore {
+    locks: Arc<Mutex<HashMap<String, WopiLock>>>,
+    ttl: Duration,
+}
+
+impl Default for WopiLockStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WopiLockStore {
+    /// A fresh lock registry with the default 15-minute TTL.
+    pub fn new() -> Self {
+        Self::with_ttl(WOPI_LOCK_TTL)
+    }
+
+    /// A registry with a custom TTL (unit tests use a tiny one to exercise
+    /// expiry without sleeping minutes).
+    pub(crate) fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            locks: Arc::new(Mutex::new(HashMap::new())),
+            ttl,
+        }
+    }
+
+    /// Drop expired locks, then return the live lock for `file_id` if any.
+    fn live(&self, file_id: &str) -> Option<WopiLock> {
+        let mut guard = self.locks.lock().unwrap();
+        guard.retain(|_, lock| lock.expires_at > Instant::now());
+        guard.get(file_id).cloned()
+    }
+
+    /// POST X-WOPI-Override: LOCK — acquire the lock, or reaffirm it when
+    /// the same id already holds it. A different live id → conflict.
+    pub(crate) fn acquire(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        let existing = self.live(file_id);
+        let mut guard = self.locks.lock().unwrap();
+        match existing {
+            Some(lock) if lock.lock_id == lock_id => {
+                guard.insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "file is locked by another holder",
+            },
+            None => {
+                guard.insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+        }
+    }
+
+    /// POST X-WOPI-Override: UNLOCK — release the lock, but only when the
+    /// presented id is the holder. Unlocking an unlocked file is a conflict.
+    pub(crate) fn release(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        match self.live(file_id) {
+            Some(lock) if lock.lock_id == lock_id => {
+                self.locks.lock().unwrap().remove(file_id);
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "lock mismatch: presented id does not hold the lock",
+            },
+            None => LockOutcome::Conflict {
+                current: None,
+                reason: "file is not locked",
+            },
+        }
+    }
+
+    /// POST X-WOPI-Override: REFRESH_LOCK — extend the expiry of the lock,
+    /// but only for the current holder (extended-lock semantics: unlike
+    /// LOCK, a stale/expired or foreign id never takes the lock over).
+    pub(crate) fn refresh(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        match self.live(file_id) {
+            Some(lock) if lock.lock_id == lock_id => {
+                self.locks
+                    .lock()
+                    .unwrap()
+                    .insert(file_id.to_string(), self.fresh_lock(lock_id));
+                LockOutcome::Ok
+            }
+            Some(lock) => LockOutcome::Conflict {
+                current: Some(lock.lock_id),
+                reason: "lock mismatch: presented id does not hold the lock",
+            },
+            None => LockOutcome::Conflict {
+                current: None,
+                reason: "file is not locked",
+            },
+        }
+    }
+
+    /// The live lock id for `file_id`, if any (`GET_LOCK` reports it).
+    pub(crate) fn current(&self, file_id: &str) -> Option<String> {
+        self.live(file_id).map(|lock| lock.lock_id)
+    }
+
+    fn fresh_lock(&self, lock_id: &str) -> WopiLock {
+        WopiLock {
+            lock_id: lock_id.to_string(),
+            expires_at: Instant::now() + self.ttl,
+        }
+    }
+}
+
+/// POST /wopi/files/:file_id  →  WOPI lock operations (MS-WOPI §2.3)
+///
+/// Dispatches on `X-WOPI-Override`:
+///   LOCK         → acquire/reaffirm (200 + echo X-WOPI-Lock)
+///   UNLOCK       → release (validates the presented lock id)
+///   REFRESH_LOCK → extend expiry (validates the presented lock id)
+///   GET_LOCK     → report the current lock id in X-WOPI-Lock (always 200)
+///
+/// A mismatched or missing lock on LOCK/UNLOCK/REFRESH_LOCK answers
+/// `409 Conflict` with the CURRENT lock id in `X-WOPI-Lock` and a
+/// human-readable `X-WOPI-LockFailureReason`.
+pub(crate) async fn wopi_file_lock(
+    State(state): State<AppState>,
+    Path(file_id): Path<String>,
+    Query(params): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    if !state.config.is_passthrough_mode() {
+        let _claims = WopiClient::validate_token(&params.access_token, &state.config.jwt_secret)
+            .map_err(|e| AppError::Unauthorized(e.to_string()))?;
+    }
+
+    let override_op = headers
+        .get("x-wopi-override")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_default();
+    let presented = header_value(&headers, "x-wopi-lock");
+
+    match override_op.as_str() {
+        "LOCK" => {
+            if presented.is_empty() {
+                return Err(AppError::BadRequest(
+                    "X-WOPI-Lock header is required for LOCK".into(),
+                ));
+            }
+            Ok(lock_response(
+                state.wopi_locks.acquire(&file_id, &presented),
+                &presented,
+            ))
+        }
+        "UNLOCK" => Ok(lock_response(
+            state.wopi_locks.release(&file_id, &presented),
+            &presented,
+        )),
+        "REFRESH_LOCK" => Ok(lock_response(
+            state.wopi_locks.refresh(&file_id, &presented),
+            &presented,
+        )),
+        "GET_LOCK" => {
+            let current = state.wopi_locks.current(&file_id).unwrap_or_default();
+            Ok(lock_response(
+                LockOutcome::Ok,
+                // Report what ACTUALLY holds the file, never what the caller asked.
+                &current,
+            ))
+        }
+        other => Err(AppError::BadRequest(format!(
+            "unsupported X-WOPI-Override for the lock endpoint: {other:?}"
+        ))),
+    }
+}
+
+/// Build the WOPI lock response: 200 on success, 409 on conflict, always
+/// carrying `X-WOPI-Lock` (the live holder on conflict, the echoed id on
+/// success) and `X-WOPI-LockFailureReason` on conflict.
+fn lock_response(outcome: LockOutcome, presented: &str) -> axum::response::Response {
+    match outcome {
+        LockOutcome::Ok => {
+            let mut builder = axum::http::Response::builder().status(axum::http::StatusCode::OK);
+            // Echo the lock id on Lock/Unlock/RefreshLock; GET_LOCK on an
+            // unlocked file legitimately has nothing to echo (empty header).
+            if !presented.is_empty() {
+                builder = builder.header("X-WOPI-Lock", presented);
+            }
+            builder.body(axum::body::Body::empty()).unwrap()
+        }
+        LockOutcome::Conflict { current, reason } => axum::http::Response::builder()
+            .status(axum::http::StatusCode::CONFLICT)
+            // The live holder's id (empty when the file is not locked) so
+            // the editor can take the lock over per MS-WOPI §2.3.
+            .header("X-WOPI-Lock", current.as_deref().unwrap_or(""))
+            .header("X-WOPI-LockFailureReason", reason)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    }
+}
+
+/// Read a header value (ASCII), defaulting to "".
+fn header_value(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
 }

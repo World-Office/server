@@ -398,3 +398,315 @@ pub fn reset_session() {
 pub(crate) fn reset_session_for_test() {
     reset_session();
 }
+
+// ── Macro recorder (record engine ops, replay them) ──────────────────
+
+/// One recorded step: the engine op name (an `apply_structure_op_with_value`
+/// arm, e.g. `insert-table`, `change-case-upper`) and the value it was
+/// dispatched with (`""` for the ops that take none).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WasmMacroStep {
+    pub op: String,
+    pub value: String,
+}
+
+/// Recorder state: one capture window at a time. Steps fed while the window
+/// is paused are dropped (pause = "do not capture what I do now"); playback
+/// re-dispatches the recorded steps through the same engine arms and keeps
+/// them, so one macro can replay any number of times (`runs` counts how).
+#[derive(Debug, Default)]
+struct MacroState {
+    recording: bool,
+    paused: bool,
+    steps: Vec<WasmMacroStep>,
+    runs: u32,
+}
+
+thread_local! {
+    /// Thread-local rather than a `static Mutex` like [`SESSION`]: the
+    /// recorder is single-editor UI state, and under native `cargo test`
+    /// every test thread starts pristine without needing a test lock.
+    static MACRO: std::cell::RefCell<MacroState> = std::cell::RefCell::new(MacroState::default());
+}
+
+fn macro_with<T>(f: impl FnOnce(&mut MacroState) -> T) -> T {
+    MACRO.with(|m| f(&mut m.borrow_mut()))
+}
+
+/// Start a fresh capture window (any previously recorded steps are dropped).
+/// Err while a recording is already running — stop it first.
+#[wasm_bindgen(js_name = macroRecordStart)]
+pub fn macro_record_start() -> Result<String, String> {
+    macro_with(|m| {
+        if m.recording {
+            return Err("a macro is already recording".to_string());
+        }
+        *m = MacroState {
+            recording: true,
+            ..MacroState::default()
+        };
+        Ok("recording macro".to_string())
+    })
+}
+
+/// Close the capture window. The steps stay and can be replayed.
+#[wasm_bindgen(js_name = macroRecordStop)]
+pub fn macro_record_stop() -> Result<String, String> {
+    macro_with(|m| {
+        if !m.recording {
+            return Err("no macro is recording".to_string());
+        }
+        m.recording = false;
+        m.paused = false;
+        Ok(format!("macro recorded ({} ops)", m.steps.len()))
+    })
+}
+
+/// Set the capture window's paused flag: `true` drops every step fed until
+/// the flag goes back to `false`. Err when nothing is recording.
+#[wasm_bindgen(js_name = macroPauseRecording)]
+pub fn macro_pause_recording(paused: bool) -> Result<String, String> {
+    macro_with(|m| {
+        if !m.recording {
+            return Err("no macro is recording".to_string());
+        }
+        m.paused = paused;
+        Ok(if paused {
+            "macro recording paused".to_string()
+        } else {
+            "macro recording resumed".to_string()
+        })
+    })
+}
+
+/// Capture one engine op into the open window (the editor's dispatch calls
+/// this for every engine op while recording). Err outside a recording; a
+/// step fed to a paused window is acknowledged but dropped.
+#[wasm_bindgen(js_name = macroRecordOp)]
+pub fn macro_record_op(op: &str, value: &str) -> Result<String, String> {
+    macro_with(|m| {
+        if !m.recording {
+            return Err("no macro is recording".to_string());
+        }
+        if !m.paused {
+            m.steps.push(WasmMacroStep {
+                op: op.to_string(),
+                value: value.to_string(),
+            });
+        }
+        Ok(format!("recorded {} op(s)", m.steps.len()))
+    })
+}
+
+/// The recorder's state as JSON: `{recording, paused, steps, runs, ops}`
+/// (`ops` = the recorded op names in order).
+#[wasm_bindgen(js_name = macroStatus)]
+pub fn macro_status() -> String {
+    macro_with(|m| {
+        serde_json::to_string(&serde_json::json!({
+            "recording": m.recording,
+            "paused": m.paused,
+            "steps": m.steps.len(),
+            "runs": m.runs,
+            "ops": m.steps.iter().map(|s| s.op.as_str()).collect::<Vec<_>>(),
+        }))
+        .unwrap_or_else(|_| "{}".to_string())
+    })
+}
+
+/// Replay the recorded steps against `doc_handle`: every step is
+/// re-dispatched through the very same [`crate::apply_structure_op_with_value`]
+/// arm it was recorded from (with the current page setup), so the document
+/// mutates exactly as it did while the window was open. Returns a JSON
+/// summary `{applied, failed, errors, layout}` (`layout` = the last
+/// successful op's layout JSON, `""` when nothing applied). Err while a
+/// recording is open or when nothing is recorded.
+#[wasm_bindgen(js_name = macroPlayback)]
+pub fn macro_playback(
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let steps = macro_with(|m| {
+        if m.recording {
+            return Err("stop the recording before playing it back".to_string());
+        }
+        if m.steps.is_empty() {
+            return Err("there is no macro recorded to replay".to_string());
+        }
+        m.runs += 1;
+        Ok(m.steps.clone())
+    })?;
+    let mut applied = 0usize;
+    let mut failed = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    let mut layout = String::new();
+    for step in &steps {
+        match crate::apply_structure_op_with_value(
+            doc_handle,
+            &step.op,
+            &step.value,
+            page_size,
+            orientation,
+            margin_pt,
+        ) {
+            Ok(l) => {
+                applied += 1;
+                layout = l;
+            }
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("{}: {e}", step.op));
+            }
+        }
+    }
+    serde_json::to_string(&serde_json::json!({
+        "applied": applied,
+        "failed": failed,
+        "errors": errors,
+        "layout": layout,
+    }))
+    .map_err(|e| format!("JSON error: {e}"))
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+
+    const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+
+    /// Top-level body blocks (paragraphs + tables) of a handle's model.
+    fn blocks(handle: u32) -> usize {
+        let store = super::super::DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let doc = store.lock().unwrap().get(&handle).cloned();
+        doc.and_then(|d| d.docx_body)
+            .unwrap_or_default()
+            .blocks
+            .len()
+    }
+
+    fn para_text(handle: u32, idx: usize) -> String {
+        let store = super::super::DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let doc = store.lock().unwrap().get(&handle).cloned();
+        let Some(body) = doc.and_then(|d| d.docx_body) else {
+            return String::new();
+        };
+        body.paragraphs()
+            .get(idx)
+            .map(|p| p.runs.iter().map(|r| r.text.clone()).collect::<String>())
+            .unwrap_or_default()
+    }
+
+    fn status(v: &serde_json::Value, key: &str) -> serde_json::Value {
+        v.get(key).cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_recorded_sequence_replays_and_mutates_the_document() {
+        let h = crate::create_document(BLANK, "docx").expect("open");
+        crate::insert_text(h, "alpha", "A4", "portrait", 72.0).expect("type");
+        let before = blocks(h);
+        assert_eq!(before, 1, "blank template: one paragraph");
+
+        // capturing outside a window refuses
+        assert_eq!(
+            macro_record_op("insert-table", "").unwrap_err(),
+            "no macro is recording"
+        );
+
+        macro_record_start().expect("start");
+        macro_record_op("insert-table", "").expect("capture table");
+        macro_record_op("change-case-upper", "").expect("capture case");
+        // paused steps are dropped: the rule must NOT replay
+        macro_pause_recording(true).expect("pause");
+        macro_record_op("horizontal-rule", "").expect("fed while paused");
+        macro_pause_recording(false).expect("resume");
+        macro_record_stop().expect("stop");
+
+        let st: serde_json::Value = serde_json::from_str(&macro_status()).expect("status JSON");
+        assert_eq!(status(&st, "recording"), false);
+        assert_eq!(status(&st, "paused"), false);
+        assert_eq!(status(&st, "steps"), 2);
+        assert_eq!(
+            status(&st, "ops"),
+            serde_json::json!(["insert-table", "change-case-upper"])
+        );
+
+        let summary: serde_json::Value =
+            serde_json::from_str(&macro_playback(h, "A4", "portrait", 72.0).expect("playback"))
+                .expect("summary JSON");
+        assert_eq!(status(&summary, "applied"), 2);
+        assert_eq!(status(&summary, "failed"), 0);
+        assert!(status(&summary, "errors").as_array().unwrap().is_empty());
+        assert!(!status(&summary, "layout").as_str().unwrap().is_empty());
+
+        // the doc mutated: the table landed AND the caret word upper-cased
+        assert_eq!(blocks(h), before + 1, "insert-table added one table block");
+        assert_eq!(
+            para_text(h, 0),
+            "ALPHA",
+            "change-case-upper hit the caret word"
+        );
+        let st: serde_json::Value = serde_json::from_str(&macro_status()).expect("status JSON");
+        assert_eq!(status(&st, "runs"), 1);
+
+        // the macro persists: a second run re-applies the same steps
+        let summary: serde_json::Value = serde_json::from_str(
+            &macro_playback(h, "A4", "portrait", 72.0).expect("second playback"),
+        )
+        .expect("summary JSON");
+        assert_eq!(status(&summary, "applied"), 2);
+        assert_eq!(blocks(h), before + 2);
+        let st: serde_json::Value = serde_json::from_str(&macro_status()).expect("status JSON");
+        assert_eq!(status(&st, "runs"), 2);
+    }
+
+    #[test]
+    fn playback_refuses_while_recording_and_when_empty_and_reports_bad_ops() {
+        // pristine window: nothing recorded
+        assert_eq!(
+            macro_playback(1, "A4", "portrait", 72.0).unwrap_err(),
+            "there is no macro recorded to replay"
+        );
+
+        macro_record_start().expect("start");
+        assert_eq!(
+            macro_playback(1, "A4", "portrait", 72.0).unwrap_err(),
+            "stop the recording before playing it back"
+        );
+        // capture an op the engine does not know: playback reports it per step
+        macro_record_op("no-such-op", "").expect("capture");
+        macro_record_stop().expect("stop");
+        let h = crate::create_document(BLANK, "docx").expect("open");
+        let summary: serde_json::Value = serde_json::from_str(
+            &macro_playback(h, "A4", "portrait", 72.0).expect("playback summarised"),
+        )
+        .expect("summary JSON");
+        assert_eq!(status(&summary, "applied"), 0);
+        assert_eq!(status(&summary, "failed"), 1);
+        let errs = status(&summary, "errors").as_array().cloned().unwrap();
+        assert!(errs[0].as_str().unwrap().starts_with("no-such-op: "));
+    }
+
+    #[test]
+    fn the_window_guards_fire_in_order() {
+        assert_eq!(macro_record_stop().unwrap_err(), "no macro is recording");
+        assert_eq!(
+            macro_pause_recording(true).unwrap_err(),
+            "no macro is recording"
+        );
+        macro_record_start().expect("start");
+        assert_eq!(
+            macro_record_start().unwrap_err(),
+            "a macro is already recording"
+        );
+        macro_record_stop().expect("stop");
+        // a fresh window starts clean (no stale steps)
+        macro_record_start().expect("restart");
+        let st: serde_json::Value = serde_json::from_str(&macro_status()).expect("status JSON");
+        assert_eq!(status(&st, "recording"), true);
+        assert_eq!(status(&st, "steps"), 0);
+        macro_record_stop().expect("stop");
+    }
+}

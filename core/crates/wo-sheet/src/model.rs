@@ -12,6 +12,8 @@ use wo_common::op::{EditableModel, ModelOp};
 use wo_common::path::{Path, Range};
 use wo_formula::ast::{CellValue, Expr};
 
+use crate::pivot::PivotTableConfig;
+
 /// A 2D range for spreadsheet operations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Range2d {
@@ -39,6 +41,14 @@ impl Range2d {
     /// Check if a cell is within this range.
     pub fn contains(&self, row: u32, col: u32) -> bool {
         row >= self.start_row && row <= self.end_row && col >= self.start_col && col <= self.end_col
+    }
+
+    /// True when the two ranges share at least one cell.
+    pub fn overlaps(&self, other: &Range2d) -> bool {
+        self.start_row <= other.end_row
+            && other.start_row <= self.end_row
+            && self.start_col <= other.end_col
+            && other.start_col <= self.end_col
     }
 }
 
@@ -344,6 +354,215 @@ impl Cell {
     }
 }
 
+/// Print paper size (ECMA-376 `paperSize` codes the page-setup host offers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSize {
+    /// US Letter (8.5×11 in), paperSize 1.
+    Letter,
+    /// US Legal (8.5×14 in), paperSize 5.
+    Legal,
+    /// Tabloid / 11×17 in, paperSize 3.
+    Tabloid,
+    /// A3 (297×420 mm), paperSize 8.
+    A3,
+    /// A4 (210×297 mm), paperSize 9 — the default.
+    #[default]
+    A4,
+    /// A5 (148×210 mm), paperSize 11.
+    A5,
+}
+
+impl PaperSize {
+    /// The ECMA-376 `paperSize` attribute code.
+    pub fn code(self) -> u32 {
+        match self {
+            PaperSize::Letter => 1,
+            PaperSize::Legal => 5,
+            PaperSize::Tabloid => 3,
+            PaperSize::A3 => 8,
+            PaperSize::A4 => 9,
+            PaperSize::A5 => 11,
+        }
+    }
+
+    /// The paper behind an ECMA-376 `paperSize` code (None = not modeled).
+    pub fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            1 => PaperSize::Letter,
+            5 => PaperSize::Legal,
+            3 => PaperSize::Tabloid,
+            8 => PaperSize::A3,
+            9 => PaperSize::A4,
+            11 => PaperSize::A5,
+            _ => return None,
+        })
+    }
+
+    /// The human name ("A4", "Letter", …).
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperSize::Letter => "Letter",
+            PaperSize::Legal => "Legal",
+            PaperSize::Tabloid => "Tabloid",
+            PaperSize::A3 => "A3",
+            PaperSize::A4 => "A4",
+            PaperSize::A5 => "A5",
+        }
+    }
+
+    /// Portrait sheet dimensions in millimetres (width, height); landscape swaps them.
+    pub fn dims_mm(self) -> (f64, f64) {
+        match self {
+            PaperSize::Letter => (215.9, 279.4),
+            PaperSize::Legal => (215.9, 355.6),
+            PaperSize::Tabloid => (279.4, 431.8),
+            PaperSize::A3 => (297.0, 420.0),
+            PaperSize::A4 => (210.0, 297.0),
+            PaperSize::A5 => (148.0, 210.0),
+        }
+    }
+
+    /// Parse a page-size name or ECMA code ("a4", "Letter", "9").
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Some(match t.to_ascii_lowercase().as_str() {
+            "letter" | "1" => PaperSize::Letter,
+            "legal" | "5" => PaperSize::Legal,
+            "tabloid" | "11x17" | "3" => PaperSize::Tabloid,
+            "a3" | "8" => PaperSize::A3,
+            "a4" | "9" => PaperSize::A4,
+            "a5" | "11" => PaperSize::A5,
+            _ => return None,
+        })
+    }
+}
+
+/// Print orientation (xlsx `<pageSetup orientation="…">`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Portrait — the default.
+    #[default]
+    Portrait,
+    /// Landscape.
+    Landscape,
+}
+
+impl Orientation {
+    /// The xlsx attribute value ("portrait" / "landscape").
+    pub fn label(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// Parse an orientation word ("portrait", "landscape").
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "portrait" | "p" => Orientation::Portrait,
+            "landscape" | "l" => Orientation::Landscape,
+            _ => return None,
+        })
+    }
+
+    /// The other orientation (the bare-button toggle).
+    pub fn flip(self) -> Self {
+        match self {
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        }
+    }
+}
+
+/// Page margins in inches (CT_PageMargins). The presets mirror Excel's
+/// Narrow / Normal / Wide margin sets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SheetMargins {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+    /// Header distance from the paper edge, inches.
+    pub header: f64,
+    /// Footer distance from the paper edge, inches.
+    pub footer: f64,
+}
+
+impl Default for SheetMargins {
+    fn default() -> Self {
+        Self::normal()
+    }
+}
+
+impl SheetMargins {
+    /// Excel "Narrow": 0.25" all around, 0.3" header/footer.
+    pub fn narrow() -> Self {
+        Self {
+            left: 0.25,
+            right: 0.25,
+            top: 0.25,
+            bottom: 0.25,
+            header: 0.3,
+            footer: 0.3,
+        }
+    }
+
+    /// Excel "Normal": 0.7" sides, 0.75" top/bottom, 0.3" header/footer.
+    pub fn normal() -> Self {
+        Self {
+            left: 0.7,
+            right: 0.7,
+            top: 0.75,
+            bottom: 0.75,
+            header: 0.3,
+            footer: 0.3,
+        }
+    }
+
+    /// Excel "Wide": 1" all around, 0.5" header/footer.
+    pub fn wide() -> Self {
+        Self {
+            left: 1.0,
+            right: 1.0,
+            top: 1.0,
+            bottom: 1.0,
+            header: 0.5,
+            footer: 0.5,
+        }
+    }
+}
+
+/// A sheet's print/page-setup model — what the xlsx `<pageSetup>` +
+/// `<pageMargins>` elements carry. `Sheet.print` is `None` until a page-setup
+/// command sets it; `None` serializes to no page-setup elements at all.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct SheetPrint {
+    pub paper: PaperSize,
+    pub orientation: Orientation,
+    pub margins: SheetMargins,
+}
+
+impl SheetPrint {
+    /// The printable description the status line reports: "A4 landscape" /
+    /// "A4 portrait" — dimensions follow the orientation.
+    pub fn describe(&self) -> String {
+        let (w, h) = self.paper.dims_mm();
+        let (w, h) = match self.orientation {
+            Orientation::Portrait => (w, h),
+            Orientation::Landscape => (h, w),
+        };
+        format!(
+            "{} {} ({:.0}×{:.0} mm)",
+            self.paper.label(),
+            self.orientation.label(),
+            w,
+            h
+        )
+    }
+}
+
 /// A worksheet within a workbook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
@@ -368,6 +587,17 @@ pub struct Sheet {
     /// Sheet protection settings.
     #[serde(default)]
     pub protection: SheetProtection,
+    /// Per-sheet print/page-setup (`<pageSetup>` + `<pageMargins>`); `None` = never set,
+    /// and serializes to no page-setup elements at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<SheetPrint>,
+    /// The sheet's autofilter (Data → Filter), if one is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofilter: Option<AutoFilter>,
+    /// Data-validation rules (`<dataValidation>`, Data → Validation). Empty = none, and
+    /// serializes to nothing at all, so documents that predate rules keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validations: Vec<crate::validation::DataValidation>,
 }
 
 impl Default for Sheet {
@@ -382,6 +612,9 @@ impl Default for Sheet {
             frozen: None,
             visible: true,
             protection: SheetProtection::default(),
+            print: None,
+            autofilter: None,
+            validations: Vec::new(),
         }
     }
 }
@@ -400,6 +633,9 @@ impl Sheet {
             frozen: None,
             visible: true,
             protection: SheetProtection::default(),
+            print: None,
+            autofilter: None,
+            validations: Vec::new(),
         }
     }
 
@@ -626,6 +862,83 @@ pub enum DatePeriod {
     NextYear,
 }
 
+/// Direction a cell insert/delete shifts the surrounding cells (Excel's
+/// "Insert cells"/"Delete cells" dialog). Insert shifts Down/Right; delete
+/// shifts Up/Left — the opposite pairs close the gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftDirection {
+    Down,
+    Right,
+    Up,
+    Left,
+}
+
+impl ShiftDirection {
+    /// The direction that closes the gap the opposite shift opened.
+    pub fn inverse(self) -> Self {
+        match self {
+            ShiftDirection::Down => ShiftDirection::Up,
+            ShiftDirection::Right => ShiftDirection::Left,
+            ShiftDirection::Up => ShiftDirection::Down,
+            ShiftDirection::Left => ShiftDirection::Right,
+        }
+    }
+}
+
+/// Per-column criteria of an autofilter: which rows stay visible.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutoFilterCriteria {
+    /// Keep only rows whose cell equals one of these raw values.
+    Values { values: Vec<String> },
+    /// Keep only rows whose cell is non-empty.
+    NonEmpty,
+}
+
+/// An autofilter over a data range whose first row is the header row
+/// (the model behind Data → Filter; `SheetOp::SetAutoFilter` installs it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoFilter {
+    /// The full data range the filter covers (first row = header row).
+    pub range: Range2d,
+    /// Active criteria keyed by RELATIVE column index (0 = first column of the range).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<u32, AutoFilterCriteria>,
+}
+
+impl AutoFilter {
+    /// An autofilter over `range` with no per-column criteria yet (dropdowns only).
+    pub fn over(range: Range2d) -> Self {
+        Self {
+            range,
+            filters: BTreeMap::new(),
+        }
+    }
+
+    /// Does row `row` (absolute) pass every active column criterion?
+    /// `sheet` supplies the cell values; rows above the range never pass.
+    pub fn row_passes(&self, sheet: &Sheet, row: u32) -> bool {
+        if row < self.range.start_row || row > self.range.end_row {
+            return false;
+        }
+        self.filters.iter().all(|(rel, criteria)| {
+            let col = self.range.start_col + rel;
+            let raw = sheet
+                .cells
+                .get(&(row, col))
+                .map(|c| c.raw.as_str())
+                .unwrap_or("");
+            match criteria {
+                AutoFilterCriteria::Values { values } => {
+                    values.iter().any(|v| v.eq_ignore_ascii_case(raw))
+                }
+                AutoFilterCriteria::NonEmpty => !raw.trim().is_empty(),
+            }
+        })
+    }
+}
+
 /// Operations that can be performed on a spreadsheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -676,8 +989,37 @@ pub enum SheetOp {
     AddSheet { name: String },
     /// Remove a sheet
     RemoveSheet { name: String },
+    /// Insert cells in a range, shifting surrounding cells (Data/Insert → Insert cells)
+    InsertCells {
+        range: Range2d,
+        shift: ShiftDirection,
+    },
+    /// Delete cells in a range, shifting surrounding cells into the gap
+    DeleteCells {
+        range: Range2d,
+        shift: ShiftDirection,
+    },
+    /// Install an autofilter over a range (Data → Filter)
+    SetAutoFilter { filter: AutoFilter },
+    /// Remove the sheet's autofilter (Data → Filter toggle off)
+    ClearAutoFilter,
+    /// Compute a pivot table from a source range and write the result grid at `at`
+    ApplyPivot {
+        source: Range2d,
+        config: PivotTableConfig,
+        at: (u32, u32),
+    },
     /// Set sheet visibility
     SetSheetVisibility { name: String, visible: bool },
+    /// Set the sheet's print/page-setup (paper, orientation, margins).
+    SetPageSetup { print: SheetPrint },
+    /// Attach a data-validation rule to a range (Data → Validation). Re-applying a
+    /// rule of the same type over the same range replaces it.
+    SetValidation {
+        rule: crate::validation::DataValidation,
+    },
+    /// Remove every validation rule that overlaps a range (Data → Validation clear).
+    ClearValidations { range: Range2d },
 }
 
 /// The main workbook structure.
@@ -2393,7 +2735,10 @@ mod tests {
             merges: Vec::new(),
             frozen: None,
             visible: true,
+            autofilter: None,
             protection: SheetProtection::enabled(),
+            print: None,
+            validations: Vec::new(),
         };
         workbook.add_sheet(sheet_with_protection);
         workbook.edit_ranges = vec![EditRange::new("Range", Range2d::new(0, 0, 5, 5))];

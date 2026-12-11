@@ -1,0 +1,58 @@
+# .github/workflows/ocis-e2e.yml
+#
+# The LIVE OCIS→WOPI e2e (tests/parity/ocis-e2e.sh), run on the self-hosted
+# legion runner. Only legion has the network path to the production OpenCloud
+# endpoints — GitHub-hosted runners cannot reach 192.168.42.42 (OCIS API on
+# :9200, wo-docserver on :8082) — so this mirrors wopi-e2e.yml but swaps the
+# hosted runner for [self-hosted, legion] and boots nothing: the live stack is
+# already up. The spec asserts the WOPI round-trip against real OCIS and the
+# docserver behind it (lock → edit → save → verify on the shared webUI mount).
+#
+# Playwright comes from the runner's shared /tmp/wo-pw install (the same
+# WO_E2E_NODE_MODULES the spec defaults to); the step installs it if absent so
+# the job also works on a fresh runner or after /tmp is wiped.
+name: OCIS e2e (live legion)
+
+on:
+  push:
+    branches: [leptos-port]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# The live stack is shared state: deploy-legion restarts the docserver, and this spec
+# types into a running editor. Serialise every workflow that touches legion production
+# so an e2e never races a redeploy (seen 2026-12-08: both triggered by one push, the
+# restart killed the run's editor session mid-round-trip).
+concurrency:
+  group: legion-prod
+  cancel-in-progress: false
+
+jobs:
+  ocis-e2e:
+    name: OCIS → WOPI live round-trip
+    runs-on: [self-hosted, legion]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Ensure Playwright install (WO_E2E_NODE_MODULES)
+        run: |
+          mkdir -p /tmp/wo-pw
+          cd /tmp/wo-pw
+          [ -f package.json ] || npm init -y
+          npm install playwright --no-audit --no-fund
+          npx playwright install chromium
+          node -e "require('playwright'); console.log('playwright ok')"
+        timeout-minutes: 15
+
+      - name: Run the live OCIS e2e
+        env:
+          OCIS_URL: http://192.168.42.42:9200
+          DOCSERVER_URL: http://192.168.42.42:8082
+          WO_E2E_NODE_MODULES: /tmp/wo-pw/node_modules
+        run: bash tests/parity/ocis-e2e.sh
+        timeout-minutes: 15

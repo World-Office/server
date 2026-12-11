@@ -1,0 +1,52 @@
+# .github/workflows/deploy-legion.yml
+#
+# Automated production deploy. Production is legion's opencloud-compose on the
+# OpenVPN; GitHub-hosted runners cannot reach it. This job runs on the
+# self-hosted legion runner, checks out the branch, and calls
+# scripts/deploy-legion.sh, which stages the wasm editors, builds the docserver
+# image, pins OpenCloud to the rolling version, recreates the stack, and
+# verifies the live endpoints.
+name: deploy-legion
+
+on:
+  push:
+    branches: [leptos-port]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch/tag to deploy
+        default: leptos-port
+        required: true
+      opencloud_version:
+        description: OpenCloud rolling image tag
+        default: "9.2.0"
+        required: true
+
+# Serialise with every other workflow that touches legion production (see ocis-e2e.yml).
+concurrency:
+  group: legion-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to legion
+    runs-on: [self-hosted, legion]
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'leptos-port' }}
+        timeout-minutes: 10
+
+      - name: Deploy and verify
+        env:
+          OPENCLOUD_VERSION: ${{ inputs.opencloud_version || '9.2.0' }}
+          # AI gateway (docserver POST /ai/generate): key + base URL travel as
+          # secrets/vars — never as committed plaintext. When unset on GitHub,
+          # scripts/deploy-legion.sh falls back to the ansible-managed secret
+          # file on the legion runner (~/secrets/ai-api-key).
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL }}
+        run: bash scripts/deploy-legion.sh
+        timeout-minutes: 35

@@ -9,10 +9,21 @@
 
 pub mod canvas_bridge;
 pub mod events;
+pub(crate) mod hyphenation;
 pub mod layout;
+pub mod list_settings;
+pub mod odt_bridge;
+pub mod ops;
 pub mod props;
+pub mod search;
 pub mod session;
 pub mod stub_model;
+pub mod theme;
+mod toc_pages;
+
+// The wasm exports live in their feature modules; the root re-exports keep the one call
+// shape (`wo_renderer_wasm::<name>` — engine.rs and the gates).
+pub use list_settings::{apply_list_settings, get_list_settings};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,8 +37,9 @@ use wasm_bindgen::prelude::*;
 use wo_common::op::EditableModel;
 use wo_common::path::{Path, Range};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable, OoxmlDocument,
-    PptxPresentation, XlsxWorkbook,
+    BookmarkMarker, CoreProperties, DocxBlock, DocxBody, DocxBookmark, DocxParagraph,
+    DocxParagraphProperties, DocxRun, DocxTable, OoxmlDocument, OoxmlFormat, PptxPresentation,
+    Relationship, SectPrGeometry, XlsxWorkbook,
 };
 use wo_ooxml::parser::OoxmlParser;
 use wo_ooxml::serializer::OoxmlSerializer;
@@ -41,7 +53,7 @@ pub use canvas_bridge::{create_canvas, flush_to_canvas, get_pixel_data, release_
 pub use events::{emit_event, push, set_event_sink, WsEvent};
 pub use layout::{
     compute_selection_rects, flat_paragraphs, BlockPath, LaidOutChar, LaidOutLine, LaidOutPage,
-    LaidOutParagraph, LayoutEngine, PageLayout, SelectionRect,
+    LaidOutParagraph, LayoutEngine, PageGeometry, PageLayout, SelectionRect,
 };
 pub use props::{get_property, set_property};
 pub use session::{
@@ -57,6 +69,12 @@ static DOC_STORE: OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = OnceLock::new();
 static DOC_MODEL_STORE: OnceLock<Mutex<HashMap<u32, OoxmlDocument>>> = OnceLock::new();
 /// Global store of layout results (handle → laid-out pages).
 static LAYOUT_STORE: OnceLock<Mutex<HashMap<u32, Vec<LaidOutPage>>>> = OnceLock::new();
+/// Per-handle page geometry (DD-PAGE, points): the page box + the four margins a
+/// page-setup dialog applied. Present only after an apply — a freshly opened document
+/// keeps the legacy `(page_size, orientation, margin_pt)` default (the boot layout of
+/// the app's fixtures is pinned A4), while `get_page_geometry` still reports what the
+/// file's own sectPr carries. Every layout of the handle prefers this record.
+static PAGE_GEOMETRY: OnceLock<Mutex<HashMap<u32, PageGeometry>>> = OnceLock::new();
 
 /// Text selection: anchor position. The head of the selection is the cursor.
 /// The selection is active while the anchor is stored and differs from the
@@ -91,13 +109,13 @@ static ENGINE_STORE: OnceLock<Mutex<HashMap<u32, LayoutEngine>>> = OnceLock::new
 static CURSOR_STORE: OnceLock<Mutex<HashMap<u32, CursorPos>>> = OnceLock::new();
 
 /// Document handles. Atomic: `create_document` runs on every host thread (the ribbon's
-/// host tests run in parallel) and a raced `static mut` increment handed the same handle to
+/// host tests run in parallel) and a raced mutable-static increment handed the same handle to
 /// two documents — one Drop then released the other's document.
 static NEXT_DOC_HANDLE: AtomicU32 = AtomicU32::new(1000);
 
 /// Cursor position within a document.
 #[derive(Debug, Clone, Copy, Default)]
-struct CursorPos {
+pub struct CursorPos {
     pub page: u32,
     pub para: usize,
     pub line: usize,
@@ -118,8 +136,8 @@ static PDF_STORE: OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = OnceLock::new();
 static PDF_INFO_STORE: OnceLock<Mutex<HashMap<u32, PdfDocInfo>>> = OnceLock::new();
 
 /// Next available PDF handle (separate namespace starting at 2000
-/// to avoid collisions with other stores).
-static mut NEXT_PDF_HANDLE: u32 = 2000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_PDF_HANDLE: AtomicU32 = AtomicU32::new(2000);
 
 /// PDF document information.
 #[derive(Debug, Clone)]
@@ -163,12 +181,9 @@ fn default_dpi() -> f32 {
 
 /// Allocate the next PDF handle.
 ///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_pdf_handle() -> u32 {
-    let h = NEXT_PDF_HANDLE;
-    NEXT_PDF_HANDLE += 1;
-    h
+/// Atomic because host tests run in parallel.
+fn next_pdf_handle() -> u32 {
+    NEXT_PDF_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Check if bytes represent a valid PDF file.
@@ -202,7 +217,7 @@ fn create_pdf_model(bytes: &[u8]) -> Result<u32, String> {
         return Err("Invalid PDF header: does not start with %PDF-".to_string());
     }
 
-    let handle = unsafe { next_pdf_handle() };
+    let handle = next_pdf_handle();
 
     // Store raw bytes
     let store = PDF_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -308,17 +323,12 @@ fn layout_pdf_document(handle: u32, opts: &PdfLayoutOpts, canvas: u32) -> Result
 static PPTX_STORE: OnceLock<Mutex<HashMap<u32, PptxPresentation>>> = OnceLock::new();
 
 /// Next available PPTX handle (separate namespace starting at 3000
-/// to avoid collisions with other stores).
-static mut NEXT_PPTX_HANDLE: u32 = 3000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_PPTX_HANDLE: AtomicU32 = AtomicU32::new(3000);
 
 /// Allocate the next PPTX handle.
-///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_pptx_handle() -> u32 {
-    let h = NEXT_PPTX_HANDLE;
-    NEXT_PPTX_HANDLE += 1;
-    h
+fn next_pptx_handle() -> u32 {
+    NEXT_PPTX_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Check if bytes represent a valid PPTX file by checking for the PPTX content type marker.
@@ -352,7 +362,7 @@ fn create_pptx_model(bytes: &[u8]) -> Result<u32, String> {
         .map_err(|e| format!("Failed to parse PPTX: {}", e))?
         .ok_or_else(|| "No presentation found in PPTX file".to_string())?;
 
-    let handle = unsafe { next_pptx_handle() };
+    let handle = next_pptx_handle();
 
     // Store the parsed presentation
     let store = PPTX_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -570,17 +580,12 @@ fn layout_pptx_presentation(_handle: u32, _opts_json: &str) -> Result<String, St
 static XLSX_STORE: OnceLock<Mutex<HashMap<u32, EditableXlsxWorkbook>>> = OnceLock::new();
 
 /// Next available XLSX handle (separate namespace starting at 6000
-/// to avoid collisions with other stores).
-static mut NEXT_XLSX_HANDLE: u32 = 6000;
+/// to avoid collisions with other stores). Atomic because host tests run in parallel.
+static NEXT_XLSX_HANDLE: AtomicU32 = AtomicU32::new(6000);
 
 /// Allocate the next XLSX handle.
-///
-/// # Safety
-/// WASM is single-threaded; the mutable static is safe in that context.
-unsafe fn next_xlsx_handle() -> u32 {
-    let h = NEXT_XLSX_HANDLE;
-    NEXT_XLSX_HANDLE += 1;
-    h
+fn next_xlsx_handle() -> u32 {
+    NEXT_XLSX_HANDLE.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Error type for XlsxWorkbook model operations.
@@ -851,7 +856,7 @@ fn create_xlsx_model(bytes: &[u8]) -> Result<u32, String> {
         .xlsx_workbook
         .ok_or_else(|| "No workbook found in XLSX file".to_string())?;
 
-    let handle = unsafe { next_xlsx_handle() };
+    let handle = next_xlsx_handle();
 
     let store = XLSX_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut store = store.lock().unwrap();
@@ -1271,11 +1276,18 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
     if doc_bytes.is_empty() {
         return Err("Document bytes are empty".to_string());
     }
-    if format != "docx" {
-        return Err(format!(
-            "Unsupported format: '{}'. Only 'docx' is supported.",
-            format
-        ));
+    match format {
+        // ODT is the STANDARD format: parse ODT bytes -> OdfDocument -> DocxBody
+        // (the same model the docx arm produces) so the renderer rasterizes it
+        // identically. DOCX stays available as the alternative.
+        "odt" => return create_odt_model(doc_bytes),
+        "docx" => {}
+        other => {
+            return Err(format!(
+                "Unsupported format: '{}'. Only 'docx' and 'odt' are supported.",
+                other
+            ))
+        }
     }
 
     // Parse the DOCX
@@ -1299,6 +1311,69 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
     Ok(handle)
 }
 
+/// Create a document model from ODT bytes (ODT is the standard format).
+///
+/// Parses the ODT with wo-odf's [`wo_odf::OdfParser`] and bridges the
+/// [`wo_odf::OdfDocument`] into the engine's [`DocxBody`] model via this
+/// crate's [`odt_bridge::odf_to_docx_body`], then stores it exactly like the
+/// docx arm does — so every layout, editing and save path treats an
+/// ODT-opened document identically to a DOCX one.
+///
+/// DOC_STORE keeps the model serialized as a DOCX package (the engine's
+/// internal container format): the save/rel-id paths (`serialize_document`'s
+/// part merge, `next_rel_id`) read those bytes back as a DOCX ZIP, and DOCX
+/// remains the alternative export.
+fn create_odt_model(bytes: &[u8]) -> Result<u32, String> {
+    let odf = wo_odf::OdfParser::new()
+        .parse(bytes)
+        .map_err(|e| format!("Failed to parse ODT: {}", e))?;
+    let body = odt_bridge::odf_to_docx_body(&odf);
+
+    let meta = &odf.metadata;
+    let doc = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: Some("word/document.xml".to_string()),
+        shared_strings: Vec::new(),
+        part_count: 1,
+        core_properties: CoreProperties {
+            title: meta.title.clone(),
+            creator: meta.creator.clone(),
+            subject: meta.subject.clone(),
+            description: meta.description.clone(),
+            keywords: meta.keywords.clone(),
+            language: meta.language.clone(),
+            last_modified_by: None,
+            created: meta.date.clone(),
+            modified: meta.modified.clone(),
+            category: meta.category.clone(),
+            revision: None,
+        },
+        relationships: Vec::new(),
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+
+    let handle = next_doc_handle();
+
+    // Store the model's DOCX package as the raw bytes so the DOCX-ZIP-reading
+    // paths keep working for ODT-opened documents too.
+    let package = OoxmlSerializer::new()
+        .serialize(&doc)
+        .map_err(|e| format!("DOCX serialization failed: {}", e))?;
+    let raw_store = DOC_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut raw_store = raw_store.lock().unwrap();
+    raw_store.insert(handle, package);
+
+    // Store the parsed model for editing (the same store the docx arm uses).
+    let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut model_store = model_store.lock().unwrap();
+    model_store.insert(handle, doc);
+
+    Ok(handle)
+}
+
 /// Layout a document and produce page geometry.
 ///
 /// Returns a JSON array with page dimensions and line positions.
@@ -1306,7 +1381,9 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
 /// A layout engine with the embedded font family loaded. wasm has no system fonts: an engine
 /// without them falls back to the regular face, so bold/italic never render (every edit path
 /// re-lays out through `layout_document_and_return_json`, not only this init layout).
-fn layout_engine_with_fonts() -> LayoutEngine {
+/// `pub(crate)`: the toc family's two-pass page numbers (DD-TOC, `toc_pages.rs`) run the
+/// same measurement layout the live view gets.
+pub(crate) fn layout_engine_with_fonts() -> LayoutEngine {
     #[cfg(not(target_arch = "wasm32"))]
     {
         LayoutEngine::new() // host tests: system fonts
@@ -1319,6 +1396,189 @@ fn layout_engine_with_fonts() -> LayoutEngine {
         }
         engine
     }
+}
+
+/// Re-lay-out the EDITED model (what every op returns) without touching it — for hosts that
+/// need the live layout JSON between ops (a ruler, a navigation pane). Unlike `layout_document`
+/// this reads the edited body, not the pristine bytes; the selection anchor is left alone.
+#[wasm_bindgen]
+pub fn relayout(
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+// ── Page geometry (DD-PAGE): the per-handle record a page-setup dialog applies ───────────────
+
+/// Read the handle's geometry record — `None` when none was applied this session, in
+/// which case every layout falls back to the legacy `(page_size, orientation,
+/// margin_pt)` tuple.
+fn geometry_of(doc_handle: u32) -> Option<PageGeometry> {
+    PAGE_GEOMETRY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .copied()
+}
+
+/// The layout pages for `body`: the per-handle geometry record when one exists, the
+/// legacy `(page_size, orientation, margin_pt)` args otherwise (the legacy default is
+/// what keeps every existing layout green). `pub(crate)`: the toc family's two-pass
+/// page numbers (`toc_pages.rs`) measure through the SAME page box the live view gets.
+pub(crate) fn layout_pages_with_geometry(
+    engine: &mut LayoutEngine,
+    body: &DocxBody,
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Vec<LaidOutPage> {
+    match geometry_of(doc_handle) {
+        Some(g) => engine.layout_document_geometry(body, &g),
+        None => engine.layout_document(body, page_size, orientation, margin_pt),
+    }
+}
+
+/// pt → twips (20 per point), rounded — the sectPr attributes' unit.
+fn pt_to_twips(pt: f32) -> i32 {
+    (pt * 20.0).round() as i32
+}
+
+/// A geometry record as the probe/dialog JSON: points, rounded to 2 decimals (f64 math —
+/// an f32's 85.05 is 85.050003…, and the JSON a probe parses should not carry that).
+fn page_geometry_json(g: &PageGeometry) -> Result<String, String> {
+    let r2 = |v: f32| ((v as f64) * 100.0).round() / 100.0;
+    serde_json::to_string(&serde_json::json!({
+        "w": r2(g.w),
+        "h": r2(g.h),
+        "t": r2(g.t),
+        "b": r2(g.b),
+        "l": r2(g.l),
+        "r": r2(g.r),
+        "orient": if g.is_landscape() { "landscape" } else { "portrait" },
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Apply a FULL page-geometry record (points): the page box and the four margins. The
+/// record drives every layout of this handle from now on AND is persisted into the
+/// document's `sectPr` (`w:pgSz`/`w:pgMar`, twips), so a save/reload keeps the page
+/// setup — nothing the dialogs show is ignored.
+#[wasm_bindgen]
+pub fn set_page_geometry(
+    doc_handle: u32,
+    w: f32,
+    h: f32,
+    t: f32,
+    b: f32,
+    l: f32,
+    r: f32,
+) -> Result<(), String> {
+    let g = PageGeometry { w, h, t, b, l, r };
+    PAGE_GEOMETRY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(doc_handle, g);
+    // Persist into the stored document's sectPr (the hf-refs surgery's string-level
+    // sibling, wo-ooxml `DocxBody::set_page_geometry_tw`).
+    let mut body = extract_body(doc_handle)?;
+    body.set_page_geometry_tw(&SectPrGeometry {
+        w: pt_to_twips(w),
+        h: pt_to_twips(h),
+        top: pt_to_twips(t),
+        bottom: pt_to_twips(b),
+        left: pt_to_twips(l),
+        right: pt_to_twips(r),
+        ..SectPrGeometry::default()
+    });
+    store_body(doc_handle, body)
+}
+
+/// The tuple path's persistence: derive the geometry record from the legacy
+/// `(page_size, orientation, margin_pt)` tuple (the one table, layout.rs's
+/// `PAGE_SIZES_PT`) and store + persist it exactly like [`set_page_geometry`] — the
+/// quick page-setup buttons keep the record and the sectPr in sync with the tuple.
+#[wasm_bindgen]
+pub fn set_page_geometry_for_size(
+    doc_handle: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<(), String> {
+    let (w, h) = layout::page_size_dimensions_pt(page_size, orientation);
+    set_page_geometry(doc_handle, w, h, margin_pt, margin_pt, margin_pt, margin_pt)
+}
+
+/// The handle's page geometry as JSON (`{w,h,t,b,l,r,orient}`, points): the applied
+/// record when one exists, else what the document's own `sectPr` carries (a re-opened
+/// file reports its persisted page setup). An error names the absence honestly.
+#[wasm_bindgen]
+pub fn get_page_geometry(doc_handle: u32) -> Result<String, String> {
+    if let Some(g) = geometry_of(doc_handle) {
+        return page_geometry_json(&g);
+    }
+    let body = extract_body(doc_handle)?;
+    let g = body
+        .page_geometry_tw()
+        .ok_or_else(|| format!("no page geometry for document handle {doc_handle}"))?;
+    let tw = |v: i32| v as f32 / 20.0;
+    page_geometry_json(&PageGeometry {
+        w: tw(g.w),
+        h: tw(g.h),
+        t: tw(g.top),
+        b: tw(g.bottom),
+        l: tw(g.left),
+        r: tw(g.right),
+    })
+}
+
+/// The document's column setup (DD-COLUMNS) as JSON `{num, space, sep, width}`, twips —
+/// what its own `sectPr` carries (Word's one-column defaults when absent). The Columns
+/// dialog's prefill: a re-opened file reports the columns it persists.
+#[wasm_bindgen]
+pub fn get_columns(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let c = body.cols_tw();
+    serde_json::to_string(&serde_json::json!({
+        "num": c.num,
+        "space": c.space,
+        "sep": c.sep,
+        "width": c.width,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Formatting marks (Word's Show/Hide ¶): `true` paints a grey "·" in every space, a "→" in
+/// every tab and a "¶" after each paragraph — painter overlays the next render adds; the
+/// model and the layout never change.
+#[wasm_bindgen]
+pub fn set_show_marks(on: bool) {
+    layout::SHOW_MARKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The caret paragraph's list level, 1-based like the ribbon's gallery (`ilvl` + 1) — for a
+/// status that names the level a Promote / Demote actually reached.
+#[wasm_bindgen]
+pub fn get_caret_list_level(doc_handle: u32) -> Result<u8, String> {
+    let mut body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let paras_len = body.paragraphs().len();
+    if paras_len == 0 {
+        return Err("Document body is empty".to_string());
+    }
+    let pidx = cursor.para.min(paras_len.saturating_sub(1));
+    let para = body_paragraphs_mut(&mut body, pidx, pidx)
+        .next()
+        .ok_or_else(|| "the paragraph is not a list".to_string())?;
+    if para.properties.num_id.is_none() {
+        return Err("the paragraph is not a list".to_string());
+    }
+    Ok(para.properties.ilvl.unwrap_or(0).saturating_add(1))
 }
 
 #[wasm_bindgen]
@@ -1344,7 +1604,14 @@ pub fn layout_document(
     let body = ooxml.docx_body.unwrap_or_else(DocxBody::default);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = engine.layout_document(&body, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(
+        &mut engine,
+        &body,
+        doc_handle,
+        page_size,
+        orientation,
+        margin_pt,
+    );
 
     // Cache layout and engine
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1393,6 +1660,17 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
         vec![Vec::new(); pages.len()]
     };
 
+    // The model paragraph behind each laid-out one (via its `path`) carries what a navigation
+    // pane needs and the pure geometry does not: the heading level and the text. One clone of
+    // the edited body, lock released immediately (callers lock DOC_STORE, never DOC_MODEL).
+    let model_body: DocxBody = DOC_MODEL_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .and_then(|doc| doc.docx_body.as_ref().cloned())
+        .unwrap_or_default();
+
     let pages_json: Vec<serde_json::Value> = pages
         .iter()
         .enumerate()
@@ -1401,6 +1679,7 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                 page.paragraphs
                     .iter()
                     .map(|para| {
+                        let (outline_level, text) = paragraph_outline_and_text(&model_body, para);
                         let lines: Vec<serde_json::Value> =
                             para.lines
                                 .iter()
@@ -1420,6 +1699,12 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                                         "y": (line.y * 100.0).round() / 100.0,
                                         "width": (line.width * 100.0).round() / 100.0,
                                         "height": (line.height * 100.0).round() / 100.0,
+                                        // The TOC row's dot-leader band (DD-TOC): [from_x,
+                                        // to_x] in page px, null for plain lines.
+                                        "leader": line.leader.map(|(a, b)| [
+                                            (a * 100.0).round() / 100.0,
+                                            (b * 100.0).round() / 100.0,
+                                        ]),
                                     })
                                 })
                                 .collect();
@@ -1427,21 +1712,86 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                             "lines": lines,
                             "y": (para.y * 100.0).round() / 100.0,
                             "height": (para.height * 100.0).round() / 100.0,
+                            "outlineLevel": outline_level,
+                            "text": text,
+                            // DD-LIST: the list marker the canvas paints in the gutter and
+                            // its x (px) — what the List settings gate asserts. Null for a
+                            // plain paragraph.
+                            "listMarker": para.list_marker,
+                            "markerX": (para.marker_x * 100.0).round() / 100.0,
                         })
                     })
                     .collect();
             let selection_rects: Vec<serde_json::Value> = selection_rects_json(&rects_per_page[pi]);
+            // DD-COLUMNS: the page's column flow (`{num,widths,gap,sep}`, px) — what the
+            // Columns dialog applied and the painter draws the dividers from; `null` for
+            // the single-column flow.
+            let cols = page.cols.as_ref().map(|c| {
+                serde_json::json!({
+                    "num": c.num,
+                    "widths": c.widths_px.iter().map(|w| (w * 100.0).round() / 100.0).collect::<Vec<_>>(),
+                    "gap": (c.gap_px * 100.0).round() / 100.0,
+                    "sep": c.sep,
+                })
+            });
             serde_json::json!({
                 "width": page.layout.width_px,
                 "height": page.layout.height_px,
                 "marginPx": (page.layout.margin_px * 100.0).round() / 100.0,
                 "paragraphs": paras,
                 "selection_rects": selection_rects,
+                "cols": cols,
+                // The document theme (crate::theme) — what the `set-document-colors` /
+                // `open-theme` ops set, or `null` when the document was never themed.
+                "theme": theme::theme_json(doc_handle),
             })
         })
         .collect();
 
     serde_json::to_string(&pages_json).map_err(|e| format!("JSON serialization failed: {}", e))
+}
+
+/// `(outline level, first 80 characters)` of a laid-out paragraph — the navigation pane's
+/// entry, embedded in the layout JSON as `outlineLevel` / `text`. The MODEL paragraph behind
+/// the laid-out one ([`LaidOutParagraph::path`]) is the source of truth: its `outline_level`
+/// wins; when there is no model paragraph the level is derived from the laid-out `style_id`
+/// (`Heading<n>` / `heading <n>`), else `None` (JSON `null`).
+fn paragraph_outline_and_text(body: &DocxBody, para: &LaidOutParagraph) -> (Option<u32>, String) {
+    let (outline_level, text) = match paragraph_at(body, para.path) {
+        Some(model) => (
+            model.properties.outline_level,
+            model
+                .runs
+                .iter()
+                .flat_map(|r| r.text.chars())
+                .collect::<String>(),
+        ),
+        // No model paragraph at this path (a cell the layout laid out differently?): the
+        // laid-out glyphs are the text and the style decides the level.
+        None => (
+            None,
+            para.lines
+                .iter()
+                .flat_map(|l| l.chars.iter().map(|c| c.ch))
+                .collect::<String>(),
+        ),
+    };
+    let level = outline_level.or_else(|| heading_level_from_style(para.style_id.as_deref()));
+    (level, text.chars().take(80).collect())
+}
+
+/// Heading level parsed from a style id alone: `Heading1` … `Heading 3` (case-insensitive,
+/// spaces allowed), anything else `None`. Used only when the model paragraph is unreachable.
+fn heading_level_from_style(style_id: Option<&str>) -> Option<u32> {
+    let lowered = style_id?.trim().to_ascii_lowercase();
+    let rest = lowered.strip_prefix("heading")?.trim();
+    let n: u32 = rest
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    (1..=9).contains(&n).then_some(n)
 }
 
 /// Render a laid-out page to a canvas.
@@ -1480,8 +1830,14 @@ pub fn render_laid_out_page(
         .get_mut(&canvas_handle)
         .ok_or_else(|| format!("Canvas handle {} not found", canvas_handle))?;
 
-    // Render
-    engine.render_page_to_canvas(page, canvas);
+    // Render (the engine laid these pages out — its per-page comment marks, tracked-change
+    // segments, field results, notes area and header/footer bands ride along)
+    let marks = engine.comment_marks(page_index as usize);
+    let revisions = engine.revision_marks(page_index as usize);
+    let fields = engine.field_marks(page_index as usize);
+    let notes = engine.note_area(page_index as usize);
+    let furniture = engine.furniture(page_index as usize);
+    engine.render_page_to_canvas(page, marks, revisions, fields, notes, furniture, canvas);
 
     Ok(())
 }
@@ -1527,6 +1883,12 @@ pub fn release_document(doc_handle: u32) -> Result<(), String> {
         .unwrap()
         .remove(&doc_handle);
 
+    PAGE_GEOMETRY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .remove(&doc_handle);
+
     HISTORY_STORE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -1540,6 +1902,8 @@ pub fn release_document(doc_handle: u32) -> Result<(), String> {
         .remove(&doc_handle);
 
     props::cleanup(doc_handle);
+
+    theme::release(doc_handle);
 
     Ok(())
 }
@@ -1560,6 +1924,10 @@ fn hit_test_position(
         .get(page_index as usize)
         .ok_or_else(|| format!("Page index {} out of bounds", page_index))?;
 
+    // The caret sits BETWEEN glyphs, so the nearest glyph BOUNDARY wins: the left edge of every
+    // glyph plus the line's end (where typing leaves the caret). The boundaries are the layout's
+    // real advances, so clicking the caret's own x returns that same caret (idempotent). The
+    // former nearest-CENTRE rule assumed 8 px glyphs and drifted up to half a glyph per click.
     let mut best_para = 0usize;
     let mut best_line = 0usize;
     let mut best_char = 0usize;
@@ -1571,38 +1939,36 @@ fn hit_test_position(
     for (pi, para) in page.paragraphs.iter().enumerate() {
         for (li, line) in para.lines.iter().enumerate() {
             for (ci, ch) in line.chars.iter().enumerate() {
-                let cx = ch.x;
-                let cy = ch.y;
-                let ch_w = 8.0; // approximate char width
-                let ch_h = ch.font_size_pt * 1.2;
-                // Distance to character center
-                let dx = x - (cx + ch_w * 0.5);
-                let dy = y - (cy + ch_h * 0.5);
+                let dx = x - ch.x;
+                let dy = y - (ch.y + ch.font_size_pt * 0.6);
                 let dist = dx * dx + dy * dy;
                 if dist < best_dist {
                     best_dist = dist;
                     best_para = pi;
                     best_line = li;
                     best_char = ci;
-                    best_x = cx;
-                    best_y = cy;
+                    best_x = ch.x;
+                    best_y = ch.y;
                     found = true;
                 }
             }
-        }
-    }
-
-    // A click at or beyond the right edge of the line's last glyph puts the caret AFTER it.
-    // The nearest-centre rule above can only ever return a glyph's left edge, so the
-    // end-of-line position (where typing leaves the caret) would be unreachable by clicking —
-    // a "click the caret back" restore lands one glyph short.
-    if found {
-        let line = &page.paragraphs[best_para].lines[best_line];
-        if !line.chars.is_empty() {
-            let right = line.x + line.width; // the line's text extent = sum of the glyph advances
-            if best_char + 1 == line.chars.len() && x >= right - 0.5 {
-                best_char = line.chars.len();
-                best_x = right;
+            // The boundary AFTER the last glyph. A click at or beyond the line's right edge lands
+            // here, so the end-of-line position (where typing leaves the caret) is reachable by
+            // clicking the caret back — a "click the caret back" restore no longer lands short.
+            if let Some(last) = line.chars.last() {
+                let right = line.x + line.width; // the line's text extent = sum of the glyph advances
+                let dx = x - right;
+                let dy = y - (last.y + last.font_size_pt * 0.6);
+                let dist = dx * dx + dy * dy;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_para = pi;
+                    best_line = li;
+                    best_char = line.chars.len();
+                    best_x = right;
+                    best_y = last.y;
+                    found = true;
+                }
             }
         }
     }
@@ -1687,7 +2053,7 @@ pub fn handle_mouse_drag(
 }
 
 /// Helper: extract body from doc model (clone it out to avoid borrow conflicts).
-fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
+pub(crate) fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let model_store = model_store.lock().unwrap();
     let doc = model_store
@@ -1697,7 +2063,7 @@ fn extract_body(doc_handle: u32) -> Result<DocxBody, String> {
 }
 
 /// Helper: store modified body back into the doc model.
-fn store_body(doc_handle: u32, body: DocxBody) -> Result<(), String> {
+pub(crate) fn store_body(doc_handle: u32, body: DocxBody) -> Result<(), String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut model_store = model_store.lock().unwrap();
     let doc = model_store
@@ -1724,7 +2090,7 @@ fn table_at_mut(body: &mut DocxBody, i: usize) -> Option<&mut DocxTable> {
 }
 
 /// Read-only paragraph lookup by block path.
-fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
+pub(crate) fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
     match path {
         BlockPath::BodyBlock(b) => match body.blocks.get(b)? {
             DocxBlock::Paragraph(p) => Some(p),
@@ -1746,7 +2112,7 @@ fn paragraph_at(body: &DocxBody, path: BlockPath) -> Option<&DocxParagraph> {
 }
 
 /// Mutable paragraph lookup by block path.
-fn paragraph_at_mut(body: &mut DocxBody, path: BlockPath) -> Option<&mut DocxParagraph> {
+pub(crate) fn paragraph_at_mut(body: &mut DocxBody, path: BlockPath) -> Option<&mut DocxParagraph> {
     match path {
         BlockPath::BodyBlock(b) => match body.blocks.get_mut(b)? {
             DocxBlock::Paragraph(p) => Some(p),
@@ -1815,6 +2181,23 @@ fn set_cursor(doc_handle: u32, cursor: CursorPos) {
     cursor_store.insert(doc_handle, cursor);
 }
 
+/// The caret after a family op (`crate::ops`) put a run at the caret or at a selection's end:
+/// flat paragraph `para`, char `char_idx` — right past the run. The anchor goes with it (a
+/// collapsed one left behind would paint the new run as a selection; a ranged one was
+/// consumed by the op), and the layout snap that follows re-derives `x` / `y`.
+pub(crate) fn advance_cursor(doc_handle: u32, para: usize, char_idx: usize) {
+    let cursor = get_cursor(doc_handle);
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para,
+            char_idx,
+            ..cursor
+        },
+    );
+    clear_anchor(doc_handle);
+}
+
 // ── Navigation keys (INT-3) ──────────────────────────────────────────
 //
 // Vertical moves (ArrowUp/Down) work on the laid-out lines so wrapped
@@ -1849,7 +2232,7 @@ fn clear_goal_x(doc_handle: u32) {
 }
 
 /// Concatenated run text of the flat paragraph at `flat_idx`.
-fn para_text(body: &DocxBody, flat_idx: usize) -> String {
+pub(crate) fn para_text(body: &DocxBody, flat_idx: usize) -> String {
     flat_paragraphs(body)
         .get(flat_idx)
         .and_then(|&p| paragraph_at(body, p))
@@ -2225,7 +2608,10 @@ pub fn handle_key_event(
         "Enter" | "Return" => {
             push_history(doc_handle);
             let mut cursor = cursor;
-            if let Some(c) = collapse_selection(doc_handle, &mut body) {
+            if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+            {
+                cursor = c;
+            } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
                 cursor = c;
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
@@ -2239,8 +2625,12 @@ pub fn handle_key_event(
                 return Ok("{}".to_string());
             }
             push_history(doc_handle);
-            // A selection delete replaces the char-delete path entirely.
-            if let Some(new_cursor) = collapse_selection(doc_handle, &mut body) {
+            // A selection delete replaces the char-delete path entirely; with tracking on it
+            // is marked deleted instead of removed.
+            if let Some(new_cursor) =
+                crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+                    .or_else(|| collapse_selection(doc_handle, &mut body))
+            {
                 store_body(doc_handle, body)?;
                 set_cursor(doc_handle, new_cursor);
                 return layout_document_and_return_json(
@@ -2251,6 +2641,30 @@ pub fn handle_key_event(
                 );
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
+            // A tracked delete marks the char (or the previous paragraph's mark) instead of
+            // removing it; the caret stays put — or jumps over already-deleted text.
+            let tracked = if cursor.char_idx == 0 {
+                crate::ops::revisions::tracked_para_mark_delete(&mut body, path, true)
+                    .then_some(cursor)
+            } else {
+                crate::ops::revisions::tracked_char_delete(
+                    &mut body,
+                    path,
+                    (cursor.char_idx - 1, cursor.char_idx),
+                    cursor,
+                    false,
+                )
+            };
+            if let Some(new_cursor) = tracked {
+                store_body(doc_handle, body)?;
+                set_cursor(doc_handle, new_cursor);
+                return layout_document_and_return_json(
+                    doc_handle,
+                    page_size,
+                    orientation,
+                    margin_pt,
+                );
+            }
             let new_cursor = backspace_at_cursor(&mut body, cursor, path);
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
@@ -2261,7 +2675,12 @@ pub fn handle_key_event(
                 return Ok("{}".to_string());
             }
             push_history(doc_handle);
-            if let Some(new_cursor) = collapse_selection(doc_handle, &mut body) {
+            // A selection delete replaces the char-delete path entirely; with tracking on it
+            // is marked deleted instead of removed.
+            if let Some(new_cursor) =
+                crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+                    .or_else(|| collapse_selection(doc_handle, &mut body))
+            {
                 store_body(doc_handle, body)?;
                 set_cursor(doc_handle, new_cursor);
                 return layout_document_and_return_json(
@@ -2272,6 +2691,31 @@ pub fn handle_key_event(
                 );
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
+            // A tracked delete marks the char (or the paragraph's own end mark) instead of
+            // removing it; the caret stays put — or jumps over already-deleted text.
+            let at_end = para_text(&body, cursor.para).chars().count() == cursor.char_idx;
+            let tracked = if at_end {
+                crate::ops::revisions::tracked_para_mark_delete(&mut body, path, false)
+                    .then_some(cursor)
+            } else {
+                crate::ops::revisions::tracked_char_delete(
+                    &mut body,
+                    path,
+                    (cursor.char_idx, cursor.char_idx + 1),
+                    cursor,
+                    true,
+                )
+            };
+            if let Some(new_cursor) = tracked {
+                store_body(doc_handle, body)?;
+                set_cursor(doc_handle, new_cursor);
+                return layout_document_and_return_json(
+                    doc_handle,
+                    page_size,
+                    orientation,
+                    margin_pt,
+                );
+            }
             let new_cursor = delete_at_cursor(&mut body, cursor, path);
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
@@ -2364,11 +2808,19 @@ pub fn handle_key_event(
             let ch = key.chars().next().unwrap();
             push_history(doc_handle);
             let mut cursor = cursor;
-            if let Some(c) = collapse_selection(doc_handle, &mut body) {
+            if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body)
+            {
+                cursor = c;
+            } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
                 cursor = c;
             }
             let path = cursor_block_path(doc_handle, &body, &cursor);
             let new_cursor = insert_char_at_cursor(&mut body, cursor, path, ch);
+            crate::ops::revisions::tracked_char_insert(
+                &mut body,
+                path,
+                (cursor.char_idx, new_cursor.char_idx),
+            );
             set_cursor(doc_handle, new_cursor);
             store_body(doc_handle, body)?;
             layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -2377,18 +2829,62 @@ pub fn handle_key_event(
 }
 
 /// Insert a character into concatenated run text at `char_idx` (char index).
-fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
+pub(crate) fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
+    // The run at an offset is THE run in `apply_formatting_at_cursor` / `get_run_formatting`:
+    // the last run that starts at or before `char_idx` (zero-length runs before it do not own
+    // the offset). Otherwise bold-then-type on a blank `["", ""]` bolds run 1 and types into 0.
     let mut global_c = 0usize;
-    for run in runs.iter_mut() {
-        let run_len = run.text.chars().count();
-        if global_c + run_len >= char_idx {
-            let insert_idx = char_idx - global_c;
+    let mut target = runs.len().saturating_sub(1);
+    for (ri, run) in runs.iter().enumerate() {
+        if global_c + run.text.chars().count() > char_idx || ri == runs.len() - 1 {
+            target = ri;
+            break;
+        }
+        global_c += run.text.chars().count();
+    }
+    // A zero-width MARKER run (bookmark / comment / revision boundary) must never own the
+    // offset — typing at it would put text inside the marker run and corrupt it. The char
+    // goes into the neighbouring text run instead (the previous one: typing at a span's end
+    // extends it, as in Word).
+    let is_marker = |r: &DocxRun| {
+        r.text.is_empty()
+            && (r.bookmark.is_some()
+                || r.comment_anchor.is_some()
+                || r.revision.is_some()
+                || r.field.is_some()
+                || r.sdt.is_some())
+    };
+    if is_marker(&runs[target]) {
+        let prev = runs[..target].iter().rposition(|r| !is_marker(r));
+        let next = runs[target + 1..]
+            .iter()
+            .position(|r| !is_marker(r))
+            .map(|i| i + target + 1);
+        if let Some(tr) = prev.or(next) {
+            // The previous run's end (typing at a span's end extends it, as in Word), or the
+            // next run's start when there is nothing before the marker.
+            let at_end = prev == Some(tr);
+            let mut chars: Vec<char> = runs[tr].text.chars().collect();
+            let insert_idx = if at_end { chars.len() } else { 0 };
+            chars.insert(insert_idx, ch);
+            runs[tr].text = chars.into_iter().collect();
+        } else {
+            runs.push(DocxRun {
+                text: ch.to_string(),
+                ..Default::default()
+            });
+        }
+        return;
+    }
+    let offset = global_c;
+    if let Some(run) = runs.get_mut(target) {
+        {
+            let insert_idx = char_idx - offset;
             let mut chars: Vec<char> = run.text.chars().collect();
             chars.insert(insert_idx.min(chars.len()), ch);
             run.text = chars.into_iter().collect();
             return;
         }
-        global_c += run_len;
     }
     if runs.is_empty() {
         runs.push(DocxRun {
@@ -2402,7 +2898,7 @@ fn insert_char_into_runs(runs: &mut Vec<DocxRun>, char_idx: usize, ch: char) {
 
 /// Remove the character at `char_idx` (char index). False when no character
 /// lives at that index (at/after end of text).
-fn remove_char_at(runs: &mut [DocxRun], char_idx: usize) -> bool {
+pub(crate) fn remove_char_at(runs: &mut [DocxRun], char_idx: usize) -> bool {
     let mut global_c = 0usize;
     for run in runs.iter_mut() {
         let run_len = run.text.chars().count();
@@ -2455,15 +2951,24 @@ fn insert_char_at_cursor(
 
 /// Start a new paragraph at the cursor (Enter key / newline in pasted text).
 /// Inside a table cell, the new paragraph is added inside that cell.
+/// The new paragraph takes the current one's style and properties, as in Word: Enter in a
+/// list item continues the list, an indented or aligned paragraph keeps its indent and
+/// alignment. (A blank default here ended the list at the first Enter.)
 fn insert_paragraph_break(
     body: &mut DocxBody,
     cursor: CursorPos,
     path: Option<BlockPath>,
 ) -> CursorPos {
+    let (style_id, properties) = path
+        .and_then(|p| paragraph_at_mut(body, p))
+        .map(|p| (p.style_id.clone(), p.properties.clone()))
+        .unwrap_or_default();
+    // While tracking, the new boundary (the first half's end mark) is an insertion.
+    crate::ops::revisions::tracked_paragraph_split(body, path);
     let new_para = DocxParagraph {
         fields: Vec::new(),
-        style_id: None,
-        properties: DocxParagraphProperties::default(),
+        style_id,
+        properties,
         raw_flds: Vec::new(),
         runs: vec![DocxRun::default()],
         section_properties: None,
@@ -2646,8 +3151,12 @@ pub fn insert_text(
     push_history(doc_handle);
     let mut body = extract_body(doc_handle)?;
     let mut cursor = get_cursor(doc_handle);
-    // pasting over a selection replaces it (one history entry for the whole paste)
-    if let Some(c) = collapse_selection(doc_handle, &mut body) {
+    let start = cursor;
+    // pasting over a selection replaces it (one history entry for the whole paste); with
+    // tracking on, the selection is marked deleted instead of removed.
+    if let Some(c) = crate::ops::revisions::tracked_selection_delete(doc_handle, &mut body) {
+        cursor = c;
+    } else if let Some(c) = collapse_selection(doc_handle, &mut body) {
         cursor = c;
     }
     for ch in text.chars() {
@@ -2661,6 +3170,9 @@ pub fn insert_text(
             insert_char_at_cursor(&mut body, cursor, path, ch)
         };
     }
+    // While tracking, the inserted range is wrapped in insertion spans (per paragraph — an
+    // OOXML span never crosses a paragraph boundary).
+    crate::ops::revisions::tracked_text_inserted(&mut body, start, cursor);
     store_body(doc_handle, body)?;
     set_cursor(doc_handle, cursor);
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -2668,7 +3180,10 @@ pub fn insert_text(
 
 // ── Selection & undo/redo ─────────────────────────────────────────
 
-fn selection_bounds(anchor: CursorPos, cursor: CursorPos) -> (usize, usize, usize, usize) {
+pub(crate) fn selection_bounds(
+    anchor: CursorPos,
+    cursor: CursorPos,
+) -> (usize, usize, usize, usize) {
     if (anchor.para, anchor.char_idx) <= (cursor.para, cursor.char_idx) {
         (anchor.para, anchor.char_idx, cursor.para, cursor.char_idx)
     } else {
@@ -2676,7 +3191,11 @@ fn selection_bounds(anchor: CursorPos, cursor: CursorPos) -> (usize, usize, usiz
     }
 }
 
-fn get_selected_text_in(body: &DocxBody, anchor: CursorPos, cursor: CursorPos) -> String {
+pub(crate) fn get_selected_text_in(
+    body: &DocxBody,
+    anchor: CursorPos,
+    cursor: CursorPos,
+) -> String {
     let (sp, sc, ep, ec) = selection_bounds(anchor, cursor);
     if (sp, sc) == (ep, ec) {
         return String::new();
@@ -2707,7 +3226,7 @@ fn get_selected_text_in(body: &DocxBody, anchor: CursorPos, cursor: CursorPos) -
 /// Remove `[start, end)` from a paragraph's concatenated run text, keeping
 /// run boundaries for surviving text. Empty runs are pruned; a fully-emptied
 /// paragraph keeps one default run.
-fn delete_range_in_para(para: &mut DocxParagraph, start: usize, end: usize) {
+pub(crate) fn delete_range_in_para(para: &mut DocxParagraph, start: usize, end: usize) {
     let mut pos = 0usize;
     let mut result: Vec<DocxRun> = Vec::new();
     for mut run in para.runs.drain(..) {
@@ -2801,13 +3320,13 @@ fn delete_selected(body: &mut DocxBody, anchor: CursorPos, cursor: CursorPos) ->
     }
 }
 
-fn get_anchor(doc_handle: u32) -> Option<CursorPos> {
+pub(crate) fn get_anchor(doc_handle: u32) -> Option<CursorPos> {
     let store = SELECTION_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let store = store.lock().unwrap();
     store.get(&doc_handle).copied()
 }
 
-fn set_anchor(doc_handle: u32, anchor: CursorPos) {
+pub(crate) fn set_anchor(doc_handle: u32, anchor: CursorPos) {
     SELECTION_STORE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -2815,7 +3334,7 @@ fn set_anchor(doc_handle: u32, anchor: CursorPos) {
         .insert(doc_handle, anchor);
 }
 
-fn clear_anchor(doc_handle: u32) {
+pub(crate) fn clear_anchor(doc_handle: u32) {
     SELECTION_STORE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -2824,7 +3343,7 @@ fn clear_anchor(doc_handle: u32) {
 }
 
 /// A selection is active while an anchor is stored and differs from the cursor.
-fn selection_active(doc_handle: u32) -> bool {
+pub(crate) fn selection_active(doc_handle: u32) -> bool {
     let cursor = get_cursor(doc_handle);
     match get_anchor(doc_handle) {
         Some(a) => (a.para, a.char_idx) != (cursor.para, cursor.char_idx),
@@ -2834,7 +3353,7 @@ fn selection_active(doc_handle: u32) -> bool {
 
 /// Delete the active selection from `body`, returning the collapsed cursor.
 /// Returns None when no selection is active.
-fn collapse_selection(doc_handle: u32, body: &mut DocxBody) -> Option<CursorPos> {
+pub(crate) fn collapse_selection(doc_handle: u32, body: &mut DocxBody) -> Option<CursorPos> {
     let cursor = get_cursor(doc_handle);
     let anchor = get_anchor(doc_handle)?;
     if (anchor.para, anchor.char_idx) == (cursor.para, cursor.char_idx) {
@@ -2896,8 +3415,168 @@ pub fn delete_selection(
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
 }
 
+// ── Text search & replace (DD-SEARCH, dialog D1) ─────────────────────
+//
+// The caret's indexing unit everywhere: flat paragraph index + char offsets over the
+// paragraph's concatenated run texts (`search::find_matches` is the one search).
+
+/// All non-overlapping matches of `query` as JSON `{"matches":[{"para":p,"start":s,"end":e},…]}`.
+#[wasm_bindgen]
+pub fn search_document(
+    doc_handle: u32,
+    query: &str,
+    case_sensitive: bool,
+    whole_words: bool,
+) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let matches = search::find_matches(&body, query, case_sensitive, whole_words);
+    let arr: Vec<serde_json::Value> = matches
+        .iter()
+        .map(|m| serde_json::json!({"para": m.para, "start": m.start, "end": m.end}))
+        .collect();
+    Ok(serde_json::json!({ "matches": arr }).to_string())
+}
+
+/// Make `[start, end)` of flat paragraph `para` the real selection (anchor at `start`, caret at
+/// `end`) and re-layout — the find dialog's Next/Previous jump.
+#[wasm_bindgen]
+pub fn select_range(
+    doc_handle: u32,
+    para: u32,
+    start: u32,
+    end: u32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let paras = flat_paragraphs(&extract_body(doc_handle)?).len();
+    if para as usize >= paras {
+        return Err(format!("no paragraph {para}"));
+    }
+    let cursor = get_cursor(doc_handle);
+    set_anchor(
+        doc_handle,
+        CursorPos {
+            page: 0,
+            para: para as usize,
+            line: 0,
+            char_idx: start as usize,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para: para as usize,
+            char_idx: end as usize,
+            ..cursor
+        },
+    );
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// Selection-like highlight rectangles for an EXPLICIT range (a match), as per-page JSON
+/// arrays of `{x,y,w,h}` — same shape as [`get_selection_rects`]. The find dialog draws them.
+#[wasm_bindgen]
+pub fn get_range_rects(doc_handle: u32, para: u32, start: u32, end: u32) -> Result<String, String> {
+    let pages = {
+        let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let layout_store = layout_store.lock().unwrap();
+        layout_store
+            .get(&doc_handle)
+            .cloned()
+            .ok_or_else(|| format!("Document handle {} not found", doc_handle))?
+    };
+    let rects_per_page: Vec<Vec<SelectionRect>> = if pages.is_empty() {
+        Vec::new()
+    } else {
+        compute_selection_rects(
+            &pages,
+            (0, para as usize, start as usize),
+            (0, para as usize, end as usize),
+        )
+    };
+    let json: Vec<serde_json::Value> = rects_per_page
+        .iter()
+        .map(|rects| serde_json::Value::Array(selection_rects_json(rects)))
+        .collect();
+    serde_json::to_string(&json).map_err(|e| format!("JSON serialization failed: {}", e))
+}
+
+/// Replace matches of `query` with `replacement`.
+///
+/// * `all = false` replaces the match that equals the CURRENT selection (anchor..caret); anything
+///   else is the honest Err `"no match selected"`.
+/// * `all = true` replaces every match, left-to-right, re-searching after each replacement and
+///   resuming PAST the inserted text (a replacement containing the query cannot loop).
+///
+/// One undo step per call. The layout JSON comes back like every mutating call.
+// The wasm boundary: the JS bridge calls this positionally (search dialog), so reshaping
+// the signature into a params object churns bridge + probe callers for no gain.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn replace_matches(
+    doc_handle: u32,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_words: bool,
+    all: bool,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let mut body = extract_body(doc_handle)?;
+    let mut matches = search::find_matches(&body, query, case_sensitive, whole_words);
+    if query.is_empty() || matches.is_empty() {
+        return Err("no matches".to_string());
+    }
+    let rep_len = replacement.chars().count();
+
+    // The caret lands past the (last) replacement — (flat paragraph, char offset) in the
+    // coordinates of the body AFTER that replacement.
+    let mut caret_to: Option<(usize, usize)> = None;
+
+    if all {
+        push_history(doc_handle);
+        let mut resume: (usize, usize) = (0, 0); // (flat para, char offset) to search from
+        while let Some(m) = matches
+            .iter()
+            .find(|m| (m.para, m.start as usize) >= resume)
+            .copied()
+        {
+            search::replace_match_in_body(&mut body, m.para, m.start, m.end, replacement);
+            resume = (m.para, m.start as usize + rep_len);
+            caret_to = Some((m.para, m.start as usize + rep_len));
+            matches = search::find_matches(&body, query, case_sensitive, whole_words);
+        }
+    } else {
+        let cursor = get_cursor(doc_handle);
+        let Some(anchor) = get_anchor(doc_handle) else {
+            return Err("no match selected".to_string());
+        };
+        let (sp, sc, _ep, ec) = selection_bounds(anchor, cursor);
+        let is_selected_match = matches
+            .iter()
+            .any(|m| m.para == sp && m.start == sc as u32 && m.end == ec as u32);
+        if !is_selected_match {
+            return Err("no match selected".to_string());
+        }
+        push_history(doc_handle);
+        search::replace_match_in_body(&mut body, sp, sc as u32, ec as u32, replacement);
+        caret_to = Some((sp, sc + rep_len));
+    }
+
+    store_body(doc_handle, body)?;
+    if let Some((p, c)) = caret_to {
+        advance_cursor(doc_handle, p, c);
+    }
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
 /// Snapshot the current body+cursor onto the undo stack (call BEFORE a mutation).
-fn push_history(doc_handle: u32) {
+pub(crate) fn push_history(doc_handle: u32) {
     let body = extract_body(doc_handle).unwrap_or_default();
     let cursor = get_cursor(doc_handle);
     let store = HISTORY_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -2986,7 +3665,7 @@ pub fn redo(
 }
 
 /// Helper: layout document and return JSON (used by handle_key_event).
-fn layout_document_and_return_json(
+pub(crate) fn layout_document_and_return_json(
     doc_handle: u32,
     page_size: &str,
     orientation: &str,
@@ -3006,7 +3685,14 @@ fn layout_document_and_return_json(
     drop(model_store);
 
     let mut engine = layout_engine_with_fonts();
-    let pages = engine.layout_document(&body, page_size, orientation, margin_pt);
+    let pages = layout_pages_with_geometry(
+        &mut engine,
+        &body,
+        doc_handle,
+        page_size,
+        orientation,
+        margin_pt,
+    );
 
     // Update layout cache
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -3098,9 +3784,61 @@ pub fn serialize_document(doc_handle: u32) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Serialization failed: {}", e))?;
     drop(model_store);
 
-    match original {
-        Some(original) => merge_document_xml(&original, &minimal).or(Ok(minimal)),
-        None => Ok(minimal),
+    let bytes = match original {
+        Some(original) => merge_document_xml(&original, &minimal).unwrap_or(minimal),
+        None => minimal,
+    };
+    // A document the theme ops touched saves its theme: the package's stale
+    // word/theme/theme1.xml is replaced by the one the ops set (crate::theme). An untouched
+    // document keeps whatever theme part its package carried, byte-for-byte.
+    if theme::has(doc_handle) {
+        theme::inject_theme_part(doc_handle, bytes)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// Serialize the document back to ODT bytes — the CANONICAL save format.
+///
+/// ODT is the standard document format (2026-12-06 directive): the edited
+/// `DocxBody` is bridged to an [`wo_odf::OdfDocument`] through this crate's
+/// [`odt_bridge::docx_body_to_odf`] (the save half of the ODT bridge) and
+/// emitted by wo-odf's [`wo_odf::OdfSerializer`] as a real ODT package
+/// (mimetype + content.xml + meta.xml + manifest). [`serialize_document`]
+/// (DOCX) stays UNCHANGED as the alternative export.
+#[wasm_bindgen]
+pub fn serialize_document_to_odt(doc_handle: u32) -> Result<Vec<u8>, String> {
+    // Clone the edited body + its metadata under one short lock (everywhere
+    // else in this file takes the same care against parallel callers).
+    let (body, meta) = {
+        let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let model_store = model_store.lock().unwrap();
+        let doc = model_store
+            .get(&doc_handle)
+            .ok_or_else(|| format!("Document handle {} not found", doc_handle))?;
+        let meta = odt_metadata_of(&doc.core_properties);
+        (doc.docx_body.clone().unwrap_or_default(), meta)
+    };
+    let odf = odt_bridge::docx_body_to_odf(&body, meta);
+    wo_odf::OdfSerializer::new()
+        .serialize(&odf)
+        .map_err(|e| format!("ODT serialization failed: {}", e))
+}
+
+/// The engine's core properties as ODF Dublin-core metadata (title, creator,
+/// subject, …) so an ODT save carries the document's meta.xml.
+fn odt_metadata_of(cp: &CoreProperties) -> wo_odf::model::OdfMetadata {
+    wo_odf::model::OdfMetadata {
+        title: cp.title.clone(),
+        creator: cp.creator.clone(),
+        subject: cp.subject.clone(),
+        description: cp.description.clone(),
+        keywords: cp.keywords.clone(),
+        language: cp.language.clone(),
+        date: cp.created.clone(),
+        modified: cp.modified.clone(),
+        generator: None,
+        category: cp.category.clone(),
     }
 }
 
@@ -3115,27 +3853,124 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
         .map_err(|e| format!("edited document.xml: {e}"))?
         .read_to_end(&mut new_doc_xml)
         .map_err(|e| e.to_string())?;
+    // The edited package's relationships: the ones the edit added (a new hyperlink's) must
+    // reach the saved package, whose own rels part is kept.
+    let mut edited_rels = String::new();
+    if let Ok(mut rels) = edited_zip.by_name("word/_rels/document.xml.rels") {
+        rels.read_to_string(&mut edited_rels)
+            .map_err(|e| e.to_string())?;
+    }
 
     let mut original_zip = zip::ZipArchive::new(Cursor::new(original.to_vec()))
         .map_err(|e| format!("original zip: {e}"))?;
+    // Parts the EDIT gained and the original never carried — a minted word/numbering.xml
+    // (DD-LIST: the List settings dialog creates the list's definition on a document that
+    // had no numbering part) must reach the saved package, not vanish with the minimal
+    // one. Each gained part needs its [Content_Types] Override patched in (the original's
+    // is kept verbatim otherwise).
+    let original_names: Vec<String> = (0..original_zip.len())
+        .filter_map(|i| original_zip.by_index(i).ok().map(|e| e.name().to_string()))
+        .collect();
+    let mut gained_numbering = false;
+    if !original_names.iter().any(|n| n == "word/numbering.xml")
+        && edited_zip.by_name("word/numbering.xml").is_ok()
+    {
+        gained_numbering = true;
+    }
+
     let mut buf = Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(&mut buf);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
+    let mut original_has_rels = false;
 
     for i in 0..original_zip.len() {
-        let entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
+        let mut entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
         if name == "word/document.xml" {
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(&new_doc_xml).map_err(|e| e.to_string())?;
+        } else if name == "word/_rels/document.xml.rels" {
+            original_has_rels = true;
+            let mut original_rels = String::new();
+            entry
+                .read_to_string(&mut original_rels)
+                .map_err(|e| e.to_string())?;
+            drop(entry);
+            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip);
+            out.start_file(&name, opts).map_err(|e| e.to_string())?;
+            out.write_all(merged.as_bytes())
+                .map_err(|e| e.to_string())?;
+        } else if name == "[Content_Types].xml" && gained_numbering {
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
+            drop(entry);
+            if !xml.contains("numbering+xml") {
+                const NUMBERING_OVERRIDE: &str = "\n  <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
+                if let Some(pos) = xml.rfind("</Types>") {
+                    xml.insert_str(pos, NUMBERING_OVERRIDE);
+                }
+            }
+            out.start_file(&name, opts).map_err(|e| e.to_string())?;
+            out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
         } else {
             // copy_entry preserves compression metadata per part
             out.raw_copy_file(entry).map_err(|e| e.to_string())?;
         }
     }
+    if gained_numbering {
+        let mut numbering_xml = Vec::new();
+        edited_zip
+            .by_name("word/numbering.xml")
+            .map_err(|e| format!("edited numbering.xml: {e}"))?
+            .read_to_end(&mut numbering_xml)
+            .map_err(|e| e.to_string())?;
+        out.start_file("word/numbering.xml", opts)
+            .map_err(|e| e.to_string())?;
+        out.write_all(&numbering_xml).map_err(|e| e.to_string())?;
+    }
+    if !original_has_rels && !edited_rels.is_empty() {
+        out.start_file("word/_rels/document.xml.rels", opts)
+            .map_err(|e| e.to_string())?;
+        out.write_all(edited_rels.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
     out.finish().map_err(|e| e.to_string())?;
     Ok(buf.into_inner())
+}
+
+/// The original rels part plus every relationship the edit added (a new hyperlink's): the part
+/// is kept as written and gains what the edited `document.xml` refers to. An internal target
+/// must exist in the original package — a part only the minimal package carries (a comments.xml
+/// gained this session) stays unsaved, as before.
+fn attribute<'a>(element: &'a str, name: &str) -> &'a str {
+    element
+        .split(&format!("{name}=\""))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("")
+}
+
+fn merge_rels(
+    original: &str,
+    edited: &str,
+    package: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+) -> String {
+    let mut out = original.to_string();
+    for chunk in edited.split("<Relationship ").skip(1) {
+        let (element, _) = chunk.split_once("/>").unwrap_or((chunk, ""));
+        let id = attribute(element, "Id");
+        let external = element.contains("TargetMode=\"External\"");
+        let present = external
+            || package
+                .by_name(&format!("word/{}", attribute(element, "Target")))
+                .is_ok();
+        if !id.is_empty() && !original.contains(&format!("Id=\"{id}\"")) && present {
+            let at = out.rfind("</Relationships>").unwrap_or(out.len());
+            out.insert_str(at, &format!("<Relationship {element}/>"));
+        }
+    }
+    out
 }
 
 /// Get the current selection highlight rectangles as JSON.
@@ -3195,7 +4030,7 @@ pub fn get_cursor_position(doc_handle: u32) -> String {
 
 /// Apply formatting to a single run based on the format JSON.
 /// Returns true if run-level formatting keys are present.
-fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
+pub(crate) fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
     const RUN_FMT_KEYS: [&str; 10] = [
         "bold",
         "italic",
@@ -3280,13 +4115,29 @@ fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value) -> bool {
 
 /// Apply paragraph-level formatting based on the format JSON.
 /// Returns true if paragraph-level formatting keys are present.
-fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
-    const PARA_FMT_KEYS: [&str; 5] = [
+pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
+    const PARA_FMT_KEYS: [&str; 17] = [
         "align",
         "heading",
         "lineSpacing",
         "spacingBefore",
         "spacingAfter",
+        "shading",
+        "borders",
+        // DD-PARAGRAPH: the Paragraph dialog's keys. Indents and the keep
+        // flags arrive as the MODEL's own twips/bools (the dialog converts
+        // cm → twips on the ribbon side); `spacingRule` picks how
+        // `lineSpacing` reads (the LineSpacingRule of `w:spacing/@lineRule`).
+        "indLeft",
+        "indRight",
+        "firstLine",
+        "hanging",
+        "spacingRule",
+        "keepNext",
+        "keepLines",
+        "widowControl",
+        "contextualSpacing",
+        "pageBreakBefore",
     ];
 
     let has_para_fmt = PARA_FMT_KEYS.iter().any(|k| format.get(*k).is_some());
@@ -3308,14 +4159,86 @@ fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -
     if let Some(heading) = format.get("heading").and_then(|v| v.as_u64()) {
         para.properties.outline_level = Some(heading as u32);
     }
-    if let Some(line_spacing) = format.get("lineSpacing").and_then(|v| v.as_u64()) {
+    if let Some(line_spacing) = format.get("lineSpacing").and_then(|v| v.as_i64()) {
         para.properties.spacing_line = Some(line_spacing as i32);
     }
-    if let Some(spacing_before) = format.get("spacingBefore").and_then(|v| v.as_u64()) {
+    // The Line spacing rule (`w:spacing/@w:lineRule`): how `lineSpacing` reads —
+    // "auto" (a 240ths factor), "exact" or "atLeast" (twips).
+    if let Some(rule) = format.get("spacingRule").and_then(|v| v.as_str()) {
+        use wo_ooxml::model::LineSpacingRule;
+        para.properties.spacing_line_rule = Some(match rule {
+            "exact" => LineSpacingRule::Exact,
+            "atLeast" => LineSpacingRule::AtLeast,
+            _ => LineSpacingRule::Auto,
+        });
+    }
+    if let Some(spacing_before) = format.get("spacingBefore").and_then(|v| v.as_i64()) {
         para.properties.spacing_before = Some(spacing_before as i32);
     }
-    if let Some(spacing_after) = format.get("spacingAfter").and_then(|v| v.as_u64()) {
+    if let Some(spacing_after) = format.get("spacingAfter").and_then(|v| v.as_i64()) {
         para.properties.spacing_after = Some(spacing_after as i32);
+    }
+    // DD-PARAGRAPH: indents (model twips), the special indent (`hanging` wins
+    // over `firstLine` in OOXML, so only one is carried), the keep flags and
+    // orphan/contextual control — the Paragraph dialog's fields.
+    if let Some(v) = format.get("indLeft").and_then(|v| v.as_i64()) {
+        para.properties.indent_left = Some(v as i32);
+    }
+    if let Some(v) = format.get("indRight").and_then(|v| v.as_i64()) {
+        para.properties.indent_right = Some(v as i32);
+    }
+    if let Some(v) = format.get("firstLine").and_then(|v| v.as_i64()) {
+        para.properties.indent_first_line = Some(v as i32);
+        para.properties.indent_hanging = None;
+    }
+    if let Some(v) = format.get("hanging").and_then(|v| v.as_i64()) {
+        para.properties.indent_hanging = Some(v as i32);
+        para.properties.indent_first_line = None;
+    }
+    if let Some(v) = format.get("keepNext").and_then(|v| v.as_bool()) {
+        para.properties.keep_next = v;
+    }
+    if let Some(v) = format.get("keepLines").and_then(|v| v.as_bool()) {
+        para.properties.keep_lines = v;
+    }
+    if let Some(v) = format.get("widowControl").and_then(|v| v.as_bool()) {
+        para.properties.widow_control = Some(v);
+    }
+    if let Some(v) = format.get("contextualSpacing").and_then(|v| v.as_bool()) {
+        para.properties.contextual_spacing = v;
+    }
+    if let Some(v) = format.get("pageBreakBefore").and_then(|v| v.as_bool()) {
+        para.properties.page_break_before = v;
+    }
+    // Paragraph shading: `w:shd w:fill`, a hex colour with or without `#`, stored uppercase
+    // without `#`; `none` removes it.
+    if let Some(fill) = format.get("shading").and_then(|v| v.as_str()) {
+        para.properties.shading = (fill != "none").then(|| {
+            fill.trim_start_matches('#')
+                .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                .to_ascii_uppercase()
+        });
+    }
+    // Paragraph borders: the presets box / all / grid all draw the four sides here — the model
+    // has no "between" bar (Word's All and Grid add one between paragraphs); `none` removes
+    // them. Word's `w:pBdr`: single, size 8 (= 1 pt), black, 1 pt of space.
+    if let Some(preset) = format.get("borders").and_then(|v| v.as_str()) {
+        para.properties.borders = if preset == "none" {
+            None
+        } else {
+            let side = || wo_ooxml::model::DocxBorder {
+                style: "single".into(),
+                size: Some(8),
+                color: Some("000000".into()),
+                space: Some(1),
+            };
+            Some(wo_ooxml::model::DocxParagraphBorders {
+                top: Some(side()),
+                right: Some(side()),
+                bottom: Some(side()),
+                left: Some(side()),
+            })
+        };
     }
 
     has_para_fmt
@@ -3323,7 +4246,7 @@ fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -
 
 /// Apply run formatting to all runs in body that intersect with the character range
 /// [start_para, start_char) to [end_para, end_char).
-fn format_runs_in_range(
+pub(crate) fn format_runs_in_range(
     body: &mut DocxBody,
     start_para: usize,
     start_char: usize,
@@ -3347,6 +4270,15 @@ fn format_runs_in_range(
                 let para_start_char = if pi == start_para { start_char } else { 0 };
                 let para_end_char = if pi == end_para { end_char } else { usize::MAX };
 
+                // Word formats exactly the selection: a run straddling an edge splits there
+                // first, so the property lands on the selected chars only.
+                if para_start_char > 0 {
+                    split_run_at(para, para_start_char, false);
+                }
+                if para_end_char < usize::MAX {
+                    split_run_at(para, para_end_char, false);
+                }
+
                 // Apply formatting to runs that intersect with [para_start_char, para_end_char)
                 let mut global_pos = 0usize;
                 for run in para.runs.iter_mut() {
@@ -3369,7 +4301,7 @@ fn format_runs_in_range(
 }
 
 /// Apply paragraph formatting to all paragraphs in the range.
-fn format_paragraphs_in_range(
+pub(crate) fn format_paragraphs_in_range(
     body: &mut DocxBody,
     start_para: usize,
     end_para: usize,
@@ -3517,6 +4449,17 @@ pub fn get_run_formatting(doc_handle: u32) -> Result<String, String> {
         }
         global_c += run_len;
     }
+    // At a run boundary the caret is "in" the run that starts there — but right after typing
+    // that is the empty "next char" run. Report the text the user can see: the run ending at
+    // the caret, when the one at the caret is empty.
+    if para.runs[target_run_idx].text.is_empty()
+        && para
+            .runs
+            .get(target_run_idx.wrapping_sub(1))
+            .is_some_and(|r| !r.text.is_empty())
+    {
+        target_run_idx -= 1;
+    }
 
     let run = para.runs.get(target_run_idx);
     match run {
@@ -3556,7 +4499,8 @@ pub fn get_run_formatting(doc_handle: u32) -> Result<String, String> {
 
 /// Create a model from bytes and return a handle.
 /// Apply a structure operation (list, table, section break, horizontal rule,
-/// page break, indent) at the current cursor paragraph.
+/// page break, indent) at the current cursor paragraph. A selection spreads the
+/// list and indent operations over every paragraph it touches, as in Word.
 ///
 /// op is one of: "bullet-list" | "ordered-list" | "task-list" | "indent" |
 /// "outdent" | "insert-table" | "insert-section-break" |
@@ -3569,6 +4513,21 @@ pub fn apply_structure_op(
     orientation: &str,
     margin_pt: f32,
 ) -> Result<String, String> {
+    apply_structure_op_with_value(doc_handle, op, "", page_size, orientation, margin_pt)
+}
+
+/// [`apply_structure_op`] for the ops that take a value: `insert-hyperlink` (the address, or
+/// the JSON `{address, anchor, display, tooltip}` link spec), `insert-bookmark` (the name)
+/// and `remove-bookmark` (the name). Every other op ignores `value`.
+#[wasm_bindgen]
+pub fn apply_structure_op_with_value(
+    doc_handle: u32,
+    op: &str,
+    value: &str,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
     let mut body = extract_body(doc_handle)?;
     let cursor = get_cursor(doc_handle);
     let paras_len = body.paragraphs().len();
@@ -3576,6 +4535,12 @@ pub fn apply_structure_op(
         return Err("Document body is empty".to_string());
     }
     let pidx = cursor.para.min(paras_len.saturating_sub(1));
+    let ranged =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx));
+    let (first, last) = ranged
+        .map(|a| selection_bounds(a, cursor))
+        .map(|(sp, _, ep, _)| (sp.min(ep), sp.max(ep)))
+        .unwrap_or((pidx, pidx));
 
     match op {
         "bullet-list" | "ordered-list" | "task-list" => {
@@ -3585,13 +4550,13 @@ pub fn apply_structure_op(
                 "ordered-list" => (2u32, 0u8),
                 _ => (3u32, 0u8),
             };
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 para.properties.num_id = Some(num_id);
                 para.properties.ilvl = Some(level);
             }
         }
         "indent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_add(1));
                 if para.properties.num_id.is_none() {
@@ -3600,9 +4565,57 @@ pub fn apply_structure_op(
             }
         }
         "outdent" => {
-            if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
+            for para in body_paragraphs_mut(&mut body, first, last) {
                 let cur = para.properties.ilvl.unwrap_or(0);
                 para.properties.ilvl = Some(cur.saturating_sub(1));
+            }
+        }
+        "change-case-upper"
+        | "change-case-lower"
+        | "change-case-title"
+        | "change-case-sentence"
+        | "change-case-toggle" => {
+            // Char-precise inside the runs — case is text, not formatting, so no run is
+            // split. A selection transforms exactly its range; otherwise the caret's word
+            // (the run text around the caret, bounded by whitespace).
+            let kind = &op["change-case".len() + 1..];
+            if let Some(a) = ranged {
+                let (sp, sc, ep, ec) = selection_bounds(a, cursor);
+                change_case_range(&mut body, sp, ep, sc, ec, kind);
+            } else if let Some((ws, we)) = caret_word(&mut body, pidx, cursor.char_idx) {
+                change_case_range(&mut body, pidx, pidx, ws, we, kind);
+            } else {
+                return Err("there is no word at the caret".to_string());
+            }
+        }
+        "list-level-1" | "list-level-2" | "list-level-3" | "list-level-4" | "list-promote"
+        | "list-demote" => {
+            // The op signature carries only a name, so the level rides in it ("list-level-N",
+            // 1-based like Word's gallery; the model's `ilvl` is 0-based). Promote / demote
+            // step by one, saturating at 0..=8. Only list paragraphs move.
+            let level = match op {
+                "list-promote" | "list-demote" => None,
+                _ => Some(
+                    op["list-level-".len()..]
+                        .parse::<u8>()
+                        .map_err(|_| format!("Unknown structure op: {op}"))?
+                        .saturating_sub(1),
+                ),
+            };
+            let is_list = body_paragraphs_mut(&mut body, pidx, pidx)
+                .next()
+                .and_then(|p| p.properties.num_id)
+                .is_some();
+            if !is_list {
+                return Err("the paragraph is not a list".to_string());
+            }
+            for para in body_paragraphs_mut(&mut body, first, last) {
+                let cur = para.properties.ilvl.unwrap_or(0);
+                para.properties.ilvl = Some(match (op, level) {
+                    ("list-promote", _) => cur.saturating_sub(1),
+                    ("list-demote", _) => cur.saturating_add(1).min(8),
+                    (_, level) => level.unwrap_or(cur),
+                });
             }
         }
         "insert-table" => {
@@ -3720,6 +4733,10 @@ pub fn apply_structure_op(
                 para.properties.spacing_after = Some(80);
             }
         }
+        "insert-hyperlink" => insert_hyperlink(doc_handle, &mut body, ranged, cursor, value)?,
+        "remove-hyperlink" => remove_hyperlink(doc_handle, &mut body, ranged, cursor)?,
+        "insert-bookmark" => insert_bookmark(&mut body, ranged, cursor, value)?,
+        "remove-bookmark" => remove_bookmark(&mut body, value)?,
         "set-text-direction-ltr" => {
             if let Some(DocxBlock::Paragraph(para)) = body.blocks.get_mut(pidx) {
                 para.properties.bidi = false;
@@ -3730,13 +4747,826 @@ pub fn apply_structure_op(
                 para.properties.bidi = true;
             }
         }
+        _ if ops::handles(op) => ops::dispatch(
+            op,
+            value,
+            &mut ops::OpCtx {
+                doc_handle,
+                body: &mut body,
+                cursor,
+                ranged,
+            },
+        )?,
         _ => {
             return Err(format!("Unknown structure op: {}", op));
         }
     }
 
     store_body(doc_handle, body)?;
+    // A ranged apply consumed the selection, exactly like a ranged character format — except
+    // the two LINK ops, which are range-scoped like run formatting and leave the selection
+    // on the (un)linked text: Word keeps the hyperlink selected, so Edit Hyperlink reopens
+    // prefilled (the Link dialog's edit mode).
+    if ranged.is_some() && !matches!(op, "insert-hyperlink" | "remove-hyperlink") {
+        clear_anchor(doc_handle);
+    }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// Body paragraphs `first..=last`, by block index — the index `cursor.para` means while the
+/// document has no tables.
+/// `text` with its case changed — `kind` is one of the `change-case-*` suffixes. The first
+/// letter rule (title, sentence) applies at the START of `text`, so callers pass exactly the
+/// chars that should change.
+pub(crate) fn change_case(text: &str, kind: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at_word_start = true;
+    for ch in text.chars() {
+        match kind {
+            "upper" => out.extend(ch.to_uppercase()),
+            "lower" => out.extend(ch.to_lowercase()),
+            "toggle" => {
+                if ch.is_uppercase() {
+                    out.extend(ch.to_lowercase())
+                } else {
+                    out.extend(ch.to_uppercase())
+                }
+            }
+            "title" => {
+                if ch.is_whitespace() {
+                    out.push(ch);
+                    at_word_start = true;
+                } else if at_word_start {
+                    out.extend(ch.to_uppercase());
+                    at_word_start = false;
+                } else {
+                    out.extend(ch.to_lowercase());
+                    // Word's rule: a word also starts after a hyphen or any other symbol.
+                    at_word_start = !ch.is_alphanumeric();
+                }
+            }
+            "sentence" => {
+                if ch.is_whitespace() && out.is_empty() {
+                    out.push(ch);
+                } else if at_word_start {
+                    out.extend(ch.to_uppercase());
+                    at_word_start = false;
+                } else {
+                    out.extend(ch.to_lowercase());
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// One link's target and extras — the widened `insert-hyperlink` value. A plain string is
+/// still an address (the old contract); the JSON form carries `{"address"?, "anchor"?,
+/// "display"?, "tooltip"?}` — an address XOR a bookmark anchor (external vs place in
+/// document), an optional ScreenTip, and an optional display text that replaces the linked
+/// text.
+#[derive(Debug, Default, Clone)]
+struct LinkSpec {
+    address: Option<String>,
+    anchor: Option<String>,
+    display: Option<String>,
+    tooltip: Option<String>,
+}
+
+impl LinkSpec {
+    /// Parse the op value. Empty strings mean absent — the dialog sends what its fields
+    /// carry and an emptied target is the caller's explicit remove.
+    fn parse(value: &str) -> Result<Self, String> {
+        let t = value.trim();
+        if !t.starts_with('{') {
+            return Ok(Self {
+                address: (!t.is_empty()).then(|| t.to_string()),
+                ..Default::default()
+            });
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(t).map_err(|_| "the link value is not valid JSON".to_string())?;
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        Ok(Self {
+            address: field("address"),
+            anchor: field("anchor"),
+            display: field("display"),
+            tooltip: field("tooltip"),
+        })
+    }
+}
+
+/// Mark the selected chars as a hyperlink — runs split at the selection edges, like run
+/// formatting — and keep the relationship in `body.hyperlink_rels` (one per target). The
+/// selection must be real: a bare caret has nothing to link. A plain-string value is the
+/// old external-address contract; the JSON form adds internal anchors (bookmark targets),
+/// a ScreenTip and a display text. Runs in the range take `hyperlink_rid` (external) or
+/// `hyperlink_anchor` (internal) plus `hyperlink_tooltip`.
+pub(crate) fn insert_hyperlink(
+    doc_handle: u32,
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+    value: &str,
+) -> Result<(), String> {
+    let Some(anchor_pos) = ranged else {
+        return Err("select the text to link first".to_string());
+    };
+    let spec = LinkSpec::parse(value)?;
+    if spec.address.is_none() && spec.anchor.is_none() {
+        return Err("the link needs an address".to_string());
+    }
+    if spec.address.is_some() && spec.anchor.is_some() {
+        return Err("a link goes to an address or a place in the document, not both".to_string());
+    }
+    // EXTERNAL: one relationship per target, deduped by target.
+    let rid = match spec.address.as_deref() {
+        None => None,
+        Some(url) => match body.hyperlink_rels.iter().find(|r| r.target == url) {
+            Some(rel) => Some(rel.id.clone()),
+            None => {
+                let id = format!("rId{}", next_rel_id(doc_handle, body));
+                body.hyperlink_rels.push(Relationship {
+                    id: id.clone(),
+                    rel_type:
+                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                            .to_string(),
+                    target: url.to_string(),
+                    target_mode: Some("External".to_string()),
+                });
+                Some(id)
+            }
+        },
+    };
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        if rs > 0 {
+            split_run_at(para, rs, false);
+        }
+        if re < usize::MAX {
+            split_run_at(para, re, false);
+        }
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                run.hyperlink_rid = rid.clone();
+                run.hyperlink_anchor = spec.anchor.clone();
+                run.hyperlink_tooltip = spec.tooltip.clone();
+            }
+            pos += len;
+        }
+    }
+    // The display text: when the caller carries one that differs from the linked text, the
+    // first linked run takes it and the others go — they carried only the selection.
+    if let Some(display) = spec.display.as_deref() {
+        rewrite_link_display(body, sp, sc, ep, ec, display);
+    }
+    Ok(())
+}
+
+/// Replace the linked range's text with `display` (the dialog's Display field): the first
+/// linked run takes the text, later linked runs are dropped unless they carry a marker
+/// (bookmarks, fields, … survive with their text cleared).
+fn rewrite_link_display(
+    body: &mut DocxBody,
+    sp: usize,
+    sc: usize,
+    ep: usize,
+    ec: usize,
+    display: &str,
+) {
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    let mut placed = false;
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        let mut linked: Vec<usize> = Vec::new();
+        let mut text = String::new();
+        for (ri, run) in para.runs.iter().enumerate() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                linked.push(ri);
+                text.push_str(&run.text);
+            }
+            pos += len;
+        }
+        if text == display {
+            continue; // nothing to rewrite
+        }
+        let mut dropped: Vec<usize> = Vec::new();
+        for (k, ri) in linked.iter().enumerate() {
+            if k == 0 {
+                para.runs[*ri].text = display.to_string();
+            } else if run_carries_marker(&para.runs[*ri]) {
+                para.runs[*ri].text.clear();
+            } else {
+                dropped.push(*ri);
+            }
+        }
+        if !dropped.is_empty() {
+            let mut keep = Vec::with_capacity(para.runs.len() - dropped.len());
+            for (ri, run) in para.runs.drain(..).enumerate() {
+                if !dropped.contains(&ri) {
+                    keep.push(run);
+                }
+            }
+            para.runs = keep;
+        }
+        placed = true;
+    }
+    let _ = placed;
+}
+
+/// Does this run carry anything but text and formatting? Markers (bookmarks, fields,
+/// comments, revisions, drawings, math, content controls) must survive a display rewrite.
+fn run_carries_marker(run: &DocxRun) -> bool {
+    run.drawing.is_some()
+        || run.image_rid.is_some()
+        || run.footnote_rid.is_some()
+        || run.comment_anchor.is_some()
+        || run.field.is_some()
+        || run.bookmark.is_some()
+        || run.sdt.is_some()
+        || run.revision.is_some()
+        || run.pict.is_some()
+        || run.math.is_some()
+}
+
+/// Clear the link off the selected runs (rid, anchor and ScreenTip) and drop the
+/// relationship when no run references it any more. The selection must be real.
+pub(crate) fn remove_hyperlink(
+    doc_handle: u32,
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+) -> Result<(), String> {
+    let Some(anchor_pos) = ranged else {
+        return Err("select the linked text to remove its link".to_string());
+    };
+    let _ = doc_handle;
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
+    let flat = flat_paragraphs(body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at_mut(body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        if rs > 0 {
+            split_run_at(para, rs, false);
+        }
+        if re < usize::MAX {
+            split_run_at(para, re, false);
+        }
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                run.hyperlink_rid = None;
+                run.hyperlink_anchor = None;
+                run.hyperlink_tooltip = None;
+            }
+            pos += len;
+        }
+    }
+    // A relationship no run references any more goes with the link.
+    let referenced: std::collections::HashSet<String> = flat_paragraphs(body)
+        .iter()
+        .filter_map(|path| paragraph_at(body, *path))
+        .flat_map(|para| para.runs.iter().filter_map(|r| r.hyperlink_rid.clone()))
+        .collect();
+    body.hyperlink_rels.retain(|r| referenced.contains(&r.id));
+    Ok(())
+}
+
+/// The next free `rIdN` for a new relationship: one past the highest number anywhere — the
+/// relationships the model keeps (links, images) and the original package's own rels part
+/// (styles, settings, …), which the model does not keep.
+pub(crate) fn next_rel_id(doc_handle: u32, body: &DocxBody) -> u32 {
+    let num = |id: &str| {
+        id.strip_prefix("rId")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let mut max = body
+        .hyperlink_rels
+        .iter()
+        .chain(&body.image_rels)
+        .map(|r| num(&r.id))
+        .max()
+        .unwrap_or(0);
+    let original = DOC_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&doc_handle)
+        .cloned();
+    if let Some(bytes) = original {
+        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+            if let Ok(mut rels) = archive.by_name("word/_rels/document.xml.rels") {
+                let mut xml = String::new();
+                if rels.read_to_string(&mut xml).is_ok() {
+                    for (i, _) in xml.match_indices("Id=\"rId") {
+                        let digits: String = xml[i + 7..]
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect();
+                        max = max.max(digits.parse().unwrap_or(0));
+                    }
+                }
+            }
+        }
+    }
+    max + 1
+}
+
+/// A bookmark named `value` spanning the selection (a point at a bare caret): marker runs at
+/// the range boundaries — a run splits where a boundary falls inside it — plus the catalogue
+/// entry. Word's name rules: a letter first, no spaces, at most 40 chars, unique per document.
+pub(crate) fn insert_bookmark(
+    body: &mut DocxBody,
+    ranged: Option<CursorPos>,
+    cursor: CursorPos,
+    value: &str,
+) -> Result<(), String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("the bookmark needs a name".to_string());
+    }
+    if !name.chars().next().is_some_and(|c| c.is_alphabetic())
+        || name.chars().any(|c| c.is_whitespace())
+        || name.chars().count() > 40
+    {
+        return Err(
+            "a bookmark name starts with a letter, has no spaces and at most 40 chars".to_string(),
+        );
+    }
+    if body
+        .bookmarks
+        .iter()
+        .any(|b| b.name.as_deref() == Some(name))
+    {
+        return Err(format!("a bookmark named `{name}` already exists"));
+    }
+    let id = (body
+        .bookmarks
+        .iter()
+        .filter_map(|b| b.id.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1)
+    .to_string();
+    let (sp, sc, ep, ec) = ranged.map(|a| selection_bounds(a, cursor)).unwrap_or((
+        cursor.para,
+        cursor.char_idx,
+        cursor.para,
+        cursor.char_idx,
+    ));
+    let flat = flat_paragraphs(body);
+    // Start first: a point bookmark then reads start-before-end wherever the caret sits.
+    insert_marker(
+        body,
+        &flat,
+        sp,
+        sc,
+        BookmarkMarker::Start(DocxBookmark {
+            id: id.clone(),
+            name: Some(name.to_string()),
+        }),
+    );
+    insert_marker(body, &flat, ep, ec, BookmarkMarker::End(id.clone()));
+    body.bookmarks.push(DocxBookmark {
+        id,
+        name: Some(name.to_string()),
+    });
+    Ok(())
+}
+
+/// Drop the bookmark named `value`: its marker runs (Start/End, id-matched — the runs are
+/// empty, so removal leaves the text intact) and its catalogue entry. An unknown name is an
+/// honest Err. Save + reopen sees no trace of it (the serializer writes only live markers).
+pub(crate) fn remove_bookmark(body: &mut DocxBody, value: &str) -> Result<(), String> {
+    let name = value.trim();
+    let Some(id) = body
+        .bookmarks
+        .iter()
+        .find(|b| b.name.as_deref() == Some(name))
+        .map(|b| b.id.clone())
+    else {
+        return Err(format!("there is no bookmark named `{name}`"));
+    };
+    let is_marker = |r: &DocxRun| {
+        matches!(&r.bookmark, Some(BookmarkMarker::Start(b)) if b.id == id)
+            || matches!(&r.bookmark, Some(BookmarkMarker::End(e)) if *e == id)
+    };
+    for path in flat_paragraphs(body) {
+        if let Some(para) = paragraph_at_mut(body, path) {
+            para.runs.retain(|r| !is_marker(r));
+        }
+    }
+    body.bookmarks.retain(|b| b.id != id);
+    Ok(())
+}
+
+/// Put `marker` into flat paragraph `pi` at char offset `off`, splitting the run that holds
+/// the offset inside it (OOXML markers live between runs).
+pub(crate) fn insert_marker(
+    body: &mut DocxBody,
+    flat: &[BlockPath],
+    pi: usize,
+    off: usize,
+    marker: BookmarkMarker,
+) {
+    let Some(para) = flat.get(pi).and_then(|p| paragraph_at_mut(body, *p)) else {
+        return;
+    };
+    let i = split_run_at(para, off, matches!(marker, BookmarkMarker::End(_)));
+    para.runs.insert(
+        i,
+        DocxRun {
+            bookmark: Some(marker),
+            ..Default::default()
+        },
+    );
+}
+
+/// The run index where char offset `off` of the paragraph sits — splitting the run that holds
+/// it inside (a boundary mid-run needs two runs). Marker runs have no text, so an offset never
+/// falls inside one; a `past_markers` boundary (a bookmark's end) lands after the zero-width
+/// runs already at the offset, past the end the index is the run count.
+pub(crate) fn split_run_at(para: &mut DocxParagraph, off: usize, past_markers: bool) -> usize {
+    let mut pos = 0usize;
+    let mut split = None;
+    for (i, run) in para.runs.iter_mut().enumerate() {
+        let len = run.text.chars().count();
+        if off == pos && !(past_markers && len == 0) {
+            return i;
+        }
+        if off < pos + len {
+            let byte = run
+                .text
+                .char_indices()
+                .nth(off - pos)
+                .map_or(run.text.len(), |(b, _)| b);
+            let mut tail = run.clone();
+            tail.text = run.text.split_off(byte);
+            split = Some((i + 1, tail));
+            break;
+        }
+        pos += len;
+    }
+    match split {
+        Some((i, tail)) => {
+            para.runs.insert(i, tail);
+            i
+        }
+        None => para.runs.len(),
+    }
+}
+
+/// The document's model (`DocxBody`) as JSON — the gates' model truth for comments, revisions,
+/// fields, headers, footnotes … without one probe per feature (`window.woProbe("model")`).
+#[wasm_bindgen]
+pub fn dump_model(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let mut v = serde_json::to_value(&body).map_err(|e| e.to_string())?;
+    // The document theme (crate::theme) rides the dump as an additive `theme` key — the
+    // body's own keys are untouched, so existing readers keep working.
+    if let serde_json::Value::Object(map) = &mut v {
+        map.insert("theme".into(), theme::theme_json(doc_handle));
+    }
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+/// The document's bookmarks as JSON — one object per catalogue entry in catalogue order:
+/// `{"id":"1","name":"bm1","para":0,"offset":4,"hidden":false}`. `para`/`offset` place the
+/// bookmark's START marker in the caret's unit (flat paragraph index + char offset — where
+/// "Go to" lands and the key the dialog's position sort orders by); `hidden` is Word's rule —
+/// names starting with `_` (`_Toc…`, `_GoBack`) are the machinery's own bookmarks, which the
+/// Bookmarks dialog hides until "Hidden bookmarks" is ticked.
+#[wasm_bindgen]
+pub fn get_bookmarks(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let flat = flat_paragraphs(&body);
+    let list: Vec<BookmarkJson> = body
+        .bookmarks
+        .iter()
+        .map(|b| {
+            let (para, offset) = bookmark_start_pos(&body, &flat, &b.id);
+            BookmarkJson {
+                id: b.id.as_str(),
+                name: b.name.as_deref(),
+                para,
+                offset,
+                hidden: b
+                    .name
+                    .as_deref()
+                    .map(|n| n.starts_with('_'))
+                    .unwrap_or(false),
+            }
+        })
+        .collect();
+    serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+/// One `get_bookmarks` entry (serde keeps the declaration order — the probe pins the shape).
+#[derive(Serialize)]
+struct BookmarkJson<'a> {
+    id: &'a str,
+    name: Option<&'a str>,
+    para: usize,
+    offset: usize,
+    hidden: bool,
+}
+
+/// Where the bookmark's START marker sits: (flat paragraph index, char offset into that
+/// paragraph). A catalogue entry with no marker left in the model (a corrupt document) reads
+/// as paragraph 0 — the dialog still lists and removes it by name.
+fn bookmark_start_pos(body: &DocxBody, flat: &[BlockPath], id: &str) -> (usize, usize) {
+    for (para, path) in flat.iter().enumerate() {
+        let Some(p) = paragraph_at(body, *path) else {
+            continue;
+        };
+        let mut offset = 0usize;
+        for run in &p.runs {
+            if matches!(&run.bookmark, Some(BookmarkMarker::Start(b)) if b.id == id) {
+                return (para, offset);
+            }
+            offset += run.text.chars().count();
+        }
+    }
+    (0, 0)
+}
+
+/// The bookmark's range as the caret's unit — `(start para, start offset, end para, end
+/// offset)` from the marker runs. An unknown name is an honest Err; markers the model lost
+/// with (the same corrupt-document case) make the range the catalogue position can still
+/// answer for — the START scan above — so a missing END collapses the range onto its start.
+fn bookmark_range(body: &DocxBody, name: &str) -> Result<(usize, usize, usize, usize), String> {
+    let name = name.trim();
+    let Some(id) = body
+        .bookmarks
+        .iter()
+        .find(|b| b.name.as_deref() == Some(name))
+        .map(|b| b.id.clone())
+    else {
+        return Err(format!("there is no bookmark named `{name}`"));
+    };
+    let flat = flat_paragraphs(body);
+    let mut start = None;
+    let mut end = None;
+    for (para, path) in flat.iter().enumerate() {
+        let Some(p) = paragraph_at(body, *path) else {
+            continue;
+        };
+        let mut offset = 0usize;
+        for run in &p.runs {
+            match &run.bookmark {
+                Some(BookmarkMarker::Start(b)) if b.id == id => {
+                    start = start.or(Some((para, offset)))
+                }
+                Some(BookmarkMarker::End(e)) if *e == id => end = end.or(Some((para, offset))),
+                _ => {}
+            }
+            offset += run.text.chars().count();
+        }
+    }
+    let Some((sp, sc)) = start else {
+        return Err(format!("the bookmark `{name}` has no start marker"));
+    };
+    let (ep, ec) = end.unwrap_or((sp, sc));
+    Ok((sp, sc, ep, ec))
+}
+
+/// Put the selection ON the bookmark named `name` — anchor at its start marker, caret at its
+/// end marker (the whole range selected, [`select_range`]'s shape; a point bookmark collapses
+/// the caret onto the marker) — and re-layout: the Bookmarks dialog's "Go to". The layout is
+/// the same call the find dialog's Next/Previous jump scrolls from.
+#[wasm_bindgen]
+pub fn goto_bookmark(
+    doc_handle: u32,
+    name: &str,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let (sp, sc, ep, ec) = bookmark_range(&body, name)?;
+    let cursor = get_cursor(doc_handle);
+    set_anchor(
+        doc_handle,
+        CursorPos {
+            page: 0,
+            para: sp,
+            line: 0,
+            char_idx: sc,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            para: ep,
+            char_idx: ec,
+            ..cursor
+        },
+    );
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// The hyperlink under the current selection — the Link dialog's read side (prefill and
+/// edit mode). One JSON object: `{"kind":"external"|"anchor"|"none", "address"?, "anchor"?,
+/// "display"?, "tooltip"?}`. The linked range's runs carry the model's fields; `display` is
+/// the linked text (OO's "Selected text fragment").
+#[wasm_bindgen]
+pub fn get_selection_link(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let Some(anchor_pos) =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx))
+    else {
+        return Ok(r#"{"kind":"none"}"#.to_string());
+    };
+    let (sp, sc, ep, ec) = selection_bounds(anchor_pos, cursor);
+    let flat = flat_paragraphs(&body);
+    let last = ep.min(flat.len().saturating_sub(1));
+    let mut rid: Option<String> = None;
+    let mut anchor_name: Option<String> = None;
+    let mut tooltip: Option<String> = None;
+    let mut display = String::new();
+    for (pi, path) in flat.iter().enumerate().take(last + 1).skip(sp) {
+        let Some(para) = paragraph_at(&body, *path) else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == sp { sc } else { 0 },
+            if pi == ep { ec } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        for run in &para.runs {
+            let len = run.text.chars().count();
+            if pos < re && pos + len > rs {
+                if rid.is_none() {
+                    rid = run.hyperlink_rid.clone();
+                }
+                if anchor_name.is_none() {
+                    anchor_name = run.hyperlink_anchor.clone();
+                }
+                if tooltip.is_none() {
+                    tooltip = run.hyperlink_tooltip.clone();
+                }
+                // The run may extend past the selection (runs only split when a link is
+                // APPLIED) — the display is the selected slice of it.
+                let (s, e) = (rs.max(pos), re.min(pos + len));
+                display.extend(run.text.chars().skip(s - pos).take(e - s));
+            }
+            pos += len;
+        }
+    }
+    let address = rid
+        .as_deref()
+        .and_then(|id| body.hyperlink_rels.iter().find(|r| r.id == id))
+        .map(|r| r.target.clone());
+    let kind = if rid.is_some() {
+        "external"
+    } else if anchor_name.is_some() {
+        "anchor"
+    } else {
+        "none"
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("kind".into(), serde_json::json!(kind));
+    if let Some(a) = address {
+        out.insert("address".into(), serde_json::json!(a));
+    }
+    if let Some(a) = anchor_name {
+        out.insert("anchor".into(), serde_json::json!(a));
+    }
+    out.insert("display".into(), serde_json::json!(display));
+    if let Some(t) = tooltip {
+        out.insert("tooltip".into(), serde_json::json!(t));
+    }
+    Ok(serde_json::Value::Object(out).to_string())
+}
+
+/// Change the case of chars `[start_char, end_char)` of paragraph `first` and up to the end
+/// of `last` (the same range convention as `format_runs_in_range`), run by run, splitting
+/// nothing: a run keeps its formatting, only its chars change case.
+fn change_case_range(
+    body: &mut DocxBody,
+    first: usize,
+    last: usize,
+    start_char: usize,
+    end_char: usize,
+    kind: &str,
+) {
+    for pi in first..=last {
+        let Some(para) = body_paragraphs_mut(body, pi, pi).next() else {
+            continue;
+        };
+        let (rs, re) = (
+            if pi == first { start_char } else { 0 },
+            if pi == last { end_char } else { usize::MAX },
+        );
+        let mut pos = 0usize;
+        for run in para.runs.iter_mut() {
+            let len = run.text.chars().count();
+            let (s, e) = (rs.max(pos), re.min(pos + len));
+            if s < e {
+                let mut out = String::with_capacity(run.text.len());
+                let mut region = String::new();
+                let mut in_region = false;
+                for (i, ch) in run.text.chars().enumerate() {
+                    let within = i + pos >= s && i + pos < e;
+                    if within {
+                        region.push(ch);
+                    } else {
+                        if in_region {
+                            out.push_str(&change_case(&region, kind));
+                            region.clear();
+                        }
+                        out.push(ch);
+                    }
+                    in_region = within;
+                }
+                if in_region {
+                    out.push_str(&change_case(&region, kind));
+                }
+                run.text = out;
+            }
+            pos += len;
+        }
+    }
+}
+
+/// The word around the caret in flat paragraph `pidx`: `[start, end)` char bounds of the
+/// whitespace-bounded run of non-space chars that holds the caret — or the one just LEFT of
+/// the caret when it sits at a word end (end of text, or before a space). `None` when there is
+/// no such word.
+pub(crate) fn caret_word(
+    body: &mut DocxBody,
+    pidx: usize,
+    char_idx: usize,
+) -> Option<(usize, usize)> {
+    let para = body_paragraphs_mut(body, pidx, pidx).next()?;
+    let chars: Vec<char> = para.runs.iter().flat_map(|r| r.text.chars()).collect();
+    let mut s = char_idx.min(chars.len());
+    if s == chars.len() || chars[s].is_whitespace() {
+        s = s.saturating_sub(1);
+    }
+    if chars.is_empty() || chars[s].is_whitespace() {
+        return None;
+    }
+    while s > 0 && !chars[s - 1].is_whitespace() {
+        s -= 1;
+    }
+    let mut e = s;
+    while e < chars.len() && !chars[e].is_whitespace() {
+        e += 1;
+    }
+    Some((s, e))
+}
+
+pub(crate) fn body_paragraphs_mut(
+    body: &mut DocxBody,
+    first: usize,
+    last: usize,
+) -> impl Iterator<Item = &mut DocxParagraph> + '_ {
+    body.blocks
+        .iter_mut()
+        .enumerate()
+        .filter(move |(i, _)| (first..=last).contains(i))
+        .filter_map(|(_, b)| match b {
+            DocxBlock::Paragraph(p) => Some(p),
+            _ => None,
+        })
 }
 
 ///
@@ -3754,7 +5584,7 @@ pub fn create_model(bytes: &[u8], fmt: &str) -> Result<u32, String> {
             let paragraphs: Vec<String> = serde_json::from_slice(bytes)
                 .map_err(|e| format!("Invalid stub model JSON: {}", e))?;
             let model = stub_model::StubModel::new(paragraphs);
-            let handle = unsafe { stub_model::next_stub_handle() };
+            let handle = stub_model::next_stub_handle();
             let store = stub_model::STUB_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
             let mut store = store.lock().unwrap();
             store.insert(handle, model);
@@ -3762,10 +5592,11 @@ pub fn create_model(bytes: &[u8], fmt: &str) -> Result<u32, String> {
         }
         "pdf" => create_pdf_model(bytes),
         "docx" => create_docx_model(bytes),
+        "odt" => create_odt_model(bytes),
         "pptx" => create_pptx_model(bytes),
         "xlsx" => create_xlsx_model(bytes),
         other => Err(format!(
-            "Unsupported format: '{}'. Supported: 'stub', 'pdf', 'docx', 'pptx', 'xlsx'.",
+            "Unsupported format: '{}'. Supported: 'stub', 'pdf', 'docx', 'odt', 'pptx', 'xlsx'.",
             other
         )),
     }
@@ -5167,9 +6998,21 @@ mod events_tests;
 #[cfg(test)]
 mod image_render_tests;
 #[cfg(test)]
+mod links_dialog_tests;
+#[cfg(test)]
+mod links_tests;
+#[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]
+mod odt_open_tests;
+#[cfg(test)]
+mod odt_save_tests;
+#[cfg(test)]
+mod page_geometry_tests;
+#[cfg(test)]
 mod props_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod selection_rects_tests;
 #[cfg(test)]
@@ -5246,7 +7089,10 @@ mod tests {
                 content_width: 601.0,
                 content_height: 931.0,
             },
+            cols: None,
             paragraphs: vec![LaidOutParagraph {
+                shading: None,
+                borders: None,
                 lines: vec![LaidOutLine {
                     chars: chars
                         .chars()
@@ -5260,17 +7106,23 @@ mod tests {
                             bold: false,
                             italic: false,
                             underline: false,
+                            highlight: None,
+                            is_para_end: false,
                         })
                         .collect(),
                     x: 96.0,
                     y: 96.0,
                     width: 8.0 * n,
                     height: 18.0,
+                    leader: None,
                 }],
                 y: 96.0,
                 height: 18.0,
                 style_id: None,
                 path: BlockPath::default(),
+                list_marker: None,
+                marker_x: 0.0,
+                marker_font_size_pt: 0.0,
             }],
             images: Vec::new(),
         }]
@@ -5297,11 +7149,582 @@ mod tests {
         }
     }
 
+    /// The rule is idempotent on REAL geometry: clicking the x of any caret position returns that
+    /// position, whatever the glyph widths. The old nearest-centre rule assumed 8 px glyphs, so
+    /// on a 12 px glyph it answered "the previous glyph" when its own left edge was clicked.
+    #[test]
+    fn hit_test_clicking_a_caret_position_returns_that_caret() {
+        let mut pages = one_line_page("ab");
+        let line = &mut pages[0].paragraphs[0].lines[0];
+        line.chars[1].x = 108.0; // 'a' is 12 px wide, 'b' 3 px — as a real layout produces
+        line.width = 15.0;
+        let line_y = 96.0 + 12.0 * 1.2 * 0.5;
+
+        for (ci, x) in [(0, 96.0), (1, 108.0), (2, 111.0)] {
+            let (pos, found) = hit_test_position(&pages, 0, x, line_y).unwrap();
+            assert!(found);
+            assert_eq!(
+                (pos.char_idx, pos.x),
+                (ci, x),
+                "clicking the caret's own x={x}"
+            );
+        }
+        // The right half of a glyph puts the caret AFTER it (conventional), a tie goes left.
+        let (pos, _) = hit_test_position(&pages, 0, 104.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (1, 108.0));
+        let (pos, _) = hit_test_position(&pages, 0, 102.0, line_y).unwrap();
+        assert_eq!((pos.char_idx, pos.x), (0, 96.0));
+    }
+
+    /// Enter keeps the paragraph's style and properties (Word semantics): a list item continues
+    /// the list instead of ending it at the first Enter.
+    #[test]
+    fn enter_in_a_list_item_continues_the_list() {
+        use wo_ooxml::model::{DocxBlock, DocxRun};
+
+        let mut para = DocxParagraph {
+            style_id: Some("ListParagraph".into()),
+            ..DocxParagraph::default()
+        };
+        para.properties.num_id = Some(1);
+        para.properties.ilvl = Some(2);
+        para.runs.push(DocxRun {
+            text: "a".into(),
+            ..Default::default()
+        });
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+
+        let cursor = insert_paragraph_break(
+            &mut body,
+            CursorPos {
+                page: 0,
+                para: 0,
+                line: 0,
+                char_idx: 1,
+                x: 104.0,
+                y: 96.0,
+            },
+            Some(BlockPath::BodyBlock(0)),
+        );
+        assert_eq!((cursor.para, cursor.char_idx), (1, 0));
+        let DocxBlock::Paragraph(next) = &body.blocks[1] else {
+            panic!("Enter must insert a paragraph after the current one");
+        };
+        assert_eq!(
+            (
+                next.properties.num_id,
+                next.properties.ilvl,
+                next.style_id.as_deref()
+            ),
+            (Some(1), Some(2), Some("ListParagraph")),
+            "the new paragraph carries the list and the style"
+        );
+        assert!(
+            next.runs.len() == 1 && next.runs[0].text.is_empty(),
+            "and starts empty"
+        );
+        let DocxBlock::Paragraph(first) = &body.blocks[0] else {
+            panic!("untouched")
+        };
+        assert_eq!(first.runs[0].text, "a");
+    }
+
+    /// A selection spreads a list or indent command over every paragraph it touches (Word),
+    /// `shading` and `borders` are paragraph format keys: they land on the caret's paragraph
+    /// (`w:shd` hex, `w:pBdr` sides), `none` removes them, and the layout carries both.
+    #[test]
+    fn shading_and_borders_keys_reach_the_caret_paragraph_and_the_layout() {
+        use wo_ooxml::model::{DocxBlock, DocxRun, OoxmlDocument};
+
+        let doc_handle = 4343u32;
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            text: "abc def".into(),
+            ..Default::default()
+        });
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![DocxBlock::Paragraph(para)],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        set_cursor(
+            doc_handle,
+            CursorPos {
+                page: 0,
+                para: 0,
+                line: 0,
+                char_idx: 2,
+                x: 104.0,
+                y: 96.0,
+            },
+        );
+
+        apply_formatting(
+            doc_handle,
+            r##"{"shading":"#ffff00","borders":"box"}"##,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert_eq!(p.properties.shading.as_deref(), Some("FFFF00"));
+        let sides = p.properties.borders.as_ref().expect("borders");
+        let top = sides.top.as_ref().expect("top");
+        assert_eq!(
+            (top.style.as_str(), top.size, top.color.as_deref()),
+            ("single", Some(8), Some("000000"))
+        );
+        assert!(sides.right.is_some() && sides.bottom.is_some() && sides.left.is_some());
+
+        // The layout carries both to the painter.
+        let mut engine = LayoutEngine::new();
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        assert_eq!(
+            pages[0].paragraphs[0].shading,
+            Some(wo_renderer::color::Color::new(1.0, 1.0, 0.0, 1.0))
+        );
+        assert_eq!(pages[0].paragraphs[0].borders, Some([true; 4]));
+
+        // `none` removes both.
+        apply_formatting(
+            doc_handle,
+            r##"{"shading":"none","borders":"none"}"##,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph");
+        };
+        assert!(p.properties.shading.is_none() && p.properties.borders.is_none());
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let laid = &pages[0].paragraphs[0];
+        assert!(laid.shading.is_none() && laid.borders.is_none());
+
+        release_document(doc_handle).ok();
+    }
+
+    /// and the ranged apply consumes the selection like a ranged character format.
+    #[test]
+    fn list_command_on_a_selection_covers_every_selected_paragraph() {
+        use wo_ooxml::model::{DocxBlock, DocxRun, OoxmlDocument};
+
+        let doc_handle = 4242u32;
+        let text_para = |t: &str| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: t.into(),
+                ..Default::default()
+            });
+            DocxBlock::Paragraph(p)
+        };
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![
+                            text_para("a"),
+                            text_para("b"),
+                            text_para("c"),
+                            text_para("d"),
+                        ],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        let at = |para: usize| CursorPos {
+            page: 0,
+            para,
+            line: 0,
+            char_idx: 1,
+            x: 104.0,
+            y: 96.0,
+        };
+        set_cursor(doc_handle, at(2));
+        set_anchor(doc_handle, at(0));
+
+        apply_structure_op(doc_handle, "ordered-list", "A4", "portrait", 72.0)
+            .expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let num_ids: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.num_id,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            num_ids,
+            [Some(2), Some(2), Some(2), None],
+            "paragraphs 0..=2 become the ordered list; the fourth stays"
+        );
+        assert!(
+            get_anchor(doc_handle).is_none(),
+            "the ranged apply consumed the selection"
+        );
+
+        // Without a selection only the cursor's paragraph changes.
+        set_cursor(doc_handle, at(3));
+        apply_structure_op(doc_handle, "indent", "A4", "portrait", 72.0).expect("layout json");
+        let body = extract_body(doc_handle).expect("body");
+        let levels: Vec<_> = body
+            .blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.properties.ilvl,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(levels, [Some(0), Some(0), Some(0), Some(1)]);
+
+        release_document(doc_handle).ok();
+    }
+
+    #[test]
+    fn navigation_outline_and_text_come_from_the_model_paragraph() {
+        // The model: a heading paragraph (outline_level, as the Heading buttons set it) and a
+        // plain one. The laid-out paragraphs point at them via their block paths.
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Top".into(),
+                ..Default::default()
+            }],
+            properties: DocxParagraphProperties {
+                outline_level: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        body.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "a".repeat(120),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let laid = |path: BlockPath, style_id: Option<&str>| LaidOutParagraph {
+            shading: None,
+            borders: None,
+            lines: Vec::new(),
+            y: 96.0,
+            height: 18.0,
+            style_id: style_id.map(str::to_string),
+            path,
+            list_marker: None,
+            marker_x: 0.0,
+            marker_font_size_pt: 0.0,
+        };
+
+        // outline_level wins, text is the model run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(0), Some("Heading1")));
+        assert_eq!(level, Some(1));
+        assert_eq!(text, "Top");
+
+        // No outline_level → style fallback; the text is truncated at 80 characters.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Heading 2")));
+        assert_eq!(level, Some(2));
+        assert_eq!(text.chars().count(), 80);
+
+        // Neither → null level (the JSON gets `null`), text still the run text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(1), Some("Normal")));
+        assert_eq!(level, None);
+        assert_eq!(text, "a".repeat(80));
+
+        // No model paragraph at the path at all: level from the laid-out style, glyphs as text.
+        let (level, text) =
+            paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), Some("heading3")));
+        assert_eq!(level, Some(3));
+        assert_eq!(text, "");
+        let (level, _) = paragraph_outline_and_text(&body, &laid(BlockPath::BodyBlock(9), None));
+        assert_eq!(level, None);
+    }
+
     #[test]
     fn test_release_nonexistent_document() {
         // Should not panic
         let result = release_document(99999);
         assert!(result.is_ok());
+    }
+
+    /// Change case: a selection transforms exactly its chars (a run keeps its formatting),
+    /// a bare caret takes its word — the one just left of an end-of-text caret — and every
+    /// kind has Word's meaning.
+    #[test]
+    fn change_case_follows_the_selection_or_the_caret_word() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "hello world", sz, or, m).unwrap();
+        let at = |char_idx: usize| CursorPos {
+            page: 0,
+            para: 0,
+            line: 0,
+            char_idx,
+            x: 104.0,
+            y: 96.0,
+        };
+        let text = || -> String {
+            let body = extract_body(h).expect("body");
+            body.blocks
+                .iter()
+                .flat_map(|b| match b {
+                    DocxBlock::Paragraph(p) => {
+                        p.runs.iter().map(|r| r.text.clone()).collect::<Vec<_>>()
+                    }
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        // Ranged: chars 0..5 of the one run, then the anchor clears like any ranged apply.
+        set_selection_anchor(h, 0, 0);
+        set_cursor(h, at(5));
+        apply_structure_op(h, "change-case-upper", sz, or, m).expect("layout json");
+        assert_eq!(text(), "HELLO world");
+        // A bare caret before the space takes the word to its LEFT.
+        apply_structure_op(h, "change-case-lower", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello world");
+        // A bare caret at the end of "hello world" → the word to the left.
+        set_cursor(h, at(11));
+        // Bare caret at the end of "hello world" → the word to the left.
+        apply_structure_op(h, "change-case-title", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello World");
+        apply_structure_op(h, "change-case-toggle", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello wORLD");
+        apply_structure_op(h, "change-case-sentence", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello World");
+        apply_structure_op(h, "change-case-lower", sz, or, m).expect("layout json");
+        assert_eq!(text(), "hello world");
+        assert_eq!(change_case("ab CD-ef gh", "title"), "Ab Cd-Ef Gh");
+        assert_eq!(change_case(" ab cd", "sentence"), " Ab cd");
+    }
+
+    /// List levels: the gallery sets 1..4 (the model's `ilvl` is 0-based), promote / demote
+    /// step and saturate, the level is readable for a status, and a plain paragraph refuses.
+    #[test]
+    fn list_levels_set_step_and_refuse_non_lists() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "item", sz, or, m).unwrap();
+        let refuses = |op: &str| {
+            let err = apply_structure_op(h, op, sz, or, m).expect_err("not a list");
+            assert!(err.contains("not a list"), "{err:?}");
+        };
+        refuses("list-demote");
+        assert!(get_caret_list_level(h).is_err());
+        apply_structure_op(h, "bullet-list", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1);
+        apply_structure_op(h, "list-demote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 2);
+        apply_structure_op(h, "list-level-4", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 4);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 3);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1);
+        apply_structure_op(h, "list-promote", sz, or, m).expect("layout json");
+        assert_eq!(get_caret_list_level(h).unwrap(), 1, "saturates at level 1");
+    }
+
+    /// `get_run_formatting` at end-of-text: caret-only applies land on the run the caret is
+    /// in, and right after typing that is the text run itself. Reports the run that ENDS at
+    /// the caret when the one starting there is empty (the "next char" run after a split).
+    /// (Host canvases have no fonts, so this is a model-state test; pixels are the gate's job.)
+    #[test]
+    fn run_formatting_at_end_of_text_reports_the_text_run() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        insert_text(h, "sample text", sz, or, m).unwrap();
+        set_selection_anchor(h, 0, 0);
+        apply_formatting(h, r#"{"fontSize":40}"#, sz, or, m).unwrap();
+        let fmt = || -> serde_json::Value {
+            serde_json::from_str(&get_run_formatting(h).unwrap()).unwrap()
+        };
+        assert_eq!(fmt()["fontSize"], 40, "ranged apply: the text run");
+        // The ranged apply cleared the anchor (editor convention) — a second apply is
+        // caret-only, and the caret at end-of-text is still in the text run.
+        apply_formatting(h, r#"{"textColor":"ff0000"}"#, sz, or, m).unwrap();
+        assert_eq!(fmt()["fontSize"], 40, "text run keeps its size");
+        assert_eq!(
+            fmt()["textColor"],
+            "ff0000",
+            "caret at end of text = still the text run"
+        );
+        release_document(h).ok();
+    }
+
+    /// The regression the step-back above must NOT cause: on a blank document (two empty runs)
+    /// bold-then-type must still bold the typed character, and the probe must say so.
+    #[test]
+    fn bold_then_type_on_a_blank_document_is_reported_bold() {
+        const BLANK: &[u8] = include_bytes!("../../../../assets/templates/new/de-DE/new.docx");
+        let (sz, or, m) = ("A4", "portrait", 72.0);
+        let h = create_document(BLANK, "docx").unwrap();
+        let fmt = || -> serde_json::Value {
+            serde_json::from_str(&get_run_formatting(h).unwrap()).unwrap()
+        };
+        assert_eq!(fmt()["bold"], false, "blank: nothing is bold");
+        apply_formatting(h, r#"{"bold":true}"#, sz, or, m).unwrap();
+        insert_text(h, "x", sz, or, m).unwrap();
+        assert_eq!(
+            fmt()["bold"],
+            true,
+            "the character typed after bold is bold"
+        );
+        release_document(h).ok();
+    }
+
+    /// One body, one paragraph, one run — the smallest document the dialog formats.
+    fn body_with_paragraph() -> DocxBody {
+        let mut body = DocxBody::default();
+        let mut para = DocxParagraph::default();
+        para.runs.push(DocxRun {
+            text: "paragraph dialog fmt".to_string(),
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Paragraph(para));
+        body
+    }
+
+    /// DD-PARAGRAPH: the Paragraph dialog's fmt JSON lands on the model — indents
+    /// (twips), the special indent, the keep flags, orphan/contextual control, the
+    /// line rule — and clears the verbatim pPr capture so a serialize keeps them.
+    #[test]
+    fn paragraph_dialog_fmt_keys_land_on_the_model_and_survive_a_roundtrip() {
+        let h = next_doc_handle();
+        let doc = OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Unknown,
+            version: "1.0".to_string(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(body_with_paragraph()),
+            xlsx_workbook: None,
+        };
+        let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        model_store.lock().unwrap().insert(h, doc);
+        set_cursor(h, CursorPos::default());
+
+        apply_formatting(
+            h,
+            r#"{"indLeft":1134,"indRight":567,"hanging":567,
+                "spacingBefore":113,"spacingAfter":170,
+                "lineSpacing":480,"spacingRule":"atLeast",
+                "keepNext":true,"keepLines":true,"widowControl":true,
+                "contextualSpacing":true,"pageBreakBefore":false,
+                "align":"justify"}"#,
+            "A4",
+            "portrait",
+            72.0,
+        )
+        .expect("apply");
+        let body = extract_body(h).expect("body");
+        let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+            panic!("paragraph block");
+        };
+        let pr = &p.properties;
+        assert_eq!(pr.indent_left, Some(1134));
+        assert_eq!(pr.indent_right, Some(567));
+        assert_eq!(
+            pr.indent_hanging,
+            Some(567),
+            "hanging wins, firstLine cleared"
+        );
+        assert_eq!(pr.indent_first_line, None);
+        assert_eq!(pr.spacing_before, Some(113));
+        assert_eq!(pr.spacing_after, Some(170));
+        assert_eq!(pr.spacing_line, Some(480));
+        assert_eq!(
+            pr.spacing_line_rule,
+            Some(wo_ooxml::model::LineSpacingRule::AtLeast)
+        );
+        assert!(pr.keep_next && pr.keep_lines);
+        assert_eq!(pr.widow_control, Some(true));
+        assert!(pr.contextual_spacing);
+        assert_eq!(pr.alignment, Some(wo_ooxml::model::TextAlignment::Both));
+        assert!(p.raw_ppr.is_none(), "a typed pPr edit clears the capture");
+
+        // The serializer writes what the dialog set (raw_ppr is gone, typed wins):
+        // a parse of the re-serialized bytes carries the same typed properties.
+        let bytes = wo_ooxml::OoxmlSerializer::new()
+            .serialize(&wo_ooxml::model::OoxmlDocument {
+                format: wo_ooxml::model::OoxmlFormat::Unknown,
+                version: "1.0".to_string(),
+                content_types: Vec::new(),
+                main_part: None,
+                shared_strings: Vec::new(),
+                part_count: 0,
+                core_properties: Default::default(),
+                relationships: Vec::new(),
+                docx_body: Some(extract_body(h).unwrap()),
+                xlsx_workbook: None,
+            })
+            .expect("serialize");
+        let back = wo_ooxml::OoxmlParser::new()
+            .parse(&bytes)
+            .expect("re-parse");
+        let pr2 = &back.docx_body.as_ref().expect("body").blocks[0];
+        let DocxBlock::Paragraph(p2) = pr2 else {
+            panic!("paragraph block");
+        };
+        let q = &p2.properties;
+        assert_eq!(
+            q.indent_right,
+            Some(567),
+            "the right indent survives a roundtrip"
+        );
+        assert_eq!(q.indent_hanging, Some(567), "the hanging indent survives");
+        assert!(q.keep_next && q.keep_lines);
+        assert_eq!(q.widow_control, Some(true));
+        assert!(q.contextual_spacing);
+        release_document(h).ok();
     }
 
     #[test]

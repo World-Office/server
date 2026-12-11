@@ -33,7 +33,15 @@ web-sys = { version = "0.3", features = [
   # panel inputs/selects, and host-side view state (zoom via CSS custom properties, classes)
   "Navigator", "Clipboard", "HtmlInputElement", "HtmlSelectElement", "HtmlButtonElement",
   "CssStyleDeclaration", "DomTokenList", "Node", "Text",
+  # `?doc=<url>` boot (src/lib.rs): read the query string, fetch the document as bytes
+  "Location", "Request", "RequestInit", "Response", "Headers",
 ] }
+wasm-bindgen-futures = "0.4"
+
+# The generic editor substrate (docclient, canvas pages, command bus, app frame, conversion
+# client) — factored out of this crate so the other format apps import it instead of
+# duplicating it. Self-rooted workspace on the core side; path dep from the app side.
+wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
 
 # The engine, linked straight into the UI crate: ONE wasm module, no JS glue, no dynamic import.
 # Calls like wo_renderer_wasm::apply_formatting(..) are ordinary Rust function calls.

@@ -21,6 +21,8 @@ fn line(y: f32, word_len: usize) -> LaidOutLine {
             bold: false,
             italic: false,
             underline: false,
+            highlight: None,
+            is_para_end: false,
         })
         .collect();
     LaidOutLine {
@@ -29,6 +31,7 @@ fn line(y: f32, word_len: usize) -> LaidOutLine {
         y,
         width: word_len as f32 * 10.0,
         height: 20.0,
+        leader: None,
     }
 }
 
@@ -44,16 +47,22 @@ fn three_line_page() -> LaidOutPage {
         content_height: 856.0,
     };
     let para = LaidOutParagraph {
+        shading: None,
+        borders: None,
         lines: vec![line(72.0, 10), line(92.0, 10), line(112.0, 10)],
         y: 72.0,
         height: 60.0,
         style_id: None,
         path: BlockPath::BodyBlock(0),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     };
     LaidOutPage {
         layout,
         paragraphs: vec![para],
         images: Vec::new(),
+        cols: None,
     }
 }
 
@@ -135,12 +144,17 @@ fn selection_outside_document_yields_no_rects() {
 fn selection_across_paragraphs_spans_both() {
     let mut page = three_line_page();
     page.paragraphs.push(LaidOutParagraph {
+        shading: None,
+        borders: None,
         // two 5-char lines at y 172, 192
         lines: vec![line(172.0, 5), line(192.0, 5)],
         y: 172.0,
         height: 40.0,
         style_id: None,
         path: BlockPath::BodyBlock(1),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     });
     // Para0 char 25 (line2 char 5) .. para1 char 5 (line0 char 5)
     let rects = compute_selection_rects(&[page], (0, 0, 25), (0, 1, 5));
@@ -153,16 +167,22 @@ fn selection_across_paragraphs_spans_both() {
 #[test]
 fn empty_paragraph_selection_yields_no_rects() {
     let empty_para = LaidOutParagraph {
+        shading: None,
+        borders: None,
         lines: vec![line(72.0, 0)],
         y: 72.0,
         height: 20.0,
         style_id: None,
         path: BlockPath::BodyBlock(0),
+        list_marker: None,
+        marker_x: 0.0,
+        marker_font_size_pt: 0.0,
     };
     let page = LaidOutPage {
         layout: three_line_page().layout,
         paragraphs: vec![empty_para],
         images: Vec::new(),
+        cols: None,
     };
     assert!(compute_selection_rects(&[page], (0, 0, 0), (0, 0, 5))[0].is_empty());
 }

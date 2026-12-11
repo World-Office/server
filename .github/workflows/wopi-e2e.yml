@@ -1,0 +1,97 @@
+# .github/workflows/wopi-e2e.yml
+#
+# The docserver-only WOPI content round-trip, run on the local stack in CI.
+# This closes the test blind spot: the live OCIS specs assert a canvas and 200s,
+# and a blank mount also renders a canvas. This job boots the docserver with the
+# tree-built wasm editor and asserts the LOADED DOCUMENT TEXT via the editor's
+# window.woProbe('model') hook, then proves a save round-trips. The same spec
+# covers the WOPI write-path contract on the local endpoints: lock → edit →
+# 409 conflict → unlock → edit, and the PutRelativeFile rename (save-as) case.
+#
+# It does not need OCIS: DOCSERVER_URL defaults to the local docserver.
+name: WOPI e2e (docserver content)
+
+on:
+  push:
+    branches: [main, leptos-port]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  wopi-content:
+    name: Docserver WOPI content round-trip
+    # Playwright does not support Chromium on ubuntu-latest (26.04); pin 24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+        timeout-minutes: 5
+
+      - name: Install Rust toolchain + wasm target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+        timeout-minutes: 10
+
+      - name: Install system deps + build tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libxml2-dev libxmlsec1-dev
+          rustup target add wasm32-unknown-unknown
+          cargo install trunk --locked
+          cargo install wasm-pack --locked || true
+          rustup target add wasm32-unknown-unknown
+        timeout-minutes: 15
+
+      - name: Build wo-docserver (release)
+        working-directory: core
+        run: cargo build -p wo-docserver --release
+        timeout-minutes: 20
+
+      - name: Build the word editor UI
+        run: bash scripts/build-editor-wasm.sh ribbon-leptos /tmp/ui/word
+        timeout-minutes: 15
+
+      - name: Start the docserver and wait for health
+        run: |
+          mkdir -p /tmp/docdata
+          EDITOR_UI_DIR=/tmp/ui DOCSERVER_DATA_DIR=/tmp/docdata \
+            DOCSERVER_PORT=8082 DOCSERVER_HOST=127.0.0.1 JWT_SECRET=ci-secret \
+            ./core/target/release/wo-docserver > /tmp/docserver-ci.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8082/health >/dev/null; then echo "docserver healthy"; exit 0; fi
+            sleep 1
+          done
+          echo "docserver failed to become healthy" >&2
+          tail -n 40 /tmp/docserver-ci.log >&2
+          exit 1
+
+      - name: Install Playwright + Chromium
+        working-directory: tests
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+        timeout-minutes: 15
+
+      - name: Run the content round-trip
+        working-directory: tests
+        env:
+          DOCSERVER_URL: http://127.0.0.1:8082
+          # The spec's put_relative_file case mints a WOPI access_token as an
+          # HS256 JWT — it must match the docserver's boot JWT_SECRET above.
+          WOPI_JWT_SECRET: ci-secret
+        run: |
+          npx playwright test -c playwright.wopi-ci.config.js \
+            tests/e2e/documents/wopi-docserver-content.spec.js
+        timeout-minutes: 10

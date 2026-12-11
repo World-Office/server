@@ -1,0 +1,10 @@
+{
+ "note": "sheet-leptos parity register - gaps are measured live by gate/sweep.cjs. HONEST gets a cmd only when its current answer is the EXPECTED state-empty refusal (the sweep's static fixture is the blank workbook - no data rows to group), not parity debt: the pivot engine + SheetOp::ApplyPivot are built (cargo-test-proven on real data), the blank-doc click just has nothing to aggregate. A HONEST cmd must be REMOVED here the moment it starts answering ok under the sweep.",
+ "counts": {},
+ "DEAD": {},
+ "NO_DISPATCH": [],
+ "HONEST": [
+  "Sheets:cmd-sheet-del",
+  "Data:cmd-pivot"
+ ]
+}

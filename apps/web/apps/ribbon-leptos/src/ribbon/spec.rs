@@ -1,10 +1,80 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 11 tabs, 52 groups, 196 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 216 controls.
 use crate::types::*;
 use Cond::*;
 
 pub fn tabs() -> Vec<Tab> {
     vec![
+        Tab {
+            id: "file",
+            label: "File",
+            when: None,
+            groups: vec![Group {
+                id: "file-commands",
+                label: "File",
+                when: None,
+                controls: vec![
+                    Control {
+                        id: "file-open",
+                        label: Some("Open"),
+                        tooltip: Some("Open"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "openFile",
+                            icon: "File",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    },
+                    Control {
+                        id: "file-save",
+                        label: Some("Save"),
+                        tooltip: Some("Save"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "saveFile",
+                            icon: "FileText",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    },
+                    Control {
+                        id: "file-export",
+                        label: Some("Download As"),
+                        tooltip: Some("Download As"),
+                        when: None,
+                        kind: Kind::Select {
+                            options: vec![
+                                SelectOption {
+                                    value: "pdf",
+                                    label: "PDF",
+                                },
+                                SelectOption {
+                                    value: "html",
+                                    label: "HTML",
+                                },
+                                SelectOption {
+                                    value: "epub",
+                                    label: "EPUB",
+                                },
+                                SelectOption {
+                                    value: "xps",
+                                    label: "XPS",
+                                },
+                                SelectOption {
+                                    value: "txt",
+                                    label: "Plain text",
+                                },
+                            ],
+                            value: "pdf",
+                            command: Some("exportDoc"),
+                        },
+                    },
+                ],
+            }],
+        },
         Tab {
             id: "home",
             label: "Home",
@@ -180,8 +250,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "strikethrough",
-                            label: Some("Strikethrough"),
-                            tooltip: Some("Strikethrough"),
+                            label: Some("Durchgestrichen (Strikethrough)"),
+                            tooltip: Some("Durchgestrichen (Strikethrough)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "strike",
@@ -193,8 +263,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "superscript",
-                            label: Some("Superscript"),
-                            tooltip: Some("Superscript"),
+                            label: Some("Hochgestellt (Superscript)"),
+                            tooltip: Some("Hochgestellt (Superscript)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "superscript",
@@ -206,8 +276,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "subscript",
-                            label: Some("Subscript"),
-                            tooltip: Some("Subscript"),
+                            label: Some("Tiefgestellt (Subscript)"),
+                            tooltip: Some("Tiefgestellt (Subscript)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "subscript",
@@ -258,7 +328,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("font-family"),
+                                command: Some("fontFamily"),
                             },
                         },
                         Control {
@@ -330,7 +400,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("font-size"),
+                                command: Some("fontSize"),
                             },
                         },
                         Control {
@@ -340,7 +410,7 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::ColorPicker {
                                 color: "#000000",
-                                command: "text-color",
+                                command: "textColor",
                             },
                         },
                         Control {
@@ -350,7 +420,7 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::ColorPicker {
                                 color: "#ffff00",
-                                command: "highlight-color",
+                                command: "highlight",
                             },
                         },
                         Control {
@@ -484,7 +554,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "1.15",
-                                command: Some("line-spacing"),
+                                command: Some("lineSpacing"),
                             },
                         },
                         Control {
@@ -508,7 +578,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("text-direction"),
+                                command: Some("setTextDirection"),
                             },
                         },
                         Control {
@@ -597,6 +667,32 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "borders",
                                 icon: "Square",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "para-settings",
+                            label: Some("Paragraph ..."),
+                            tooltip: Some("Paragraph ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "paragraphSettings",
+                                icon: "Settings",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "list-settings-dialog",
+                            label: Some("List settings ..."),
+                            tooltip: Some("List settings ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "listSettings",
+                                icon: "List",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -934,8 +1030,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "insert-shape",
-                            label: Some("Shape"),
-                            tooltip: Some("Shape"),
+                            label: Some("Form (Shape)"),
+                            tooltip: Some("Form (Shape)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "insertShape",
@@ -974,6 +1070,24 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
+                    id: "comments",
+                    label: "Comments",
+                    when: None,
+                    controls: vec![Control {
+                        id: "insert-comment",
+                        label: Some("Comment"),
+                        tooltip: Some("Comment"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "addComment",
+                            icon: "MessageSquare",
+                            shortcut: None,
+                            value: None,
+                            toggleable: false,
+                        },
+                    }],
+                },
+                Group {
                     id: "links",
                     label: "Links",
                     when: None,
@@ -990,6 +1104,39 @@ pub fn tabs() -> Vec<Tab> {
                             toggleable: false,
                         },
                     }],
+                },
+                Group {
+                    id: "header-footer",
+                    label: "Header & Footer",
+                    when: None,
+                    controls: vec![
+                        Control {
+                            id: "insert-header-footer",
+                            label: Some("Header & Footer"),
+                            tooltip: Some("Header & Footer"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "editHeader",
+                                icon: "AlignJustify",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "insert-page-number",
+                            label: Some("Page Number"),
+                            tooltip: Some("Page Number"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "insertPageNumber",
+                                icon: "Hash",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                    ],
                 },
                 Group {
                     id: "text",
@@ -1043,6 +1190,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "dropCap",
                                 icon: "Text",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "date-time-dialog",
+                            label: Some("Date and time ..."),
+                            tooltip: Some("Date and time ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "dateTimeDialog",
+                                icon: "CalendarDays",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -1213,8 +1373,8 @@ pub fn tabs() -> Vec<Tab> {
                     controls: vec![
                         Control {
                             id: "draw-select",
-                            label: Some("Select"),
-                            tooltip: Some("Select"),
+                            label: Some("Auswahl (Select)"),
+                            tooltip: Some("Auswahl (Select)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "drawSelect",
@@ -1287,7 +1447,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "en-US",
-                                command: Some("draw-language-select"),
+                                command: Some("setDocumentLanguage"),
                             },
                         },
                         Control {
@@ -1438,8 +1598,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "page-size",
-                            label: Some("Size"),
-                            tooltip: Some("Size"),
+                            label: Some("Größe (Size)"),
+                            tooltip: Some("Größe (Size)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "pageSize",
@@ -1456,6 +1616,32 @@ pub fn tabs() -> Vec<Tab> {
                             when: None,
                             kind: Kind::Button {
                                 command: "pageMargins",
+                                icon: "File",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "page-margins-dialog",
+                            label: Some("Margins ..."),
+                            tooltip: Some("Margins ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "marginsDialog",
+                                icon: "File",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "page-size-dialog",
+                            label: Some("Size ..."),
+                            tooltip: Some("Size ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "sizeDialog",
                                 icon: "File",
                                 shortcut: None,
                                 value: None,
@@ -1496,6 +1682,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "hyphenation",
                                 icon: "Minus",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "hyphenation-dialog",
+                            label: Some("Hyphenation ..."),
+                            tooltip: Some("Hyphenation ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "hyphenationDialog",
+                                icon: "Scissors",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -1820,6 +2019,19 @@ pub fn tabs() -> Vec<Tab> {
                     when: None,
                     controls: vec![
                         Control {
+                            id: "toc-dialog",
+                            label: Some("Table of contents ..."),
+                            tooltip: Some("Table of contents ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "tocDialog",
+                                icon: "Settings",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
                             id: "insert-toc",
                             label: Some("Table of Contents"),
                             tooltip: Some("Table of Contents"),
@@ -1894,6 +2106,24 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
+                    id: "links",
+                    label: "Links",
+                    when: None,
+                    controls: vec![Control {
+                        id: "insert-hyperlink",
+                        label: Some("Link"),
+                        tooltip: Some("Link"),
+                        when: None,
+                        kind: Kind::Button {
+                            command: "link",
+                            icon: "Globe",
+                            shortcut: Some("Ctrl+K"),
+                            value: None,
+                            toggleable: false,
+                        },
+                    }],
+                },
+                Group {
                     id: "captions",
                     label: "Captions",
                     when: None,
@@ -1906,6 +2136,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "insertBookmark",
                                 icon: "MapPin",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "bookmarks-dialog",
+                            label: Some("Bookmarks ..."),
+                            tooltip: Some("Bookmarks ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "bookmarksDialog",
+                                icon: "Settings",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -1925,6 +2168,19 @@ pub fn tabs() -> Vec<Tab> {
                             },
                         },
                         Control {
+                            id: "caption-dialog",
+                            label: Some("Caption ..."),
+                            tooltip: Some("Caption ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "captionDialog",
+                                icon: "Settings",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
                             id: "insert-cross-reference",
                             label: Some("Cross-reference"),
                             tooltip: Some("Cross-reference"),
@@ -1932,6 +2188,19 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "insertCrossReference",
                                 icon: "ArrowLeftRight",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "crossref-dialog",
+                            label: Some("Cross-reference ..."),
+                            tooltip: Some("Cross-reference ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "crossrefDialog",
+                                icon: "Settings",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -2142,7 +2411,7 @@ pub fn tabs() -> Vec<Tab> {
                     ],
                 },
                 Group {
-                    id: "comments",
+                    id: "review-comments",
                     label: "Comments",
                     when: None,
                     controls: vec![
@@ -2161,8 +2430,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "delete-comment",
-                            label: Some("Delete"),
-                            tooltip: Some("Delete"),
+                            label: Some("Entfernen (Delete)"),
+                            tooltip: Some("Entfernen (Delete)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "deleteComment",
@@ -2300,8 +2569,8 @@ pub fn tabs() -> Vec<Tab> {
                 controls: vec![
                     Control {
                         id: "protect-document",
-                        label: Some("Protect Document"),
-                        tooltip: Some("Protect Document"),
+                        label: Some("Datei schützen (Protect Document)"),
+                        tooltip: Some("Datei schützen (Protect Document)"),
                         when: None,
                         kind: Kind::Button {
                             command: "protect-document",
@@ -2371,6 +2640,45 @@ pub fn tabs() -> Vec<Tab> {
                             kind: Kind::Button {
                                 command: "zoomTo100",
                                 icon: "Percent",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "view-fit-to-page",
+                            label: Some("Fit to page"),
+                            tooltip: Some("Fit to page"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "fitToPage",
+                                icon: "Maximize",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "view-fit-to-width",
+                            label: Some("Fit to width"),
+                            tooltip: Some("Fit to width"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "fitToWidth",
+                                icon: "Maximize2",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                        Control {
+                            id: "view-multiple-pages",
+                            label: Some("Multiple pages"),
+                            tooltip: Some("Multiple pages"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "multiplePages",
+                                icon: "Layout",
                                 shortcut: None,
                                 value: None,
                                 toggleable: false,
@@ -2479,7 +2787,7 @@ pub fn tabs() -> Vec<Tab> {
                                 },
                             ],
                             value: "office",
-                            command: Some("interface-theme"),
+                            command: Some("interfaceTheme"),
                         },
                     }],
                 },
@@ -2615,8 +2923,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "background-plugins",
-                            label: Some("Backgroundplugins"),
-                            tooltip: Some("Backgroundplugins"),
+                            label: Some("Plugins im Hintergrund (Background Plugins)"),
+                            tooltip: Some("Plugins im Hintergrund (Background Plugins)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "backgroundPlugins",
@@ -2732,8 +3040,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "speech",
-                            label: Some("Speech"),
-                            tooltip: Some("Speech"),
+                            label: Some("Rede (Speech)"),
+                            tooltip: Some("Rede (Speech)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "speech",
@@ -2745,8 +3053,8 @@ pub fn tabs() -> Vec<Tab> {
                         },
                         Control {
                             id: "speech-input",
-                            label: Some("Speechinput"),
-                            tooltip: Some("Speechinput"),
+                            label: Some("→ Spracheingabe (Speech Input)"),
+                            tooltip: Some("→ Spracheingabe (Speech Input)"),
                             when: None,
                             kind: Kind::Button {
                                 command: "speechInput",
@@ -2902,8 +3210,8 @@ pub fn tabs() -> Vec<Tab> {
                 controls: vec![
                     Control {
                         id: "ai-settings",
-                        label: Some("Settings"),
-                        tooltip: Some("Settings"),
+                        label: Some("Einstellungen (Settings)"),
+                        tooltip: Some("Einstellungen (Settings)"),
                         when: None,
                         kind: Kind::Button {
                             command: "aiSettings",
@@ -2928,8 +3236,8 @@ pub fn tabs() -> Vec<Tab> {
                     },
                     Control {
                         id: "ai-summarization",
-                        label: Some("Summarization"),
-                        tooltip: Some("Summarization"),
+                        label: Some("Zusammenfassen (Summarization)"),
+                        tooltip: Some("Zusammenfassen (Summarization)"),
                         when: None,
                         kind: Kind::Button {
                             command: "aiSummarization",
@@ -2984,7 +3292,10 @@ pub fn tabs() -> Vec<Tab> {
         Tab {
             id: "chart-design",
             label: "Chart Design",
-            when: None,
+            when: Some(Ctx {
+                field: "chartSelected",
+                default: false,
+            }),
             groups: vec![
                 Group {
                     id: "chart-elements",
@@ -3061,7 +3372,7 @@ pub fn tabs() -> Vec<Tab> {
                                 },
                             ],
                             value: "",
-                            command: Some("chart-type"),
+                            command: Some("chartType"),
                         },
                     }],
                 },
@@ -3108,7 +3419,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-wrapping"),
+                                command: Some("chartWrapping"),
                             },
                         },
                         Control {
@@ -3169,7 +3480,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-width"),
+                                command: Some("chartWidth"),
                             },
                         },
                         Control {
@@ -3197,7 +3508,7 @@ pub fn tabs() -> Vec<Tab> {
                                     },
                                 ],
                                 value: "",
-                                command: Some("chart-height"),
+                                command: Some("chartHeight"),
                             },
                         },
                     ],
@@ -3214,15 +3525,15 @@ mod tests {
     #[test]
     fn matches_ts_source_of_truth() {
         let t = tabs();
-        assert_eq!(t.len(), 11);
+        assert_eq!(t.len(), 12);
         let groups: usize = t.iter().map(|x| x.groups.len()).sum();
-        assert_eq!(groups, 52);
+        assert_eq!(groups, 56);
         let controls: usize = t
             .iter()
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 196);
+        assert_eq!(controls, 216);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {

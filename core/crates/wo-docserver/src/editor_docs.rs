@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use wo_x2t::ConversionStatus;
 
+use crate::wopi_doc::{WopiDocSession, WopiDocStore};
 use crate::{AppError, AppState};
 
 /// Strict doc-id allowlist: alphanumerics plus `._-`, no leading dot.
@@ -41,6 +42,38 @@ fn valid_doc_id(id: &str) -> bool {
                     // (spaceId$fileId!version) used as the WOPI doc id.
                     || matches!(c, '.' | '_' | '-' | '$' | '!')
         })
+}
+
+/// Resolve the WOPI-backed session behind a minted editor doc_id, if any.
+///
+/// This is the routing seam of the WOPI load/save bridge: a doc_id minted
+/// by the hosting entry (`wopi_<file_id>`, see [`crate::wopi_doc`]) makes
+/// every editor call round-trip through the WOPI client to OCIS; a plain
+/// docserver id returns `Ok(None)` so the caller falls through to the fs
+/// store unchanged. A minted id with NO registered session is a real error
+/// (404) — it means the hosting entry never ran or the server restarted.
+async fn wopi_doc_session(state: &AppState, id: &str) -> Result<Option<WopiDocSession>, AppError> {
+    if !WopiDocStore::is_wopi_doc_id(id) {
+        return Ok(None);
+    }
+    match state.wopi_docs.get(id).await {
+        Some(session) => Ok(Some(session)),
+        None => Err(AppError::NotFound(format!(
+            "WOPI-backed doc session not found: {id}"
+        ))),
+    }
+}
+
+/// Proxy CheckFileInfo for a WOPI session, returning the host's file meta.
+async fn wopi_file_info(
+    state: &AppState,
+    session: &WopiDocSession,
+) -> Result<serde_json::Value, AppError> {
+    state
+        .wopi_client
+        .check_file_info(&session.file_id, &session.access_token)
+        .await
+        .map_err(AppError::Wopi)
 }
 
 fn docs_dir() -> PathBuf {
@@ -89,6 +122,31 @@ pub async fn document_html(
     if !valid_doc_id(&id) {
         return Err(AppError::BadRequest("Invalid file id".into()));
     }
+    // WOPI-backed: the source bytes are the OpenCloud file's — proxy GetFile
+    // before falling into the local store resolution.
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let data = state
+            .wopi_client
+            .get_file(&session.file_id, &session.access_token)
+            .await
+            .map_err(AppError::Wopi)?;
+        if data.is_empty() {
+            return Ok(Json(
+                serde_json::json!({ "html": "", "name": session.file_id, "blank": true }),
+            ));
+        }
+        let html_bytes = convert(
+            &state,
+            crate::docx_util::doc_format_of(&data),
+            "html",
+            &data,
+        )?;
+        let html = String::from_utf8(html_bytes)
+            .map_err(|e| AppError::Conversion(format!("html not utf-8: {e}")))?;
+        return Ok(Json(
+            serde_json::json!({ "html": html, "name": session.file_id, "wopi": true }),
+        ));
+    }
     // store first (content + demo fallback), mirroring resolve_doc but
     // honoring the config data_dir rather than the ambient env var
     let data = if let Some(d) = state.store.get_content(&id).await? {
@@ -107,7 +165,12 @@ pub async fn document_html(
             serde_json::json!({ "html": "", "name": id, "blank": true }),
         ));
     }
-    let html_bytes = convert(&state, "docx", "html", &data)?;
+    let html_bytes = convert(
+        &state,
+        crate::docx_util::doc_format_of(&data),
+        "html",
+        &data,
+    )?;
     let html = String::from_utf8(html_bytes)
         .map_err(|e| AppError::Conversion(format!("html not utf-8: {e}")))?;
     Ok(Json(serde_json::json!({ "html": html, "name": id })))
@@ -134,8 +197,35 @@ pub async fn save_document(
         .map_err(|e| AppError::BadRequest(format!("invalid JSON: {e}")))?;
 
     let clean = sanitize_editor_html(&payload.html);
+
+    // WOPI-backed save: the edited HTML belongs in the OpenCloud file, so
+    // convert it to DOCX (the file's native format) and PutFile to OCIS
+    // instead of writing to the local fs store.
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let router = wo_x2t::ConversionRouter::new();
+        let out = convert_result(&router, "html", "docx", clean.as_bytes())?;
+        state
+            .wopi_client
+            .put_file(
+                &session.file_id,
+                &session.access_token,
+                out,
+                Some("PUT".into()),
+                None,
+                None,
+            )
+            .await
+            .map_err(AppError::Wopi)?;
+        return Ok(Json(
+            serde_json::json!({ "ok": true, "size": clean.len(), "wopi": true }),
+        ));
+    }
+
     let router = wo_x2t::ConversionRouter::new();
-    let out = convert_result(&router, "html", "docx", clean.as_bytes())?;
+    // ODT is the canonical save format (2026-12-06 directive): the editor's
+    // HTML is converted to ODT and that is what the store keeps. DOCX stays
+    // available through /export?format=docx (the alternative).
+    let out = convert_result(&router, "html", "odt", clean.as_bytes())?;
 
     // protection gate: a restricted document refuses writes
     if let Some(existing) = state.store.get_content(&id).await? {
@@ -190,7 +280,14 @@ pub async fn export_document(
         return Err(AppError::NotFound("not found".into()));
     };
 
-    let out = convert(&state, "docx", format, &data)?;
+    // Stored ODT (canonical saves) converts from odt; legacy stored DOCX
+    // from docx. Export still offers DOCX as the alternative format.
+    let out = convert(
+        &state,
+        crate::docx_util::doc_format_of(&data),
+        format,
+        &data,
+    )?;
     let base = id.rsplit_once('.').map(|(b, _)| b).unwrap_or(&id);
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -354,6 +451,24 @@ pub async fn document_contents(
     if !valid_doc_id(&id) {
         return Err(AppError::BadRequest("Invalid file id".into()));
     }
+    // WOPI-backed: the bytes belong to the OpenCloud file — proxy GetFile.
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let data = state
+            .wopi_client
+            .get_file(&session.file_id, &session.access_token)
+            .await
+            .map_err(AppError::Wopi)?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(if crate::docx_util::is_odt_bytes(&data) {
+                "application/vnd.oasis.opendocument.text"
+            } else {
+                crate::store::content_type_of(&session.file_id)
+            }),
+        );
+        return Ok((StatusCode::OK, headers, data).into_response());
+    }
     let data = if let Some(d) = state.store.get_content(&id).await? {
         Some(d)
     } else if id == "demo.docx" {
@@ -365,9 +480,16 @@ pub async fn document_contents(
         return Err(AppError::NotFound("not found".into()));
     };
     let mut headers = HeaderMap::new();
+    // The canonical save stores ODT (the standard format); legacy stored
+    // documents are DOCX. Serve the package's real mime, sniffed from the
+    // bytes — not from the id.
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(crate::store::content_type_of(&id)),
+        HeaderValue::from_static(if crate::docx_util::is_odt_bytes(&data) {
+            "application/vnd.oasis.opendocument.text"
+        } else {
+            crate::store::content_type_of(&id)
+        }),
     );
     let meta = state.store.get(&id).await?;
     if let Some(m) = meta {
@@ -403,6 +525,29 @@ pub async fn put_document_contents(
                 "X-WOPI-Override: PUT required on POST /contents".into(),
             ));
         }
+    }
+    // WOPI-backed write: PutFile the raw bytes to the OpenCloud file (the
+    // editor's save_contents verb) instead of the local fs store.
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        state
+            .wopi_client
+            .put_file(
+                &session.file_id,
+                &session.access_token,
+                body.to_vec(),
+                Some("PUT".into()),
+                headers
+                    .get(LOCK_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string()),
+                None,
+            )
+            .await
+            .map_err(AppError::Wopi)?;
+        return Ok(
+            Json(serde_json::json!({ "ok": true, "size": body.len(), "wopi": true }))
+                .into_response(),
+        );
     }
     if state.store.get(&id).await?.is_none() {
         return Err(AppError::NotFound("not found".into()));
@@ -446,6 +591,34 @@ pub async fn document_info(
     if !valid_doc_id(&id) {
         return Err(AppError::BadRequest("Invalid file id".into()));
     }
+    // WOPI-backed: the info panel shows the REAL OpenCloud file's name/size
+    // from a CheckFileInfo call (not the minted doc_id).
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let info = wopi_file_info(&state, &session).await?;
+        let name = info
+            .get("BaseFileName")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&session.file_id)
+            .to_string();
+        let size = info.get("Size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let version = info
+            .get("Version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return Ok(Json(serde_json::json!({
+            "id": id,
+            "name": name,
+            "format": crate::store::format_of(&name),
+            "size": size,
+            "version": version,
+            "wopi": true,
+            "file_id": session.file_id,
+            "user_id": info.get("UserId").cloned().unwrap_or(serde_json::Value::Null),
+            "user_name": info.get("UserFriendlyName").cloned().unwrap_or(serde_json::Value::Null),
+            "is_anonymous": info.get("IsAnonymousUser").cloned().unwrap_or(serde_json::Value::Bool(false)),
+        })));
+    }
     let Some(data) = demo_or_stored(&state, &id).await else {
         return Err(AppError::NotFound("not found".into()));
     };
@@ -468,6 +641,44 @@ pub async fn document_meta(
 ) -> Result<Json<serde_json::Value>, AppError> {
     if !valid_doc_id(&id) {
         return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    // WOPI-backed: synthesize the same WOPI-ish shape from a CheckFileInfo
+    // call so the editor's boot/info contract works for OpenCloud files.
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let info = wopi_file_info(&state, &session).await?;
+        let name = info
+            .get("BaseFileName")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&session.file_id)
+            .to_string();
+        let size = info.get("Size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let version = info
+            .get("Version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return Ok(Json(serde_json::json!({
+            "id": id,
+            "name": name,
+            "size": size,
+            "base_file_name": name,
+            "format": crate::store::format_of(&name),
+            "mime_type": crate::store::content_type_of(&name),
+            "version": version,
+            "editable": true,
+            "writable": true,
+            "wopi": true,
+            "file_id": session.file_id,
+            "owner_id": info.get("OwnerId").cloned().unwrap_or(serde_json::Value::Null),
+            // CE-IDENTITY: the boot payload carries the WOPI user identity
+            // (UserId / UserFriendlyName / IsAnonymousUser) the same way /info
+            // does, so an editor booting on this meta has the presence name
+            // without a second CheckFileInfo round-trip.
+            "user_id": info.get("UserId").cloned().unwrap_or(serde_json::Value::Null),
+            "user_name": info.get("UserFriendlyName").cloned().unwrap_or(serde_json::Value::Null),
+            "is_anonymous": info.get("IsAnonymousUser").cloned().unwrap_or(serde_json::Value::Bool(false)),
+            "contents_url": format!("/api/documents/{id}/contents"),
+        })));
     }
     match state.store.document_meta(&id).await? {
         Some(v) => Ok(Json(v)),
@@ -492,6 +703,85 @@ pub async fn document_meta(
             })))
         }
         None => Err(AppError::NotFound("not found".into())),
+    }
+}
+
+/// GET /api/documents/{id}/user — user identity for the editor info panel.
+///
+/// G4: the WOPI access_token has a TTL, and the host's CheckFileInfo carries
+/// the identity (UserId / UserFriendlyName / IsAnonymousUser). For a
+/// WOPI-backed doc we proxy CheckFileInfo and return those fields (the
+/// honest content of the token's session). A plain docserver doc has no
+/// WOPI user — we say so explicitly rather than fabricate one.
+pub async fn document_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !valid_doc_id(&id) {
+        return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    if let Some(session) = wopi_doc_session(&state, &id).await? {
+        let identity = state
+            .wopi_client
+            .user_identity(&session.file_id, &session.access_token)
+            .await
+            .map_err(AppError::Wopi)?;
+        return Ok(Json(identity));
+    }
+    Ok(Json(
+        serde_json::json!({ "wopi": false, "user_id": null, "is_anonymous": true }),
+    ))
+}
+
+/// POST /api/documents/{id}/token-refresh — WOPI token renewal for a long
+/// session (G4).
+///
+/// Asks the WOPI host for a fresh access token (see
+/// [`crate::wopi::WopiClient::refresh_token`]). When the host does not
+/// expose renewal — OpenCloud's collaboration service does not — we return
+/// `refreshed: false` with the token's expiry (from its JWT claims, when
+/// they decode) and a plain-English reason. Never a fake ok.
+pub async fn refresh_wopi_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !valid_doc_id(&id) {
+        return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    let session = wopi_doc_session(&state, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("WOPI-backed doc session not found: {id}")))?;
+    let refreshed = state
+        .wopi_client
+        .refresh_token(&session.file_id, &session.access_token)
+        .await
+        .map_err(AppError::Wopi)?;
+    match refreshed {
+        Some(new_token) => {
+            state.wopi_docs.refresh_token(&id, &new_token).await;
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "refreshed": true,
+                "wopi": true,
+                "token_expires_in": None::<u64>,
+            })))
+        }
+        None => {
+            // Honest answer: the OCIS host does not implement WOPI token
+            // renewal, so report the current token's expiry (if decodable)
+            // and tell the caller the session may 401 once it passes.
+            let expires_at = crate::wopi::WopiClient::token_expiry(
+                &session.access_token,
+                &state.config.jwt_secret,
+            );
+            Ok(Json(serde_json::json!({
+                "ok": false,
+                "refreshed": false,
+                "wopi": true,
+                "reason": "the WOPI host does not expose token renewal; the session may expire when the access token's TTL passes",
+                "expires_at": expires_at,
+            })))
+        }
     }
 }
 
@@ -562,7 +852,7 @@ pub async fn version_content(
     let Some(raw) = state.store.get_version(&id, ts).await? else {
         return Err(AppError::NotFound("version not found".into()));
     };
-    let html_bytes = convert(&state, "docx", "html", &raw)?;
+    let html_bytes = convert(&state, crate::docx_util::doc_format_of(&raw), "html", &raw)?;
     let html = String::from_utf8(html_bytes).unwrap_or_default();
     let text = strip_html_to_text(&html);
     Ok(Json(
@@ -856,6 +1146,7 @@ pub async fn plugins() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
 
     #[test]
     fn test_valid_doc_id() {
@@ -891,5 +1182,159 @@ mod tests {
         assert!(html.contains("<h1>"), "heading missing");
         assert!(html.contains("<table"), "table missing");
         assert!(html.contains("data:image/png;base64,"), "banner missing");
+    }
+
+    /// App over an isolated temp data dir (same shape as render.rs's tests).
+    async fn save_test_app() -> (axum::Router, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "wo-docsave-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::DocServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            jwt_secret: "test-secret".into(),
+            wopi_host_url: "http://localhost:9999".into(),
+            public_url: "http://localhost:9999".into(),
+            editor_ui_dir: "./nonexistent-ui".into(),
+            data_dir: dir.to_str().unwrap().to_string(),
+            wopi_token_mode: "jwt".into(),
+            wopi_insecure: false,
+            auth_enabled: false,
+            api_token: String::new(),
+        };
+        (crate::create_app(cfg), dir)
+    }
+
+    async fn post_json(app: &axum::Router, uri: &str, body: String) -> axum::http::Response<Body> {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn get_resp(app: &axum::Router, uri: &str) -> axum::http::Response<Body> {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_canonical_save_stores_odt_and_contents_serves_it_back() {
+        let (app, _dir) = save_test_app().await;
+
+        // fresh document (POST /new)
+        let resp = post_json(&app, "/api/documents/new", "{}".to_string()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let doc_id = v["doc_id"].as_str().unwrap().to_string();
+
+        // the CANONICAL save: html in, ODT stored
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/save"),
+            serde_json::json!({ "html": "<p>ODT is the standard</p>" }).to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // contents serve the stored ODT back, with the ODT mime
+        let resp = get_resp(&app, &format!("/api/documents/{doc_id}/contents")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap(),
+            "application/vnd.oasis.opendocument.text",
+            "the canonical save's contents default to the ODT mime"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            crate::docx_util::is_odt_bytes(&bytes),
+            "the canonical save stores ODT bytes"
+        );
+
+        // the html preview routes by the sniffed source format (odt -> html)
+        let resp = get_resp(&app, &format!("/api/documents/{doc_id}/html")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let html = v["html"].as_str().unwrap();
+        assert!(
+            html.contains("ODT is the standard"),
+            "the ODT-stored document still previews as html: {html}"
+        );
+
+        // DOCX stays the alternative export
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/export?format=docx"),
+            "{}".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            !crate::docx_util::is_odt_bytes(&bytes) && bytes.starts_with(b"PK"),
+            "the DOCX alternative export still yields a DOCX package"
+        );
+        // ...and the ODT export, of course
+        let resp = post_json(
+            &app,
+            &format!("/api/documents/{doc_id}/export?format=odt"),
+            "{}".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(crate::docx_util::is_odt_bytes(&bytes));
+    }
+
+    #[test]
+    fn test_odt_sniffing_distinguishes_the_formats() {
+        let odt = wo_x2t::ConversionRouter::new().convert("html", "odt", "<p>sniff</p>".as_bytes());
+        let odt_bytes = odt.output.expect("html->odt").data;
+        assert!(crate::docx_util::is_odt_bytes(&odt_bytes));
+        assert!(!crate::docx_util::is_odt_bytes(
+            &crate::docx_util::blank_docx()
+        ));
+        assert_eq!(crate::docx_util::doc_format_of(&odt_bytes), "odt");
+        assert_eq!(
+            crate::docx_util::doc_format_of(&crate::docx_util::blank_docx()),
+            "docx"
+        );
+        assert!(!crate::docx_util::is_odt_bytes(b"<p>not even a zip</p>"));
     }
 }

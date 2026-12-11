@@ -1,0 +1,12 @@
+{
+  "_meta": {
+    "source": "OO 9.4.0 live capture + DocumentHolderExt.js source manifest (wo-test-harness/census)",
+    "textMenu": "live-verified 11 direct items from ctx-contracts.json text; full source manifest counts 51 incl. submenus"
+  },
+  "contextmenu": {
+    "doc": ["Cut", "Copy", "Paste", "PrintSelection", "PageBreakBefore", "KeepLines", "ParagraphSettings", "AddComment", "Link", "FormattingAsStyle", "AI"]
+  },
+  "sidebar": {
+    "left_nav": "OO doc editor exposes a left navigation panel (collapsible) and a right settings sidebar for context objects (chart/table/shape); presence at 827px is contextual"
+  }
+}

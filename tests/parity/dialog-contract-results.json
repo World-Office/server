@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "dialogs": {
+    "search": {
+      "fields_total": 12,
+      "covered": 12,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 26,
+      "notes": ""
+    },
+    "paragraph": {
+      "fields_total": 54,
+      "covered": 23,
+      "deferred": [
+        "strAllCaps",
+        "strBorders",
+        "strDoubleStrike",
+        "strMargins",
+        "strParagraphFont",
+        "strSmallCaps",
+        "strStrike",
+        "strSubscript",
+        "strSuperscript",
+        "strSuppressLineNumbers",
+        "strTabs",
+        "textAll",
+        "textBodyText",
+        "textContext",
+        "textContextDiscret",
+        "textContextHistDiscret",
+        "textContextHistorical",
+        "textDirLtr",
+        "textDirRtl",
+        "textDiscret",
+        "textHistorical",
+        "textHistoricalDiscret",
+        "textLevel",
+        "textNone",
+        "textStandard",
+        "textStandardContext",
+        "textStandardContextDiscret",
+        "textStandardContextHist",
+        "textStandardDiscret",
+        "textStandardHistDiscret",
+        "textStandardHistorical"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 34,
+      "notes": ""
+    },
+    "link": {
+      "fields_total": 10,
+      "covered": 10,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 36,
+      "notes": ""
+    },
+    "margins": {
+      "fields_total": 17,
+      "covered": 11,
+      "deferred": [
+        "textGutterPosition",
+        "textInside",
+        "textMirrorMargins",
+        "textOutside",
+        "txtMarginsH",
+        "txtMarginsW"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 24,
+      "notes": ""
+    },
+    "size": {
+      "fields_total": 5,
+      "covered": 5,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 17,
+      "notes": ""
+    },
+    "list": {
+      "fields_total": 32,
+      "covered": 17,
+      "deferred": [
+        "textAuto",
+        "textBold",
+        "textHide",
+        "textItalic",
+        "textMore",
+        "txtColor",
+        "txtFontName",
+        "txtLikeText",
+        "txtMoreTypes",
+        "txtNewBullet",
+        "txtNone",
+        "txtNumFormat",
+        "txtSize",
+        "txtSymbol",
+        "txtTabStop"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 31,
+      "notes": ""
+    },
+    "toc": {
+      "fields_total": 24,
+      "covered": 12,
+      "deferred": [
+        "textRadioStyles",
+        "textRadioStyle",
+        "txtCurrent",
+        "txtSimple",
+        "txtOnline",
+        "txtClassic",
+        "txtDistinctive",
+        "txtCentered",
+        "txtFormal",
+        "txtStandard",
+        "txtModern",
+        "textNone"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 31,
+      "notes": ""
+    },
+    "columns": {
+      "fields_total": 6,
+      "covered": 6,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 20,
+      "notes": ""
+    },
+    "caption": {
+      "fields_total": 8,
+      "covered": 7,
+      "deferred": [
+        "textInsert"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 20,
+      "notes": ""
+    },
+    "crossref": {
+      "fields_total": 5,
+      "covered": 5,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 18,
+      "notes": ""
+    },
+    "figures": {
+      "fields_total": 7,
+      "covered": 6,
+      "deferred": [
+        "textStyles"
+      ],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 21,
+      "notes": ""
+    },
+    "bookmarks": {
+      "fields_total": 2,
+      "covered": 2,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 24,
+      "notes": ""
+    },
+    "datetime": {
+      "fields_total": 2,
+      "covered": 2,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 28,
+      "notes": ""
+    },
+    "hyphenation": {
+      "fields_total": 2,
+      "covered": 2,
+      "deferred": [],
+      "missing": [],
+      "undeclared": [],
+      "behaviour": "pass",
+      "checks": 21,
+      "notes": ""
+    }
+  }
+}

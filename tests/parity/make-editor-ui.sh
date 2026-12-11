@@ -11,19 +11,20 @@
 # There is NO automated deploy (see .github/workflows/deploy.yml NOTE):
 # production is VPN-only, GitHub runners cannot reach it.
 #
-# word/  = the React canvas editor (documenteditor-react), vite build from
-#          the tree (see build-word() below). The vanilla wysiwyg app
-#          (python-lineage, contenteditable) was RETIRED as the deployed
-#          editor on 2026-11-16 and moved to branch
-#          legacy/wysiwyg-python-editor (with its 159-test gate suite).
-# sheet|slide|diagram|pdf = vite builds from the latest green Deploy run
-#          (`gh api repos/:owner/:repo/actions/runs/<id>/artifacts`,
-#           artifact name "frontend-dist")
+# word/  = the Leptos WASM editor (wo-ribbon-leptos), trunk build --release
+#          from the tree (build_word() -> scripts/build-word-wasm.sh). The
+#          React canvas editor is RETIRED — the app is gone from the tree;
+#          the wasm editor replaced it as the deployed word editor.
+#          sheet/slide/diagram/pdf = the Leptos WASM ports (sheet-leptos,
+#          presentation-leptos, visio-leptos, pdf-leptos), trunk build --release
+#          from the tree (build_suite() -> scripts/build-editor-wasm.sh). The
+#          React suite is retired — 2026-12-05, all five editors are wasm.
 #
 # Every dir gets build-info.json {sha} — deploy-freshness.cjs gates on it.
 #
-# Usage: tests/parity/make-editor-ui.sh <sha7> <artifact-zip|artifact-id>
-#   <artifact-zip>  already-downloaded frontend-dist zip (default: fetch by id)
+# Usage: tests/parity/make-editor-ui.sh <sha7>
+#   ALL five editors are built locally from the tree — needs trunk + the
+#   wasm32-unknown-unknown target (see scripts/build-editor-wasm.sh).
 # Output: ~/editor-ui-<sha>/ on legion, plus flip instructions.
 set -euo pipefail
 SHA="${1:?usage: make-editor-ui.sh <sha7> [artifact-zip|artifact-id]}"
@@ -32,34 +33,21 @@ REPO="$(git rev-parse --show-toplevel)"
 STAGE="/tmp/editor-ui-$SHA"
 
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
-  /usr/bin/python3 - "$ZIP" "$STAGE" <<'EOF'
-import sys, zipfile, json, pathlib
-zip_path, stage = sys.argv[1], sys.argv[2]
-zipfile.ZipFile(zip_path).extractall(stage)
-EOF
-else
-  echo "usage: make-editor-ui.sh <sha7> <frontend-dist.zip>" >&2
-  echo "  fetch: cd $REPO/server && gh api repos/:owner/:repo/actions/runs/<deploy-run-id>/artifacts" >&2
-  exit 1
-fi
-build_word() {
-  local OUT="$1"
-  (cd "$REPO/apps/web/apps/documenteditor-react" && pnpm install --frozen-lockfile >/dev/null 2>&1; pnpm build >/dev/null) \
-    || { echo "word react build failed" >&2; exit 1; }
-  mkdir -p "$OUT/word" && rm -rf "$OUT/word"/*
-  cp -r "$REPO/apps/web/apps/documenteditor-react/dist/." "$OUT/word/"
+# A legacy artifact zip is accepted but IGNORED: every editor is built fresh
+# from the tree below, so a stale (or React) bundle in a zip can never ship.
+if [ -n "$ZIP" ]; then echo "note: artifact zip given but ignored — all five editors build from the tree"; fi
+# Every editor is ALWAYS built fresh from the tree as the wasm app (trunk).
+# app dir -> editor-ui subdir; the retired React suite never ships.
+build_editor() {
+  local app="$1" dir="$2"
+  bash "$REPO/scripts/build-editor-wasm.sh" "$app" "$STAGE/$dir" \
+    || { echo "$dir wasm build failed" >&2; exit 1; }
 }
-# guard: refuse to ship a zip-stale word/ when --build-word was requested —
-# the artifact's word/ is CI-built and can lag HEAD by a full day.
-if [[ " $* " == *" --build-word "* ]]; then build_word "$STAGE"; fi
-# (default, no --build-word: word/ comes from the artifact zip — CI builds it)
-for d in sheet slide diagram pdf; do
-  [ -d "$STAGE/$d" ] || { echo "missing $d in artifact" >&2; exit 1; }
-done
-# word/ comes from build_word (--build-word) or the artifact zip — nothing
-# to copy from the tree since the wysiwyg retirement.
-mkdir -p "$STAGE/word"
+build_editor ribbon-leptos        word
+build_editor sheet-leptos         sheet
+build_editor presentation-leptos  slide
+build_editor visio-leptos         diagram
+build_editor pdf-leptos           pdf
 printf '{"sha":"%s","builtAt":"%s"}\n' "$SHA" "$(date -u +%F)" > "$STAGE/build-info.json"
 for d in word sheet slide diagram pdf; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
 

@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# deploy-legion.sh — deploy the current tree to legion production.
+#
+# Runs on legion (the self-hosted runner) because production is VPN-only.
+# Stages all five wasm editors from THIS tree, builds the docserver image
+# from the staged UI, upgrades OpenCloud to the pinned rolling version, and
+# recreates the opencloud-compose containers. Verifies the live endpoints.
+#
+# Usage: OPENCLOUD_VERSION=9.2.0 scripts/deploy-legion.sh
+#
+# AI gateway wiring: the docserver's POST /ai/generate calls the litellm
+# gateway (AI_BASE_URL, default http://192.168.42.20:4000/v1) and forwards
+# AI_API_KEY as the bearer. The key never lives in this repo or in the compose
+# file: it is resolved from the environment or from the ansible-managed secret
+# file on legion (~/secrets/ai-api-key, 0600), then handed to docker compose
+# as an interpolation variable for the docserver service.
+set -euo pipefail
+
+REPO="$(git rev-parse --show-toplevel)"
+SHA="$(git rev-parse --short HEAD)"
+COMPOSE_DIR="/home/weiss/opencloud-compose"
+COMPOSE="$COMPOSE_DIR/docker-compose.yml"
+OPENCLOUD_VERSION="${OPENCLOUD_VERSION:-9.2.0}"
+# Verify the deployed containers from legion itself (the public host may be
+# unreachable from the runner).
+PUBLIC_URL="${PUBLIC_URL:-http://192.168.42.42:8082}"
+CLOUD_URL="${CLOUD_URL:-http://192.168.42.42:9200}"
+
+export PATH="$HOME/.cargo/bin:$PATH"
+
+# ── AI gateway env (docserver /ai/generate) ─────────────────────────────────
+# Resolution order: AI_API_KEY env → ansible-managed secret file → legacy
+# LITELLM_API_KEY env → empty (docserver then calls the gateway anonymously,
+# exactly as before this wiring existed). The secret file is provisioned by
+# ansible from the vault; this script only reads it, never writes keys.
+AI_SECRET_FILE="${AI_SECRET_FILE:-$HOME/secrets/ai-api-key}"
+AI_API_KEY="${AI_API_KEY:-}"
+if [ -z "$AI_API_KEY" ] && [ -r "$AI_SECRET_FILE" ]; then
+  AI_API_KEY="$(tr -d '\r\n' < "$AI_SECRET_FILE")"
+fi
+if [ -z "$AI_API_KEY" ] && [ -n "${LITELLM_API_KEY:-}" ]; then
+  AI_API_KEY="$LITELLM_API_KEY"
+fi
+# AI_BASE_URL defaults to the docserver's built-in VPS gateway; a
+# companion ansible-managed file can override it the same way.
+AI_BASE_URL="${AI_BASE_URL:-}"
+if [ -z "$AI_BASE_URL" ] && [ -r "$AI_SECRET_FILE.base_url" ]; then
+  AI_BASE_URL="$(tr -d '\r\n' < "$AI_SECRET_FILE.base_url")"
+fi
+export AI_API_KEY AI_BASE_URL
+if [ -n "$AI_API_KEY" ]; then
+  echo "ai gateway: AI_API_KEY resolved (${#AI_API_KEY} chars), base ${AI_BASE_URL:-<docserver default>}"
+else
+  echo "ai gateway: no key yet (env/ansible-managed $AI_SECRET_FILE unset) — /ai/generate stays anonymous" >&2
+fi
+
+# ── 1. Stage the five wasm editors fresh from the tree ──────────────────────
+bash "$REPO/tests/parity/make-editor-ui.sh" "$SHA" >/tmp/editor-ui-stage.log 2>&1
+STAGE="/tmp/editor-ui-$SHA"
+NEW="$HOME/editor-ui-$SHA"
+if [ ! -e "$NEW" ]; then
+  cp -a "$STAGE" "$NEW"          # new release dir; never write through a symlink
+fi
+ln -sfn "editor-ui-$SHA" "$HOME/editor-ui-latest"
+
+# ── 2. Build the docserver image from the staged UI ────────────────────────
+cd "$REPO"
+rm -rf frontend-dist
+mkdir -p frontend-dist
+cp -a "$NEW/." frontend-dist/
+docker build -t worldoffice/documentserver:latest \
+  -f core/crates/wo-docserver/Dockerfile . >/tmp/docserver-build.log 2>&1
+rm -rf frontend-dist
+echo "docserver image: $(docker images worldoffice/documentserver --format '{{.ID}} {{.CreatedSince}}')"
+
+# ── 2b. Wire the AI env into the compose docserver service ──────────────────
+# The compose file gets interpolation placeholders ("${AI_API_KEY:-}") only —
+# docker compose substitutes the resolved values from the environment above at
+# `up` time, so no secret is ever written into the compose file. Idempotent.
+if ! grep -q 'AI_API_KEY:' "$COMPOSE"; then
+  cp -a "$COMPOSE" "$COMPOSE.bak-ai-$SHA-$(date +%Y%m%d%H%M%S)"
+  /usr/bin/python3 - "$COMPOSE" <<'PY'
+import re, sys
+path = sys.argv[1]
+lines = open(path).read().splitlines(True)
+out, in_docserver, inserted = [], False, False
+for line in lines:
+    out.append(line)
+    if re.match(r"^  docserver:\s*$", line):
+        in_docserver = True
+    elif re.match(r"^  \S", line):
+        in_docserver = False
+    elif in_docserver and not inserted and re.match(r"^(\s+)environment:\s*$", line):
+        ind = line[: -len(line.lstrip())]
+        out.append(ind + "  # AI gateway — values are interpolated by docker compose from\n")
+        out.append(ind + "  # scripts/deploy-legion.sh; the key itself never lands in this file.\n")
+        out.append(ind + '  AI_API_KEY: "${AI_API_KEY:-}"\n')
+        out.append(ind + '  AI_BASE_URL: "${AI_BASE_URL:-}"\n')
+        inserted = True
+if not inserted:
+    sys.exit("docserver environment block not found in compose")
+open(path, "w").write("".join(out))
+PY
+fi
+
+# ── 2c. Wire the WOPI dataprovider URL into the compose opencloud service ───
+# The collaboration container dials the dataprovider URL the storage registry
+# advertises. The default (http://localhost:9158) is loopback INSIDE the
+# opencloud container — cross-container GetFile/PutFile dial nothing and the
+# WOPI contents read/write seam 500s (ocis-e2e check editor-save / editor-load).
+# Bind the dataprovider on all interfaces and advertise the compose-net name.
+# Idempotent, same pattern as 2b.
+if ! grep -q 'STORAGE_USERS_DATA_SERVER_URL:' "$COMPOSE"; then
+  cp -a "$COMPOSE" "$COMPOSE.bak-dataprovider-$SHA-$(date +%Y%m%d%H%M%S)"
+  /usr/bin/python3 - "$COMPOSE" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "      NATS_NATS_HOST: 0.0.0.0\n"
+if anchor not in text:
+    sys.exit("opencloud environment anchor (NATS_NATS_HOST) not found in compose")
+add = anchor + (
+    "      # WOPI GetFile/PutFile: the collaboration container dials the dataprovider\n"
+    "      # URL the storage registry advertises (see scripts/deploy-legion.sh 2c).\n"
+    "      STORAGE_USERS_HTTP_ADDR: \"0.0.0.0:9158\"\n"
+    "      STORAGE_USERS_DATA_SERVER_URL: \"http://opencloud:9158/data\"\n"
+)
+open(path, "w").write(text.replace(anchor, add, 1))
+PY
+fi
+
+# ── 3. Pin OpenCloud rolling version and recreate the stack ───────────────
+if ! grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE"; then
+  cp -a "$COMPOSE" "$COMPOSE.bak-deploy-$SHA-$(date +%Y%m%d%H%M%S)"
+  sed -i "s|opencloud-rolling:[0-9.]*|opencloud-rolling:$OPENCLOUD_VERSION|g" "$COMPOSE"
+fi
+docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
+  -f "$COMPOSE" up -d >/tmp/compose-up.log 2>&1
+
+# ── 4. Verify the live deployment ─────────────────────────────────────────
+for i in $(seq 1 30); do
+  if curl -fsS --max-time 5 "$PUBLIC_URL/health" 2>/dev/null | grep -q "ok"; then break; fi
+  sleep 2
+  [ "$i" -eq 30 ] && { echo "health never came up" >&2; exit 1; }
+done
+curl -fsS --max-time 10 "$PUBLIC_URL/api/auth/status" | grep -q "auth_enabled"
+curl -fsS --max-time 10 "$PUBLIC_URL/hosting/discovery" | grep -q "<policy>"
+curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -qE "_bg.wasm|data-trunk"
+if curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -q 'id="root"'; then
+  echo "live /word/ is the retired React editor" >&2
+  exit 1
+fi
+curl -fsS --max-time 10 "$PUBLIC_URL/word/build-info.json" | grep -q "\"sha\":\"$SHA\""
+# AI gateway: POST /ai/generate must answer 200 end-to-end (real litellm call).
+# Warn-only so a provisioned-but-down upstream never blocks the stack deploy.
+ai_status="$(curl -sS -o /tmp/deploy-ai.out -w '%{http_code}' --max-time 60 \
+  -X POST -H 'Content-Type: application/json' \
+  -d '{"prompt":"Reply with the single word: ok","format":"markdown"}' \
+  "$PUBLIC_URL/ai/generate" 2>/dev/null || true)"
+if [ "$ai_status" = "200" ]; then
+  echo "ai/generate: 200 ($(head -c 60 /tmp/deploy-ai.out | tr -d '\n')…)"
+else
+  echo "ai/generate: HTTP ${ai_status:-none} — key $([ -n "$AI_API_KEY" ] && echo 'set, upstream failing' || echo "missing (provision $AI_SECRET_FILE)")" >&2
+fi
+curl -fsS --max-time 15 "$PUBLIC_URL/demo/document" -o /tmp/deploy-demo.docx
+/usr/bin/python3 - <<'PY'
+import zipfile, sys
+z = zipfile.ZipFile("/tmp/deploy-demo.docx")
+sys.exit(1 if z.testzip() else 0)
+PY
+for i in $(seq 1 20); do
+  if curl -fsS --max-time 10 "$CLOUD_URL/app/list" 2>/dev/null | /usr/bin/python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+providers = [p for t in d.get("mime-types", []) for p in t.get("app_providers", [])]
+sys.exit(0 if providers else 1)'; then break; fi
+  sleep 3
+  [ "$i" -eq 20 ] && { echo "app registry never populated" >&2; exit 1; }
+done
+docker ps --format '{{.Names}} | {{.Image}}' | grep -q "opencloud-rolling:$OPENCLOUD_VERSION"
+echo "deployed $SHA with OpenCloud $OPENCLOUD_VERSION and verified live"

@@ -1,0 +1,45 @@
+{
+ "oo": {
+  "tab": {
+   "font": "Segoe UI",
+   "size": "13px",
+   "weight": "400",
+   "color": "rgba(0, 0, 0, 0.8)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "h": 20
+  },
+  "tabInactive": {
+   "font": "Segoe UI",
+   "size": "13px",
+   "weight": "400",
+   "color": "rgba(0, 0, 0, 0.8)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "h": 20
+  },
+  "tabbar": {
+   "font": "Segoe UI",
+   "size": "0px",
+   "weight": "400",
+   "color": "rgba(0, 0, 0, 0.8)",
+   "bg": "rgba(0, 0, 0, 0)",
+   "h": 32
+  },
+  "toolbarBg": "rgb(243, 243, 243)",
+  "tabbarBg": "rgba(0, 0, 0, 0)",
+  "panelBg": "rgba(0, 0, 0, 0)",
+  "button": {
+   "font": "Segoe UI",
+   "size": "11px",
+   "weight": "400",
+   "color": "rgba(0, 0, 0, 0.8)",
+   "bg": "rgb(255, 255, 255)",
+   "h": 24,
+   "uppercase": "none"
+  },
+  "activeTab": {
+   "borderBottom": "0px none rgba(0, 0, 0, 0.8)",
+   "borderTop": "0px none rgba(0, 0, 0, 0.8)",
+   "background": "rgba(0, 0, 0, 0)"
+  }
+ }
+}

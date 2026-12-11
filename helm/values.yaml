@@ -1,0 +1,100 @@
+# World-Office self-hosted chart values.
+# Packages the cloud document server (wo-docserver) plus the pre-built editor
+# static bundle (word/sheet/slide/pdf/diagram) baked into the container image.
+# Env vars mirror core/crates/wo-docserver/src/config.rs.
+
+replicaCount: 1
+
+image:
+  # Published from .github/workflows/docker.yml (Codeberg Container Registry).
+  repository: codeberg.org/world-office/docserver
+  tag: latest
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+
+securityContext:
+  capabilities:
+    drop: ["ALL"]
+  readOnlyRootFilesystem: false
+  runAsNonRoot: true
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: editor.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: world-office-tls
+  #    hosts:
+  #      - editor.example.com
+
+# Docserver runtime configuration.
+config:
+  logLevel: info
+  # JWT signing secret — MUST override in production (shared with the WOPI host).
+  jwtSecret: change-me-to-a-secure-random-string
+  # WOPI upstream URL (e.g. OpenCloud/OCIS collaboration service).
+  wopiHostUrl: "http://ocis:9200"
+  # Public URL exposed to browsers (used in the WOPI discovery XML).
+  publicUrl: "http://localhost:8080"
+  # "jwt" = validate access_token as JWT; "passthrough" = forward to WOPI host.
+  wopiTokenMode: "jwt"
+  # Accept self-signed TLS when connecting to the WOPI host.
+  wopiInsecure: false
+  # Enforce cloud auth on /api/* routes (Bearer / X-API-Key / access_token).
+  authEnabled: false
+  # Shared API token enforced on /api/* when authEnabled is true (empty = none).
+  apiToken: ""
+  # AI provider gateway (OpenAI-compatible litellm) behind POST /ai/generate.
+  # Empty aiBaseUrl = the docserver's built-in default (http://192.168.42.20:4000/v1).
+  aiBaseUrl: ""
+  # Key forwarded as the bearer to the AI provider. NEVER commit a real key —
+  # set it via `--set-file config.aiApiKey=...` or use aiExistingSecret below.
+  aiApiKey: ""
+  # Alternative to aiApiKey: inject every key of this existing Secret into the
+  # pod env (it must then define AI_API_KEY, optionally AI_BASE_URL).
+  aiExistingSecret: ""
+
+# Persistence for saved documents (DOCSERVER_DATA_DIR=/app/data).
+persistence:
+  enabled: true
+  accessMode: ReadWriteOnce
+  size: 1Gi
+  storageClass: ""
+  existingClaim: ""
+
+resources: {}
+  # limits:
+  #   cpu: 500m
+  #   memory: 512Mi
+  # requests:
+  #   cpu: 100m
+  #   memory: 128Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

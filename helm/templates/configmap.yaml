@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "world-office.fullname" . }}
+  labels:
+    {{- include "world-office.labels" . | nindent 4 }}
+data:
+  RUST_LOG: {{ .Values.config.logLevel | quote }}
+  WOPI_HOST_URL: {{ .Values.config.wopiHostUrl | quote }}
+  DOCSERVER_PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
+  WOPI_TOKEN_MODE: {{ .Values.config.wopiTokenMode | quote }}
+  {{- if .Values.config.wopiInsecure }}
+  WOPI_INSECURE: "true"
+  {{- end }}
+  {{- if .Values.config.authEnabled }}
+  DOCSERVER_AUTH_ENABLED: "true"
+  {{- end }}
+  {{- if .Values.config.aiBaseUrl }}
+  AI_BASE_URL: {{ .Values.config.aiBaseUrl | quote }}
+  {{- end }}

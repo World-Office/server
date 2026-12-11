@@ -2691,11 +2691,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-editor-shell"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "wo-fonts"
 version = "0.1.0"
 dependencies = [
  "serde",
  "ttf-parser 0.25.1",
+]
+
+[[package]]
+name = "wo-odf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "serde",
+ "thiserror 2.0.21",
+ "wo-common",
+ "wo-office-utils",
+ "zip",
+]
+
+[[package]]
+name = "wo-office-utils"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "thiserror 2.0.21",
+ "wo-common",
+ "zip",
 ]
 
 [[package]]
@@ -2745,6 +2783,7 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "wo-common",
+ "wo-odf",
  "wo-ooxml",
  "wo-ooxml-ops",
  "wo-renderer",
@@ -2762,7 +2801,9 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
+ "wo-editor-shell",
  "wo-renderer-wasm",
 ]
 

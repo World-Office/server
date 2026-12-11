@@ -15,6 +15,7 @@ impl Cond {
         match self {
             Cond::Ctx { field, default } => match *field {
                 "isEditMode" => ctx.is_edit_mode,
+                "isWopi" => ctx.is_wopi,
                 "spellcheckEnabled" => ctx.spellcheck_enabled.unwrap_or(*default),
                 "trackChangesEnabled" => ctx.track_changes_enabled.unwrap_or(*default),
                 "rulerVisible" => ctx.ruler_visible.unwrap_or(*default),
@@ -33,6 +34,12 @@ impl Cond {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RibbonContext {
     pub is_edit_mode: bool,
+    /// True when this boot is a WOPI session: the docserver's WOPI hosting redirect mints
+    /// the `wopi_<file_id>` doc session (the `wopi_` doc_id prefix is its WOPI flag), or
+    /// the legacy hosting pass-through carries raw `access_token`/`file_id` (detected at
+    /// boot in `lib.rs::wopi_from_query`). Gates the Cloud tab (`tabbar::cloud_tab`, the
+    /// cloud-spec.ts port) — a plain boot must never show it.
+    pub is_wopi: bool,
     pub spellcheck_enabled: Option<bool>,
     pub track_changes_enabled: Option<bool>,
     pub ruler_visible: Option<bool>,

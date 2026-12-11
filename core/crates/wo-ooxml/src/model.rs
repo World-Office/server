@@ -1138,6 +1138,70 @@ pub struct DocxSettings {
     /// the serializer emits it unchanged, preserving any foreign settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_xml: Option<String>,
+    /// `w:documentProtection/@w:salt` — the PBKDF2 salt of the protection
+    /// password (hex), when the protection carries one (CT_DocProtect
+    /// password form, the way Word's Restrict Editing with a password writes
+    /// it). Parsed and re-emitted so a re-open prompts; the password itself
+    /// is never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_salt: Option<String>,
+    /// `w:documentProtection/@w:hash` — PBKDF2-HMAC-SHA512 of the password
+    /// (hex, 32-byte key), paired with [`DocxSettings::protection_salt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_hash: Option<String>,
+    /// `w:autoHyphenation` — the document's automatic-hyphenation switch
+    /// (R-HYPHENATION): when `Some(true)`, the layout breaks an overflowing word
+    /// at the hyphenation dictionary's break points instead of moving it whole
+    /// to the next line. `None`/`Some(false)` — off (Word's default; Word writes
+    /// the element only when the box is ticked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_hyphenation: Option<bool>,
+    /// `w:doNotHyphenateCaps` — the NEGATIVE of OO's "Hyphenate words in CAPS"
+    /// checkbox: `Some(true)` (or absent) means words in ALL CAPS are NOT
+    /// hyphenated; `Some(false)` means they are. Word's UI default is the
+    /// unticked box, so absence reads as `true` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub do_not_hyphenate_caps: Option<bool>,
+}
+
+impl DocxSettings {
+    /// Write the document's hyphenation switches (R-HYPHENATION): `auto` is OO's
+    /// "Automatically hyphenate document" checkbox, `hyphenate_caps` the "Hyphenate
+    /// words in CAPS" one (unchecked ⇒ `w:doNotHyphenateCaps` present). The typed
+    /// fields carry the truth for the engine AND the verbatim `raw_xml` capture is
+    /// surgically rewritten to the same elements — the serializer emits `raw_xml`
+    /// unchanged when present (the protection lesson: a typed write alone never
+    /// reaches the saved file), so both halves must say the same thing.
+    pub fn set_hyphenation(&mut self, auto: bool, hyphenate_caps: bool) {
+        self.auto_hyphenation = Some(auto);
+        self.do_not_hyphenate_caps = Some(!hyphenate_caps);
+        // The element spellings: on is a bare element, off carries `w:val="0"` —
+        // explicit either way, so a Word round trip shows the exact dialog state.
+        let auto_el = if auto {
+            "<w:autoHyphenation/>".to_string()
+        } else {
+            "<w:autoHyphenation w:val=\"0\"/>".to_string()
+        };
+        let caps_el = if hyphenate_caps {
+            "<w:doNotHyphenateCaps w:val=\"0\"/>".to_string()
+        } else {
+            "<w:doNotHyphenateCaps/>".to_string()
+        };
+        let raw = self.raw_xml.clone().unwrap_or_else(|| {
+            "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:settings>"
+                .to_string()
+        });
+        // Strip the two elements wherever they sit, then insert the fresh pair at
+        // the position the CT_Settings sequence puts them (right after
+        // defaultTabStop — the anchors below are the elements ordered after the
+        // hyphenation block; none present, the opening tag is the anchor).
+        let stripped = remove_sect_element(&raw, "autoHyphenation");
+        let stripped = remove_sect_element(&stripped, "doNotHyphenateCaps");
+        self.raw_xml = Some(insert_settings_element(
+            &stripped,
+            &format!("{auto_el}{caps_el}"),
+        ));
+    }
 }
 
 /// Document protection mode (CT_DocProtect, ECMA-376 §17.15.1.30).
@@ -1242,6 +1306,13 @@ pub struct DocxBody {
     /// Parsed from word/settings.xml if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<DocxSettings>,
+    /// The document's shape tree: every floating drawing (`wps:wsp` inside a `wp:anchor`),
+    /// in document order — the Z-order, a later entry draws in front of an earlier one. The
+    /// ribbon's Draw controls (align / group / merge / bring-forward / send-backward /
+    /// wrapping) act on this list. Each shape also carries its verbatim `<w:drawing>`
+    /// subtree so a foreign producer's full property set round-trips unchanged.
+    #[serde(default)]
+    pub shapes: Vec<DocxShape>,
 }
 
 impl DocxBody {
@@ -1263,6 +1334,7 @@ impl DocxBody {
             sdt_wraps: Vec::new(),
             unmanaged_parts: Vec::new(),
             settings: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -1288,6 +1360,7 @@ impl DocxBody {
             sdt_wraps: Vec::new(),
             unmanaged_parts: Vec::new(),
             settings: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -1392,6 +1465,364 @@ impl DocxBody {
     pub fn push_table(&mut self, table: DocxTable) {
         self.blocks.push(DocxBlock::Table(table));
     }
+
+    /// The page geometry the body's `sectPr` carries (`w:pgSz` + `w:pgMar`, twips),
+    /// or `None` when either the sectPr or its size element is missing. The read half
+    /// of [`Self::set_page_geometry_tw`] — a saved document's page setup is exactly
+    /// these numbers, so a re-opened file reports what it persists.
+    pub fn page_geometry_tw(&self) -> Option<SectPrGeometry> {
+        parse_sect_geometry(self.raw_sect_pr.as_deref()?)
+    }
+
+    /// Write the page geometry INTO the raw `sectPr`: any existing `w:pgSz` / `w:pgMar`
+    /// are stripped and the fresh pair is inserted where the schema's `CT_SectPr`
+    /// sequence wants it (right before `w:cols`, else right after the open tag — the
+    /// serializer's hf-refs surgery point). A sectPr without the pair gains it; a body
+    /// without a sectPr gains the whole `<w:sectPr>`. The string-level counterpart of
+    /// the serializer's hf-refs surgery (serializer/parts/document.rs), so page setup
+    /// applied in the editor survives save/reload.
+    pub fn set_page_geometry_tw(&mut self, g: &SectPrGeometry) {
+        let orient = if g.w > g.h { "landscape" } else { "portrait" };
+        let pg_sz = format!(
+            r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#,
+            g.w, g.h, orient
+        );
+        let pg_mar = format!(
+            r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>"#,
+            g.top, g.right, g.bottom, g.left, g.header, g.footer, g.gutter
+        );
+        let raw = self
+            .raw_sect_pr
+            .clone()
+            .unwrap_or_else(|| "<w:sectPr></w:sectPr>".to_string());
+        // Both elements are empty (`<w:pgSz …/>` — Word never gives them children).
+        let stripped = remove_sect_element(&remove_sect_element(&raw, "pgSz"), "pgMar");
+        let children = format!("{pg_sz}{pg_mar}");
+        let next = match stripped.find("<w:cols") {
+            // Schema order: pgSz/pgMar sit between pgNumType/paperSrc and cols.
+            Some(at) => format!("{}{}{}", &stripped[..at], children, &stripped[at..]),
+            None => match stripped.find('>') {
+                Some(gt) if stripped[..gt].ends_with('/') => {
+                    // Self-closed `<w:sectPr/>` → give it children.
+                    format!("{}>{}{}", &stripped[..gt - 1], children, "</w:sectPr>")
+                }
+                Some(gt) => format!("{}>{}{}", &stripped[..gt], children, &stripped[gt + 1..]),
+                // Malformed fragment: synthesize the whole sectPr.
+                None => format!("<w:sectPr>{children}</w:sectPr>"),
+            },
+        };
+        self.raw_sect_pr = Some(next);
+    }
+
+    /// The column setup the body's `sectPr` carries (`w:cols` — DD-COLUMNS), Word's
+    /// defaults when absent: one column, a 720-twip (0.5") gap, no divider. The read
+    /// half of [`Self::set_cols_tw`] — a re-opened file reports what it persists, so
+    /// the Columns dialog's prefill and the layout's column flow see the same truth.
+    pub fn cols_tw(&self) -> SectPrCols {
+        self.raw_sect_pr
+            .as_deref()
+            .and_then(parse_sect_cols)
+            .unwrap_or_default()
+    }
+
+    /// Write the column setup INTO the raw `sectPr` (DD-COLUMNS): any existing `w:cols`
+    /// is stripped and the fresh element is inserted where the schema's `CT_SectPr`
+    /// sequence wants it (after `w:pgMar`, before `w:docGrid` — the same string-level
+    /// surgery [`Self::set_page_geometry_tw`] does for the geometry, so the section's
+    /// `cols` survives save/reload without a typed body field). One column writes the
+    /// plain `<w:cols w:space>` Word writes (a count and a divider are meaningless at
+    /// one); a `width` (twips) makes the columns that wide instead of auto-equal —
+    /// spelled as `w:col` children, exactly how Word stores per-column widths.
+    pub fn set_cols_tw(&mut self, num: i32, space: i32, sep: bool, width: Option<i32>) {
+        let cols = match (num.max(1), width) {
+            (1, _) => format!(r#"<w:cols w:space="{space}"/>"#),
+            (n, None) => format!(
+                r#"<w:cols w:num="{n}" w:space="{space}"{}/>"#,
+                if sep { r#" w:sep="1""# } else { "" }
+            ),
+            (n, Some(w)) => format!(
+                r#"<w:cols w:num="{n}" w:space="{space}"{}>{}</w:cols>"#,
+                if sep { r#" w:sep="1""# } else { "" },
+                (0..n)
+                    .map(|_| format!(r#"<w:col w:w="{w}" w:space="{space}"/>"#))
+                    .collect::<String>(),
+            ),
+        };
+        let raw = self
+            .raw_sect_pr
+            .clone()
+            .unwrap_or_else(|| "<w:sectPr></w:sectPr>".to_string());
+        let stripped = remove_sect_element(&raw, "cols");
+        let next = insert_sect_element(&stripped, &cols);
+        self.raw_sect_pr = Some(next);
+    }
+}
+
+/// Page geometry as the body `sectPr`'s `w:pgSz` / `w:pgMar` carry it — twips
+/// (twentieths of a point), the unit the OOXML attributes use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectPrGeometry {
+    /// `w:pgSz/@w:w` — page width.
+    pub w: i32,
+    /// `w:pgSz/@w:h` — page height.
+    pub h: i32,
+    /// `w:pgMar/@w:top`.
+    pub top: i32,
+    /// `w:pgMar/@w:bottom`.
+    pub bottom: i32,
+    /// `w:pgMar/@w:left`.
+    pub left: i32,
+    /// `w:pgMar/@w:right`.
+    pub right: i32,
+    /// `w:pgMar/@w:header` (Word's default 720 = 0.5" when absent).
+    pub header: i32,
+    /// `w:pgMar/@w:footer` (Word's default 720 when absent).
+    pub footer: i32,
+    /// `w:pgMar/@w:gutter` (0 when absent).
+    pub gutter: i32,
+}
+
+impl Default for SectPrGeometry {
+    fn default() -> Self {
+        // Word's own new-document defaults (Letter portrait at 1" margins).
+        Self {
+            w: 12240,
+            h: 15840,
+            top: 1440,
+            bottom: 1440,
+            left: 1440,
+            right: 1440,
+            header: 720,
+            footer: 720,
+            gutter: 0,
+        }
+    }
+}
+
+impl SectPrGeometry {
+    /// Landscape? (`w:pgSz/@w:orient` is a hint — the width>height test is the truth.)
+    pub fn is_landscape(&self) -> bool {
+        self.w > self.h
+    }
+}
+
+/// A section's column setup (`w:cols` — DD-COLUMNS): how many equal columns the body
+/// flows, the gap between them (twips), whether a divider line is drawn, and the
+/// explicit per-column width (`w:col/@w:w` children) when one was applied instead of
+/// the auto-equal fill. Twips, like [`SectPrGeometry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectPrCols {
+    /// `w:cols/@w:num` — 1 when absent (a single column; the attribute is optional).
+    pub num: i32,
+    /// `w:cols/@w:space` — the gap between neighbouring columns (Word's default 720
+    /// = 0.5" when absent).
+    pub space: i32,
+    /// `w:cols/@w:sep="1"` — a line is drawn between the columns.
+    pub sep: bool,
+    /// An explicit per-column width (`w:col/@w:w` children, all equal) — `None` when
+    /// the columns auto-equalize over the content box (the schema's equal-columns
+    /// spelling: attributes only, no children).
+    pub width: Option<i32>,
+}
+
+impl Default for SectPrCols {
+    fn default() -> Self {
+        // Word's own defaults for a section with no `w:cols` (one equal column).
+        Self {
+            num: 1,
+            space: 720,
+            sep: false,
+            width: None,
+        }
+    }
+}
+
+/// Parse [`SectPrCols`] out of a (verbatim) `<w:sectPr>` fragment: `None` when the
+/// fragment carries no `w:cols` at all (the caller falls back to Word's defaults).
+fn parse_sect_cols(raw: &str) -> Option<SectPrCols> {
+    let wrap = format!(
+        r#"<w:root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:root>"#,
+        raw
+    );
+    let doc = roxmltree::Document::parse(&wrap).ok()?;
+    let cols = doc
+        .root_element()
+        .descendants()
+        .find(|n| n.tag_name().name() == "cols" && n.tag_name().namespace().is_some())?;
+    let attr = |name: &str| -> Option<String> {
+        cols.attributes()
+            .find(|a| a.name() == name)
+            .map(|a| a.value().trim().to_string())
+    };
+    let num = attr("num")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.round() as i32)
+        .unwrap_or(1);
+    let space = attr("space")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.round() as i32)
+        .unwrap_or(720);
+    let sep = attr("sep").is_some_and(|v| v == "1" || v == "true" || v == "on");
+    // Per-column widths: `w:col/@w:w` children, all equal → the explicit width the
+    // editor applied; unequal → the first width (the layout flows each column at its
+    // own width — the parser keeps them in document order for it).
+    let widths: Vec<i32> = cols
+        .children()
+        .filter(|c| c.tag_name().name() == "col" && c.tag_name().namespace().is_some())
+        .filter_map(|c| {
+            c.attributes()
+                .find(|a| a.name() == "w")
+                .and_then(|a| a.value().trim().parse::<f32>().ok())
+                .map(|v| v.round() as i32)
+        })
+        .collect();
+    let width = widths.first().copied().filter(|_| !widths.is_empty());
+    Some(SectPrCols {
+        num: num.max(1),
+        space,
+        sep,
+        width,
+    })
+}
+
+/// Insert a fresh child element into a stripped `<w:sectPr>` fragment where the
+/// `CT_SectPr` sequence wants it: before `w:docGrid` / the other trailing elements
+/// when one is present, else before the closing tag (after everything the sequence
+/// orders earlier). The insert half of [`DocxBody::set_cols_tw`].
+fn insert_sect_element(stripped: &str, el: &str) -> String {
+    // The elements the schema orders AFTER pgSz/pgMar — anything of these present is a
+    // valid anchor (cols must sit before them).
+    for tail in [
+        "<w:docGrid",
+        "<w:titlePg",
+        "<w:textDirection",
+        "<w:vAlign",
+        "<w:formProt",
+    ] {
+        if let Some(at) = stripped.find(tail) {
+            return format!("{}{}{}", &stripped[..at], el, &stripped[at..]);
+        }
+    }
+    match stripped.find('>') {
+        Some(gt) if stripped[..gt].ends_with('/') => {
+            // Self-closed `<w:sectPr/>` → give it children.
+            format!("{}>{}{}", &stripped[..gt - 1], el, "</w:sectPr>")
+        }
+        Some(_) => match stripped.rfind("</w:sectPr>") {
+            Some(at) => format!("{}{}{}", &stripped[..at], el, &stripped[at..]),
+            // Malformed fragment: synthesize the whole sectPr.
+            None => format!("<w:sectPr>{el}</w:sectPr>"),
+        },
+        None => format!("<w:sectPr>{el}</w:sectPr>"),
+    }
+}
+
+/// Insert elements right after the `<w:settings …>` opening tag of a settings.xml
+/// fragment — the settings part's sibling of [`insert_sect_element`] (used by
+/// [`DocxSettings::set_hyphenation`], whose elements the strip half already pulled
+/// out of their schema spot). The CT_Settings anchors ordered AFTER the hyphenation
+/// block get first pick when present, so the pair lands in the schema's order;
+/// without one, the opening tag is the anchor.
+fn insert_settings_element(raw: &str, els: &str) -> String {
+    for tail in [
+        "<w:consecutiveHyphenLimit",
+        "<w:hyphenationZone",
+        "<w:showEnvelope",
+        "<w:summaryLength",
+        "<w:clickAndTypeStyle",
+    ] {
+        if let Some(at) = raw.find(tail) {
+            return format!("{}{}{}", &raw[..at], els, &raw[at..]);
+        }
+    }
+    match raw.find('>') {
+        Some(gt) if raw[..gt].ends_with('/') => {
+            // Self-closed `<w:settings/>` → give it children.
+            format!("{}>{}{}", &raw[..gt - 1], els, "</w:settings>")
+        }
+        Some(gt) => format!("{}{}{}", &raw[..gt + 1], els, &raw[gt + 1..]),
+        // Malformed fragment: synthesize the whole settings part.
+        None => format!(
+            "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{els}</w:settings>"
+        ),
+    }
+}
+
+/// Parse [`SectPrGeometry`] out of a (verbatim) `<w:sectPr>` fragment. `w:pgSz` is
+/// required; a missing `w:pgMar` falls back to Word's defaults (the margins of
+/// [`SectPrGeometry::default`]), because Word itself treats a missing pgMar as those
+/// numbers.
+fn parse_sect_geometry(raw: &str) -> Option<SectPrGeometry> {
+    let def = SectPrGeometry::default();
+    let wrap = format!(
+        r#"<w:root xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:root>"#,
+        raw
+    );
+    let doc = roxmltree::Document::parse(&wrap).ok()?;
+    let root = doc.root_element();
+    let tw = |node: &roxmltree::Node, name: &str| -> Option<i32> {
+        node.attributes()
+            .find(|a| a.name() == name)
+            .and_then(|a| a.value().trim().parse::<f32>().ok())
+            .map(|v| v.round() as i32)
+    };
+    let pg_sz = root
+        .descendants()
+        .find(|n| n.tag_name().name() == "pgSz" && n.tag_name().namespace().is_some())?;
+    let pg_mar = root
+        .descendants()
+        .find(|n| n.tag_name().name() == "pgMar" && n.tag_name().namespace().is_some());
+    let mar = |name: &str| -> Option<i32> {
+        pg_mar.and_then(|m| {
+            m.attributes()
+                .find(|a| a.name() == name)
+                .and_then(|a| a.value().trim().parse::<f32>().ok())
+                .map(|v| v.round() as i32)
+        })
+    };
+    Some(SectPrGeometry {
+        w: tw(&pg_sz, "w")?,
+        h: tw(&pg_sz, "h")?,
+        top: mar("top").unwrap_or(def.top),
+        bottom: mar("bottom").unwrap_or(def.bottom),
+        left: mar("left").unwrap_or(def.left),
+        right: mar("right").unwrap_or(def.right),
+        header: mar("header").unwrap_or(def.header),
+        footer: mar("footer").unwrap_or(def.footer),
+        gutter: mar("gutter").unwrap_or(def.gutter),
+    })
+}
+
+/// Remove every `<w:{name} …>` element (and its children, if any) from a sectPr
+/// fragment — the strip half of [`DocxBody::set_page_geometry_tw`]. Handles both the
+/// self-closing and the `<w:{name}>…</w:{name}>` spelling.
+fn remove_sect_element(raw: &str, name: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        let Some(open) = rest.find(&format!("<w:{name}")) else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..open]);
+        let after = &rest[open..];
+        let Some(gt_rel) = after.find('>') else {
+            // No tag end — the fragment ends mid-tag: drop the tail.
+            return out;
+        };
+        let self_closed = after[..gt_rel].ends_with('/');
+        let consumed = if self_closed {
+            gt_rel + 1
+        } else {
+            let close = format!("</w:{name}>");
+            match after.find(&close) {
+                Some(at) => at + close.len(),
+                // Unclosed element: drop to the fragment end (malformed input).
+                None => after.len(),
+            }
+        };
+        rest = &after[consumed..];
+    }
 }
 
 /// A paragraph in the document.
@@ -1435,6 +1866,16 @@ pub struct DocxParagraphProperties {
     pub spacing_line_rule: Option<LineSpacingRule>,
     pub keep_lines: bool,
     pub keep_next: bool,
+    /// Orphan/widow control (`w:widowControl`): keep at least two lines of the
+    /// paragraph together at a page break. `None` = the document did not say;
+    /// `Some(false)` is the explicit off (`w:widowControl w:val="0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widow_control: Option<bool>,
+    /// "Don't add interval between paragraphs of the same style"
+    /// (`w:contextualSpacing`): the space before/after this paragraph is
+    /// suppressed against an adjacent paragraph of the same style.
+    #[serde(default)]
+    pub contextual_spacing: bool,
     pub page_break_before: bool,
     pub outline_level: Option<u32>,
     /// Tab stops for this paragraph.
@@ -1485,6 +1926,8 @@ impl DocxParagraphProperties {
             spacing_line_rule: over.spacing_line_rule.or(self.spacing_line_rule),
             keep_lines: self.keep_lines || over.keep_lines,
             keep_next: self.keep_next || over.keep_next,
+            widow_control: over.widow_control.or(self.widow_control),
+            contextual_spacing: self.contextual_spacing || over.contextual_spacing,
             page_break_before: self.page_break_before || over.page_break_before,
             outline_level: over.outline_level.or(self.outline_level),
             tab_stops: if over.tab_stops.is_empty() {
@@ -1665,6 +2108,12 @@ pub struct DocxRun {
     /// `<a href="#…">`.
     #[serde(default)]
     pub hyperlink_anchor: Option<String>,
+    /// ScreenTip (`w:hyperlink w:tooltip`) of the enclosing hyperlink, set on
+    /// every inner run at parse time; the serializer re-groups consecutive
+    /// runs sharing a target into one `<w:hyperlink …>` wrapper and emits the
+    /// tooltip on it, so the hover text survives a round trip.
+    #[serde(default)]
+    pub hyperlink_tooltip: Option<String>,
 }
 
 /// Which comment-range marker a run carries (F-102). The id is the numeric
@@ -1933,6 +2382,98 @@ pub struct DocxImage {
     pub width_emu: u32,
     pub height_emu: u32,
     pub wrap_mode: String,
+    /// Float positioning: when present, the image floats at a page margin
+    /// with text wrapping around it. `None` = inline (no float, normal flow).
+    #[serde(default)]
+    pub float: Option<DocxImageFloat>,
+}
+
+impl Default for DocxImage {
+    fn default() -> Self {
+        Self {
+            bytes: vec![],
+            width_emu: 0,
+            height_emu: 0,
+            wrap_mode: "inline".to_string(),
+            float: None,
+        }
+    }
+}
+
+/// Float positioning for a floating image (wp:anchor).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxImageFloat {
+    /// Horizontal alignment: "left" or "right" margin.
+    #[serde(default)]
+    pub align: String,
+    /// Horizontal offset from the anchor margin, in EMUs.
+    #[serde(default)]
+    pub offset_x: u32,
+    /// Vertical offset from the top of the page (or current position), in EMUs.
+    #[serde(default)]
+    pub offset_y: u32,
+}
+
+/// A floating shape in the document body: the model's own shape primitive, parsed from a
+/// `wp:anchor` that carries a `wps:wsp` word-processing shape (`wp:anchor` `a:graphicData`
+/// uri = the wordprocessingShape schema). Kept z-ordered on [`DocxBody::shapes`] — a later
+/// entry draws in front of an earlier one. The layout engine places it beside the floated
+/// images and wraps text around its rect; the ribbon's Draw controls (align / group / merge
+/// / bring-forward / send-backward) act on this tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxShape {
+    /// The auto-shape kind — a DrawingML preset geometry name (`a:prstGeom` `prst`):
+    /// "rect", "roundRect", "ellipse", "diamond", "triangle", "line", "isocelesTriangle", ….
+    pub shape_type: String,
+    /// Width in EMUs (`wp:extent` `cx`).
+    pub width_emu: u32,
+    /// Height in EMUs (`wp:extent` `cy`).
+    pub height_emu: u32,
+    /// Float positioning from the `wp:anchor`'s positionH/positionV, like [`DocxImageFloat`].
+    #[serde(default)]
+    pub float: Option<DocxShapeFloat>,
+    /// Fill colour as `RRGGBB` (`a:solidFill`), `None` = the default fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Border colour as `RRGGBB` (`a:ln`), `None` = the default outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// The text the shape holds (`w:txbxContent` paragraphs) — a text box IS a shape with
+    /// text. Empty for a plain auto shape.
+    #[serde(default)]
+    pub text: Vec<DocxParagraph>,
+    /// Text-wrap mode the body flows around this shape with: "square" / "none" (and the
+    /// other `wp:wrap*` names when a foreign producer wrote them).
+    #[serde(default)]
+    pub wrap_mode: String,
+    /// Selection state — the target of the Draw panel's align / group / merge / order /
+    /// wrapping ops. A freshly selected shape is the active op target.
+    #[serde(default)]
+    pub selected: bool,
+    /// Group: the indices (into [`DocxBody::shapes`]) of the shapes this shape groups when
+    /// the `group` op bound them into one unit. `merge` instead REPLACES its members with a
+    /// single combined shape (empty `members`).
+    #[serde(default)]
+    pub members: Vec<u32>,
+    /// The verbatim `<w:drawing>…</w:drawing>` subtree, captured at parse time and re-emitted
+    /// unchanged by the serializer so every shape property (effects, geometry adjustments,
+    /// text, …) survives a round trip exactly.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verbatim: String,
+}
+
+/// Horizontal + vertical placement of a floating shape (`wp:anchor` positionH/positionV).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxShapeFloat {
+    /// Horizontal alignment: "left", "center", "right", "inside" or "outside".
+    #[serde(default)]
+    pub align: String,
+    /// Horizontal offset from the anchor margin, in EMUs.
+    #[serde(default)]
+    pub offset_x: u32,
+    /// Vertical offset from the top of the page (or current position), in EMUs.
+    #[serde(default)]
+    pub offset_y: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1977,6 +2518,28 @@ pub struct DocxTableRow {
     pub is_header: bool,
 }
 
+/// Typed view of a cell's verbatim `<w:tcPr>` subtree: the raw XML (which
+/// the serializer re-emits unchanged) plus the properties worth surfacing
+/// on typed APIs. Dereferences to the raw XML string.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxCellTcPr {
+    /// Verbatim `<w:tcPr>` subtree as authored in word/document.xml.
+    pub raw: String,
+    /// `w:textDirection/@w:val` (e.g. `"tbRl"`, `"btLr"`). `None` when the
+    /// cell has no explicit direction: OO's default is `lrTb`, which Word
+    /// omits for default cells and the serializer never synthesizes.
+    #[serde(default)]
+    pub text_direction: Option<String>,
+}
+
+impl std::ops::Deref for DocxCellTcPr {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.raw
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocxTableCell {
     pub paragraphs: Vec<DocxParagraph>,
@@ -1984,10 +2547,21 @@ pub struct DocxTableCell {
     pub row_span: u32,
     pub width: Option<i32>,
     pub shading: Option<String>,
-    /// Verbatim `<w:tcPr>` subtree captured at parse time. When set, the
-    /// serializer emits it verbatim instead of the typed cell properties.
+    /// Verbatim `<w:tcPr>` subtree captured at parse time (with typed
+    /// `textDirection`). When set, the serializer emits it verbatim instead
+    /// of the typed cell properties.
     #[serde(default)]
-    pub raw_tc_pr: Option<String>,
+    pub raw_tc_pr: Option<DocxCellTcPr>,
+}
+
+impl DocxTableCell {
+    /// Typed `w:textDirection/@w:val` of this cell (`None` when the cell has
+    /// no explicit direction; OO's default `lrTb` is never synthesized).
+    pub fn text_direction(&self) -> Option<&str> {
+        self.raw_tc_pr
+            .as_ref()
+            .and_then(|tc| tc.text_direction.as_deref())
+    }
 }
 
 /// Styles from word/styles.xml.
@@ -4894,4 +5468,192 @@ pub fn builtin_theme_presets() -> Vec<ThemePreset> {
             font_scheme: FontScheme::default(),
         },
     ]
+}
+
+/// DD-PAGE: the page-setup dialogs' persistence contract. `set_page_geometry_tw` must
+/// write a sectPr the parser reads back (a saved document re-opens with the page setup
+/// it was saved with), keep every sibling element (hf refs, type, cols, docGrid) and
+/// synthesize the whole sectPr when the body had none.
+#[cfg(test)]
+mod sect_geometry_tests {
+    use super::*;
+    use crate::serializer::OoxmlSerializer;
+    use crate::OoxmlParser;
+    use std::io::{Cursor, Write};
+
+    #[test]
+    fn parses_the_word_fixture_sectpr() {
+        let raw = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+        let g = parse_sect_geometry(raw).expect("geometry");
+        assert_eq!(g.w, 12240);
+        assert_eq!(g.h, 15840);
+        assert_eq!((g.top, g.bottom, g.left, g.right), (1440, 1440, 1440, 1440));
+        assert_eq!((g.header, g.footer, g.gutter), (720, 720, 0));
+        assert!(!g.is_landscape());
+    }
+
+    #[test]
+    fn writes_into_a_sectpr_in_schema_order() {
+        let mut body = DocxBody::new();
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
+        body.set_page_geometry_tw(&SectPrGeometry {
+            w: 12240,
+            h: 15840,
+            ..SectPrGeometry::default()
+        });
+        let raw = body.raw_sect_pr.as_deref().expect("sectPr written");
+        assert!(
+            raw.contains(r#"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>"#),
+            "{raw}"
+        );
+        assert!(raw.contains(r#"<w:pgMar w:top="1440""#), "{raw}");
+        // The siblings stay, in their order: type before pgSz, pgMar before cols.
+        let type_at = raw.find("<w:type").expect("type kept");
+        let sz_at = raw.find("<w:pgSz").expect("pgSz");
+        let mar_at = raw.find("<w:pgMar").expect("pgMar");
+        let cols_at = raw.find("<w:cols").expect("cols kept");
+        assert!(
+            type_at < sz_at && sz_at < mar_at && mar_at < cols_at,
+            "{raw}"
+        );
+        // And it parses back.
+        let g = body.page_geometry_tw().expect("read back");
+        assert_eq!((g.w, g.h), (12240, 15840));
+    }
+
+    #[test]
+    fn synthesizes_a_sectpr_when_the_body_had_none() {
+        let mut body = DocxBody::new();
+        assert!(body.page_geometry_tw().is_none());
+        body.set_page_geometry_tw(&SectPrGeometry {
+            w: 15840,
+            h: 12240,
+            top: 1080,
+            bottom: 1440,
+            left: 720,
+            right: 1800,
+            ..SectPrGeometry::default()
+        });
+        let raw = body.raw_sect_pr.as_deref().expect("sectPr synthesized");
+        assert!(
+            raw.starts_with("<w:sectPr>") && raw.ends_with("</w:sectPr>"),
+            "{raw}"
+        );
+        assert!(raw.contains(r#"w:orient="landscape""#), "{raw}");
+        let g = body.page_geometry_tw().expect("read back");
+        assert_eq!(
+            (g.w, g.h, g.top, g.left, g.right),
+            (15840, 12240, 1080, 720, 1800)
+        );
+    }
+
+    /// A missing w:pgMar reads as Word's defaults (the numbers Word applies itself).
+    #[test]
+    fn missing_pgmar_reads_as_word_defaults() {
+        let g = parse_sect_geometry("<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/></w:sectPr>")
+            .expect("geometry");
+        assert_eq!((g.top, g.left, g.header, g.gutter), (1440, 1440, 720, 0));
+    }
+
+    /// DD-COLUMNS: a section with no `w:cols` reads as Word's defaults — one column,
+    /// 0.5" gap, no divider, auto-equal widths. The read the Columns dialog prefills.
+    #[test]
+    fn missing_cols_reads_as_word_defaults() {
+        let body = DocxBody::new();
+        assert_eq!(body.cols_tw(), SectPrCols::default());
+        assert_eq!(
+            parse_sect_cols("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>"),
+            None
+        );
+        // A plain `<w:cols w:space>` (what Word writes for one column) too.
+        let c = parse_sect_cols("<w:sectPr><w:cols w:space=\"720\"/></w:sectPr>").expect("cols");
+        assert_eq!((c.num, c.space, c.sep, c.width), (1, 720, false, None));
+    }
+
+    /// `set_cols_tw` writes a sectPr the parser reads back, replaces an existing
+    /// `w:cols` in place, keeps its siblings, and honors the schema order
+    /// (cols after pgMar, before docGrid).
+    #[test]
+    fn set_cols_round_trips_through_the_sectpr() {
+        let mut body = DocxBody::new();
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#.to_string());
+        body.set_cols_tw(3, 425, true, None);
+        let raw = body.raw_sect_pr.as_deref().expect("cols written");
+        // One `w:cols` only, in schema order, siblings intact.
+        assert_eq!(raw.matches("<w:cols").count(), 1, "{raw}");
+        let mar_at = raw.find("<w:pgMar").expect("pgMar kept");
+        let cols_at = raw.find("<w:cols").expect("cols kept");
+        let grid_at = raw.find("<w:docGrid").expect("docGrid kept");
+        assert!(mar_at < cols_at && cols_at < grid_at, "{raw}");
+        let c = body.cols_tw();
+        assert_eq!((c.num, c.space, c.sep, c.width), (3, 425, true, None));
+        // Back to one column: the plain spelling, no count, no divider.
+        body.set_cols_tw(1, 720, true, None);
+        let c = body.cols_tw();
+        assert_eq!((c.num, c.space, c.sep, c.width), (1, 720, false, None));
+        // An explicit width spells `w:col` children and reads back.
+        body.set_cols_tw(2, 425, false, Some(2400));
+        let c = body.cols_tw();
+        assert_eq!(
+            (c.num, c.space, c.sep, c.width),
+            (2, 425, false, Some(2400))
+        );
+    }
+
+    /// The whole document round-trips: a parsed DOCX whose sectPr carries `w:cols`,
+    /// serialized and re-parsed, keeps the columns (save/reload keeps the setup).
+    #[test]
+    fn cols_survive_a_parse_serialize_parse_cycle() {
+        let bytes = docx_with_cols();
+        let doc = OoxmlParser::new().parse(&bytes).expect("parses");
+        let c = doc.docx_body.as_ref().expect("body").cols_tw();
+        assert_eq!(
+            (c.num, c.space, c.sep),
+            (2, 425, true),
+            "the file's own cols parse"
+        );
+
+        let out = OoxmlSerializer::new().serialize(&doc).expect("serializes");
+        let doc2 = OoxmlParser::new().parse(&out).expect("re-parses");
+        let c2 = doc2.docx_body.as_ref().expect("body").cols_tw();
+        assert_eq!((c2.num, c2.space, c2.sep, c2.width), (2, 425, true, None));
+    }
+
+    /// Build a minimal DOCX whose sectPr carries two columns with a divider
+    /// (`<w:cols w:num="2" w:space="425" w:sep="1"/>`).
+    fn docx_with_cols() -> Vec<u8> {
+        let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>two columns</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="425" w:sep="1"/></w:sectPr>
+  </w:body>
+</w:document>"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            zip.start_file(
+                "[Content_Types].xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(document.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf
+    }
 }

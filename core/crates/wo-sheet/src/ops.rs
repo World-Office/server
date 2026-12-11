@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 use wo_formula::ast::CellValue;
 
 use super::model::{
-    Cell, CellStyle, EditRange, MergeRange, Range2d, Sheet, SheetOp, SortKey, SortOrder, Workbook,
+    Cell, CellStyle, EditRange, MergeRange, Range2d, Sheet, SheetOp, SheetPrint, ShiftDirection,
+    SortKey, SortOrder, Workbook,
 };
 use crate::conditional::apply_conditional_format;
+use crate::pivot::create_pivot;
 
 /// Error type for SheetOp execution.
 #[derive(Debug, Clone, PartialEq, thiserror::Error, Serialize, Deserialize)]
@@ -153,6 +155,321 @@ fn check_merge_overlap(existing: &[MergeRange], new_range: &MergeRange) -> bool 
     false
 }
 
+/// The (row, col) of the last used cell (max over occupied cells; 0 when empty).
+fn used_extent(sheet: &Sheet) -> (u32, u32) {
+    let mut max_row = 0u32;
+    let mut max_col = 0u32;
+    for &(r, c) in sheet.cells.keys() {
+        max_row = max_row.max(r);
+        max_col = max_col.max(c);
+    }
+    (max_row, max_col)
+}
+
+/// Does any existing merge intersect `range`? (Excel refuses insert/delete
+/// cells that would cut a merged cell.)
+fn merges_intersect(sheet: &Sheet, range: &Range2d) -> bool {
+    sheet.merges.iter().any(|m| {
+        m.start_row <= range.end_row
+            && m.end_row >= range.start_row
+            && m.start_col <= range.end_col
+            && m.end_col >= range.start_col
+    })
+}
+
+/// Insert empty cells over `range`, shifting the cells beyond the range's far
+/// edge further out (Excel's "Insert cells"). Only Down/Right are legal.
+fn apply_insert_cells(
+    sheet: &mut Sheet,
+    range: &Range2d,
+    shift: ShiftDirection,
+) -> SheetOpResult<()> {
+    if range.start_row > range.end_row || range.start_col > range.end_col {
+        return Err(SheetOpError::InvalidRange {
+            start_row: range.start_row,
+            start_col: range.start_col,
+            end_row: range.end_row,
+            end_col: range.end_col,
+        });
+    }
+    if merges_intersect(sheet, range) {
+        return Err(SheetOpError::InvalidMerge {
+            reason: "insert cells would cut through a merged cell (unmerge first)".to_string(),
+        });
+    }
+    let height = range.end_row - range.start_row + 1;
+    let width = range.end_col - range.start_col + 1;
+    match shift {
+        // Every cell from the range's top edge down slides down by the range
+        // height (Excel semantics: the selection's own content is displaced,
+        // not destroyed) — like InsertRow but scoped to the range's columns.
+        ShiftDirection::Down => {
+            let (max_row, _) = used_extent(sheet);
+            for col in range.start_col..=range.end_col {
+                let moved: Vec<((u32, u32), Cell)> = (range.start_row..=max_row)
+                    .filter_map(|r| {
+                        sheet
+                            .cells
+                            .remove(&(r, col))
+                            .map(|c| ((r + height, col), c))
+                    })
+                    .collect();
+                for (key, cell) in moved {
+                    sheet.cells.insert(key, cell);
+                }
+            }
+        }
+        // Every cell from the range's left edge rightward slides right by width.
+        ShiftDirection::Right => {
+            let (_, max_col) = used_extent(sheet);
+            for row in range.start_row..=range.end_row {
+                let moved: Vec<((u32, u32), Cell)> = (range.start_col..=max_col)
+                    .filter_map(|c| {
+                        sheet
+                            .cells
+                            .remove(&(row, c))
+                            .map(|cell| ((row, c + width), cell))
+                    })
+                    .collect();
+                for (key, cell) in moved {
+                    sheet.cells.insert(key, cell);
+                }
+            }
+        }
+        ShiftDirection::Up | ShiftDirection::Left => {
+            return Err(SheetOpError::InvalidRange {
+                start_row: range.start_row,
+                start_col: range.start_col,
+                end_row: range.end_row,
+                end_col: range.end_col,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Delete the cells in `range`, sliding the cells beyond the range's far edge
+/// into the gap (Excel's "Delete cells"). Only Up/Left are legal.
+fn apply_delete_cells(
+    sheet: &mut Sheet,
+    range: &Range2d,
+    shift: ShiftDirection,
+) -> SheetOpResult<()> {
+    if range.start_row > range.end_row || range.start_col > range.end_col {
+        return Err(SheetOpError::InvalidRange {
+            start_row: range.start_row,
+            start_col: range.start_col,
+            end_row: range.end_row,
+            end_col: range.end_col,
+        });
+    }
+    if merges_intersect(sheet, range) {
+        return Err(SheetOpError::InvalidMerge {
+            reason: "delete cells would cut through a merged cell (unmerge first)".to_string(),
+        });
+    }
+    let height = range.end_row - range.start_row + 1;
+    let width = range.end_col - range.start_col + 1;
+    match shift {
+        // The gap closes upward: cells below the range slide up by the range height.
+        ShiftDirection::Up => {
+            clear_range(sheet, range);
+            let (max_row, _) = used_extent(sheet);
+            for col in range.start_col..=range.end_col {
+                let moved: Vec<((u32, u32), Cell)> = (range.end_row + 1..=max_row)
+                    .filter_map(|r| {
+                        sheet
+                            .cells
+                            .remove(&(r, col))
+                            .map(|c| ((r - height, col), c))
+                    })
+                    .collect();
+                for (key, cell) in moved {
+                    sheet.cells.insert(key, cell);
+                }
+            }
+        }
+        // The gap closes leftward: cells right of the range slide left.
+        ShiftDirection::Left => {
+            clear_range(sheet, range);
+            let (_, max_col) = used_extent(sheet);
+            for row in range.start_row..=range.end_row {
+                let moved: Vec<((u32, u32), Cell)> = (range.end_col + 1..=max_col)
+                    .filter_map(|c| {
+                        sheet
+                            .cells
+                            .remove(&(row, c))
+                            .map(|cell| ((row, c - width), cell))
+                    })
+                    .collect();
+                for (key, cell) in moved {
+                    sheet.cells.insert(key, cell);
+                }
+            }
+        }
+        ShiftDirection::Down | ShiftDirection::Right => {
+            return Err(SheetOpError::InvalidRange {
+                start_row: range.start_row,
+                start_col: range.start_col,
+                end_row: range.end_row,
+                end_col: range.end_col,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Remove every cell inside `range` (helper for the cell-shift ops).
+fn clear_range(sheet: &mut Sheet, range: &Range2d) {
+    let keys: Vec<(u32, u32)> = sheet
+        .cells
+        .keys()
+        .filter(|(r, c)| {
+            *r >= range.start_row
+                && *r <= range.end_row
+                && *c >= range.start_col
+                && *c <= range.end_col
+        })
+        .cloned()
+        .collect();
+    for key in keys {
+        sheet.cells.remove(&key);
+    }
+}
+
+/// The destination range a pivot would write, computed from the sheet's current
+/// source data (used by the F-146 protection check before applying).
+fn pivot_destination_range(
+    sheet: &Sheet,
+    source: &Range2d,
+    config: &crate::pivot::PivotTableConfig,
+    at_row: u32,
+    at_col: u32,
+) -> Range2d {
+    let mut data: Vec<Vec<CellValue>> = Vec::new();
+    for row in source.start_row..=source.end_row {
+        let mut row_vals = Vec::new();
+        for col in source.start_col..=source.end_col {
+            row_vals.push(
+                sheet
+                    .cells
+                    .get(&(row, col))
+                    .map(|c| c.value.clone())
+                    .unwrap_or(CellValue::Empty),
+            );
+        }
+        data.push(row_vals);
+    }
+    let result = create_pivot(config, &data);
+    let (height, width) = pivot_grid_extent(&result);
+    Range2d::new(
+        at_row,
+        at_col,
+        at_row.saturating_add(height.saturating_sub(1)),
+        at_col.saturating_add(width.saturating_sub(1)),
+    )
+}
+
+/// The (height, width) of the pivot result grid the engine produces.
+fn pivot_grid_extent(result: &crate::pivot::PivotResult) -> (u32, u32) {
+    let height = result.column_headers.len() + result.data.len() + 1; // + col grand-total row
+    let row_levels = result.row_headers.first().map(|h| h.len()).unwrap_or(0) as u32;
+    let data_cols = result.data.first().map(|r| r.len()).unwrap_or(0) as u32;
+    (height as u32, row_levels + data_cols + 1) // + grand-total column
+}
+
+/// Write a pivot result grid at `at` (top-left), grand totals included:
+/// the row-field names head the label columns, then the column headers,
+/// one row per row-key with its grand total, and a final grand-total row.
+/// Plain values — the pivot result is static, not formulas.
+fn write_pivot_grid(
+    sheet: &mut Sheet,
+    at: (u32, u32),
+    result: &crate::pivot::PivotResult,
+    config: &crate::pivot::PivotTableConfig,
+) {
+    let raw_of = |v: &CellValue| -> Option<String> {
+        match v {
+            CellValue::Empty => None,
+            other => Some(other.to_string()),
+        }
+    };
+    let put = |sheet: &mut Sheet, r: u32, c: u32, raw: Option<String>| {
+        if let Some(raw) = raw {
+            let (value, formula) = parse_raw_value(&raw);
+            sheet.cells.insert(
+                (r, c),
+                Cell {
+                    raw,
+                    value,
+                    formula,
+                    style: CellStyle::default(),
+                },
+            );
+        }
+    };
+    let (_, width) = pivot_grid_extent(result);
+    let row_levels = result.row_headers.first().map(|h| h.len()).unwrap_or(0);
+    let field_names: Vec<&String> = config
+        .row_fields
+        .iter()
+        .take(row_levels)
+        .map(|f| &f.name)
+        .collect();
+    let mut r = at.0;
+    let mut names_written = false;
+    // column header rows (indented over the row-label columns); the FIRST one
+    // also carries the row-field names in its label columns (the corner cell)
+    for header_row in &result.column_headers {
+        if !names_written {
+            for (j, name) in field_names.iter().enumerate() {
+                put(sheet, r, at.1 + j as u32, Some((*name).clone()));
+            }
+            names_written = true;
+        }
+        for (i, label) in header_row.iter().enumerate() {
+            put(
+                sheet,
+                r,
+                at.1 + row_levels as u32 + i as u32,
+                Some(label.clone()),
+            );
+        }
+        r += 1;
+    }
+    if !names_written {
+        for (j, name) in field_names.iter().enumerate() {
+            put(sheet, r, at.1 + j as u32, Some((*name).clone()));
+        }
+        r += 1;
+    }
+    // data rows: row labels + values + row grand total
+    for (i, (labels, values)) in result.row_headers.iter().zip(&result.data).enumerate() {
+        for (j, label) in labels.iter().enumerate() {
+            put(sheet, r, at.1 + j as u32, Some(label.clone()));
+        }
+        for (j, v) in values.iter().enumerate() {
+            put(sheet, r, at.1 + row_levels as u32 + j as u32, raw_of(v));
+        }
+        put(
+            sheet,
+            r,
+            at.1 + width - 1,
+            raw_of(result.row_grand_totals.get(i).unwrap_or(&CellValue::Empty)),
+        );
+        r += 1;
+    }
+    // grand-total row: labels under the row-label columns, totals under the data columns
+    for j in 0..row_levels {
+        let label = if j == 0 { "Grand Total" } else { "" };
+        put(sheet, r, at.1 + j as u32, Some(label.to_string()));
+    }
+    for (j, v) in result.col_grand_totals.iter().enumerate() {
+        put(sheet, r, at.1 + row_levels as u32 + j as u32, raw_of(v));
+    }
+    put(sheet, r, at.1 + width - 1, raw_of(&result.grand_total));
+}
+
 /// Apply a SheetOp to a specific Sheet.
 pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
     match op {
@@ -210,10 +527,10 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             // Shift cells above the deletion up
             shift_cells_vertical(&mut sheet.cells, *row + *count, *count, -(*count as i64));
 
-            // Shift row heights
+            // Shift row heights (only rows BELOW the deleted span move up)
             let mut new_heights = BTreeMap::new();
             for (r, height) in &sheet.row_heights {
-                if *r >= *row {
+                if *r >= *row + *count {
                     new_heights.insert(r - count, *height);
                 }
             }
@@ -270,10 +587,10 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             // Shift cells to the left
             shift_cells_horizontal(&mut sheet.cells, *col + *count, *count, -(*count as i64));
 
-            // Shift column widths
+            // Shift column widths (only columns RIGHT of the deleted span move left)
             let mut new_widths = BTreeMap::new();
             for (c, width) in &sheet.col_widths {
-                if *c >= *col {
+                if *c >= *col + *count {
                     new_widths.insert(c - count, *width);
                 }
             }
@@ -450,6 +767,60 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             sheet.frozen = None;
             Ok(())
         }
+        SheetOp::InsertCells { range, shift } => apply_insert_cells(sheet, range, *shift),
+        SheetOp::DeleteCells { range, shift } => apply_delete_cells(sheet, range, *shift),
+        SheetOp::SetAutoFilter { filter } => {
+            if filter.range.start_row > filter.range.end_row
+                || filter.range.start_col > filter.range.end_col
+            {
+                return Err(SheetOpError::InvalidRange {
+                    start_row: filter.range.start_row,
+                    start_col: filter.range.start_col,
+                    end_row: filter.range.end_row,
+                    end_col: filter.range.end_col,
+                });
+            }
+            sheet.autofilter = Some(filter.clone());
+            Ok(())
+        }
+        SheetOp::ClearAutoFilter => {
+            sheet.autofilter = None;
+            Ok(())
+        }
+        SheetOp::ApplyPivot { source, config, at } => {
+            if source.start_row > source.end_row || source.start_col > source.end_col {
+                return Err(SheetOpError::InvalidRange {
+                    start_row: source.start_row,
+                    start_col: source.start_col,
+                    end_row: source.end_row,
+                    end_col: source.end_col,
+                });
+            }
+            // Read the source grid (row 0 = headers) from the sheet's current values.
+            let mut data: Vec<Vec<CellValue>> = Vec::new();
+            for row in source.start_row..=source.end_row {
+                let mut row_vals =
+                    Vec::with_capacity((source.end_col - source.start_col + 1) as usize);
+                for col in source.start_col..=source.end_col {
+                    row_vals.push(
+                        sheet
+                            .cells
+                            .get(&(row, col))
+                            .map(|c| c.value.clone())
+                            .unwrap_or(CellValue::Empty),
+                    );
+                }
+                data.push(row_vals);
+            }
+            if data.len() < 2 {
+                return Err(SheetOpError::InvalidSort {
+                    reason: "pivot source has a header row but no data rows".to_string(),
+                });
+            }
+            let result = create_pivot(config, &data);
+            write_pivot_grid(sheet, *at, &result, config);
+            Ok(())
+        }
         SheetOp::RenameSheet { .. } => {
             // Cannot rename from SheetOp context (needs Workbook)
             Err(SheetOpError::InvalidMerge {
@@ -474,6 +845,22 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
                 reason: "SetSheetVisibility must be applied to Workbook".to_string(),
             })
         }
+        SheetOp::SetPageSetup { print } => {
+            sheet.print = Some(*print);
+            Ok(())
+        }
+        SheetOp::SetValidation { rule } => {
+            // Same type over the same range = a re-author, not a duplicate.
+            sheet
+                .validations
+                .retain(|r| r.range != rule.range || r.validation_type != rule.validation_type);
+            sheet.validations.push(rule.clone());
+            Ok(())
+        }
+        SheetOp::ClearValidations { range } => {
+            sheet.validations.retain(|r| !r.range.overlaps(range));
+            Ok(())
+        }
     }
 }
 
@@ -491,6 +878,13 @@ enum OpTouchedRegion {
     /// These modify the structure but for F-146 minimal enforcement we allow them through
     /// as they don't write cell VALUES directly
     Structural,
+    /// A pivot writes a computed grid at `at` — its extent depends on the sheet's
+    /// source data, so the destination range is computed on demand.
+    Pivot {
+        source: Range2d,
+        config: crate::pivot::PivotTableConfig,
+        at: (u32, u32),
+    },
 }
 
 /// Compute the region of cells that a SheetOp would touch.
@@ -538,6 +932,18 @@ fn op_touched_region(op: &SheetOp) -> Option<OpTouchedRegion> {
         SheetOp::AddSheet { .. } => None,
         SheetOp::RemoveSheet { .. } => None,
         SheetOp::SetSheetVisibility { .. } => None,
+        SheetOp::SetPageSetup { .. } => None,
+        SheetOp::InsertCells { range, .. } => Some(OpTouchedRegion::Range(range.clone())),
+        SheetOp::DeleteCells { range, .. } => Some(OpTouchedRegion::Range(range.clone())),
+        SheetOp::SetAutoFilter { .. } => None,
+        SheetOp::ClearAutoFilter => None,
+        SheetOp::SetValidation { .. } => None,
+        SheetOp::ClearValidations { .. } => None,
+        SheetOp::ApplyPivot { source, config, at } => Some(OpTouchedRegion::Pivot {
+            source: source.clone(),
+            config: config.clone(),
+            at: *at,
+        }),
     }
 }
 
@@ -581,6 +987,11 @@ fn is_op_allowed(sheet: &Sheet, edit_ranges: &[EditRange], region: &OpTouchedReg
             // They modify structure but don't write cell VALUES directly
             // This is the "minimal honest slice" decision documented in the task
             true
+        }
+        OpTouchedRegion::Pivot { source, config, at } => {
+            // The pivot destination depends on the source data — compute its extent.
+            let dest = pivot_destination_range(sheet, source, config, at.0, at.1);
+            super::model::range_is_fully_allowed(&sheet.protection, edit_ranges, &dest)
         }
     }
 }
@@ -641,6 +1052,16 @@ fn is_op_allowed_for_user(
             )
         }
         OpTouchedRegion::Structural => true,
+        OpTouchedRegion::Pivot { source, config, at } => {
+            let dest = pivot_destination_range(sheet, source, config, at.0, at.1);
+            super::model::range_is_fully_allowed_for_user(
+                &sheet.protection,
+                edit_ranges,
+                &dest,
+                user,
+                groups,
+            )
+        }
     }
 }
 
@@ -768,6 +1189,10 @@ pub fn apply_to_workbook(wb: &mut Workbook, op: &SheetOp) -> SheetOpResult {
 
             if let Some(sheet) = wb.sheets.iter_mut().find(|s| s.name == *old_name) {
                 sheet.name = new_name.clone();
+                // Excel semantics: a rename rewrites every formula that references
+                // the old name, so other sheets' refs stay intact (=Sheet1!A1 →
+                // =Budget!A1) instead of dangling on a sheet that no longer exists.
+                rewrite_sheet_refs(wb, old_name, new_name);
                 wb.revision += 1;
                 Ok(())
             } else {
@@ -825,6 +1250,72 @@ pub fn apply_to_workbook(wb: &mut Workbook, op: &SheetOp) -> SheetOpResult {
                     index: wb.active_sheet,
                     max: 0,
                 })
+            }
+        }
+    }
+}
+
+/// Rewrite every formula reference from `old` to `new` across the workbook's
+/// cells (`=Sheet1!A1` → `=Budget!A1`, `'Old Name'!A1:B2` → `'New Name'!A1:B2`).
+/// Best-effort, like Excel: the bare form only fires when `old` is a whole
+/// token (it must be followed by `!` and preceded by nothing that extends a
+/// longer name), so renaming `Sheet1` never touches `Sheet10!`, and a quoted
+/// reference is matched exactly. A rewritten cell is re-parsed so its stored
+/// formula AST carries the new name too.
+fn rewrite_sheet_refs(wb: &mut Workbook, old: &str, new: &str) {
+    let quoted_old = format!("'{old}'!");
+    let bare_old = format!("{old}!");
+    let ref_new = if new.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && new.chars().all(|c| c.is_alphanumeric() || c == '_')
+    {
+        format!("{new}!")
+    } else {
+        format!("'{new}'!")
+    };
+    for sheet in &mut wb.sheets {
+        let keys: Vec<(u32, u32)> = sheet.cells.keys().copied().collect();
+        for key in keys {
+            let Some(cell) = sheet.cells.get_mut(&key) else {
+                continue;
+            };
+            if !cell.raw.contains(old) {
+                continue;
+            }
+            let raw = cell.raw.clone();
+            let mut out = String::with_capacity(raw.len());
+            let mut prev: Option<char> = None;
+            let mut i = 0usize;
+            let mut changed = false;
+            while i < raw.len() {
+                if raw[i..].starts_with(&quoted_old) {
+                    // A simple new name loses the quotes, exactly like Excel.
+                    out.push_str(&ref_new);
+                    i += quoted_old.len();
+                    changed = true;
+                    prev = Some('!');
+                    continue;
+                }
+                let prev_extendable = match prev {
+                    Some(c) => c.is_alphanumeric() || c == '_' || c == '\'',
+                    None => false,
+                };
+                if raw[i..].starts_with(&bare_old) && !prev_extendable {
+                    out.push_str(&ref_new);
+                    i += bare_old.len();
+                    changed = true;
+                    prev = Some('!');
+                    continue;
+                }
+                let ch = raw[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                prev = Some(ch);
+                i += ch.len_utf8();
+            }
+            if changed {
+                let (value, formula) = parse_raw_value(&out);
+                cell.raw = out;
+                cell.value = value;
+                cell.formula = formula;
             }
         }
     }
@@ -979,6 +1470,64 @@ pub fn invert_sheetop(op: &SheetOp, _sheet: &Sheet) -> SheetOp {
                 visible: !*visible,
             }
         }
+        SheetOp::SetPageSetup { .. } => {
+            // The inverse would restore the previous setup; the app's undo uses
+            // serialized snapshots, so the engine keeps a best-effort default.
+            SheetOp::SetPageSetup {
+                print: SheetPrint::default(),
+            }
+        }
+        SheetOp::InsertCells { range, shift } => {
+            // Inverse: delete the same extent with the opposite shift — the gap
+            // closes and the displaced content slides back exactly.
+            SheetOp::DeleteCells {
+                range: range.clone(),
+                shift: shift.inverse(),
+            }
+        }
+        SheetOp::DeleteCells { range, shift } => {
+            // Inverse: re-insert the same extent with the opposite shift.
+            SheetOp::InsertCells {
+                range: range.clone(),
+                shift: shift.inverse(),
+            }
+        }
+        SheetOp::SetAutoFilter { .. } => SheetOp::ClearAutoFilter,
+        SheetOp::ClearAutoFilter => {
+            // The previous filter's range isn't recorded in the op; the
+            // placeholder is over an empty range (byte-snapshot undo in the app
+            // restores the real filter).
+            SheetOp::SetAutoFilter {
+                filter: super::model::AutoFilter {
+                    range: Range2d::new(0, 0, 0, 0),
+                    filters: BTreeMap::new(),
+                },
+            }
+        }
+        SheetOp::SetValidation { rule } => SheetOp::ClearValidations {
+            range: rule.range.clone(),
+        },
+        SheetOp::ClearValidations { range } => {
+            // The removed rules aren't recorded in the op; the placeholder rule
+            // covers nothing the app relies on (byte-snapshot undo in the app
+            // restores the real rules).
+            SheetOp::SetValidation {
+                rule: super::validation::DataValidation::whole_number(
+                    range.clone(),
+                    super::validation::ValidationOperator::Between,
+                    "0",
+                    Some("0"),
+                ),
+            }
+        }
+        SheetOp::ApplyPivot { source, config, at } => {
+            // Inverse would need the source data to size the written grid; clear
+            // the target cell (the app's byte-snapshot undo restores fully).
+            let _ = (source, config);
+            SheetOp::Clear {
+                range: Range2d::new(at.0, at.1, at.0, at.1),
+            }
+        }
     }
 }
 
@@ -1116,6 +1665,10 @@ fn parse_raw_value(raw: &str) -> (CellValue, Option<wo_formula::ast::Expr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Orientation, PaperSize, SheetMargins, SheetPrint};
+
+    use crate::model::AutoFilter;
+    use crate::model::SheetProtection;
 
     // Test 1: SetCell apply
     #[test]
@@ -2082,5 +2635,494 @@ mod tests {
         };
         let result = apply_to_sheet_protected_for_user(&mut sheet, &edit_ranges, &op, None, &[]);
         assert!(result.is_ok(), "protection disabled should allow all");
+    }
+
+    // ── print/page-setup model (SheetPrint) ─────────────────────────────────
+
+    #[test]
+    fn test_set_page_setup_applies_to_active_sheet() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        assert!(
+            wb.sheets[0].print.is_none(),
+            "fresh sheet has no print setup"
+        );
+
+        let print = SheetPrint {
+            paper: PaperSize::A4,
+            orientation: Orientation::Landscape,
+            margins: SheetMargins::narrow(),
+        };
+        apply_to_workbook(&mut wb, &SheetOp::SetPageSetup { print }).unwrap();
+        assert_eq!(wb.sheets[0].print, Some(print));
+        assert_eq!(wb.revision, 1, "the op bumps the revision like every op");
+
+        // A second sheet keeps its own (unset) setup — per-sheet model.
+        wb.add_sheet(Sheet::new("Sheet2"));
+        assert!(wb.sheets[1].print.is_none());
+    }
+
+    #[test]
+    fn test_sheet_print_model_helpers() {
+        // ECMA-376 paper codes both ways.
+        assert_eq!(PaperSize::A4.code(), 9);
+        assert_eq!(PaperSize::from_code(9), Some(PaperSize::A4));
+        assert_eq!(PaperSize::from_code(1), Some(PaperSize::Letter));
+        assert_eq!(PaperSize::from_code(42), None);
+        // Names and codes parse; junk does not.
+        assert_eq!(PaperSize::parse("a4"), Some(PaperSize::A4));
+        assert_eq!(PaperSize::parse("Letter"), Some(PaperSize::Letter));
+        assert_eq!(PaperSize::parse("9"), Some(PaperSize::A4));
+        assert_eq!(PaperSize::parse("jumbo"), None);
+        // Orientation parse + flip + labels.
+        assert_eq!(
+            Orientation::parse("Landscape"),
+            Some(Orientation::Landscape)
+        );
+        assert_eq!(Orientation::Portrait.flip(), Orientation::Landscape);
+        assert_eq!(Orientation::Landscape.label(), "landscape");
+        // Default = A4 portrait with Excel's Normal margins.
+        let d = SheetPrint::default();
+        assert_eq!(d.paper, PaperSize::A4);
+        assert_eq!(d.orientation, Orientation::Portrait);
+        assert_eq!(d.margins, SheetMargins::normal());
+        // describe() follows the orientation: portrait 210×297, landscape 297×210.
+        assert_eq!(d.describe(), "A4 portrait (210×297 mm)");
+        let land = SheetPrint {
+            orientation: Orientation::Landscape,
+            ..SheetPrint::default()
+        };
+        assert_eq!(land.describe(), "A4 landscape (297×210 mm)");
+        // serde round trip keeps the whole setup (the undo bytes are xlsx, but
+        // the model itself must serde cleanly).
+        let json = serde_json::to_string(&land).unwrap();
+        assert_eq!(serde_json::from_str::<SheetPrint>(&json).unwrap(), land);
+    }
+
+    #[test]
+    fn test_delete_row_col_at_origin_does_not_overflow_widths() {
+        // the fixture shape: widths/heights set including column/row 0, delete at 0
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("a"));
+        sheet.set_col_width(0, 84.0);
+        sheet.set_col_width(3, 56.0);
+        sheet.set_row_height(0, 24.0);
+        wb.add_sheet(sheet);
+
+        apply_to_workbook(&mut wb, &SheetOp::DeleteCol { col: 0, count: 1 })
+            .expect("delete column 0 must not panic on the width shift");
+        let s = &wb.sheets[0];
+        assert!(
+            !s.col_widths.contains_key(&0),
+            "the deleted column's width is gone"
+        );
+        assert_eq!(s.col_widths.get(&2), Some(&56.0), "column 3 slid to 2");
+
+        apply_to_workbook(&mut wb, &SheetOp::DeleteRow { row: 0, count: 1 })
+            .expect("delete row 0 must not panic on the height shift");
+        let s = &wb.sheets[0];
+        assert!(
+            !s.row_heights.contains_key(&0),
+            "the deleted row's height is gone"
+        );
+    }
+
+    // ── insert/delete cells (the shift-cells range ops) ──────────────────────
+
+    #[test]
+    fn test_insert_cells_down_displaces_the_selection() {
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("h"));
+        sheet.set_cell(1, 0, Cell::with_text("a"));
+        sheet.set_cell(2, 0, Cell::with_text("b"));
+        sheet.set_cell(3, 0, Cell::with_num(4.0));
+        wb.add_sheet(sheet);
+
+        // insert 2 empty cells at A2:A3 — everything from A2 down slides down 2
+        let op = SheetOp::InsertCells {
+            range: Range2d::new(1, 0, 2, 0),
+            shift: ShiftDirection::Down,
+        };
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let s = &wb.sheets[0];
+        assert_eq!(s.get_cell(0, 0).unwrap().raw, "h");
+        assert!(s.get_cell(1, 0).is_none(), "the inserted gap is empty");
+        assert!(s.get_cell(2, 0).is_none(), "the inserted gap is empty");
+        assert_eq!(s.get_cell(3, 0).unwrap().raw, "a");
+        assert_eq!(s.get_cell(4, 0).unwrap().raw, "b");
+        assert_eq!(s.get_cell(5, 0).unwrap().value, CellValue::Num(4.0));
+        // a column OUTSIDE the range keeps its rows
+        assert!(s.cells.keys().all(|(r, c)| *c == 0 || *r == 0));
+    }
+
+    #[test]
+    fn test_insert_cells_right_scopes_to_the_rows() {
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("A"));
+        sheet.set_cell(0, 1, Cell::with_text("B"));
+        sheet.set_cell(0, 2, Cell::with_text("C"));
+        sheet.set_cell(1, 0, Cell::with_text("x"));
+        wb.add_sheet(sheet);
+
+        let op = SheetOp::InsertCells {
+            range: Range2d::new(0, 0, 0, 0),
+            shift: ShiftDirection::Right,
+        };
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let s = &wb.sheets[0];
+        assert!(s.get_cell(0, 0).is_none(), "gap at A1");
+        assert_eq!(s.get_cell(0, 1).unwrap().raw, "A");
+        assert_eq!(s.get_cell(0, 2).unwrap().raw, "B");
+        assert_eq!(s.get_cell(0, 3).unwrap().raw, "C");
+        // row 2 is untouched by a row-1 insert
+        assert_eq!(s.get_cell(1, 0).unwrap().raw, "x");
+    }
+
+    #[test]
+    fn test_delete_cells_up_closes_the_gap() {
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("a"));
+        sheet.set_cell(1, 0, Cell::with_text("GONE"));
+        sheet.set_cell(2, 0, Cell::with_text("b"));
+        sheet.set_cell(3, 0, Cell::with_text("c"));
+        wb.add_sheet(sheet);
+
+        let op = SheetOp::DeleteCells {
+            range: Range2d::new(1, 0, 1, 0),
+            shift: ShiftDirection::Up,
+        };
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let s = &wb.sheets[0];
+        assert_eq!(s.get_cell(0, 0).unwrap().raw, "a");
+        assert_eq!(s.get_cell(1, 0).unwrap().raw, "b");
+        assert_eq!(s.get_cell(2, 0).unwrap().raw, "c");
+        assert!(s.get_cell(3, 0).is_none(), "the tail row emptied out");
+    }
+
+    #[test]
+    fn test_insert_cells_inverts_exactly() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("a"));
+        sheet.set_cell(1, 0, Cell::with_text("b"));
+        let before = sheet.clone();
+
+        let op = SheetOp::InsertCells {
+            range: Range2d::new(0, 0, 0, 1),
+            shift: ShiftDirection::Down,
+        };
+        apply_to_sheet(&mut sheet, &op).unwrap();
+        assert_ne!(sheet, before);
+        let inv = invert_sheetop(&op, &sheet);
+        apply_to_sheet(&mut sheet, &inv).unwrap();
+        assert_eq!(sheet, before, "insert + its inverse restores the sheet");
+    }
+
+    #[test]
+    fn test_insert_cells_refuses_bad_direction_and_merges() {
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("a"));
+        wb.add_sheet(sheet);
+
+        // insert shifting Up is not a valid Excel move — refuse honestly
+        let op = SheetOp::InsertCells {
+            range: Range2d::new(0, 0, 0, 0),
+            shift: ShiftDirection::Up,
+        };
+        assert!(apply_to_workbook(&mut wb, &op).is_err());
+
+        // a merge intersecting the range refuses (Excel: "can't do that to a
+        // merged cell")
+        let mut wb2 = Workbook::new();
+        let mut sheet2 = Sheet::new("Sheet1");
+        sheet2.merges.push(MergeRange::new(0, 0, 1, 1));
+        wb2.add_sheet(sheet2);
+        let op2 = SheetOp::DeleteCells {
+            range: Range2d::new(1, 1, 1, 1),
+            shift: ShiftDirection::Up,
+        };
+        let err = apply_to_workbook(&mut wb2, &op2).unwrap_err();
+        assert!(err.to_string().contains("merged cell"), "{err}");
+    }
+
+    #[test]
+    fn test_delete_cells_is_blocked_by_protection() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("a"));
+        sheet.protection = SheetProtection::enabled();
+        let edit_ranges: Vec<EditRange> = vec![];
+        let op = SheetOp::DeleteCells {
+            range: Range2d::new(0, 0, 0, 0),
+            shift: ShiftDirection::Up,
+        };
+        let res = apply_to_sheet_protected(&mut sheet, &edit_ranges, &op);
+        assert!(matches!(res, Err(SheetOpError::Protected)));
+    }
+
+    // ── autofilter (Data → Filter) ───────────────────────────────────────────
+
+    #[test]
+    fn test_set_and_clear_autofilter_round_trip() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let op = SheetOp::SetAutoFilter {
+            filter: AutoFilter::over(Range2d::new(0, 0, 3, 2)),
+        };
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let af = wb.sheets[0].autofilter.as_ref().expect("filter installed");
+        assert_eq!(af.range, Range2d::new(0, 0, 3, 2));
+        apply_to_workbook(&mut wb, &SheetOp::ClearAutoFilter).unwrap();
+        assert!(wb.sheets[0].autofilter.is_none());
+        // the inverse of SetAutoFilter is ClearAutoFilter
+        assert!(matches!(
+            invert_sheetop(&op, &wb.sheets[0]),
+            SheetOp::ClearAutoFilter
+        ));
+    }
+
+    #[test]
+    fn test_autofilter_row_passes_applies_column_criteria() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("Region"));
+        sheet.set_cell(1, 0, Cell::with_text("East"));
+        sheet.set_cell(2, 0, Cell::with_text("West"));
+        sheet.set_cell(3, 0, Cell::with_text("East"));
+        let mut af = AutoFilter::over(Range2d::new(0, 0, 3, 0));
+        af.filters.insert(
+            0,
+            super::super::model::AutoFilterCriteria::Values {
+                values: vec!["East".to_string()],
+            },
+        );
+        assert!(!af.row_passes(&sheet, 0), "header row is data, not kept");
+        assert!(af.row_passes(&sheet, 1));
+        assert!(!af.row_passes(&sheet, 2));
+        assert!(af.row_passes(&sheet, 3));
+        // rows outside the range never pass
+        assert!(!af.row_passes(&sheet, 9));
+    }
+
+    #[test]
+    fn test_set_autofilter_refuses_an_inverted_range() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let op = SheetOp::SetAutoFilter {
+            filter: AutoFilter::over(Range2d::new(5, 0, 2, 2)),
+        };
+        assert!(apply_to_workbook(&mut wb, &op).is_err());
+    }
+
+    // ── data validation (SetValidation stores a real rule; validate_cell enforces it) ──
+
+    #[test]
+    fn test_set_validation_stores_the_rule_and_clear_validations_removes_it() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let rule = crate::validation::DataValidation::whole_number(
+            Range2d::new(0, 0, 4, 1),
+            crate::validation::ValidationOperator::Between,
+            "0",
+            Some("100"),
+        );
+        let describe = rule.describe();
+        assert_eq!(describe, "whole number between 0 and 100");
+        apply_to_workbook(&mut wb, &SheetOp::SetValidation { rule }).unwrap();
+        assert_eq!(
+            wb.sheets[0].validations.len(),
+            1,
+            "the rule is in the model"
+        );
+        // Re-applying the same type over the same range replaces, not duplicates.
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::SetValidation {
+                rule: crate::validation::DataValidation::whole_number(
+                    Range2d::new(0, 0, 4, 1),
+                    crate::validation::ValidationOperator::Between,
+                    "1",
+                    Some("9"),
+                ),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[0].validations.len(), 1);
+        // A violating input is rejected BY THE MODEL'S OWN rules.
+        let bad = Cell::with_num(150.0);
+        assert!(
+            !crate::validation::is_valid(Some(&bad), 2, 0, &wb.sheets[0].validations),
+            "150 violates whole-number 1..9"
+        );
+        let good = Cell::with_num(5.0);
+        assert!(crate::validation::is_valid(
+            Some(&good),
+            2,
+            0,
+            &wb.sheets[0].validations
+        ));
+        // Clear drops every rule overlapping the range.
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::ClearValidations {
+                range: Range2d::new(0, 0, 1, 0),
+            },
+        )
+        .unwrap();
+        assert!(wb.sheets[0].validations.is_empty());
+    }
+
+    #[test]
+    fn test_set_validation_is_empty_serialization_stable() {
+        // A sheet without rules must serialize exactly as before the field existed.
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        let plain = serde_json::to_string(&wb.sheets[0]).unwrap();
+        assert!(!plain.contains("validations"), "{plain}");
+        wb.sheets[0]
+            .validations
+            .push(crate::validation::DataValidation::list(
+                Range2d::new(0, 0, 0, 0),
+                "Yes,No",
+            ));
+        let with_rules = serde_json::to_string(&wb.sheets[0]).unwrap();
+        assert!(with_rules.contains("validations"), "{with_rules}");
+        assert!(!with_rules.contains("whole_number"), "{with_rules}");
+        assert!(with_rules.contains("\"list\""), "{with_rules}");
+    }
+
+    // ── rename rewrites cross-sheet refs (Excel semantics) ────────────────────
+
+    #[test]
+    fn test_rename_sheet_rewrites_other_sheets_refs_and_keeps_them_evaluating() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        wb.add_sheet(Sheet::new("Sheet2"));
+        wb.sheets[0].set_cell(0, 0, Cell::with_num(6.0));
+        // Sheet2 references Sheet1 — bare and quoted and range forms.
+        wb.sheets[1].set_cell(0, 0, Cell::with_text("=Sheet1!A1"));
+        wb.sheets[1].set_cell(1, 0, Cell::with_text("='Sheet1'!A1"));
+        wb.sheets[1].set_cell(2, 0, Cell::with_text("=SUM(Sheet1!A1:A2)"));
+        wb.sheets[1].set_cell(3, 0, Cell::with_text("=Sheet10!A1"));
+        wb.sheets[1].set_cell(4, 0, Cell::with_text("='MySheet1'!A1"));
+
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::RenameSheet {
+                old_name: "Sheet1".into(),
+                new_name: "Budget".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[0].name, "Budget");
+        let raws: Vec<String> = (0..5)
+            .map(|r| wb.sheets[1].cell_value_string(r, 0))
+            .collect();
+        assert_eq!(raws[0], "=Budget!A1", "bare ref rewritten");
+        assert_eq!(raws[1], "=Budget!A1", "quoted ref rewritten");
+        assert_eq!(raws[2], "=SUM(Budget!A1:A2)", "range ref rewritten");
+        assert_eq!(raws[3], "=Sheet10!A1", "a longer name is NOT rewritten");
+        assert_eq!(
+            raws[4], "='MySheet1'!A1",
+            "a quoted superstring is NOT rewritten"
+        );
+        // The rewritten cell's stored AST carries the new name, so the formula
+        // still evaluates against the renamed sheet (the engine's sheet-aware
+        // evaluator resolves `Budget!A1` through the model).
+        let ectx = crate::formula_eval::WorkbookEvalContext::with_sheet(&wb, "Sheet2");
+        let expr = crate::formula_eval::parse_reference_string("Budget!A1").unwrap();
+        let v = crate::formula_eval::eval_with_context(&expr, &ectx).unwrap();
+        assert_eq!(
+            v,
+            wo_formula::ast::CellValue::Num(6.0),
+            "the rewritten ref still resolves"
+        );
+    }
+
+    #[test]
+    fn test_rename_to_a_spaced_name_requotes_the_refs() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Data"));
+        wb.add_sheet(Sheet::new("Calc"));
+        wb.sheets[1].set_cell(0, 0, Cell::with_text("=Data!A1"));
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::RenameSheet {
+                old_name: "Data".into(),
+                new_name: "My Data".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(wb.sheets[1].cell_value_string(0, 0), "='My Data'!A1");
+    }
+
+    // ── pivot (ApplyPivot writes the computed grid) ──────────────────────────
+
+    fn pivot_source_sheet() -> Sheet {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("Region"));
+        sheet.set_cell(0, 1, Cell::with_text("Sales"));
+        sheet.set_cell(1, 0, Cell::with_text("East"));
+        sheet.set_cell(1, 1, Cell::with_num(10.0));
+        sheet.set_cell(2, 0, Cell::with_text("West"));
+        sheet.set_cell(2, 1, Cell::with_num(20.0));
+        sheet.set_cell(3, 0, Cell::with_text("East"));
+        sheet.set_cell(3, 1, Cell::with_num(5.0));
+        sheet
+    }
+
+    #[test]
+    fn test_apply_pivot_writes_a_summarized_grid() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(pivot_source_sheet());
+        let op = SheetOp::ApplyPivot {
+            source: Range2d::new(0, 0, 3, 1),
+            config: crate::pivot::PivotTableConfig::new(
+                vec![crate::pivot::PivotField::new("Region", 0)],
+                vec![],
+                vec![crate::pivot::PivotValueField::new(
+                    crate::pivot::PivotField::new("Sales", 1),
+                    crate::pivot::AggFunc::Sum,
+                )],
+            ),
+            at: (10, 0),
+        };
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let s = &wb.sheets[0];
+        // header + value label at the anchor
+        assert_eq!(s.get_cell(10, 0).unwrap().raw, "Region");
+        assert_eq!(s.get_cell(10, 1).unwrap().raw, "Sum of Sales");
+        // one row per region, values aggregated
+        assert_eq!(s.get_cell(11, 0).unwrap().raw, "East");
+        assert_eq!(s.get_cell(11, 1).unwrap().value, CellValue::Num(15.0));
+        assert_eq!(s.get_cell(12, 0).unwrap().raw, "West");
+        assert_eq!(s.get_cell(12, 1).unwrap().value, CellValue::Num(20.0));
+        // grand-total row closes the grid
+        assert_eq!(s.get_cell(13, 0).unwrap().raw, "Grand Total");
+        assert_eq!(s.get_cell(13, 1).unwrap().value, CellValue::Num(35.0));
+    }
+
+    #[test]
+    fn test_apply_pivot_refuses_headerless_source() {
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("only one row"));
+        wb.add_sheet(sheet);
+        let op = SheetOp::ApplyPivot {
+            source: Range2d::new(0, 0, 0, 0),
+            config: crate::pivot::PivotTableConfig::new(
+                vec![crate::pivot::PivotField::new("A", 0)],
+                vec![],
+                vec![crate::pivot::PivotValueField::new(
+                    crate::pivot::PivotField::new("A", 0),
+                    crate::pivot::AggFunc::Sum,
+                )],
+            ),
+            at: (5, 5),
+        };
+        let err = apply_to_workbook(&mut wb, &op).unwrap_err();
+        assert!(err.to_string().contains("no data rows"), "{err}");
     }
 }

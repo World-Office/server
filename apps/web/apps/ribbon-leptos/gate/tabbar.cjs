@@ -13,9 +13,11 @@ const url = process.argv[2];
   let failed = 0
   const check = async (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`); if (!ok) process.exitCode = 1; };
 
-  // One tab per word-ribbon.ts tab, in order (11 — Chart Design is last and unconditional)
+  // One tab per word-ribbon.ts default tab, in order (11). File is tab 0 (the OO Datei
+  // entry); Chart Design is contextual (only with a chart selected) so it is NOT in the
+  // default set. AI is the last always-visible tab.
   const tabs = page.locator('#ribbon-tabs [role=tab]');
-  const expectedLabels = ['Home', 'Insert', 'Draw', 'Layout', 'References', 'Collaboration', 'Protection', 'View', 'Plugins', 'AI', 'Chart Design'];
+  const expectedLabels = ['File', 'Home', 'Insert', 'Draw', 'Layout', 'References', 'Collaboration', 'Protection', 'View', 'Plugins', 'AI'];
   await check(`${expectedLabels.length} tabs with role=tab`, (await count('#ribbon-tabs [role=tab]')) === expectedLabels.length, `${await count('#ribbon-tabs [role=tab]')}`);
   for (let i = 0; i < expectedLabels.length; i++) {
     const label = await tabs.nth(i).textContent();
@@ -30,8 +32,8 @@ const url = process.argv[2];
   await check('Home has active class', (await tabs.filter({ hasText: 'Home' }).getAttribute('class')).includes('active'));
   await check('Home has tabindex=0', (await tabs.filter({ hasText: 'Home' }).getAttribute('tabindex')) === '0');
   
-  // Other tabs are not selected, tabindex=-1, no active class
-  for (const label of expectedLabels.slice(1)) {
+  // Tabs other than the default-selected Home are not selected, tabindex=-1, no active class
+  for (const label of expectedLabels.filter((l) => l !== 'Home')) {
     const tab = tabs.filter({ hasText: label });
     const sel = await tab.getAttribute('aria-selected');
     const idx = await tab.getAttribute('tabindex');
@@ -58,25 +60,25 @@ const url = process.argv[2];
   await check('ArrowRight from Insert: Draw selected', (await tabs.filter({ hasText: 'Draw' }).getAttribute('aria-selected')) === 'true');
   await check('ArrowRight from Insert: Draw has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-draw');
 
-  // Test End key
+  // Test End key: from Draw (index 3) it jumps to the last tab, AI (index 10).
   await page.keyboard.press('End');
-  await check('End: last tab (Chart Design) selected', (await tabs.filter({ hasText: 'Chart Design' }).getAttribute('aria-selected')) === 'true');
-  await check('End: last tab has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-chart-design');
+  await check('End: last tab (AI) selected', (await tabs.filter({ hasText: 'AI' }).getAttribute('aria-selected')) === 'true');
+  await check('End: last tab has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-ai');
 
-  // Test Home key
+  // Test Home key: it jumps to index 0, which is File (tab 1 is Home).
   await page.keyboard.press('Home');
-  await check('Home: Home selected', (await tabs.filter({ hasText: 'Home' }).getAttribute('aria-selected')) === 'true');
-  await check('Home: Home has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-home');
+  await check('Home key: first tab (File) selected', (await tabs.filter({ hasText: 'File' }).getAttribute('aria-selected')) === 'true');
+  await check('Home key: first tab has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-file');
 
-  // Test ArrowLeft from Home (should wrap to the last tab)
+  // Test ArrowLeft from File (index 0, wraps to index n-1): the last tab is AI.
   await page.keyboard.press('ArrowLeft');
-  await check('ArrowLeft from Home: last tab selected', (await tabs.filter({ hasText: 'Chart Design' }).getAttribute('aria-selected')) === 'true');
-  await check('ArrowLeft from Home: last tab has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-chart-design');
+  await check('ArrowLeft from File wraps: last tab (AI) selected', (await tabs.filter({ hasText: 'AI' }).getAttribute('aria-selected')) === 'true');
+  await check('ArrowLeft from File wraps: AI has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-ai');
 
-  // Test ArrowRight from the last tab (should wrap to Home)
+  // Test ArrowRight from AI (index n-1, wraps to index 0): File.
   await page.keyboard.press('ArrowRight');
-  await check('ArrowRight from last tab: Home selected', (await tabs.filter({ hasText: 'Home' }).getAttribute('aria-selected')) === 'true');
-  await check('ArrowRight from AI: Home has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-home');
+  await check('ArrowRight from AI wraps: first tab (File) selected', (await tabs.filter({ hasText: 'File' }).getAttribute('aria-selected')) === 'true');
+  await check('ArrowRight from AI wraps: File has focus', (await page.evaluate(() => document.activeElement.id)) === 'tab-file');
 
   // After all steps, exactly one aria-selected=true
   const selectedCount = await page.locator('#ribbon-tabs [role=tab][aria-selected=true]').count();

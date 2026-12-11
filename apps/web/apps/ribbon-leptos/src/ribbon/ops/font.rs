@@ -4,6 +4,12 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::Event;
 
+/// The command names this module answers (the `Some` cases of [`exec`]); everything else is
+/// `None`. These are the names the generated spec dispatches for the Home > Font controls
+/// (`word-ribbon.ts` `onChange`), and `lib.rs` asks this module BEFORE the engine for them so
+/// the status can say what the engine actually did (`20 pt`, `Aptos — no embedded face …`).
+pub const OWNED: &[&str] = &["fontFamily", "fontSize", "highlight", "textColor"];
+
 const EMBEDDED: &[&str] = &["Liberation Sans"];
 
 thread_local! {
@@ -12,6 +18,9 @@ thread_local! {
 }
 
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
+    if !owns(cmd.command) {
+        return None;
+    }
     match cmd.command {
         "fontSize" => {
             let val = cmd.value.as_deref().unwrap_or("");
@@ -83,9 +92,51 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             } else {
                 "highlight"
             });
-            Some(Ok("pick a color".into()))
+            // One text per picker. The dead-command sweep classifies a control by its status
+            // CHANGING: after text-color's "pick a color", the same text for highlight-color read
+            // as NO-DISPATCH although the panel opened (sweep 2026-11-28).
+            Some(Ok(picker_status(cmd.command).into()))
         }
-        _ => None,
+        _ => Some(Err(format!(
+            "internal: `{}` is owned but not dispatched",
+            cmd.command
+        ))),
+    }
+}
+
+/// Is this command name ours? (`Cmd.id` is irrelevant — see the module docs.)
+fn owns(command: &str) -> bool {
+    OWNED.contains(&command)
+}
+
+/// The `#status` text after a highlight swatch. Exact ok when the fresh raster really shows
+/// the fill behind the glyphs; `none` (Word's "No Color", `w:highlight w:val="none"`) says so;
+/// anything else states the truth — stored on the run, but nothing painted.
+fn highlight_status(hex: &str, painted: bool) -> String {
+    if hex == "none" {
+        "highlight ok (none)".into()
+    } else if painted {
+        format!("highlight ok ({hex})")
+    } else {
+        format!("highlight ok ({hex} — stored, nothing painted)")
+    }
+}
+
+/// The `#status` text of a picker button click (the panel opens; the swatch applies).
+fn picker_status(command: &str) -> &'static str {
+    if command == "textColor" {
+        "pick a text color"
+    } else {
+        "pick a highlight color"
+    }
+}
+
+/// The panel's `data-color` mode: which of the two pickers opened it.
+fn panel_mode(command: &str) -> &'static str {
+    if command == "textColor" {
+        "text-color"
+    } else {
+        "highlight"
     }
 }
 
@@ -129,15 +180,13 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 if cmd_name == "textColor" {
                     ui.status.set(format!("text-color ok ({hex})"));
                 } else {
-                    // Highlight measurement
+                    // The engine paints the highlight behind the glyphs (wo-renderer-wasm
+                    // layout.rs); the pixel count on the fresh raster proves the fill landed —
+                    // or cleared ("none" = OOXML `w:highlight w:val="none"`).
                     let (w, h) = ui.view.pages.with(|p| p[0]);
                     let rgba = ui.doc().page_rgba(0, w, h).unwrap_or_default();
-                    if count_color_pixels(&rgba, &hex) >= 1 {
-                        ui.status.set(format!("highlight ok ({hex} — rendered)"));
-                    } else {
-                        ui.status
-                            .set(format!("highlight ok ({hex} — stored, not rendered yet)"));
-                    }
+                    ui.status
+                        .set(highlight_status(&hex, count_color_pixels(&rgba, &hex) >= 1));
                 }
             }
             Ok(None) => {
@@ -164,12 +213,23 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     };
 
     let on_click_outside = move |e: Event| {
-        let target = e
+        // Not every click target is an HtmlElement (an SVG, the document) — ignore those rather
+        // than panic inside a window listener.
+        let Some(target) = e
             .target()
-            .unwrap()
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap();
-        if target.closest("#ops-font").is_err() {
+            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            return;
+        };
+        // Not inside: `closest` answers Ok(None) for that (only a JS error is Err). A ribbon
+        // button's own click dispatches synchronously and may OPEN this panel after the bubble
+        // reaches the window — a button (or tab) is never "outside".
+        if target
+            .closest("#ops-font, button, [role=tab]")
+            .ok()
+            .flatten()
+            .is_none()
+        {
             open.set(false);
         }
     };
@@ -178,7 +238,9 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     let _ = window_event_listener("keydown", on_keydown);
 
     view! {
-        <div class="ops-panel" id="ops-font" class:open=move || open.get()>
+        <div class="ops-panel" id="ops-font" class:open=move || open.get()
+            data-color=move || panel_mode(active_color.get())>
+            <p class="color-title">{move || if active_color.get() == "textColor" { "Text color" } else { "Highlight color" }}</p>
             <div class="color-palette">
                 {colors.into_iter().map(|hex| {
                     let hex = hex.to_string();
@@ -189,6 +251,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                         />
                     }
                 }).collect_view()}
+                // Word's "No Color": highlight mode only (text color's automatic is the black
+                // swatch). "none" is stored on the run — OOXML `w:highlight w:val="none"` —
+                // and the layout paints no fill for it.
+                <Show when=move || active_color.get() == "highlight">
+                    <button class="color-btn color-none" title="none"
+                        style="background-color: #ffffff; background-image: linear-gradient(135deg, transparent 44%, #ff0000 44%, #ff0000 56%, transparent 56%);"
+                        on:click=move |_| on_color_pick("none".to_string())
+                    />
+                </Show>
             </div>
             <input type="color" class="color-input"
                 on:input=move |e| {
@@ -255,5 +326,40 @@ mod tests {
         ];
         let count = count_color_pixels(&rgba, "#ff0000");
         assert!(count >= 1);
+    }
+
+    /// The two pickers must not share a status text (the sweep reads an unchanged status as
+    /// NO-DISPATCH) and the panel must say which of them opened it.
+    #[test]
+    fn test_picker_status_and_mode_are_distinct() {
+        assert_eq!(picker_status("textColor"), "pick a text color");
+        assert_eq!(picker_status("highlight"), "pick a highlight color");
+        assert_ne!(picker_status("textColor"), picker_status("highlight"));
+        assert_eq!(panel_mode("textColor"), "text-color");
+        assert_eq!(panel_mode("highlight"), "highlight");
+        assert_ne!(panel_mode("textColor"), panel_mode("highlight"));
+    }
+
+    /// The highlight status is the exact ok when the raster shows the fill, says `none` when
+    /// it was cleared, and states the truth (stored, nothing painted) otherwise.
+    #[test]
+    fn test_highlight_status_is_exact_and_honest() {
+        assert_eq!(highlight_status("#ffff00", true), "highlight ok (#ffff00)");
+        assert_eq!(highlight_status("none", false), "highlight ok (none)");
+        let stored = highlight_status("#ffff00", false);
+        assert!(stored.starts_with("highlight ok (#ffff00"));
+        assert!(stored.contains("nothing painted"));
+        assert_ne!(
+            highlight_status("#ffff00", true),
+            highlight_status("#ffff00", false)
+        );
+    }
+
+    /// "none" is not a countable color: the pixel scan must never mistake it for a fill.
+    #[test]
+    fn test_none_is_not_a_color() {
+        let rgba = vec![255, 255, 0, 255, 255, 255, 0, 255];
+        assert_eq!(count_color_pixels(&rgba, "none"), 0);
+        assert_eq!(count_color_pixels(&rgba, "#ffff00"), 2);
     }
 }

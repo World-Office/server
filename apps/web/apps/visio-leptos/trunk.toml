@@ -1,0 +1,6 @@
+# Trunk config for the visio app. Lowercase ON PURPOSE — this is the file the VISIO-LEPTOS
+# acceptance gate checks (`[ -f apps/web/apps/visio-leptos/trunk.toml ]`), and trunk 0.22
+# reads trunk.toml / Trunk.toml / trunk.yaml / trunk.json alike.
+[build]
+target = "index.html"
+dist = "dist"

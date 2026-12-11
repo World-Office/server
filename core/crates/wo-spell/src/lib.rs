@@ -7,10 +7,12 @@ pub mod aff;
 pub mod dic;
 pub mod error;
 pub mod hyphenate;
+pub mod minimal_dict;
 pub mod suggest;
 
 pub use aff::{AffixFile, Flag, Prefix, Replacement, Suffix};
 pub use dic::{DicEntry, DicParseResult, Dictionary};
 pub use error::AffParseError;
 pub use hyphenate::{HyphenParseError, HyphenPoint, HyphenationDict, Hyphenator};
+pub use minimal_dict::{MINIMAL_AFF, MINIMAL_DIC, minimal_en_us, minimal_en_us_dictionary};
 pub use suggest::{MAX_SUGGESTIONS, Suggester, suggest};

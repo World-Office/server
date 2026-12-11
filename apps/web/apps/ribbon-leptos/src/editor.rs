@@ -1,6 +1,7 @@
 //! The canvas host: pages rasterized by the engine, the text-input path (keyboard, IME,
-//! clipboard), and the caret/selection overlay. Same flow as the React `CanvasEditor.tsx`:
-//! click → engine hit-test → caret; edit → layout JSON → repaint. Differences are deliberate:
+//! clipboard), and the caret/selection/gridlines overlay. Same flow as the React
+//! `CanvasEditor.tsx`: click → engine hit-test → caret; edit → layout JSON → repaint.
+//! Differences are deliberate:
 //! typed text goes through `insert_text` (UTF-8 safe), the overlay is positioned DOM nodes (a
 //! caret move never re-uploads page pixels), and the clipboard uses native copy/cut/paste events.
 
@@ -22,6 +23,13 @@ pub struct PageView {
     pub pages: RwSignal<Vec<(u32, u32)>>,
     pub rev: RwSignal<u32>,
     pub overlay: RwSignal<Overlay>,
+    /// View > Gridlines (`ribbon::ops::view` flips it): the overlay draws the document grid
+    /// over every page while it is on. Host-side view state — the engine has no gridlines op
+    /// and the pixels are untouched, the grid lives in the DOM overlay like caret/selection.
+    pub gridlines: RwSignal<bool>,
+    /// Draw > Select (`ribbon::ops::clipboard` arms it): while set, canvas clicks hit-test
+    /// shapes (the engine's `draw-select` op) instead of placing the text caret.
+    pub selecting_shape: RwSignal<bool>,
 }
 
 /// Cheap overlay state, drawn as absolutely-positioned `<div>`s on top of the page canvases.
@@ -30,6 +38,9 @@ pub struct Overlay {
     /// `(page, x, y)` in canvas px. `page` is the page of the last click — see `Doc::caret_xy`.
     pub caret: Option<(usize, f32, f32)>,
     pub selection: Vec<Vec<Rect>>,
+    /// The find dialog's match highlights (light yellow), per page — `ops::find_replace`
+    /// sets them from `Doc::range_rects` while Highlight results is on; cleared on close.
+    pub find_highlights: Vec<Vec<Rect>>,
 }
 
 impl PageView {
@@ -38,6 +49,8 @@ impl PageView {
             pages: RwSignal::new(vec![]),
             rev: RwSignal::new(0),
             overlay: RwSignal::new(Overlay::default()),
+            gridlines: RwSignal::new(false),
+            selecting_shape: RwSignal::new(false),
         }
     }
 
@@ -50,17 +63,26 @@ impl PageView {
         if !pages.is_empty() {
             self.pages.set(pages);
             self.rev.update(|r| *r += 1);
+            // CE-PRESENCE: the remote cursor flags resolve against this layout. A no-op while
+            // the co-edit cursor store is empty (solo never stores the JSON).
+            crate::ribbon::ops::coedit::note_layout(layout);
         }
         self.sync_overlay(pressed, d);
     }
 
     /// Caret + selection from the engine, ribbon toggles from the formatting at the caret.
     /// For moves that change no pixels (click, drag-select): the overlay is DOM, the canvas stays.
+    /// The find dialog's match highlights are KEPT (they are this module's own state, and a
+    /// sync must not silently drop them).
     pub fn sync_overlay(&self, pressed: &Pressed, d: &Doc) {
         let page = self
             .overlay
             .try_with(|o| o.caret.map_or(0, |c| c.0))
             .unwrap_or(0);
+        let find_highlights = self
+            .overlay
+            .try_with(|o| o.find_highlights.clone())
+            .unwrap_or_default();
         let selection = d.selection_rects();
         let selecting = selection.iter().flatten().next().is_some();
         self.overlay.set(Overlay {
@@ -71,10 +93,20 @@ impl PageView {
                 d.caret_xy().map(|(x, y)| (page, x, y))
             },
             selection,
+            find_highlights,
         });
         if let Ok(f) = d.run_formatting() {
             pressed.set(pressed_from_formatting(&f));
         }
+        // CE-CLIENT: the caret is also a co-edit cursor frame (deduped in the link; a
+        // no-op when not in a session). The engine's cursor JSON has no selection end,
+        // so the frame is a collapsed caret — best-effort, like the rest of the link.
+        crate::ribbon::ops::coedit::publish_cursor(d.cursor_path_json(), None);
+    }
+
+    /// The find dialog's match highlights, per page (light yellow). Empty = cleared.
+    pub fn set_find_highlights(&self, rects: Vec<Vec<Rect>>) {
+        self.overlay.update(|o| o.find_highlights = rects);
     }
 }
 
@@ -95,6 +127,18 @@ const ENGINE_KEYS: [&str; 9] = [
 /// Ctrl/⌘ combos `handle_key_event` implements (lib.rs ctrl branch). Everything else — Ctrl+S,
 /// Ctrl+F, Ctrl+P… — stays with the browser rather than becoming an engine no-op.
 const ENGINE_CTRL: [&str; 6] = ["a", "z", "y", "b", "i", "u"];
+
+/// Whether a keydown edits the document — Viewing mode refuses exactly these. Navigation,
+/// selection (Ctrl+A) and bare modifiers only move or select.
+fn edits_document(key: &str, ctrl: bool) -> bool {
+    if ctrl {
+        return matches!(
+            key.to_ascii_lowercase().as_str(),
+            "b" | "i" | "u" | "z" | "y"
+        );
+    }
+    matches!(key, "Enter" | "Backspace" | "Delete" | "Tab")
+}
 
 fn input_el() -> Option<HtmlTextAreaElement> {
     window()
@@ -132,6 +176,18 @@ impl Host {
         }
     }
 
+    /// Viewing mode refuses what edits the document and keeps what only moves or selects —
+    /// Word's Viewing mode still scrolls and selects. Records the honest status and answers
+    /// `true` when refused.
+    fn refused(self, what: &str) -> bool {
+        if crate::is_edit_mode() {
+            return false;
+        }
+        self.status
+            .set(format!("{what} failed — the document is in Viewing mode"));
+        true
+    }
+
     /// Keydown: navigation/edit keys and engine Ctrl combos only. Printable characters are NOT
     /// handled here — the browser types them into the textarea and `input` delivers them, which
     /// is also the only signal mobile keyboards, dictation and emoji pickers send (no keydown).
@@ -141,6 +197,10 @@ impl Host {
         }
         let key = e.key();
         let ctrl = e.ctrl_key() || e.meta_key();
+        if edits_document(&key, ctrl) && self.refused(&format!("key {key}")) {
+            e.prevent_default();
+            return;
+        }
         // Clipboard keys stay native so the textarea fires copy/cut/paste — no permission prompt.
         if ctrl && matches!(key.as_str(), "c" | "C" | "x" | "X" | "v" | "V") {
             return;
@@ -155,7 +215,14 @@ impl Host {
         }
         e.prevent_default();
         let d = Doc::from_handle(self.doc);
-        self.apply(d.key(&key, ctrl, e.shift_key()), &format!("key {key}"));
+        let at = d.cursor_path_json();
+        let result = d.key(&key, ctrl, e.shift_key());
+        // CE-CLIENT: Backspace/Delete are model deletions — ship them (a no-op when not
+        // in a session). Everything else (navigation, undo/redo) stays local.
+        if result.is_ok() {
+            crate::ribbon::ops::coedit::publish_key_delete(&key, at);
+        }
+        self.apply(result, &format!("key {key}"));
     }
 
     /// Text the browser put into the textarea: typed characters, mobile keyboards, dictation,
@@ -173,18 +240,20 @@ impl Host {
 
     /// Soft keyboards delete via `beforeinput` (often without a keydown the engine could see).
     fn beforeinput(self, e: InputEvent) {
-        let d = Doc::from_handle(self.doc);
-        match e.input_type().as_str() {
-            "deleteContentBackward" | "deleteWordBackward" => {
-                e.prevent_default();
-                self.apply(d.key("Backspace", false, false), "key Backspace");
-            }
-            "deleteContentForward" | "deleteWordForward" => {
-                e.prevent_default();
-                self.apply(d.key("Delete", false, false), "key Delete");
-            }
-            _ => {}
+        let kind = e.input_type();
+        let key = match kind.as_str() {
+            "deleteContentBackward" | "deleteWordBackward" => "Backspace",
+            "deleteContentForward" | "deleteWordForward" => "Delete",
+            _ => return,
+        };
+        e.prevent_default();
+        if self.refused(&format!("key {key}")) {
+            return;
         }
+        self.apply(
+            Doc::from_handle(self.doc).key(key, false, false),
+            &format!("key {key}"),
+        );
     }
 
     /// Text from the input channel: drain the textarea (the document holds the text), record it
@@ -193,8 +262,17 @@ impl Host {
         if let Some(t) = input_el() {
             t.set_value("");
         }
+        if self.refused(what) {
+            return;
+        }
         self.committed.update(|c| c.push_str(text));
-        self.apply(Doc::from_handle(self.doc).insert_text(text), what);
+        let d = Doc::from_handle(self.doc);
+        let at = d.cursor_path_json(); // the PRE-insert caret: where the text lands
+        let result = d.insert_text(text);
+        if result.is_ok() {
+            crate::ribbon::ops::coedit::publish_insert(at, text);
+        }
+        self.apply(result, what);
     }
 
     /// `(x, y)` in canvas px: CSS px corrected for any CSS scaling of the canvas.
@@ -211,6 +289,17 @@ impl Host {
     fn click(self, page: usize, e: &MouseEvent, c: &HtmlCanvasElement) {
         let (x, y) = Self::page_xy(e, c);
         let d = Doc::from_handle(self.doc);
+        // The select tool is armed: hit-test the shapes (the engine's draw-select op
+        // paints the selection ring in the next layout) — the text caret stays put.
+        if self.view.selecting_shape.try_get().unwrap_or(false) {
+            if let Some(layout) = d.draw_select(x, y) {
+                self.view.refresh(&self.pressed, &d, &layout);
+                self.status.set("shape selected".to_string());
+                return;
+            }
+            self.status.set("no shape at that point".to_string());
+            return;
+        }
         match d.click(page as u32, x, y) {
             Ok(c) if c.found => {
                 self.view
@@ -290,6 +379,26 @@ fn rect_style(r: Rect) -> String {
     )
 }
 
+/// Grid spacing: half an inch at 96 dpi — Word's default document grid.
+const GRID_STEP_PX: i32 = 48;
+/// Grid line colour: a hairline grey that reads against the white paper without competing
+/// with the text.
+const GRID_LINE: &str = "rgba(0,0,0,0.14)";
+
+/// The gridlines overlay's inline style: 1 px lines every [`GRID_STEP_PX`] px in both
+/// directions over the whole page. Inline (like the `.sel` rects, not a CSS file), and drawn
+/// inside `.page` so it scales with the CSS zoom exactly like the canvas underneath;
+/// `pointer-events: none` keeps clicks on the canvas.
+fn grid_style() -> String {
+    format!(
+        "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;\
+         background-image:repeating-linear-gradient(to right,{line} 0,{line} 1px,transparent 1px,{step}px),\
+         repeating-linear-gradient(to bottom,{line} 0,{line} 1px,transparent 1px,{step}px)",
+        line = GRID_LINE,
+        step = GRID_STEP_PX,
+    )
+}
+
 /// One page: the raster plus its selection rects and caret. Repaints when `view.rev` moves.
 #[component]
 fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
@@ -316,6 +425,23 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
             }
         >
             <canvas node_ref=canvas width=w height=h></canvas>
+            <Show when=move || host.view.gridlines.get()>
+                <div class="gridlines" style=grid_style()></div>
+            </Show>
+            // The find dialog's match highlights (light yellow) — under the selection so a
+            // selected match still reads as selected.
+            <For
+                each=move || {
+                    host.view.overlay.with(|o| o.find_highlights.get(page).cloned().unwrap_or_default())
+                        .into_iter()
+                        .enumerate()
+                        .collect::<Vec<_>>()
+                }
+                key=|(i, r)| (*i, rect_style(*r))
+                children=move |(_, r)| view! {
+                    <div class="find-hl" style=rect_style(r)></div>
+                }
+            />
             <For
                 each=move || {
                     host.view.overlay.with(|o| o.selection.get(page).cloned().unwrap_or_default())
@@ -336,6 +462,9 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
                     })
                 ></div>
             </Show>
+            // CE-PRESENCE: the remote participants' named cursor flags on THIS page. Mounts
+            // nothing while the co-edit cursor store is empty (solo = zero ink).
+            <crate::ribbon::ops::presence::RemoteFlags page />
         </div>
     }
 }
@@ -362,6 +491,9 @@ pub fn Editor(
     pressed: Pressed,
     status: RwSignal<String>,
 ) -> impl IntoView {
+    // CE-CLIENT: bind the view seam to the co-edit link (a no-op binding on plain boots
+    // — the link only ever joins on a WOPI boot) and the caret store for remote cursors.
+    crate::ribbon::ops::coedit::bind_view(view, pressed, status);
     let host = Host {
         doc,
         view,
@@ -396,9 +528,16 @@ pub fn Editor(
                 on:copy=move |e: ClipboardEvent| host.copy(&e)
                 on:cut=move |e: ClipboardEvent| {
                     host.copy(&e);
+                    if host.refused("cut") {
+                        return;
+                    }
                     host.apply(Doc::from_handle(doc).delete_selection(), "cut");
                 }
                 on:paste=move |e: ClipboardEvent| {
+                    if host.refused("paste") {
+                        e.prevent_default(); // not into the textarea either: it would commit later
+                        return;
+                    }
                     let text = e.clipboard_data().and_then(|dt| dt.get_data("text/plain").ok())
                         .unwrap_or_default();
                     if !text.is_empty() {
@@ -415,5 +554,61 @@ pub fn Editor(
                 children=move |(i, (w, h))| view! { <PageCanvas page=i w h host/> }
             />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The gridlines overlay: a half-inch grid in both directions, over the whole page,
+    /// transparent to clicks.
+    #[test]
+    fn gridlines_style_draws_a_half_inch_grid() {
+        let s = super::grid_style();
+        assert!(s.contains("repeating-linear-gradient(to right"), "{s}");
+        assert!(s.contains("repeating-linear-gradient(to bottom"), "{s}");
+        assert!(s.contains("48px"), "{s}");
+        assert!(s.contains("position:absolute"), "{s}");
+        assert!(s.contains("pointer-events:none"), "{s}");
+    }
+
+    /// The flag the View > Gridlines toggle flips starts off (the spec's default) and lives
+    /// on the view, so every mounted page canvas sees the same state.
+    #[test]
+    fn gridlines_flag_starts_off() {
+        let v = super::PageView::new();
+        assert!(!v.gridlines.get());
+        v.gridlines.set(true);
+        assert!(v.gridlines.get());
+    }
+
+    /// Viewing mode refuses the keys that edit and keeps the ones that only move or select.
+    #[test]
+    fn only_editing_keys_edit_the_document() {
+        for key in ["Enter", "Backspace", "Delete", "Tab"] {
+            assert!(edits_document(key, false), "{key} edits");
+        }
+        for key in [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+            "x",
+            " ",
+        ] {
+            assert!(!edits_document(key, false), "{key} only moves or types");
+        }
+        for key in ["b", "I", "u", "z", "y"] {
+            assert!(edits_document(key, true), "Ctrl+{key} edits");
+        }
+        for key in ["a", "c", "f", "Home"] {
+            assert!(
+                !edits_document(key, true),
+                "Ctrl+{key} only selects or views"
+            );
+        }
     }
 }

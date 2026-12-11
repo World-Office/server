@@ -21,10 +21,10 @@ function path0() { return require('path').resolve(__dirname, '..', '..', '..'); 
 const opts = { cwd: path0() };
 // Freshness is about DEPLOYED CONTENT, not harness commits: compare prod
 // against the newest commit that touched any deployed editor surface.
-// 2026-11-16: /word deploys the React canvas editor (documenteditor-react
-// vite build). The wysiwyg app is retired from deployment.
+// 2026-12-05: /word deploys the Leptos WASM editor (ribbon-leptos trunk build).
+// The other four suite editors still ship their React apps.
 const UI_PATHS = [
-  'apps/web/apps/documenteditor-react',
+  'apps/web/apps/ribbon-leptos',
   'apps/web/apps/spreadsheeteditor-react',
   'apps/web/apps/presentationeditor-react',
   'apps/web/apps/pdfeditor-react',
@@ -36,8 +36,11 @@ const head = uiHead || execSync('git rev-parse --short HEAD', opts).toString().t
 // Substance gate: build-info.json is a STAMP, not content — it can certify
 // the wrong app. 2026-11-17..25: prod /word/ served the RETIRED vanilla
 // wysiwyg app (id="toolbar" + wo-bridge.js) while the parity census measured
-// the React editor. Ancestry of a sha cannot see that; the served HTML can.
-const REACT_MARK = 'id="root"';          // documenteditor-react mount point
+// the React editor; 2026-12-05: the React editor itself is retired for word/
+// in favour of the Leptos WASM build (trunk markers). Ancestry of a sha
+// cannot see any of that; the served HTML can.
+const WASM_MARKS = ['data-trunk', '_bg.wasm']; // ribbon-leptos trunk build
+const REACT_MARK = 'id="root"';                // retired-for-word documenteditor-react
 const VANILLA_MARKS = ['id="toolbar"', 'wo-bridge.js']; // retired wysiwyg app
 
 function getText(u) {
@@ -55,13 +58,15 @@ async function checkSubstance() {
   const u = `${BASE}/word/`;
   const { status, body } = await getText(u);
   if (status !== 200) return `deploy substance: ${u} -> HTTP ${status}`;
+  const wasm = WASM_MARKS.some((m) => body.includes(m));
+  const react = body.includes(REACT_MARK);
   const vanilla = VANILLA_MARKS.filter((m) => body.includes(m));
-  if (!body.includes(REACT_MARK) || vanilla.length) {
-    return `deploy substance: WRONG APP — ${u} serves ${body.length}B without "${REACT_MARK}"${vanilla.length ? ` and with the retired-editor markers ${vanilla.join(', ')}` : ''}. ` +
-      `The word/ dir staged into editor-ui is the vanilla wysiwyg app, not the documenteditor-react vite build. ` +
-      `Re-stage: tests/parity/make-editor-ui.sh ${head} <frontend-dist.zip> (word/ must be a React dist: index.html with id="root").`;
+  if (!wasm || react || vanilla.length) {
+    return `deploy substance: WRONG APP — ${u} serves ${body.length}B wasm=${wasm} react=${react} vanilla=${vanilla.join(',') || 'none'}. ` +
+      `word/ must be the Leptos WASM trunk build (index.html with data-trunk, *_bg.wasm beside it) — not the retired React editor (id="root") nor the retired vanilla wysiwyg (id="toolbar"). ` +
+      `Re-stage: scripts/build-word-wasm.sh then tests/parity/make-editor-ui.sh ${head} <frontend-dist.zip>.`;
   }
-  console.log(`deploy substance: ok — ${u} is the React editor (${body.length}B, id="root")`);
+  console.log(`deploy substance: ok — ${u} is the Leptos WASM editor (${body.length}B, trunk markers)`);
   return null;
 }
 
@@ -90,7 +95,7 @@ async function checkSubstance() {
     console.log(`deploy freshness: ok — prod serves ${info.sha} (covers UI head ${head})`);
     process.exit(0);
   }
-  finish(`deploy freshness: STALE — prod serves ${info.sha}, local HEAD is ${head}. Deploy: download frontend-dist artifact, then make-editor-ui.sh ${head} builds word/ from documenteditor-react; rsync ~/editor-ui-${head}/ to legion, flip compose mounts, up -d docserver.`);
+  finish(`deploy freshness: STALE — prod serves ${info.sha}, local HEAD is ${head}. Deploy: make-editor-ui.sh ${head} (word/ = scripts/build-word-wasm.sh trunk build); rsync ~/editor-ui-${head}/ to legion, flip compose mounts, up -d docserver.`);
 })();
 
 function finish(msg) {

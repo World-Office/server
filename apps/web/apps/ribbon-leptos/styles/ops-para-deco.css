@@ -1,0 +1,68 @@
+/* Paragraph shading and borders (ops/para_deco.rs) — the module's own panel, nothing base. */
+.ops-panel#ops-para-deco {
+    display: none;
+    position: absolute;
+    top: 150px;
+    left: 0;
+    z-index: 100;
+    width: 224px;
+    padding: 10px;
+    box-sizing: border-box;
+    background: var(--wo-bg-panel, #f9f9f9);
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+    font-family: sans-serif;
+    font-size: 12px;
+    color: #222;
+}
+.ops-panel#ops-para-deco.open {
+    display: block;
+}
+.pd-title {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.pd-swatches {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+.pd-swatch {
+    width: 100%;
+    aspect-ratio: 1;
+    padding: 0;
+    border: 1px solid #8a8a8a;
+    border-radius: 3px;
+    cursor: pointer;
+}
+.pd-swatch:hover {
+    outline: 2px solid var(--wo-chrome-accent, #2f6fed);
+}
+.pd-swatch.pd-none {
+    background-color: #ffffff;
+    background-image: linear-gradient(135deg, transparent 44%, #f00 44%, #f00 56%, transparent 56%);
+}
+.pd-borders {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+.pd-border {
+    font: inherit;
+    padding: 6px 4px;
+    border: 1px solid #bbb;
+    border-radius: 3px;
+    background: #fff;
+    cursor: pointer;
+}
+.pd-border:hover {
+    background: rgba(0, 0, 0, 0.06);
+}
+.pd-note {
+    margin: 8px 0 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: #555;
+}

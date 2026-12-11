@@ -32,8 +32,8 @@
 //! handle, but do not serialize into the DOCX.
 //!
 //! Known wire fields without a model target yet (accepted, not persisted):
-//! `WasmParagraphProperty`'s `widowControl` / `contextualSpacing` /
-//! `frame` / `canAddTable` / `canAddDropCap` / `locked`,
+//! `WasmParagraphProperty`'s `frame` / `canAddTable` / `canAddDropCap` /
+//! `locked`,
 //! `WasmTextBorders`' `between` / `bar`, and non-srgb `WasmColor` kinds
 //! (scheme/tint). They exist on the structs because the OO wire schema
 //! carries them; persistence lands when the corresponding wo-ooxml model
@@ -492,10 +492,12 @@ pub struct WasmParagraphProperty {
     pub keep_lines: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_next: Option<bool>,
-    /// No WO model field yet (accepted, not persisted).
+    /// Orphan/widow control — `w:widowControl` on the model (`None` = the
+    /// document did not say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widow_control: Option<bool>,
-    /// No WO model field yet (accepted, not persisted).
+    /// "Don't add interval between paragraphs of the same style"
+    /// (`w:contextualSpacing` on the model).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contextual_spacing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,6 +545,8 @@ impl WasmParagraphProperty {
             || self.spacing_line_rule.is_some()
             || self.keep_lines.is_some()
             || self.keep_next.is_some()
+            || self.widow_control.is_some()
+            || self.contextual_spacing.is_some()
             || self.page_break_before.is_some()
             || self.bidi.is_some()
             || self.outline_level.is_some()
@@ -570,8 +574,8 @@ impl WasmParagraphProperty {
             spacing_line_rule: rule,
             keep_lines: Some(props.keep_lines),
             keep_next: Some(props.keep_next),
-            widow_control: None,
-            contextual_spacing: None,
+            widow_control: props.widow_control,
+            contextual_spacing: Some(props.contextual_spacing),
             page_break_before: Some(props.page_break_before),
             bidi: Some(props.bidi),
             outline_level: props.outline_level,
@@ -1254,6 +1258,12 @@ fn set_paragraph(doc_handle: u32, value: &serde_json::Value) -> Result<String, S
         }
         if let Some(v) = p.keep_next {
             props.keep_next = v;
+        }
+        if let Some(v) = p.widow_control {
+            props.widow_control = Some(v);
+        }
+        if let Some(v) = p.contextual_spacing {
+            props.contextual_spacing = v;
         }
         if let Some(v) = p.page_break_before {
             props.page_break_before = v;

@@ -98,6 +98,37 @@ pub fn is_restricted(data: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+/// True when the bytes are an ODF text package (the canonical save format):
+/// a ZIP whose spec-mandated first entry `mimetype` carries an
+/// `opendocument.text` type (mirrors wo-odf's `is_odf_file`, without the
+/// dependency — the docserver talks to ODF only through wo-x2t).
+pub fn is_odt_bytes(data: &[u8]) -> bool {
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(data)) else {
+        return false;
+    };
+    archive
+        .by_name("mimetype")
+        .ok()
+        .map(|mut m| {
+            let mut buf = String::new();
+            std::io::Read::read_to_string(&mut m, &mut buf).is_ok()
+                && buf.contains("opendocument.text")
+        })
+        .unwrap_or(false)
+}
+
+/// The conversion-router source format of STORED content: `"odt"` for the
+/// canonical ODT saves, `"docx"` for the DOCX alternative (and every legacy
+/// stored document). Consumers that convert stored bytes (html preview,
+/// export, collab seed) must route by this, not by the document id.
+pub fn doc_format_of(data: &[u8]) -> &'static str {
+    if is_odt_bytes(data) {
+        "odt"
+    } else {
+        "docx"
+    }
+}
+
 /// Read {edit, restricted, password_set} from a stored DOCX.
 pub fn protection_detail(data: &[u8]) -> serde_json::Value {
     let mut detail = serde_json::json!({

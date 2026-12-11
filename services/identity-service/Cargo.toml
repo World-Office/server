@@ -37,7 +37,18 @@ quick-xml = { version = "0.41.0", features = ["serialize"] }
 reqwest.workspace = true
 
 [features]
-default = ["saml", "oidc", "ldap"]
+# `saml` is NOT a default any more. samael 0.0.22 (the latest release) bindgens
+# against libxmlsec but its bindings.h omits <xmlsec/dl.h>, so on a host whose
+# xmlsec1 is built with -DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 its own
+# `#[cfg(xmlsec_dynamic)]` path calls `xmlSecCryptoDLLoadLibrary`, a symbol
+# bindgen never generated — the crate cannot compile there at all (E0425), which
+# broke `cargo check/clippy/test --workspace` on every dynamic-xmlsec host.
+# This deployment does not use SAML (config/sso-providers.json: "saml": null), and
+# main.rs already carries a `#[cfg(not(feature = "saml"))]` fallback whose three
+# routes answer 501 "SAML support not enabled" — so dropping the default costs
+# nothing here and keeps the build green. Build with `--features saml` on a
+# static-xmlsec host (or once upstream adds the include) to enable it.
+default = ["oidc", "ldap"]
 saml = ["samael"]
 oidc = ["openidconnect"]
 ldap = ["ldap3"]

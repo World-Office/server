@@ -2,10 +2,146 @@
 
 > arc42 §9 · ADRs for the Rust cloud & AI platform (R-series) and frontend
 > (F-series), newest first.
-> **Revision:** 2026-11-25 · Status: ✅ implemented (as reference) · 🔶 partially ·
+> **Revision:** 2026-11-28 · Status: ✅ implemented (as reference) · 🔶 partially ·
 > superseded-by noted
 
 ---
+
+## ADR-F6 · `Doc::layout()` is init-only; make that a type, not a comment
+
+- **Status:** 🔶 decided 2026-11-28 — the hazard is real today (verified:
+  a post-edit call re-lays the pristine file bytes and the view goes white);
+  the type-level fix is proposed, not yet applied.
+- **Context:** `wo_renderer_wasm::layout_document` reads the *original* file
+  bytes from `DOC_STORE`, not the edited model. `ribbon::engine::Doc::layout()`
+  wraps it, so it is correct exactly once — at open, before any edit. After
+  an edit it returns the blank/original layout and **clobbers the engine's
+  layout cache**: `woProbe("lines")` had to be changed to stash the boot
+  layout for this reason. The only guard is a doc comment. Likewise
+  `const PAGE: (&str, &str, f32) = ("A4", "portrait", 72.0)` is shared by
+  every layout-returning call — a documented ponytail, correct for one
+  document with fixed page setup, wrong the day page-size controls ship.
+- **Decision:** (1) Split the lifecycle in the type: `Doc::open` returns an
+  `OpenedDoc` that *owns* the one `boot_layout()` call; `into_doc()` yields
+  the `Doc` used for editing, which has **no** `layout()` method. A
+  post-edit relayout is then a compile error instead of a white screen.
+  (2) Replace `PAGE` with a `PageSetup` value read from the document at open
+  (the engine already parses sectPr) and carried on `Doc`; layout-returning
+  calls take it from there. Stays a constant until page-size controls land —
+  but it lives in one named place with an access path.
+- **Consequences:** FOR — a whole bug class disappears at compile time; the
+  `BOOT_LAYOUT` stash becomes unnecessary (the `OpenedDoc` keeps the boot
+  count). AGAINST — `lib.rs` boot and `engine.rs` tests change signature;
+  `PageSetup` is plumbing without a UI consumer until the Layout tab is
+  wired. Both steps are behaviour-preserving and gate-guarded (`editor.cjs`,
+  `docurl.cjs` assert the boot line counts).
+- **Cross-ref:** `ribbon/engine.rs` (`Doc::layout` :37, `PAGE` const),
+  `lib.rs` (`BOOT_LAYOUT`, boot match), `core/crates/wo-renderer-wasm/src/lib.rs`
+  `layout_document` :1325; ADR-F2.
+
+## ADR-F5 · Panel state: `thread_local!` registries are a known debt —
+## migrate to context, do not add more
+
+- **Status:** 🔶 decided 2026-11-28 — tolerated where it exists (4 modules:
+  font, find_replace, tools, view), not to be extended.
+- **Context:** A Leptos signal can only be created inside the reactive tree,
+  but `exec` runs from the bus `Effect` in `lib.rs`. Each panel therefore
+  stores its signals in `thread_local! { static OPEN: Cell<Option<RwSignal<_>>> }`
+  set at `Panel` mount, and `exec` answers `Err("panel not mounted")` when
+  the `Option` is `None`. It works and is honest, but: every module repeats
+  the registry + the not-mounted dance (measured: 3× in find_replace, 2× in
+  font and view); the state is untyped and unreachable from tests without a
+  mounted panel; and `rustc` cannot prove the panel is mounted.
+- **Decision:** Do not add new registries. New panel state goes into
+  `ribbon::ops::Ui` (a `Copy` struct, already the one thing modules may
+  touch) as an explicit field, so the compiler enforces the dependency and
+  `lib.rs` constructs it once. Existing registries migrate opportunistically
+  when their module is next touched — behaviour-preserving, gate-guarded.
+- **Consequences:** FOR — panel dependencies become types; `exec` signatures
+  state what they need; fewer `Option`s at call sites. AGAINST — `Ui` grows
+  a field per panel (a flat struct, one document); the first migration
+  touches `lib.rs` and the module together.
+- **Cross-ref:** `ribbon/ops/mod.rs` (`Ui`), `ribbon/ops/{view,find_replace,font,tools}.rs`
+  (`thread_local!` blocks); ADR-F2.
+
+## ADR-F4 · The `#status` line is a contract — gates read it, never a log line
+
+- **Status:** ✅ decided 2026-11-28 — describes what the 14-gate battery already
+  enforces; codified so refactors treat status texts as an API.
+- **Context:** Every command ends in exactly one of three status shapes:
+  `<cmd> ok`, `<cmd> failed — <reason>` (lib.rs prefixes the second for a
+  module `Err`), or `<cmd> (not an engine op yet)`. The gate probes assert
+  ≈160 of these strings (`gate/*.cjs`), including the *honest Err* texts
+  ("the engine has no text-offset replace op"). `woProbe("runfmt")` and
+  `woProbe("dark")` cross-check the claim against the engine's own state, so a
+  wrong status is caught twice: by the string and by the pixels.
+- **Decision:** Status texts are frozen — they change only with the gate that
+  asserts them, in the same commit. Refactors restructure code, not strings.
+  A new command ships with its gate regex in the same change.
+- **Consequences:** FOR — zero-cost assertion surface, no test-only hooks.
+  AGAINST — the strings are load-bearing and brittle to re-wording; there is
+  no typed status model. A typed `Outcome` enum is a *future* option only if
+  gates move to `woProbe`-style probes first.
+- **Cross-ref:** `src/lib.rs` (dispatch effect), `gate/*.cjs`,
+  `ribbon::ops::*::exec` Err texts; ADR-F1 parity gate.
+
+## ADR-F3 · Ops modules own commands BY NAME and answer BEFORE the engine
+
+- **Status:** ✅ decided 2026-11-28, implemented — all 17 modules expose
+  `pub const OWNED`; `lib.rs` asks `ribbon::ops::exec` first, the engine is
+  the fallback; `ops::tests::only_sanctioned_names_shadow_the_engine` holds.
+  Amended 2026-11-29 (campaign 2a): a module is one per INDEPENDENTLY
+  BUILDABLE feature — a ribbon area, or a slice of one (`para_deco`,
+  `para_text`, `marks` split Home > Paragraph) — not one per area.
+- **Context:** Dispatch was engine-first, so a module could never answer a
+  name the engine also claims. The audit (2026-11-28) found the generator
+  emitting control IDS instead of the `onChange` commands, which left the
+  whole Home > Font group dead — and `font.rs`'s richer statuses (`20 pt`,
+  `Aptos — no embedded face…`) were unreachable even once the generator was
+  fixed, because `commands.rs` claims `fontSize` even with NO value.
+- **Decision:** (1) Every module exposes `pub const OWNED: &[&str]` and
+  answers only those names. (2) `lib.rs` dispatches MODULES FIRST for owned
+  names, engine second, honest `Err`/`(not an engine op yet)` otherwise.
+  (3) A module may own a name the engine also applies ONLY if listed in
+  `ops::tests::ENGINE_OVERLAP` with a reason (`font` ×4, `paragraph`
+  `lineSpacing`); a test fails on any other shadowing and on stale entries.
+  (4) Panels call the engine directly (`ui.doc().exec`, `.structure`,
+  `.relayout`) — the module→engine call, not the bus — so the swatch keeps
+  its own honest status (rendered vs stored).
+- **Consequences:** FOR — ownership is data; the status names the command
+  that ran (TS contract); one test pins the only sanctioned overlaps.
+  AGAINST — `Ui.cmd` (the bus) was never read by any module and is gone;
+  a panel that needs it re-adds it with a reason.
+- **Cross-ref:** `ribbon/ops/mod.rs` (`exec`, `tests`), `lib.rs` dispatch,
+  `ribbon/commands.rs` (engine domain), `tools/gen-ribbon-spec.mjs`
+  (`onChangeCommand`), ADR-F2, ADR-F4.
+
+## ADR-F2 · One command bus, one landing point, generated spec — the
+## port's three load-bearing invariants
+
+- **Status:** ✅ decided 2026-11-28 — records the shape the 8-module campaign
+  and the 20/20 gate battery were built on, so it is kept under refactoring.
+- **Context:** The port is ≈8.1 k LOC (36 % generated `spec.rs`/`icons.rs`).
+  Three properties held through every module landing and are what the gates
+  actually exercise: (a) a single `RwSignal<Option<Cmd>>` bus consumed in
+  one `Effect` (`lib.rs`), which is the only writer of the page view
+  (`editor::PageView::refresh`); the command is `set(None)` *before*
+  dispatch — re-entrant dispatch on a read-and-written signal is a stack
+  overflow. (b) The engine is called by plain Rust fns in the same wasm
+  module (23 `wo_renderer_wasm::` entry points) — no JS glue, no bridge.
+  (c) The ribbon is data: `word-ribbon.ts` → `gen-ribbon-spec.mjs` →
+  `spec.rs`; `--check` fails CI on a stale file.
+- **Decision:** Keep (a)(b)(c) as invariants. Consequences for new code:
+  new behaviour = a new `exec` arm + a gate; never a second signal path to
+  the canvas; never a hand edit to `spec.rs`/`icons.rs`.
+- **Consequences:** FOR — one place to reason about document changes;
+  rust-verified parity with the TS spec; engine bugs surface as `Err`, never
+  as silent no-ops. AGAINST — the bus `Effect` in `lib.rs` is becoming a
+  god function (open doc, boot status, dispatch); `thread_local!`
+  registries per panel are the price of signals-outside-the-tree
+  (see F5).
+- **Cross-ref:** `lib.rs` (bus + dispatch), `editor.rs::PageView::refresh`,
+  `tools/gen-ribbon-spec.mjs`, `core/crates/wo-renderer-wasm`; ADR-F1.
 
 ## ADR-F1 · Editor chrome: Rust → wasm with Leptos
 

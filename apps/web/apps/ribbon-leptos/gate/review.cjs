@@ -1,8 +1,10 @@
 // Gate probe for ribbon/ops "review".
-// Proves: (1) every command the engine cannot do answers an honest Err — the exact status text
-// and NO fake UI; (2) protect-document really toggles the engine's document restriction
-// (window.woReviewProbe → get_document_restriction of the app's document) and its status says
-// the truth about what typing does afterwards — exactly one consistent pair.
+// Proves: (1) every command answers its exact measured status and mounts only the module's own
+// rv-* UI (five sections since the families landed: display-mode, encrypt, compare/combine,
+// mail-merge, chat — no foreign comment/chat/compare UI); (2) protect-document really toggles
+// the engine's document restriction (window.woReviewProbe → get_document_restriction of the
+// app's document) and its status says the truth about what typing does afterwards — exactly
+// one consistent pair.
 // One `PASS <check>` / `FAIL <check> — <detail>` line per check, page errors are FAILs, exit 1
 // on any FAIL. A proven known gap prints `XFAIL <what> — <measured>` and is not counted.
 const { chromium } = require('@playwright/test');
@@ -62,9 +64,21 @@ const q = (s) => JSON.stringify(s);
     return sel;
   };
 
-  // ── 0. the module's root: present, and no fake comment/chat/compare UI inside it ──
+  // ── 0. the module's root: present, and nothing but its own rv-* UI inside it ──
   check('#ops-review root exists', (await page.locator('#ops-review').count()) === 1);
-  check('#ops-review mounts no fake UI', (await page.locator('#ops-review *').count()) === 0);
+  // The module mounts FIVE sections since the families landed (display-mode, encrypt,
+  // compare/combine, mail-merge, chat): rv-* content inside unclassed SECTION/DIV structural
+  // wrappers. Any element that is neither an unclassed structural wrapper nor rv-* is foreign
+  // UI (a fake comment/chat/compare panel) — fail it.
+  const fakeUi = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#ops-review *'))
+      .filter((el) => {
+        const classes = String(el.className).split(/\s+/).filter(Boolean);
+        if (classes.length === 0) return !['SECTION', 'DIV'].includes(el.tagName);
+        return !classes.every((c) => c.startsWith('rv-'));
+      })
+      .map((el) => `${el.tagName}.${el.className}`).join(' '));
+  check("#ops-review mounts only the module's rv-* UI (display-mode, encrypt, compare/combine, mail-merge, chat)", fakeUi === '', fakeUi);
   const r0 = JSON.parse(await restriction());
   check('engine: a fresh document is unrestricted', r0.mode === 'none', await restriction());
 
@@ -73,38 +87,47 @@ const q = (s) => JSON.stringify(s);
   await page.keyboard.type('abc');
   check("typing 'abc' lands (insert ok)", (await status()) === 'insert ok', await status());
 
-  // ── 2. Home: track changes — honest Err, no fake toggle ──
+  // ── 2. Home: track changes — the engine's real toggle (the revisions gate proves the loop) ──
   await tab('home');
   const tc = await clickStatus('#track-changes');
-  check('Home #track-changes → honest Err', tc === 'toggleTrackChanges failed — the engine has no revision op', q(tc));
+  check('Home #track-changes turns tracking on', tc === 'toggleTrackChanges ok (tracking on)', q(tc));
+  // The Home button is the base's plain button (not toggleable — only Draw's checkbox shows a
+  // pressed look); the MODEL is the truth, and the off toggle below flips it back.
+  const tc2 = await clickStatus('#track-changes');
+  check('Home #track-changes turns it back off', tc2 === 'toggleTrackChanges ok (tracking off)', q(tc2));
   check('#track-changes shows no pressed state', (await page.locator('#track-changes').getAttribute('aria-pressed')) !== 'true');
 
-  // ── 3. Collaboration: comments, changes, display, compare, mail merge, chat ──
+  // ── 3. Collaboration: every command answers its exact measured status. compare/combine,
+  //        mail-merge and chat landed their panels (paste text, merge CSV letters, chat log);
+  //        the empty-document refusals below stay word-for-word. ──
   await tab('collaboration');
   const expected = [
-    ['#add-comment', 'addComment failed — the engine has no comments op'],
-    ['#delete-comment', 'deleteComment failed — the engine has no comments op'],
-    ['#resolve-comment', 'resolveComment failed — the engine has no comments op'],
-    ['#comments-panel', 'toggleComment failed — the engine has no comments op'],
-    ['#accept-change', 'acceptChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#reject-change', 'rejectChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#accept-all', 'acceptAllChanges failed — there are no tracked changes — the engine has no revision op'],
-    ['#reject-all', 'rejectAllChanges failed — there are no tracked changes — the engine has no revision op'],
-    ['#previous-change', 'previousChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#next-change', 'nextChange failed — there are no tracked changes — the engine has no revision op'],
-    ['#display-mode', 'displayMode failed — display modes are not available yet'],
-    ['#compare-documents', 'compareDocuments failed — document compare is not available in the editor'],
-    ['#combine-documents', 'combineDocuments failed — document compare is not available in the editor'],
-    ['#mail-merge', 'mailMerge failed — mail merge is not available in the editor'],
+    ['#add-comment', 'addComment ok (type the comment, then Enter)'],
+    ['#delete-comment', 'deleteComment failed — there is no comment at the caret'],
+    ['#resolve-comment', 'resolveComment failed — there is no comment at the caret'],
+    ['#comments-panel', 'toggleComment ok (comments panel closed)'],
+    ['#accept-change', 'acceptChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#reject-change', 'rejectChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#accept-all', 'acceptAllChanges ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#reject-all', 'rejectAllChanges ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#previous-change', 'previousChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#next-change', 'nextChange ok (there are no tracked changes — the review panel lists nothing)'],
+    ['#compare-documents', "compareDocuments ok (paste the other document's text into the panel)"],
+    ['#combine-documents', "combineDocuments ok (paste the other document's text into the panel)"],
+    ['#mail-merge', 'mailMerge ok (paste one CSV line per record into the panel)'],
   ];
+  // #display-mode opens the display-mode choices (the panel stays open).
+  const dm = await clickStatus('#display-mode');
+  check('Collaboration #display-mode → the display-mode choices', dm === 'displayMode ok (choose a mode)', q(dm));
+  const reviewEls = await page.locator('#ops-review *').count();
   for (const [sel, want] of expected) {
     const got = await clickStatus(sel);
-    check(`Collaboration ${sel} → honest Err`, got === want, q(got));
+    check(`Collaboration ${sel} → exact answer`, got === want, q(got));
   }
   const chat = await clickStatus('#chat-panel');
-  check('Collaboration #chat-panel → honest Err', chat === 'chat failed — chat is not wired up yet', q(chat));
-  check('no comment/chat panel appeared', (await page.locator('#ops-review *').count()) === 0 && (await page.locator('.chat, .comments').count()) === 0);
-  check("typing 'abc' is untouched by the Err commands", (await selected()) === '' && (await restriction()).includes('"none"'), await restriction());
+  check('Collaboration #chat-panel → the chat panel opens', chat === 'chat ok (the chat panel is open)', q(chat));
+  check("the commands' panels mount no new nodes (the sections pre-mount hidden)", (await page.locator('#ops-review *').count()) === reviewEls && (await page.locator('.chat, .comments').count()) === 0, `#ops-review children: ${reviewEls} → ${await page.locator('#ops-review *').count()}`);
+  check("typing 'abc' is untouched by the panel commands", (await selected()) === '' && (await restriction()).includes('"none"'), await restriction());
 
   // ── 4. Protection: protect → engine says readOnly; status says what typing will do ──
   await tab('protection');
@@ -149,20 +172,21 @@ const q = (s) => JSON.stringify(s);
   check("selected text ends with 'y'", selY.endsWith('y'), q(selY));
   check('the text grew by the typed characters', selY.length === sel.length + 1, `${sel.length} → ${selY.length}`);
 
-  // ── 8. Protection: encrypt ──
+  // ── 8. Protection: encrypt — the panel opens (the lock itself is wired through
+  //        wo_ooxml::protection's documentProtection hash; the module's unit tests prove the
+  //        lock/unlock round trip on the engine side).
   await tab('protection');
   const enc = await clickStatus('#encrypt');
-  check('#encrypt → honest Err', enc === 'encrypt failed — document encryption is not available in the editor', q(enc));
+  check('#encrypt → the encrypt panel opens', enc === 'encrypt ok (the encrypt panel is open)', q(enc));
 
-  // ── 9. Draw tab (edit mode) checkbox: pressed look is the base's; the status stays honest ──
+  // ── 9. Draw tab (edit mode) checkbox: the base's pressed look; the status is the engine's ──
   await page.evaluate(() => window.woSetEditMode(true));
   await tab('draw');
   const dtc = await clickStatus('#draw-track-changes');
   check('#draw-track-changes aria-pressed === "true" after click', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'true');
-  check('#draw-track-changes status starts with "toggleTrackChanges failed"', dtc.startsWith('toggleTrackChanges failed'), q(dtc));
-  check('#draw-track-changes → the same honest Err', dtc === 'toggleTrackChanges failed — the engine has no revision op', q(dtc));
+  check('#draw-track-changes turns tracking on', dtc === 'toggleTrackChanges ok (tracking on)', q(dtc));
   const dtc2 = await clickStatus('#draw-track-changes');
-  check('#draw-track-changes toggles back (aria-pressed "false"), still honest', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'false' && dtc2 === 'toggleTrackChanges failed — the engine has no revision op', q(dtc2));
+  check('#draw-track-changes toggles back (aria-pressed "false")', (await page.locator('#draw-track-changes').getAttribute('aria-pressed')) === 'false' && dtc2 === 'toggleTrackChanges ok (tracking off)', q(dtc2));
 
   // ── 10. page errors ──
   check('no page errors', errors.length === 0, errors.join(' | '));
