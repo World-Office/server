@@ -335,14 +335,114 @@ function png(w, h, [r, g, b]) {
   await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, before);
   check('typing works after the shapes', (await status()) === 'insert ok', await status());
 
-  // ── 8. No page errors
+  // ── 8. insert-smart-art: three labelled boxes + one group binding them (P-EFFECT-SHAPES)
+  //       The model gains 4 shapes (the boxes carry their "Step N" text and alternate the
+  //       accent fills, the group is selected and lists the members' indices); the page
+  //       paints the diagram band — the union box the group raster draws (the group paints
+  //       last, over its members).
+  const inkRow = (y) =>
+    page.evaluate(
+      (yy) => {
+        const c = document.querySelector('.page canvas');
+        const d = c.getContext('2d').getImageData(90, yy, c.width - 90, 1).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4)
+          if (d[i + 2] > d[i + 1] && d[i + 2] > 120 && d[i] < 120) n++;
+        return n;
+      },
+      y,
+    );
+  // The diagram lands below the tree's current bottom (the section-2 rect: off_y 300000 +
+  // 762000 EMU tall) → top y = 96 + 1062000/9525 ≈ 207.5, the boxes 21 px tall → row 215.
+  const artRowY = 215;
+  const beforeArt = await inkRow(artRowY);
+  s = await clickStatus('#insert-smart-art');
+  check(
+    'SmartArt inserts with an exact status',
+    s === 'insertSmartArt ok (inserted a process diagram as a group of shapes)',
+    s,
+  );
+  m = await model();
+  const arts = m.shapes || [];
+  const groupIdx = arts.findIndex((sh) => sh.shape_type === 'group' && sh.selected);
+  check(
+    'the model gained 3 labelled boxes + 1 selected group binding them',
+    arts.length === 5 &&
+      groupIdx === 4 &&
+      JSON.stringify(arts[4].members) === '[1,2,3]' &&
+      arts[1].shape_type === 'roundRect' &&
+      (arts[1].text?.[0]?.runs?.[0]?.text) === 'Step 1' &&
+      (arts[2].text?.[0]?.runs?.[0]?.text) === 'Step 2' &&
+      (arts[3].text?.[0]?.runs?.[0]?.text) === 'Step 3',
+    JSON.stringify(arts.map((sh) => ({ t: sh.shape_type, sel: sh.selected, members: sh.members, text: sh.text?.[0]?.runs?.[0]?.text }))),
+  );
+  check(
+    'the boxes alternate the accent fills (2E74B5 / 8FAADC)',
+    arts[1].fill === '2E74B5' && arts[2].fill === '8FAADC' && arts[3].fill === '2E74B5',
+    JSON.stringify(arts.map((sh) => sh.fill)),
+  );
+  const artRow = await inkRow(artRowY);
+  check(
+    'the diagram paints (ink across the band it occupies)',
+    beforeArt < 5 && artRow > 100,
+    `ink px in the diagram row ${artRowY}: ${beforeArt} -> ${artRow}`,
+  );
+
+  // ── 9. draw-eraser: the eraser REMOVES the selected shape from the tree and the page.
+  //       The select tool picks the section-2 rect; one eraser click later the model has
+  //       one shape fewer and the page row that rect owned is white.
+  await page.click('[role=tab]#tab-draw');
+  await page.waitForSelector('#draw-select');
+  await page.click('#draw-select'); // arm (it was off)
+  await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, s);
+  await page.locator('.page canvas').first().click({ position: { x: 500, y: 60 } }); // clear any selection
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'no shape at that point', null, { timeout: 8000 });
+  await page.locator('.page canvas').first().click({ position: { x: 156, y: 167 } }); // the rect (96..216 × 127.5..207.5)
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'shape selected', null, { timeout: 8000 });
+  const eraseRowY = 160; // inside the selected rect's band
+  const inkBefore = await inkRow(eraseRowY);
+  const prev = await status();
+  await page.locator('#draw-eraser').click({ timeout: 8000 });
+  await page.waitForFunction((p) => document.querySelector('#status').textContent !== p, prev, { timeout: 8000 });
+  s = await status();
+  check(
+    'the eraser answers its honest ok',
+    s === 'drawEraser ok (erased the selected shapes)',
+    s,
+  );
+  m = await model();
+  const left = m.shapes || [];
+  check(
+    'the erased shape is gone from the tree (the diagram remains)',
+    left.length === 4 && left[0].shape_type === 'roundRect' && left[3].shape_type === 'group' && left.filter((sh) => sh.selected).length === 0,
+    `shapes ${left.length}, first ${left[0]?.shape_type}, last ${left[3]?.shape_type}`,
+  );
+  await page.waitForFunction(
+    (y) => {
+      const c = document.querySelector('.page canvas');
+      const d = c.getContext('2d').getImageData(90, y, c.width - 90, 1).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4)
+        if (d[i + 2] > d[i + 1] && d[i + 2] > 120 && d[i] < 120) n++;
+      return n < 10;
+    },
+    eraseRowY,
+    { timeout: 8000 },
+  ).catch(() => {});
+  const inkAfter = await inkRow(eraseRowY);
+  check(
+    "the page lost the erased rect's ink (the eraser really erased — the pixel claim)",
+    inkBefore >= 40 && inkAfter < 10,
+    `ink px in the erased rect's row ${eraseRowY}: ${inkBefore} -> ${inkAfter}`,
+  );
+
+  // ── 10. No page errors
   check('no page errors', errors.length === 0, errors.join('; '));
 
   console.log(`MODULE ${failed === 0 ? 'OK' : `FAILED ${failed} CHECKS`}`);
   await browser.close();
   process.exit(failed > 0 ? 1 : 0);
 })().catch((e) => {
-  console.log(`FAIL shapes: probe crashed — ${e.message.split('\n')[0]}`);
-  console.log((e.stack || '').split('\n').slice(1, 3).join('\n'));
+  console.log(`FAIL shapes: probe crashed — ${e.message}`);
   process.exit(2);
 });
