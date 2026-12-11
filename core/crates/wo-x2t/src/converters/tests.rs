@@ -895,6 +895,51 @@ mod converter_tests {
         buf
     }
 
+    /// ODT package with explicit `styles.xml` (master-page furniture and
+    /// named styles live there, not in content.xml).
+    fn make_odt_with_content_and_styles(content_xml: &str, styles_xml: &str) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+
+            zip.start_file(
+                "mimetype",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+            zip.write_all(b"application/vnd.oasis.opendocument.text")
+                .unwrap();
+
+            zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(content_xml.as_bytes()).unwrap();
+
+            zip.start_file("styles.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(styles_xml.as_bytes()).unwrap();
+
+            zip.start_file(
+                "META-INF/manifest.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest
+    xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+  <manifest:file-entry manifest:full-path="/" manifest:version="1.2"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>"#,
+            )
+            .unwrap();
+
+            zip.finish().unwrap();
+        }
+        buf
+    }
+
     // ── DocxToTxt ────────────────────────────────────────────────────
 
     #[test]
@@ -1478,6 +1523,248 @@ mod converter_tests {
         assert!(html.contains("</html>"), "missing </html>");
         assert!(html.contains("First paragraph"), "missing text content");
         assert!(html.contains("<p>"), "missing <p> tag");
+    }
+
+    // ── ODT-FIDELITY: the odt->html->docx converter chain must carry the
+    //    saved package's markers — span formatting, vert align, hyperlinks,
+    //    paragraph alignment, heading levels — instead of flattening them
+    //    into a plain-text shadow. Read-back contract: every marker below is
+    //    read out of a REAL artifact produced by the next converter in the
+    //    chain (the html string, then the docx package re-parse). ──
+
+    #[test]
+    fn test_odt_to_html_to_docx_chain_carries_span_and_block_markers() {
+        let odt = make_odt_with_content(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+    xmlns:xlink="http://www.w3.org/1999/xlink"
+    office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="T1" style:family="text">
+      <style:text-properties fo:font-weight="bold" fo:font-style="italic"
+        style:text-underline-style="solid" style:text-line-through-style="solid"/>
+    </style:style>
+    <style:style style:name="Tsup" style:family="text">
+      <style:text-properties style:text-position="33% 80%"/>
+    </style:style>
+    <style:style style:name="Tsub" style:family="text">
+      <style:text-properties style:text-position="-33% 33%"/>
+    </style:style>
+    <style:style style:name="Pc" style:family="paragraph">
+      <style:paragraph-properties fo:text-align="center"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body><office:text>
+    <text:p><text:span text:style-name="T1">styled sentinel</text:span></text:p>
+    <text:p><text:span text:style-name="Tsup">up</text:span><text:span text:style-name="Tsub">down</text:span></text:p>
+    <text:p text:style-name="Pc">centered line</text:p>
+    <text:p>link <text:a xlink:type="simple" xlink:href="https://example.com/wo-x2t">example.com</text:a> tail</text:p>
+    <text:h text:outline-level="2"><text:span text:style-name="T1">Heading two</text:span></text:h>
+  </office:text></office:body>
+</office:document-content>"#,
+        );
+
+        // leg 1: odt -> html — every saved marker must be visible
+        let html_bytes = OdtToHtmlConverter.convert(&odt).expect("odt->html");
+        let html = String::from_utf8(html_bytes).unwrap();
+        assert!(
+            html.contains("<strong><em><s><u>styled sentinel</u></s></em></strong>"),
+            "bold must project onto the inline tree: {html}"
+        );
+        assert!(html.contains("<em>"), "italic missing: {html}");
+        assert!(html.contains("<u>"), "underline missing: {html}");
+        assert!(html.contains("<s>"), "strikethrough missing: {html}");
+        assert!(html.contains("<sup>up</sup>"), "superscript missing: {html}");
+        assert!(html.contains("<sub>down</sub>"), "subscript missing: {html}");
+        assert!(
+            html.contains("<a href=\"https://example.com/wo-x2t\">example.com</a>"),
+            "hyperlink must project as a real anchor: {html}"
+        );
+        assert!(
+            html.contains("text-align:center") || html.contains("text-align: center"),
+            "paragraph alignment must project: {html}"
+        );
+        assert!(html.contains("<h2>"), "the heading must project as <h2>: {html}");
+
+        // leg 2: html -> docx — the markers must come back as real model
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let doc = OoxmlParser::new().parse(&docx).expect("re-parse docx");
+        let body = doc.docx_body.expect("body");
+        let paras: Vec<&DocxParagraph> = body
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let runs: Vec<&DocxRun> = paras.iter().flat_map(|p| p.runs.iter()).collect();
+        assert!(
+            runs.iter()
+                .any(|r| r.bold
+                    && r.italic
+                    && r.underline == Some(UnderlineType::Single)
+                    && r.strikethrough
+                    && r.text.contains("styled sentinel")),
+            "the styled run must come back bold+italic+underline+strike, got {runs:?}"
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.vertical_alignment == Some(VerticalAlignment::Superscript)
+                    && r.text == "up"),
+            "superscript must come back as vertAlign, got {runs:?}"
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.vertical_alignment == Some(VerticalAlignment::Subscript)
+                    && r.text == "down"),
+            "subscript must come back as vertAlign, got {runs:?}"
+        );
+        assert!(
+            paras.iter()
+                .any(|p| p.properties.alignment == Some(TextAlignment::Center)),
+            "the centered paragraph must come back as w:jc center, got {paras:?}"
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.hyperlink_rid.is_some() && r.text.contains("example.com")),
+            "the link must come back as a hyperlink relationship, got {runs:?}"
+        );
+        let heading = paras
+            .iter()
+            .find(|p| p.style_id.as_deref() == Some("Heading2"))
+            .expect("Heading2 paragraph");
+        assert_eq!(
+            heading.properties.outline_level,
+            Some(2),
+            "outline level must ride on the pPr, not only the pStyle"
+        );
+        assert!(
+            heading.runs.iter().any(|r| r.italic),
+            "the styled heading run must stay italic"
+        );
+    }
+
+    #[test]
+    fn test_odt_to_html_nested_list_keeps_item_text_and_level_indent() {
+        // Exactly the nested text:list shape the ODT writer emits for a
+        // level-1 item. The old projection dropped the nested content
+        // entirely (<li></li> -> an empty body downstream).
+        let odt = make_odt_with_content(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    office:version="1.2">
+  <office:body><office:text>
+    <text:list>
+      <text:list-item>
+        <text:list>
+          <text:list-item>
+            <text:p>sentinel nested item</text:p>
+          </text:list-item>
+        </text:list>
+      </text:list-item>
+    </text:list>
+  </office:text></office:body>
+</office:document-content>"#,
+        );
+        let html_bytes = OdtToHtmlConverter.convert(&odt).expect("odt->html");
+        let html = String::from_utf8(html_bytes).unwrap();
+        assert!(
+            html.contains("sentinel nested item"),
+            "nested list item text must not be dropped: {html}"
+        );
+        assert!(
+            html.contains("margin-left"),
+            "the nested level must carry its C2-2 margin-left indent: {html}"
+        );
+    }
+
+    #[test]
+    fn test_odt_to_html_to_docx_chain_carries_running_header_footer_and_fields() {
+        // The master-page furniture the ODT writer emits for
+        // insertHeaderFooter / insertPageNumber lives in styles.xml
+        // (office:master-styles). The chain must carry it as page furniture,
+        // PAGE field included — not drop it at the first converter leg.
+        let odt = make_odt_with_content_and_styles(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    office:version="1.2">
+  <office:body><office:text>
+    <text:p>body sentinel line</text:p>
+  </office:text></office:body>
+</office:document-content>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    office:version="1.2">
+  <office:master-styles>
+    <style:master-page style:name="Standard" style:page-layout-name="Mpm1">
+      <style:header><text:p>WO RT header text</text:p></style:header>
+      <style:footer><text:p>page <text:page-number text:select-page="current">1</text:page-number></text:p></style:footer>
+    </style:master-page>
+  </office:master-styles>
+</office:document-styles>"#,
+        );
+
+        // leg 1: odt -> html — the furniture must ride the page-furniture
+        // dialect (leading div.header / trailing div.footer)
+        let html_bytes = OdtToHtmlConverter.convert(&odt).expect("odt->html");
+        let html = String::from_utf8(html_bytes).unwrap();
+        assert!(
+            html.contains("<div class=\"header\">") && html.contains("WO RT header text"),
+            "the running header must project as div.header: {html}"
+        );
+        assert!(
+            html.contains("<div class=\"footer\">") && html.contains("class=\"page-number\""),
+            "the running footer must project with its PAGE field, got: {html}"
+        );
+
+        // leg 2: html -> docx — real header/footer parts, field included
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let doc = OoxmlParser::new().parse(&docx).expect("re-parse docx");
+        let body = doc.docx_body.expect("body");
+        let hdr = body.header.expect("header part present");
+        let hdr_text: String = hdr
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p.runs.iter().map(|r| r.text.clone()).collect(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(
+            hdr_text.contains("WO RT header text"),
+            "the docx header part must carry the running text, got {hdr_text:?}"
+        );
+        let ftr = body.footer.expect("footer part present");
+        let ftr_fields: Vec<&DocxField> = ftr
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p.fields.iter().collect(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(
+            ftr_fields
+                .iter()
+                .any(|f| f.instruction.to_uppercase().contains("PAGE")),
+            "the docx footer must carry the PAGE field, got {ftr_fields:?}"
+        );
     }
 
     #[test]
