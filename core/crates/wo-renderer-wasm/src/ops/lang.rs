@@ -382,7 +382,14 @@ mod lang_tests {
             "caps OFF rode doNotHyphenateCaps through the round trip"
         );
         // The reloaded document lays out hyphenated (the narrow page of the layout test).
+        // The engine carries the app's embedded Liberation faces: where a word may break is
+        // decided by the glyph advances, so an engine with no font library at all falls back
+        // to a default metric and breaks at a different point on a different machine — which
+        // is exactly how this test went red on CI while passing locally.
         let mut engine = crate::layout::LayoutEngine::new();
+        for font in crate::canvas_bridge::LIBERATION_FONTS_HOST {
+            engine.load_font(font);
+        }
         let pages = engine.layout_document(&body, "A4", "portrait", 280.0);
         let hyphenated: Vec<String> = pages
             .iter()

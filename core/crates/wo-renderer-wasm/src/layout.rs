@@ -3644,13 +3644,21 @@ mod tests {
     /// An engine and a font library both carrying the app's embedded Liberation fonts —
     /// the engine to lay out with real advances, the library for the test canvas, without
     /// which a bare host `Canvas` draws no glyph ink at all.
+    ///
+    /// The library starts EMPTY, not from the system, and that is the point: `FontLibrary::new()`
+    /// scans the host's font directories, so the two embedded faces were 2 of 156 and a
+    /// `SansSerif` query could resolve to whatever the machine had installed. On ubuntu-26.04 CI
+    /// it resolved to a face `swash` could not rasterise — `ShapedRun` came back empty,
+    /// `draw_text_weighted` returned silently for every glyph and the page painted nothing, so
+    /// the ink-scan tests below read the page height (1123px for A4) for both columns and failed
+    /// with "1123 vs 1123" while passing here. Two faces, the same everywhere.
     fn test_fonts() -> (LayoutEngine, FontLibrary) {
         const FONTS: &[&[u8]] = &[
             include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Regular.ttf"),
             include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Bold.ttf"),
         ];
         let mut engine = LayoutEngine::new();
-        let mut lib = FontLibrary::new();
+        let mut lib = FontLibrary::empty();
         for font in FONTS {
             engine.load_font(font);
             lib.load_font(font);

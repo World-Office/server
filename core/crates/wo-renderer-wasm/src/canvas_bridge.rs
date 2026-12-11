@@ -23,6 +23,17 @@ pub const LIBERATION_FONTS: &[&[u8]] = &[
     include_bytes!("../../../../assets/fonts/liberation/LiberationSans-BoldItalic.ttf"),
 ];
 
+/// The same family on EVERY target, so a host test can give a layout engine deterministic
+/// advances instead of the host's font set. `LayoutEngine::new()` starts with an empty
+/// library and measures with a fallback metric, which moves where a word may break — a
+/// hyphenation test that asserts an exact break point has to pin the font, or it passes on
+/// one machine and fails on the next. `LIBERATION_FONTS` above is wasm-only (the host canvas
+/// needs italic/bold-italic too); these two are what layout measures with.
+pub const LIBERATION_FONTS_HOST: &[&[u8]] = &[
+    include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Regular.ttf"),
+    include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Bold.ttf"),
+];
+
 /// Global canvas instance store.
 ///
 /// Maps canvas handles to Canvas instances. Uses OnceLock for lazy initialization
