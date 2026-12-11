@@ -154,6 +154,9 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         let (value, ok) = shape_click(cmd.command, cmd.value.as_deref().unwrap_or(""));
         let out = apply_shape(ui, op, &value, ok);
         if out.is_ok() {
+            // A panel-submitted mode (Wrapping) closes the panel on success, like the
+            // textBox/textArt arms do; a bare control click has none open (a no-op).
+            close_panel();
             focus_after_click();
         }
         return Some(out);
