@@ -13,7 +13,8 @@
 
 use super::*;
 use wo_ooxml::model::{
-    LineSpacingRule, Relationship, TextAlignment, UnderlineType, VerticalAlignment,
+    DocxField, FieldMarker, HeaderFooter, LineSpacingRule, Relationship, TextAlignment,
+    UnderlineType, VerticalAlignment,
 };
 
 /// The document the probe edits: every measured property set the way the
@@ -173,7 +174,80 @@ fn fidelity_body() -> DocxBody {
             target: "https://example.com/docs".to_string(),
             target_mode: Some("External".to_string()),
         }],
+        // 7: the running header — insert-page-number's exact shape:
+        // "Page " + PAGE field (cached "1") + " of " + NUMPAGES field
+        // (cached "1"), in complex-field runs.
+        header: Some(HeaderFooter {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: header_page_field_runs(),
+                fields: vec![page_field(" PAGE "), page_field(" NUMPAGES ")],
+                ..DocxParagraph::default()
+            })],
+            style_id: None,
+        }),
+        // 8: the running footer — insert-header-footer's edit-footer shape.
+        footer: Some(HeaderFooter {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![run("WO RT footer text")],
+                ..DocxParagraph::default()
+            })],
+            style_id: None,
+        }),
         ..DocxBody::default()
+    }
+}
+
+/// The complex-field runs of one field: Begin / Instruction / Separate /
+/// cached result / End — what `ops::fields::field_runs` writes.
+fn header_page_field_runs() -> Vec<DocxRun> {
+    let mut runs = vec![DocxRun {
+        text: "Page ".to_string(),
+        ..DocxRun::default()
+    }];
+    runs.extend(field_runs(" PAGE ", "1"));
+    runs.push(DocxRun {
+        text: " of ".to_string(),
+        ..DocxRun::default()
+    });
+    runs.extend(field_runs(" NUMPAGES ", "1"));
+    runs
+}
+
+/// One complex field's runs for the fixture.
+fn field_runs(instruction: &str, cached: &str) -> Vec<DocxRun> {
+    vec![
+        DocxRun {
+            field: Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::Instruction(instruction.to_string())),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::Separate),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            text: cached.to_string(),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::End),
+            ..DocxRun::default()
+        },
+    ]
+}
+
+/// One typed catalogue entry for the fixture's fields.
+fn page_field(instruction: &str) -> DocxField {
+    DocxField {
+        cached_result: Some("1".to_string()),
+        complex: true,
+        ..DocxField::new(instruction)
     }
 }
 
@@ -397,6 +471,93 @@ fn odt_save_open_preserves_indent_and_outdent_levels() {
         outdented.properties.ilvl,
         Some(0),
         "ODT fidelity [outdent]: the outdented paragraph must be back at level 0"
+    );
+}
+
+#[test]
+fn odt_save_open_preserves_running_header_footer_and_page_fields() {
+    // insertHeaderFooter / insertPageNumber: the furniture must reach the
+    // package as a real master page (style:header / style:footer with
+    // text:page-number / text:page-count) and come back into
+    // body.header / body.footer — the model slots the probe reads.
+    let odt = save_fidelity_doc_as_odt();
+    let styles = zip_entry(&odt, "styles.xml");
+    assert!(
+        styles.contains("<office:master-styles>")
+            && styles.contains("<style:header>")
+            && styles.contains("<style:footer>"),
+        "ODT fidelity [header/footer]: the package must carry a master page with header/footer"
+    );
+    assert!(
+        styles.contains("<text:page-number") && styles.contains("<text:page-count>"),
+        "ODT fidelity [page-number]: the header's page fields must be real text:page-number/page-count elements"
+    );
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+
+    let header = body
+        .header
+        .as_ref()
+        .expect("ODT fidelity [header]: the running header must come back");
+    let header_p = header.blocks.iter().find_map(|b| match b {
+        DocxBlock::Paragraph(p) => Some(p),
+        _ => None,
+    });
+    let Some(header_p) = header_p else {
+        panic!("ODT fidelity [header]: the header must carry a paragraph");
+    };
+    let instructions: Vec<&str> = header_p
+        .runs
+        .iter()
+        .filter_map(|r| r.field.as_ref())
+        .filter_map(|f| match f {
+            FieldMarker::Instruction(i) => Some(i.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        instructions.iter().any(|i| i.trim() == "PAGE"),
+        "ODT fidelity [page-number]: the PAGE instruction must survive, got {instructions:?}"
+    );
+    assert!(
+        instructions.iter().any(|i| i.trim() == "NUMPAGES"),
+        "ODT fidelity [page-number]: the NUMPAGES instruction must survive, got {instructions:?}"
+    );
+    // The cached results render — they must survive too.
+    let cached: Vec<&str> = header_p
+        .runs
+        .iter()
+        .filter(|r| r.field.is_none() && !r.text.is_empty())
+        .map(|r| r.text.as_str())
+        .collect();
+    assert!(
+        cached.contains(&"Page ") && cached.contains(&" of ") && cached.contains(&"1"),
+        "ODT fidelity [page-number]: the field's cached result must survive, got {cached:?}"
+    );
+    assert_eq!(
+        header_p.fields.len(),
+        2,
+        "ODT fidelity [page-number]: the typed field catalogue must be rebuilt"
+    );
+
+    let footer = body
+        .footer
+        .as_ref()
+        .expect("ODT fidelity [footer]: the running footer must come back");
+    let footer_text: String = footer
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DocxBlock::Paragraph(p) => {
+                Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        footer_text.trim(),
+        "WO RT footer text",
+        "ODT fidelity [footer]: the footer text must survive, got {footer_text:?}"
     );
 }
 
@@ -761,4 +922,3 @@ fn class_b_insert_ordered_list_survives_save_open() {
         "ODT fidelity [insertOrderedList]: the ordered numbering lost on save->open"
     );
 }
-

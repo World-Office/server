@@ -607,6 +607,28 @@ fn emit_span_style(xml: &mut String, idx: &mut u32, span: &TextSpan) {
 /// 3. fall back to the positional `T{n}` auto style generated from the
 ///    span's typed formatting.
 fn serialize_span(span: &TextSpan, xml: &mut String, style_idx: &mut u32, styles: &[OdfStyle]) {
+    // A field span wraps an ODF text field — the element IS the content,
+    // no character style (and no positional auto style: both passes skip
+    // field spans, so the T-counter stays in lockstep).
+    if let Some(field) = span.field {
+        let (tag, select) = match field {
+            TextSpanField::PageNumber => ("text:page-number", Some("current")),
+            TextSpanField::PageCount => ("text:page-count", None),
+        };
+        match select {
+            Some(sel) => write!(
+                xml,
+                "<{} text:select-page=\"{}\">{}</{}>",
+                tag,
+                sel,
+                escape_xml(&span.text),
+                tag
+            )
+            .unwrap(),
+            None => write!(xml, "<{}>{}</{}>", tag, escape_xml(&span.text), tag).unwrap(),
+        }
+        return;
+    }
     let carrier = span
         .style_name
         .as_deref()
@@ -784,7 +806,10 @@ fn serialize_text_content(
             if let Some(style) = &p.style_name {
                 write!(xml, " text:style-name=\"{}\"", escape_xml(style)).unwrap();
             }
-            writeln!(xml, ">").unwrap();
+            // `write!`, not `writeln!`: the newline after `>` would be part
+            // of the paragraph's significant text on re-open (a mixed
+            // paragraph came back with a leading space).
+            write!(xml, ">").unwrap();
 
             // Text inside text:p is SIGNIFICANT in ODF — no indentation
             // may be injected (a leading "    " would become part of the
@@ -803,7 +828,8 @@ fn serialize_text_content(
             if let Some(style) = &h.style_name {
                 write!(xml, " text:style-name=\"{}\"", escape_xml(style)).unwrap();
             }
-            writeln!(xml, ">").unwrap();
+            // Same `write!` rule: the heading text is significant.
+            write!(xml, ">").unwrap();
             // Same as text:p: heading text is significant, no indentation.
             if h.spans.is_empty() {
                 write!(xml, "{}", escape_xml(&h.text)).unwrap();
@@ -1332,6 +1358,7 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
          xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
          xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
          xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" \
+         xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
          office:version=\"1.2\">\n\
          <office:styles>\n",
@@ -1382,6 +1409,80 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
     }
 
     xml.push_str(" </office:styles>\n");
+
+    // Master-page furniture: the running header/footer (insertHeaderFooter /
+    // insertPageNumber). The page layout lands in THIS document's
+    // automatic-styles, a master page references it and carries the
+    // style:header / style:footer paragraphs — the real ODF mechanism a
+    // reader walks back.
+    if let OdfContent::Text { page_layouts, .. } = &doc.content {
+        let furniture: Vec<&OdfPageLayout> = page_layouts
+            .iter()
+            .filter(|l| l.header.is_some() || l.footer.is_some())
+            .collect();
+        if !furniture.is_empty() {
+            xml.push_str(" <office:automatic-styles>\n");
+            for layout in &furniture {
+                writeln!(
+                    xml,
+                    "  <style:page-layout style:name=\"{}\">",
+                    escape_xml(&layout.name)
+                )
+                .unwrap();
+                let dims: [(&str, &Option<String>); 7] = [
+                    ("fo:page-width", &layout.page_width),
+                    ("fo:page-height", &layout.page_height),
+                    ("fo:margin-top", &layout.margin_top),
+                    ("fo:margin-bottom", &layout.margin_bottom),
+                    ("fo:margin-left", &layout.margin_left),
+                    ("fo:margin-right", &layout.margin_right),
+                    ("style:print-orientation", &layout.orientation),
+                ];
+                let props: Vec<(String, String)> = dims
+                    .iter()
+                    .filter_map(|(attr, value)| {
+                        value.as_ref().map(|v| (attr.to_string(), v.clone()))
+                    })
+                    .collect();
+                if props.is_empty() {
+                    writeln!(xml, "   <style:page-layout-properties/>").unwrap();
+                } else {
+                    write!(xml, "   <style:page-layout-properties").unwrap();
+                    for (attr, value) in &props {
+                        write!(xml, " {}=\"{}\"", attr, escape_xml(value)).unwrap();
+                    }
+                    writeln!(xml, "/>").unwrap();
+                }
+                writeln!(xml, "  </style:page-layout>").unwrap();
+            }
+            xml.push_str(" </office:automatic-styles>\n");
+
+            xml.push_str(" <office:master-styles>\n");
+            for layout in &furniture {
+                write!(
+                    xml,
+                    "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\">\n",
+                    escape_xml(&layout.name)
+                )
+                .unwrap();
+                for (tag, content) in [
+                    ("style:header", &layout.header),
+                    ("style:footer", &layout.footer),
+                ] {
+                    if let Some(items) = content {
+                        writeln!(xml, "   <{}>", tag).unwrap();
+                        let mut style_idx = 0u32;
+                        for item in items {
+                            serialize_text_content(item, &mut xml, 4, &mut style_idx, &doc.styles);
+                        }
+                        writeln!(xml, "   </{}>", tag).unwrap();
+                    }
+                }
+                writeln!(xml, "  </style:master-page>").unwrap();
+            }
+            xml.push_str(" </office:master-styles>\n");
+        }
+    }
     xml.push_str("</office:document-styles>");
     xml
 }
@@ -1760,6 +1861,7 @@ mod tests {
                     strike: false,
                     font: None,
                     color: None,
+                    field: None,
                 },
                 TextSpan {
                     text: "italic".into(),
@@ -1770,6 +1872,7 @@ mod tests {
                     strike: false,
                     font: None,
                     color: None,
+                    field: None,
                 },
             ],
         })]);
@@ -1800,6 +1903,7 @@ mod tests {
                     strike: false,
                     font: None,
                     color: None,
+                    field: None,
                 },
                 TextSpan {
                     text: "fancy".into(),
@@ -1810,6 +1914,7 @@ mod tests {
                     strike: true,
                     font: Some("Arial".into()),
                     color: Some("#FF0000".into()),
+                    field: None,
                 },
             ],
         })]);

@@ -77,11 +77,12 @@ impl OdfParser {
         })?;
 
         // Parse styles.xml (optional)
-        let (fonts, styles) = if archive.by_name("styles.xml").is_ok() {
+        let mut style_link_carriers: Vec<OdfStyle> = Vec::new();
+        let (fonts, styles, page_layouts) = if archive.by_name("styles.xml").is_ok() {
             let styles_xml = self.read_zip_entry(&mut archive, "styles.xml")?;
-            self.parse_styles_xml(&styles_xml)?
+            self.parse_styles_xml(&styles_xml, &mut style_link_carriers)?
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
 
         // Parse metadata from meta.xml (optional)
@@ -96,6 +97,7 @@ impl OdfParser {
         // Parse auto styles from content.xml office:automatic-styles (ODP shapes reference these)
         let auto_styles = self.parse_auto_styles(&content_doc);
         let mut all_styles: Vec<OdfStyle> = styles.into_iter().chain(auto_styles).collect();
+        all_styles.extend(style_link_carriers);
 
         // Parse document body. Hyperlinks carry their href/tooltip on the
         // element, so the body pass synthesizes `link`-family carrier styles
@@ -108,6 +110,7 @@ impl OdfParser {
             &mut archive,
             &all_styles,
             &mut link_carriers,
+            page_layouts,
         )?;
         all_styles.extend(link_carriers);
 
@@ -311,9 +314,12 @@ impl OdfParser {
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
         styles: &[OdfStyle],
         link_carriers: &mut Vec<OdfStyle>,
+        page_layouts: Vec<OdfPageLayout>,
     ) -> Result<OdfContent> {
         match doc_type {
-            OdfType::Text => self.parse_text_content(doc, archive, styles, link_carriers),
+            OdfType::Text => {
+                self.parse_text_content(doc, archive, styles, link_carriers, page_layouts)
+            }
             OdfType::Spreadsheet => self.parse_spreadsheet_content(doc, archive, styles),
             OdfType::Presentation => self.parse_presentation_content(doc, archive, styles),
             _ => Ok(OdfContent::Generic),
@@ -326,6 +332,7 @@ impl OdfParser {
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
         styles: &[OdfStyle],
         link_carriers: &mut Vec<OdfStyle>,
+        page_layouts: Vec<OdfPageLayout>,
     ) -> Result<OdfContent> {
         let mut content = Vec::new();
         let mut sections = Vec::new();
@@ -344,7 +351,7 @@ impl OdfParser {
         let Some(body_text) = body_text else {
             return Ok(OdfContent::Text {
                 content,
-                page_layouts: vec![],
+                page_layouts,
                 sections,
             });
         };
@@ -411,7 +418,7 @@ impl OdfParser {
 
         Ok(OdfContent::Text {
             content,
-            page_layouts: vec![],
+            page_layouts,
             sections,
         })
     }
@@ -461,11 +468,7 @@ impl OdfParser {
             }
             out.push(c);
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        if out.is_empty() { None } else { Some(out) }
     }
 
     /// The inline content of a text:p / text:h: styled spans, hyperlinks
@@ -503,6 +506,7 @@ impl OdfParser {
                     strike: false,
                     font: None,
                     color: None,
+                    field: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "span")) {
                 let text = Self::collect_text(child);
@@ -535,6 +539,34 @@ impl OdfParser {
                     strike,
                     font,
                     color,
+                    field: None,
+                });
+            } else if child.has_tag_name((TEXT_NS, "page-number")) {
+                // A page-number field (text:page-number inside a running
+                // header). Its element text is the cached result.
+                spans.push(TextSpan {
+                    text: Self::collect_text(child),
+                    style_name: None,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
+                    field: Some(crate::model::TextSpanField::PageNumber),
+                });
+            } else if child.has_tag_name((TEXT_NS, "page-count")) {
+                // The total page count field (text:page-count).
+                spans.push(TextSpan {
+                    text: Self::collect_text(child),
+                    style_name: None,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
+                    field: Some(crate::model::TextSpanField::PageCount),
                 });
             } else if child.has_tag_name((TEXT_NS, "a")) {
                 // Hyperlink. The href/tooltip sit on the ELEMENT, not on a
@@ -597,6 +629,7 @@ impl OdfParser {
                     strike,
                     font,
                     color,
+                    field: None,
                 });
             }
         }
@@ -1373,7 +1406,11 @@ impl OdfParser {
             })
     }
 
-    fn parse_styles_xml(&self, xml: &str) -> Result<(Vec<OdfFontFace>, Vec<OdfStyle>)> {
+    fn parse_styles_xml(
+        &self,
+        xml: &str,
+        link_carriers: &mut Vec<OdfStyle>,
+    ) -> Result<(Vec<OdfFontFace>, Vec<OdfStyle>, Vec<OdfPageLayout>)> {
         let doc = XmlDoc::parse(xml).map_err(|e| CoreError::Parse {
             format: "odf".into(),
             message: format!("Invalid styles.xml: {}", e),
@@ -1381,6 +1418,8 @@ impl OdfParser {
 
         let mut fonts = Vec::new();
         let mut styles = Vec::new();
+        let mut page_layouts = Vec::new();
+        let mut link_counter = 0usize;
 
         for node in doc.descendants() {
             if node.has_tag_name((STYLE_NS, "font-face")) {
@@ -1429,10 +1468,70 @@ impl OdfParser {
                         properties,
                     });
                 }
+            } else if node.has_tag_name((OFFICE_NS, "master-styles")) {
+                // Running page furniture: style:master-page → style:header /
+                // style:footer paragraphs (insertHeaderFooter's carrier, with
+                // text:page-number fields for insertPageNumber). Each master
+                // page becomes one page layout named after its referenced
+                // page layout; the open path restores the first layout that
+                // carries furniture.
+                for master in node.children() {
+                    if !master.has_tag_name((STYLE_NS, "master-page")) {
+                        continue;
+                    }
+                    let mut header: Option<Vec<OdfTextContent>> = None;
+                    let mut footer: Option<Vec<OdfTextContent>> = None;
+                    for region in master.children() {
+                        let slot = if region.has_tag_name((STYLE_NS, "header")) {
+                            &mut header
+                        } else if region.has_tag_name((STYLE_NS, "footer")) {
+                            &mut footer
+                        } else {
+                            continue;
+                        };
+                        let mut blocks = Vec::new();
+                        for child in region.children() {
+                            if child.has_tag_name((TEXT_NS, "p")) {
+                                blocks.push(OdfTextContent::Paragraph(TextParagraph {
+                                    text: Self::collect_text(child),
+                                    style_name: child
+                                        .attribute((TEXT_NS, "style-name"))
+                                        .map(|s| s.to_string()),
+                                    spans: Self::collect_spans(
+                                        child,
+                                        &styles,
+                                        link_carriers,
+                                        &mut link_counter,
+                                    ),
+                                }));
+                            }
+                        }
+                        if !blocks.is_empty() {
+                            *slot = Some(blocks);
+                        }
+                    }
+                    if header.is_some() || footer.is_some() {
+                        page_layouts.push(OdfPageLayout {
+                            name: master
+                                .attribute((STYLE_NS, "page-layout-name"))
+                                .unwrap_or("Mpm1")
+                                .to_string(),
+                            page_width: None,
+                            page_height: None,
+                            margin_top: None,
+                            margin_bottom: None,
+                            margin_left: None,
+                            margin_right: None,
+                            orientation: None,
+                            header,
+                            footer,
+                        });
+                    }
+                }
             }
         }
 
-        Ok((fonts, styles))
+        Ok((fonts, styles, page_layouts))
     }
 
     fn parse_auto_styles(&self, doc: &XmlDoc) -> Vec<OdfStyle> {
@@ -1812,10 +1911,7 @@ mod tests {
             // back as plain spans IN ORDER — dropping it glued the sentence
             // together ("… with bold text." reopened as "withbold text.").
             assert_eq!(
-                spans
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<Vec<_>>(),
+                spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
                 vec!["Second paragraph with ", "bold text", "."],
                 "bare text between spans must survive the re-open"
             );

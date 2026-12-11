@@ -43,6 +43,7 @@ fn span(text: &str, bold: bool) -> TextSpan {
         strike: false,
         font: None,
         color: None,
+        field: None,
     }
 }
 

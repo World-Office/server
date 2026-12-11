@@ -37,7 +37,9 @@ impl Default for OdfRoundtrip {
 
 impl OdfRoundtrip {
     fn create_manifest(&self, manifest: &[OdfManifestEntry]) -> String {
-        let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">\n");
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">\n",
+        );
         for entry in manifest {
             xml.push_str(&format!(
                 " <manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>\n",
@@ -168,11 +170,11 @@ impl FormatRoundtrip for OdfRoundtrip {
 mod fidelity_tests {
     use super::*;
     use crate::model::{
-        OdfList, OdfListItem, OdfListType, OdfMetadata, OdfStyle, OdfTextContent, TextHeading,
-        TextParagraph, TextSpan,
+        OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfStyle, OdfTextContent,
+        TextHeading, TextParagraph, TextSpan, TextSpanField,
     };
     use crate::serializer::OdfSerializer;
-    use crate::styling::{self, keys, ParagraphDirect};
+    use crate::styling::{self, ParagraphDirect, keys};
 
     /// Serialize with the real serializer, return (package XML,
     /// re-parsed document). Any package the parser rejects panics with the
@@ -232,6 +234,7 @@ mod fidelity_tests {
             strike: false,
             font: None,
             color: None,
+            field: None,
         }
     }
 
@@ -983,6 +986,112 @@ mod fidelity_tests {
             "PARSED",
             list_items == 1,
             "the list itself must come back exactly once",
+        );
+    }
+
+    // ── page furniture: running header/footer + page-number fields ──────
+
+    /// insertHeaderFooter / insertPageNumber: the header text and its
+    /// text:page-number / text:page-count fields must reach the package as
+    /// a master page with style:header / style:footer content and come
+    /// back off it.
+    #[test]
+    fn fidelity_header_footer_page_number_roundtrips() {
+        let header = vec![OdfTextContent::Paragraph(TextParagraph {
+            text: "Page 1 of 1".to_string(),
+            style_name: None,
+            spans: vec![
+                plain_span("Page "),
+                TextSpan {
+                    text: "1".to_string(),
+                    field: Some(TextSpanField::PageNumber),
+                    ..plain_span("1")
+                },
+                plain_span(" of "),
+                TextSpan {
+                    text: "1".to_string(),
+                    field: Some(TextSpanField::PageCount),
+                    ..plain_span("1")
+                },
+            ],
+        })];
+        let footer = vec![OdfTextContent::Paragraph(para("WO footer", vec![], None))];
+        let mut doc = text_doc(
+            vec![OdfTextContent::Paragraph(para("body", vec![], None))],
+            vec![],
+        );
+        if let OdfContent::Text { page_layouts, .. } = &mut doc.content {
+            *page_layouts = vec![OdfPageLayout {
+                name: "Mpm1".to_string(),
+                page_width: None,
+                page_height: None,
+                margin_top: None,
+                margin_bottom: None,
+                margin_left: None,
+                margin_right: None,
+                orientation: None,
+                header: Some(header),
+                footer: Some(footer),
+            }];
+        }
+        let (xml, parsed) = roundtrip(&doc);
+
+        assert_stage(
+            "header/footer",
+            "WRITTEN",
+            xml.contains("<office:master-styles>")
+                && xml.contains("<style:master-page")
+                && xml.contains("<style:header>")
+                && xml.contains("<style:footer>")
+                && xml.contains("WO footer")
+                && xml.contains("<text:page-number")
+                && xml.contains("<text:page-count>"),
+            "the package must carry the master page with header/footer paragraphs and the page fields",
+        );
+        let OdfContent::Text { page_layouts, .. } = &parsed.content else {
+            panic!("parsed document must have Text content");
+        };
+        let layout = page_layouts
+            .iter()
+            .find(|l| l.header.is_some() || l.footer.is_some())
+            .expect(
+                "ODT fidelity [header/footer]: the reopened document must carry page furniture",
+            );
+        let Some(header) = &layout.header else {
+            panic!("ODT fidelity [header]: the header must come back");
+        };
+        let header_p = match &header[0] {
+            OdfTextContent::Paragraph(p) => p,
+            other => panic!("expected a header paragraph, got {other:?}"),
+        };
+        assert_stage(
+            "header text",
+            "PARSED",
+            header_p.text == "Page 1 of 1",
+            &format!("the header text must survive ({:?})", header_p.text),
+        );
+        let fields: Vec<_> = header_p.spans.iter().filter_map(|s| s.field).collect();
+        assert_stage(
+            "page-number field",
+            "PARSED",
+            fields.contains(&TextSpanField::PageNumber)
+                && fields.contains(&TextSpanField::PageCount),
+            "the header's page-number and page-count fields must come back as field spans",
+        );
+        let footer_ok =
+            layout
+                .footer
+                .as_ref()
+                .and_then(|f| f.first())
+                .is_some_and(|item| match item {
+                    OdfTextContent::Paragraph(p) => p.text == "WO footer",
+                    _ => false,
+                });
+        assert_stage(
+            "footer text",
+            "PARSED",
+            footer_ok,
+            "the footer text must come back off style:footer",
         );
     }
 }

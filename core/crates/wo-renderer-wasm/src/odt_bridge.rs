@@ -26,13 +26,14 @@ use std::collections::HashMap;
 
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph,
-    TextSpan,
+    OdfPageLayout, OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading,
+    TextParagraph, TextSpan, TextSpanField,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
-    Relationship, TextAlignment, UnderlineType, VerticalAlignment,
+    DocxBlock, DocxBody, DocxField, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun,
+    DocxTable, FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType,
+    VerticalAlignment,
 };
 
 /// One EMU per cm (1 in = 914400 EMU = 2.54 cm).
@@ -51,9 +52,16 @@ const HYPERLINK_REL_TYPE: &str =
 /// Convert an [`OdfDocument`] (text) into the editor-model [`DocxBody`],
 /// preserving block order and run formatting. Paragraph direct formatting,
 /// extended run properties (font-size, sub/superscript) and hyperlinks come
-/// back off the style-table carriers the save half wrote.
+/// back off the style-table carriers the save half wrote. The default master
+/// page's running header/footer (with its page-number fields) comes back
+/// into `body.header` / `body.footer`.
 pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
-    let OdfContent::Text { content, .. } = &doc.content else {
+    let OdfContent::Text {
+        content,
+        page_layouts,
+        ..
+    } = &doc.content
+    else {
         return DocxBody::default();
     };
     let styles = &doc.styles;
@@ -161,9 +169,31 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
         }
     }
 
+    // Page furniture: the first layout carrying header/footer content is
+    // the document's default master page — its paragraphs (and their
+    // text:page-number fields) restore into body.header / body.footer, the
+    // slots the insertHeaderFooter / insertPageNumber ops write.
+    let (mut header, mut footer) = (None, None);
+    for layout in page_layouts
+        .iter()
+        .filter(|l| l.header.is_some() || l.footer.is_some())
+    {
+        header = layout.header.as_ref().map(|items| HeaderFooter {
+            blocks: furniture_blocks_from_odf(items, styles, &mut hyperlink_rels, &mut rid_counter),
+            style_id: None,
+        });
+        footer = layout.footer.as_ref().map(|items| HeaderFooter {
+            blocks: furniture_blocks_from_odf(items, styles, &mut hyperlink_rels, &mut rid_counter),
+            style_id: None,
+        });
+        break;
+    }
+
     DocxBody {
         blocks,
         hyperlink_rels,
+        header,
+        footer,
         ..DocxBody::default()
     }
 }
@@ -200,9 +230,60 @@ fn paragraph_from_odf(
     Some(DocxParagraph {
         style_id,
         properties,
+        fields: collect_fields(&runs),
         runs,
         ..DocxParagraph::default()
     })
+}
+
+/// Running header/footer paragraphs (one layout region) -> model blocks.
+/// Only paragraphs can live in the furniture (the ops never write anything
+/// else there); other block kinds are skipped.
+fn furniture_blocks_from_odf(
+    items: &[OdfTextContent],
+    styles: &[OdfStyle],
+    hyperlink_rels: &mut Vec<Relationship>,
+    rid_counter: &mut usize,
+) -> Vec<DocxBlock> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            OdfTextContent::Paragraph(p) => {
+                paragraph_from_odf(p, styles, hyperlink_rels, rid_counter).map(DocxBlock::Paragraph)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The typed field catalogue of a paragraph's complex-field runs — the
+/// reconstruction of what the field ops write (one DocxField per
+/// Instruction marker; the cached result is the text between Separate and
+/// End).
+fn collect_fields(runs: &[DocxRun]) -> Vec<DocxField> {
+    let mut fields = Vec::new();
+    let mut instruction: Option<String> = None;
+    let mut cached = String::new();
+    for run in runs {
+        match &run.field {
+            Some(FieldMarker::Instruction(instr)) => instruction = Some(instr.clone()),
+            Some(FieldMarker::Separate) => cached.clear(),
+            Some(FieldMarker::End) => {
+                if let Some(instr) = instruction.take() {
+                    let cached = (!cached.is_empty()).then_some(cached.clone());
+                    fields.push(DocxField {
+                        cached_result: cached,
+                        complex: true,
+                        ..DocxField::new(&instr)
+                    });
+                }
+                cached.clear();
+            }
+            _ => {}
+        }
+        cached.push_str(&run.text);
+    }
+    fields
 }
 
 /// ODF spans -> DOCX runs. A span-less paragraph falls back to its plain
@@ -228,7 +309,14 @@ fn spans_to_runs(
     }
     spans
         .iter()
-        .map(|span| {
+        .flat_map(|span| {
+            // A field span expands back into the complex-field run sequence
+            // the field ops write (Begin / Instruction / Separate / cached
+            // result / End) — the shape the probe reads as
+            // `"instruction": " PAGE "`.
+            if let Some(field) = span.field {
+                return field_runs_for(span, field);
+            }
             let mut run = DocxRun {
                 text: span.text.clone(),
                 bold: span.bold,
@@ -278,9 +366,47 @@ fn spans_to_runs(
                 }
                 run.hyperlink_tooltip = tooltip;
             }
-            run
+            vec![run]
         })
         .collect()
+}
+
+/// One ODF field span -> the complex-field run sequence (Begin /
+/// Instruction / Separate / cached result / End) matching what the field
+/// ops write. PAGE -> ` PAGE `, page-count -> ` NUMPAGES `.
+fn field_runs_for(span: &TextSpan, field: TextSpanField) -> Vec<DocxRun> {
+    let instruction = match field {
+        TextSpanField::PageNumber => " PAGE ",
+        TextSpanField::PageCount => " NUMPAGES ",
+    };
+    let mut runs = vec![
+        DocxRun {
+            field: Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::Instruction(instruction.to_string())),
+            ..DocxRun::default()
+        },
+        DocxRun {
+            field: Some(FieldMarker::Separate),
+            ..DocxRun::default()
+        },
+    ];
+    if !span.text.is_empty() {
+        runs.push(DocxRun {
+            text: span.text.clone(),
+            ..DocxRun::default()
+        });
+    }
+    runs.push(DocxRun {
+        field: Some(FieldMarker::End),
+        ..DocxRun::default()
+    });
+    runs
 }
 
 /// ODF paragraph-carrier values -> DOCX paragraph properties.
@@ -512,13 +638,35 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
         }
     }
 
+    // Page furniture: the running header/footer travels as the default
+    // master page's style:header / style:footer paragraphs (with the
+    // page-number fields inside), the ODF mechanism the reader walks back.
+    let header = furniture_to_odf(&body.header, &mut ctx);
+    let footer = furniture_to_odf(&body.footer, &mut ctx);
+    let page_layouts = if header.is_some() || footer.is_some() {
+        vec![OdfPageLayout {
+            name: "Mpm1".to_string(),
+            page_width: None,
+            page_height: None,
+            margin_top: None,
+            margin_bottom: None,
+            margin_left: None,
+            margin_right: None,
+            orientation: None,
+            header,
+            footer,
+        }]
+    } else {
+        Vec::new()
+    };
+
     OdfDocument {
         doc_type: OdfType::Text,
         version: "1.2".to_string(),
         metadata: meta,
         content: OdfContent::Text {
             content,
-            page_layouts: vec![],
+            page_layouts,
             sections: vec![],
         },
         manifest: vec![],
@@ -526,6 +674,22 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
         styles: ctx.styles,
         automatic_cell_styles: vec![],
     }
+}
+
+/// One header/footer region -> its ODF paragraphs. Only paragraphs live in
+/// the furniture (the field ops write nothing else there).
+fn furniture_to_odf(
+    hf: &Option<HeaderFooter>,
+    ctx: &mut OdfSaveCtx,
+) -> Option<Vec<OdfTextContent>> {
+    let hf = hf.as_ref()?;
+    let mut content = Vec::new();
+    for block in &hf.blocks {
+        if let DocxBlock::Paragraph(para) = block {
+            content.push(OdfTextContent::Paragraph(paragraph_to_odf(para, ctx)));
+        }
+    }
+    (!content.is_empty()).then_some(content)
 }
 
 /// Save-side carrier factory: mints (and dedupes) the style-table carriers a
@@ -948,11 +1112,41 @@ fn sanitize_xml_text(text: &str) -> String {
 /// carries the complete formatting. `#RRGGBB`.
 fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
     let mut spans = Vec::new();
+    // Complex-field plumbing: Begin / Instruction / Separate / <cached
+    // result runs> / End. The instruction picks the ODF field the cached
+    // result span wraps (PAGE -> text:page-number, NUMPAGES ->
+    // text:page-count); marker runs carry no text, so they vanish into the
+    // field element. Instructions with no ODF field equivalent leave their
+    // cached result as plain text (a declared degradation, not a loss of
+    // the text).
+    let mut pending_field: Option<TextSpanField> = None;
     for run in runs {
+        match &run.field {
+            Some(FieldMarker::Instruction(instr)) => {
+                pending_field = match instr.trim().to_ascii_uppercase().as_str() {
+                    "PAGE" => Some(TextSpanField::PageNumber),
+                    "NUMPAGES" => Some(TextSpanField::PageCount),
+                    _ => None,
+                };
+                continue;
+            }
+            Some(FieldMarker::Begin { .. }) | Some(FieldMarker::Separate) => continue,
+            Some(FieldMarker::End) => {
+                pending_field = None;
+                continue;
+            }
+            None => {}
+        }
         if run.text.is_empty() {
             continue;
         }
-        let style_name = {
+        let field = pending_field.take();
+        // A field span wraps the field element — it carries no character
+        // style, so it takes no carrier either (the T-counter skips it in
+        // both passes and stays numbered in lockstep).
+        let style_name = if field.is_some() {
+            None
+        } else {
             let link = ctx.run_link(run);
             ctx.span_carrier(run, link)
         };
@@ -965,6 +1159,7 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             strike: run.strikethrough,
             font: run.font.clone(),
             color: run.color.as_deref().map(|c| format!("#{c}")),
+            field,
         });
     }
     spans
@@ -988,6 +1183,7 @@ mod tests {
             strike: false,
             font: None,
             color: None,
+            field: None,
         }
     }
 

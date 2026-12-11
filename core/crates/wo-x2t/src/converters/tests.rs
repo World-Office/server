@@ -4638,6 +4638,7 @@ mod converter_tests {
                             strike: false,
                             font: None,
                             color: None,
+                            field: None,
                         },
                         TextSpan {
                             text: " italic".into(),
@@ -4648,6 +4649,7 @@ mod converter_tests {
                             strike: false,
                             font: None,
                             color: None,
+                            field: None,
                         },
                         TextSpan {
                             text: " underlined".into(),
@@ -4658,6 +4660,7 @@ mod converter_tests {
                             strike: false,
                             font: None,
                             color: None,
+                            field: None,
                         },
                     ],
                 })],
