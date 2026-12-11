@@ -96,6 +96,13 @@ pub struct TextHeading {
     pub text: String,
     pub level: u32,
     pub style_name: Option<String>,
+    /// The heading's inline spans (a styled run inside a heading). Empty
+    /// means the heading carries plain `text` only — the serializer falls
+    /// back to the plain text, the parser falls back to one span-less
+    /// heading. ODF allows `text:span` children inside `text:h`, so styled
+    /// heading runs survive the package.
+    #[serde(default)]
+    pub spans: Vec<TextSpan>,
 }
 
 /// An inline text span.

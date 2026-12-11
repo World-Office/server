@@ -331,7 +331,25 @@ impl OdfParser {
         let mut sections = Vec::new();
         let mut link_counter = 0usize;
 
-        for node in doc.descendants() {
+        // Walk the DIRECT children of office:text only. The old
+        // `doc.descendants()` walk re-collected every nested text:p — a
+        // list item or table cell paragraph landed BOTH inside its list /
+        // table AND again as a phantom top-level paragraph, so each numbered
+        // list item came back twice (once numbered, once plain). Lists,
+        // tables and sections parse their own subtrees below.
+        let body_text = doc
+            .root()
+            .descendants()
+            .find(|n| n.has_tag_name((OFFICE_NS, "text")));
+        let Some(body_text) = body_text else {
+            return Ok(OdfContent::Text {
+                content,
+                page_layouts: vec![],
+                sections,
+            });
+        };
+
+        for node in body_text.children() {
             if node.has_tag_name((TEXT_NS, "p")) {
                 let text = Self::collect_text(node);
                 let style_name = node
@@ -352,10 +370,15 @@ impl OdfParser {
                 let style_name = node
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
+                // Styled runs inside the heading: text:span children, the
+                // same machinery as text:p (ODF allows inline content in
+                // text:h). A span-less heading keeps the plain-text form.
+                let spans = Self::collect_spans(node, styles, link_carriers, &mut link_counter);
                 content.push(OdfTextContent::Heading(TextHeading {
                     text,
                     level,
                     style_name,
+                    spans,
                 }));
             } else if node.has_tag_name((TABLE_NS, "table")) {
                 content.push(OdfTextContent::Table(self.parse_table(node)));
@@ -367,8 +390,18 @@ impl OdfParser {
                     link_carriers,
                     &mut link_counter,
                 )));
-            } else if node.has_tag_name((DRAW_NS, "image")) {
-                if let Some(img) = self.parse_image(node, archive) {
+            } else if node.has_tag_name((DRAW_NS, "image")) || node.has_tag_name((DRAW_NS, "frame"))
+            {
+                // The serializer (and LibreOffice) wrap draw:image in a
+                // draw:frame — match either, and find the image element
+                // within the child subtree.
+                let Some(image_node) = node
+                    .descendants()
+                    .find(|n| n.has_tag_name((DRAW_NS, "image")))
+                else {
+                    continue;
+                };
+                if let Some(img) = self.parse_image(image_node, archive) {
                     content.push(OdfTextContent::Image(img));
                 }
             } else if node.has_tag_name((TEXT_NS, "section")) {
@@ -395,6 +428,52 @@ impl OdfParser {
         parts.join("").trim().to_string()
     }
 
+    /// Inline elements that carry no content for the span walk (bookmarks
+    /// and friends): they do not force the mixed-content span form.
+    fn is_insignificant_inline(node: roxmltree::Node) -> bool {
+        node.has_tag_name((TEXT_NS, "bookmark"))
+            || node.has_tag_name((TEXT_NS, "bookmark-start"))
+            || node.has_tag_name((TEXT_NS, "bookmark-end"))
+    }
+
+    /// The significant text of one bare text node inside text:p / text:h.
+    ///
+    /// Whitespace inside a paragraph is significant (the space between
+    /// "… kann: " and the following bold span is what keeps the words
+    /// apart), but a newline inside a text node is a serializer
+    /// pretty-print artifact — collapse it to the single space a display
+    /// would show. `None` when nothing survives.
+    fn significant_inline_text(node: roxmltree::Node) -> Option<String> {
+        let raw = node.text()?;
+        let mut out = String::with_capacity(raw.len());
+        let mut in_newline_ws = false;
+        for c in raw.chars() {
+            if c == '\n' || c == '\r' {
+                in_newline_ws = true;
+                continue;
+            }
+            if in_newline_ws {
+                if c.is_whitespace() {
+                    continue;
+                }
+                out.push(' ');
+                in_newline_ws = false;
+            }
+            out.push(c);
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
+    /// The inline content of a text:p / text:h: styled spans, hyperlinks
+    /// and — when the element mixes them with bare text — the bare text
+    /// runs in between, as plain (unstyled) spans. Dropping the bare text
+    /// between spans glued words together on re-open ("… kann: fette" came
+    /// back as "kann:fette"), so a mixed paragraph lost everything the
+    /// spans did not carry.
     fn collect_spans(
         node: roxmltree::Node,
         styles: &[OdfStyle],
@@ -402,8 +481,30 @@ impl OdfParser {
         link_counter: &mut usize,
     ) -> Vec<TextSpan> {
         let mut spans = Vec::new();
+        // A paragraph whose children are all bare text keeps the plain-text
+        // form (no spans) — the fallback text carries it unchanged.
+        let has_inline_markup = node
+            .children()
+            .any(|c| c.is_element() && !Self::is_insignificant_inline(c));
+        if !has_inline_markup {
+            return spans;
+        }
         for child in node.children() {
-            if child.has_tag_name((TEXT_NS, "span")) {
+            if child.is_text() {
+                let Some(significant) = Self::significant_inline_text(child) else {
+                    continue;
+                };
+                spans.push(TextSpan {
+                    text: significant,
+                    style_name: None,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    strike: false,
+                    font: None,
+                    color: None,
+                });
+            } else if child.has_tag_name((TEXT_NS, "span")) {
                 let text = Self::collect_text(child);
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
@@ -701,10 +802,12 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
+                let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
                 content.push(OdfTextContent::Heading(TextHeading {
                     text,
                     level,
                     style_name,
+                    spans,
                 }));
             }
         }
@@ -1705,8 +1808,26 @@ mod tests {
                 })
                 .collect();
             let spans = &paragraphs[1].spans;
-            assert_eq!(spans.len(), 1);
-            assert_eq!(spans[0].text, "bold text");
+            // Mixed content: the bare text around the styled span must come
+            // back as plain spans IN ORDER — dropping it glued the sentence
+            // together ("… with bold text." reopened as "withbold text.").
+            assert_eq!(
+                spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["Second paragraph with ", "bold text", "."],
+                "bare text between spans must survive the re-open"
+            );
+            assert_eq!(
+                spans[1].style_name.as_deref(),
+                Some("bold"),
+                "the styled span keeps its style reference"
+            );
+            assert!(
+                !spans[0].bold && !spans[2].bold,
+                "the bare text spans stay unformatted"
+            );
         } else {
             panic!("Expected Text content");
         }

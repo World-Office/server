@@ -1996,10 +1996,14 @@ pub(crate) fn html_blocks_to_odf_content(elements: &[BlockElement]) -> Vec<OdfTe
         match element {
             BlockElement::Heading { level, content, .. } => {
                 let text = extract_html_text(content);
+                // Styled inlines inside a heading ride along as spans — a
+                // bold run in an H2 must not flatten to plain text.
+                let spans = html_inlines_to_odf_spans(content);
                 result.push(OdfTextContent::Heading(TextHeading {
                     text,
                     level: *level as u32,
                     style_name: None,
+                    spans,
                 }));
             }
             BlockElement::Paragraph { content, .. } => {
@@ -2901,6 +2905,7 @@ pub(crate) fn docx_to_odf(doc: &OoxmlDocument) -> OdfDocument {
                     text,
                     level,
                     style_name: None,
+                    spans: vec![],
                 }));
             } else {
                 let text = extract_docx_run_text(&para.runs);

@@ -4538,6 +4538,7 @@ mod converter_tests {
                         text: "Title".into(),
                         level: 2,
                         style_name: None,
+                        spans: vec![],
                     }),
                     OdfTextContent::List(OdfList {
                         list_style_name: None,

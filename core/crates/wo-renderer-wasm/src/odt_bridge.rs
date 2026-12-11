@@ -64,16 +64,29 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     for item in content {
         match item {
             OdfTextContent::Heading(h) => {
-                // Headings keep their level via the HeadingN style; the run
-                // is bold so the level stays visible in viewers (same
-                // convention as the ODT -> DOCX converter).
-                blocks.push(DocxBlock::Paragraph(DocxParagraph {
-                    style_id: Some(format!("Heading{}", h.level)),
-                    runs: vec![DocxRun {
+                // Headings keep their level via the HeadingN style. A
+                // heading with spans brings its styled runs back run by
+                // run (applyHeading2-styled-run); a span-less heading
+                // synthesizes one bold run so the level stays visible in
+                // viewers (same convention as the ODT -> DOCX converter).
+                let runs = if h.spans.is_empty() {
+                    vec![DocxRun {
                         text: h.text.clone(),
                         bold: true,
                         ..DocxRun::default()
-                    }],
+                    }]
+                } else {
+                    spans_to_runs(
+                        &h.spans,
+                        &h.text,
+                        styles,
+                        &mut hyperlink_rels,
+                        &mut rid_counter,
+                    )
+                };
+                blocks.push(DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some(format!("Heading{}", h.level)),
+                    runs,
                     ..DocxParagraph::default()
                 }));
             }
@@ -447,7 +460,7 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
     while let Some(block) = blocks.next() {
         match block {
             DocxBlock::Paragraph(para) => {
-                if let Some(heading) = paragraph_heading(para) {
+                if let Some(heading) = paragraph_heading(para, &mut ctx) {
                     content.push(OdfTextContent::Heading(heading));
                     continue;
                 }
@@ -769,7 +782,9 @@ fn vertical_alignment_to_text_position(va: VerticalAlignment) -> &'static str {
 }
 
 /// Heading mapping: "HeadingN" style (or an outline level) -> TextHeading.
-fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
+/// The heading's runs ride along as spans so a styled run inside a heading
+/// survives the package (applyHeading2-styled-run).
+fn paragraph_heading(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> Option<TextHeading> {
     let from_style = para
         .style_id
         .as_deref()
@@ -786,6 +801,7 @@ fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
         text: runs_text(&para.runs),
         level,
         style_name: None,
+        spans: runs_to_spans(&para.runs, ctx),
     })
 }
 
@@ -1041,6 +1057,7 @@ mod tests {
                         text: "Title".to_string(),
                         level: 2,
                         style_name: None,
+                        spans: vec![],
                     }),
                     OdfTextContent::List(OdfList {
                         list_style_name: None,
