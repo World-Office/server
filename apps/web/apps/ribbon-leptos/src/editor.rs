@@ -290,11 +290,32 @@ impl Host {
         let (x, y) = Self::page_xy(e, c);
         let d = Doc::from_handle(self.doc);
         // The select tool is armed: hit-test the shapes (the engine's draw-select op
-        // paints the selection ring in the next layout) — the text caret stays put.
+        // paints the selection ring in the next layout) — the text caret stays put. The
+        // op succeeds on a miss too (it clears the selection), so the answer is read from
+        // the model: how many shapes are selected NOW decides the status. A miss says so
+        // in its own words — never "shape selected" for a click that selected nothing.
         if self.view.selecting_shape.try_get().unwrap_or(false) {
-            if let Some(layout) = d.draw_select(x, y) {
+            if let Some(layout) = d.draw_select(x, y, e.shift_key()) {
                 self.view.refresh(&self.pressed, &d, &layout);
-                self.status.set("shape selected".to_string());
+                let selected = d
+                    .model()
+                    .ok()
+                    .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+                    .and_then(|m| {
+                        m.get("shapes")?.as_array().map(|a| {
+                            a.iter()
+                                .filter(|s| {
+                                    s.get("selected").and_then(|v| v.as_bool()).unwrap_or(false)
+                                })
+                                .count()
+                        })
+                    })
+                    .unwrap_or(0);
+                self.status.set(match selected {
+                    0 => "no shape at that point".to_string(),
+                    1 => "shape selected".to_string(),
+                    n => format!("{n} shapes selected"),
+                });
                 return;
             }
             self.status.set("no shape at that point".to_string());
