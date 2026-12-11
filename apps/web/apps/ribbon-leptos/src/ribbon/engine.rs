@@ -590,7 +590,10 @@ pub fn pressed_from_formatting(f: &serde_json::Value) -> Vec<&'static str> {
         v.push("italic");
     }
     if b("strikethrough") {
-        v.push("strike");
+        // The CONTROL id (spec.rs `id: "strikethrough"`) — `toggle_off_if_pressed` matches
+        // `cmd.id`, so the pushed id must be the same string or the second click can never
+        // send the `false` flip (the toggle was stuck ON; found by gate/strikethrough.cjs).
+        v.push("strikethrough");
     }
     if f.get("underline")
         .and_then(|u| u.as_str())
@@ -616,6 +619,12 @@ mod tests {
         assert_eq!(
             pressed_from_formatting(&json!({"bold": true, "italic": false})),
             vec!["bold"]
+        );
+        // The strikethrough push is the CONTROL id — a mismatch here stuck the toggle on
+        // (the second click never sent `{"strikethrough":false}`).
+        assert_eq!(
+            pressed_from_formatting(&json!({"strikethrough": true})),
+            vec!["strikethrough"]
         );
         assert_eq!(
             pressed_from_formatting(
