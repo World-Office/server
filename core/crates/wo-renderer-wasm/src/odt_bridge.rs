@@ -22,24 +22,43 @@
 //! editors' standalone trunk workspaces), so both halves are mirrored here
 //! and kept mapping-for-mapping identical to it.
 
+use std::collections::HashMap;
+
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
+    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph,
+    TextSpan,
 };
+use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
-    UnderlineType,
+    Relationship, TextAlignment, UnderlineType, VerticalAlignment,
 };
 
 /// One EMU per cm (1 in = 914400 EMU = 2.54 cm).
 const EMU_PER_CM: f64 = 360_000.0;
 
+/// Twips per cm (1 in = 1440 twips = 2.54 cm) — the DOCX indent/spacing unit.
+const TWIPS_PER_CM: f64 = 1440.0 / 2.54;
+
+/// One EMU per twip (635 EMU = 1 twip).
+const EMU_PER_TWIP: f64 = 635.0;
+
+/// The hyperlink relationship type the DOCX package uses.
+const HYPERLINK_REL_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+
 /// Convert an [`OdfDocument`] (text) into the editor-model [`DocxBody`],
-/// preserving block order and run formatting.
+/// preserving block order and run formatting. Paragraph direct formatting,
+/// extended run properties (font-size, sub/superscript) and hyperlinks come
+/// back off the style-table carriers the save half wrote.
 pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     let OdfContent::Text { content, .. } = &doc.content else {
         return DocxBody::default();
     };
+    let styles = &doc.styles;
+    let mut hyperlink_rels: Vec<Relationship> = Vec::new();
+    let mut rid_counter = 0usize;
 
     let mut blocks: Vec<DocxBlock> = Vec::new();
     for item in content {
@@ -59,22 +78,26 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                 }));
             }
             OdfTextContent::Paragraph(p) => {
-                let runs = spans_to_runs(&p.spans, p.text.as_str());
-                if runs.is_empty() {
+                let Some(para) =
+                    paragraph_from_odf(p, styles, &mut hyperlink_rels, &mut rid_counter)
+                else {
                     continue;
-                }
-                blocks.push(DocxBlock::Paragraph(DocxParagraph {
-                    style_id: p.style_name.clone(),
-                    runs,
-                    ..DocxParagraph::default()
-                }));
+                };
+                blocks.push(DocxBlock::Paragraph(para));
             }
             OdfTextContent::List(list) => {
                 let num_id = match list.list_type {
                     OdfListType::Ordered => 2u32,
                     OdfListType::Unordered => 1u32,
                 };
-                push_list_items(&list.items, &mut blocks, num_id);
+                push_list_items(
+                    &list.items,
+                    &mut blocks,
+                    num_id,
+                    styles,
+                    &mut hyperlink_rels,
+                    &mut rid_counter,
+                );
             }
             OdfTextContent::Table(table) => {
                 let rows: Vec<wo_ooxml::model::DocxTableRow> = table
@@ -120,14 +143,60 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
 
     DocxBody {
         blocks,
+        hyperlink_rels,
         ..DocxBody::default()
     }
 }
 
+/// One parsed ODF paragraph -> the editor-model paragraph: spans to runs,
+/// the paragraph carrier (if any) back into `DocxParagraphProperties`, and
+/// hyperlink carriers into run link fields + body relationships.
+fn paragraph_from_odf(
+    p: &TextParagraph,
+    styles: &[OdfStyle],
+    hyperlink_rels: &mut Vec<Relationship>,
+    rid_counter: &mut usize,
+) -> Option<DocxParagraph> {
+    let runs = spans_to_runs(
+        &p.spans,
+        p.text.as_str(),
+        styles,
+        hyperlink_rels,
+        rid_counter,
+    );
+    if runs.is_empty() {
+        return None;
+    }
+    let mut properties = DocxParagraphProperties::default();
+    let mut style_id = p.style_name.clone();
+    if let Some(direct) = styling::paragraph_direct_from_styles(styles, p.style_name.as_deref()) {
+        apply_paragraph_direct(&direct, &mut properties);
+        // The carrier's parent is the paragraph's underlying named style —
+        // restore that as the style id, not the carrier name.
+        if let Some(parent) = styling::carrier_parent(styles, p.style_name.as_deref()) {
+            style_id = Some(parent);
+        }
+    }
+    Some(DocxParagraph {
+        style_id,
+        properties,
+        runs,
+        ..DocxParagraph::default()
+    })
+}
+
 /// ODF spans -> DOCX runs. A span-less paragraph falls back to its plain
 /// `text` (LibreOffice writes text directly in text:p). `#RRGGBB` comes back
-/// as the bare DOCX `RRGGBB`.
-fn spans_to_runs(spans: &[TextSpan], fallback_text: &str) -> Vec<DocxRun> {
+/// as the bare DOCX `RRGGBB`. Extended properties (font-size,
+/// sub/superscript) and hyperlinks resolve off the span's style-table
+/// carrier; hyperlinks mint a body relationship for the target URL.
+fn spans_to_runs(
+    spans: &[TextSpan],
+    fallback_text: &str,
+    styles: &[OdfStyle],
+    hyperlink_rels: &mut Vec<Relationship>,
+    rid_counter: &mut usize,
+) -> Vec<DocxRun> {
     if spans.is_empty() {
         if fallback_text.is_empty() {
             return Vec::new();
@@ -139,50 +208,196 @@ fn spans_to_runs(spans: &[TextSpan], fallback_text: &str) -> Vec<DocxRun> {
     }
     spans
         .iter()
-        .map(|span| DocxRun {
-            text: span.text.clone(),
-            bold: span.bold,
-            italic: span.italic,
-            underline: if span.underline {
-                Some(UnderlineType::Single)
-            } else {
-                None
-            },
-            strikethrough: span.strike,
-            font: span.font.clone(),
-            color: span
-                .color
-                .as_deref()
-                .map(|c| c.trim_start_matches('#').to_string()),
-            ..DocxRun::default()
+        .map(|span| {
+            let mut run = DocxRun {
+                text: span.text.clone(),
+                bold: span.bold,
+                italic: span.italic,
+                underline: if span.underline {
+                    Some(UnderlineType::Single)
+                } else {
+                    None
+                },
+                strikethrough: span.strike,
+                font: span.font.clone(),
+                color: span
+                    .color
+                    .as_deref()
+                    .map(|c| c.trim_start_matches('#').to_string()),
+                ..DocxRun::default()
+            };
+            if let Some(direct) =
+                styling::span_direct_from_styles(styles, span.style_name.as_deref())
+            {
+                if let Some(fs) = direct.font_size.as_deref().and_then(pt_to_half_points) {
+                    run.font_size = Some(fs);
+                }
+                if let Some(va) = direct
+                    .text_position
+                    .as_deref()
+                    .and_then(text_position_to_vertical_alignment)
+                {
+                    run.vertical_alignment = Some(va);
+                }
+            }
+            if let Some((href, tooltip)) =
+                styling::link_direct_from_styles(styles, span.style_name.as_deref())
+            {
+                if let Some(anchor) = href.strip_prefix('#') {
+                    run.hyperlink_anchor = Some(anchor.to_string());
+                } else if !href.is_empty() {
+                    *rid_counter += 1;
+                    let id = format!("rIdOdt{}", *rid_counter);
+                    hyperlink_rels.push(Relationship {
+                        id: id.clone(),
+                        rel_type: HYPERLINK_REL_TYPE.to_string(),
+                        target: href,
+                        target_mode: Some("External".to_string()),
+                    });
+                    run.hyperlink_rid = Some(id);
+                }
+                run.hyperlink_tooltip = tooltip;
+            }
+            run
         })
         .collect()
+}
+
+/// ODF paragraph-carrier values -> DOCX paragraph properties.
+fn apply_paragraph_direct(direct: &ParagraphDirect, props: &mut DocxParagraphProperties) {
+    if let Some(align) = direct.text_align.as_deref().and_then(alignment_from_odf) {
+        props.alignment = Some(align);
+    }
+    if let Some(v) = direct.margin_left.as_deref().and_then(length_to_twips) {
+        props.indent_left = Some(v);
+    }
+    if let Some(v) = direct.margin_right.as_deref().and_then(length_to_twips) {
+        props.indent_right = Some(v);
+    }
+    match direct.text_indent.as_deref().and_then(length_to_twips) {
+        // Negative first-line indent is a hanging indent (w:ind w:hanging).
+        Some(v) if v < 0 => props.indent_hanging = Some(-v),
+        Some(v) => props.indent_first_line = Some(v),
+        None => {}
+    }
+    if let Some(v) = direct.margin_top.as_deref().and_then(length_to_twips) {
+        props.spacing_before = Some(v);
+    }
+    if let Some(v) = direct.margin_bottom.as_deref().and_then(length_to_twips) {
+        props.spacing_after = Some(v);
+    }
+    if let Some((key, value)) = &direct.line_height {
+        match key.as_str() {
+            keys::LINE_SPACING => {
+                // "150%" -> w:line in 240ths of a line.
+                if let Some(pct) = percent_value(value) {
+                    props.spacing_line = Some((240.0 * pct / 100.0).round() as i32);
+                    props.spacing_line_rule = Some(wo_ooxml::model::LineSpacingRule::Auto);
+                }
+            }
+            keys::LINE_HEIGHT_EXACT => {
+                if let Some(tw) = length_to_twips(value) {
+                    props.spacing_line = Some(tw);
+                    props.spacing_line_rule = Some(wo_ooxml::model::LineSpacingRule::Exact);
+                }
+            }
+            keys::LINE_HEIGHT_AT_LEAST => {
+                if let Some(tw) = length_to_twips(value) {
+                    props.spacing_line = Some(tw);
+                    props.spacing_line_rule = Some(wo_ooxml::model::LineSpacingRule::AtLeast);
+                }
+            }
+            _ => {}
+        }
+    }
+    props.keep_lines = props.keep_lines || direct.keep_together;
+    props.keep_next = props.keep_next || direct.keep_with_next;
+    if direct.widow_control.is_some() {
+        props.widow_control = direct.widow_control;
+    }
+    props.page_break_before = props.page_break_before || direct.break_before_page;
+}
+
+/// ODF text-align value -> DOCX alignment.
+fn alignment_from_odf(value: &str) -> Option<TextAlignment> {
+    match value {
+        "left" | "start" => Some(TextAlignment::Left),
+        "center" => Some(TextAlignment::Center),
+        "right" | "end" => Some(TextAlignment::Right),
+        "justify" | "both" => Some(TextAlignment::Both),
+        _ => None,
+    }
+}
+
+/// "150%" -> 150.0
+fn percent_value(value: &str) -> Option<f64> {
+    let trimmed = value.trim().trim_end_matches('%');
+    trimmed.trim().parse::<f64>().ok()
+}
+
+/// ODF length ("2.54cm", "18pt", "0.25in", ...) -> twips.
+fn length_to_twips(value: &str) -> Option<i32> {
+    let emu = parse_length_emu(Some(value));
+    if emu == 0 && !value.trim().starts_with('0') {
+        return None;
+    }
+    Some((emu as f64 / EMU_PER_TWIP).round() as i32)
+}
+
+/// "14pt" / "14.5pt" -> half-points.
+fn pt_to_half_points(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    let split = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+        .unwrap_or(trimmed.len());
+    let number = trimmed[..split].trim().parse::<f64>().ok()?;
+    Some((number * 2.0).round() as u32)
+}
+
+/// style:text-position -> sub/superscript ("-% sub; -% sup" form).
+fn text_position_to_vertical_alignment(value: &str) -> Option<VerticalAlignment> {
+    let trimmed = value.trim();
+    if trimmed.starts_with('-') {
+        Some(VerticalAlignment::Subscript)
+    } else if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+        Some(VerticalAlignment::Superscript)
+    } else {
+        None
+    }
 }
 
 /// Flatten an ODF list tree into numbered paragraphs. Nested lists arrive
 /// both as a list-item's content list and (with their items' own
 /// nesting_level) at deeper depths; items carry the level to restore w:ilvl.
-fn push_list_items(items: &[OdfListItem], blocks: &mut Vec<DocxBlock>, num_id: u32) {
+fn push_list_items(
+    items: &[OdfListItem],
+    blocks: &mut Vec<DocxBlock>,
+    num_id: u32,
+    styles: &[OdfStyle],
+    hyperlink_rels: &mut Vec<Relationship>,
+    rid_counter: &mut usize,
+) {
     for li in items {
         for item in &li.content {
             match item {
                 OdfTextContent::Paragraph(p) => {
-                    let runs = spans_to_runs(&p.spans, &p.text);
-                    if runs.is_empty() {
+                    let Some(mut para) = paragraph_from_odf(p, styles, hyperlink_rels, rid_counter)
+                    else {
                         continue;
-                    }
-                    blocks.push(DocxBlock::Paragraph(DocxParagraph {
-                        properties: DocxParagraphProperties {
-                            num_id: Some(num_id),
-                            ilvl: Some(li.nesting_level.min(u8::MAX as u32) as u8),
-                            ..DocxParagraphProperties::default()
-                        },
-                        runs,
-                        ..DocxParagraph::default()
-                    }));
+                    };
+                    para.properties.num_id = Some(num_id);
+                    para.properties.ilvl = Some(li.nesting_level.min(u8::MAX as u32) as u8);
+                    blocks.push(DocxBlock::Paragraph(para));
                 }
                 OdfTextContent::List(nested) => {
-                    push_list_items(&nested.items, blocks, num_id);
+                    push_list_items(
+                        &nested.items,
+                        blocks,
+                        num_id,
+                        styles,
+                        hyperlink_rels,
+                        rid_counter,
+                    );
                 }
                 _ => {}
             }
@@ -219,10 +434,14 @@ fn parse_length_emu(value: Option<&str>) -> u32 {
 /// block order and run formatting. `meta` flows into the ODT meta.xml. This
 /// is the save-path half of the bridge (mirrors wo-x2t's canonical
 /// `docx_body_to_odf` mapping-for-mapping); the serializer turns the result
-/// into real ODT bytes.
+/// into real ODT bytes. Paragraph direct formatting, extended run properties
+/// (font-size, sub/superscript), hyperlinks and list numbering travel as
+/// style-table carriers (wo_odf::styling) — the ODF mechanism the parser
+/// reads back.
 pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
     let mut content: Vec<OdfTextContent> = Vec::new();
     let mut image_counter = 0usize;
+    let mut ctx = OdfSaveCtx::new(&body.hyperlink_rels);
 
     let mut blocks = body.blocks.iter().peekable();
     while let Some(block) = blocks.next() {
@@ -235,25 +454,33 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
                 if let Some(num_id) = para.properties.num_id {
                     // Group the consecutive run of numbered paragraphs with
                     // the same num_id into one list (same convention as the
-                    // canonical wo-x2t bridge).
-                    let mut items = vec![list_item_from_paragraph(para)];
+                    // canonical wo-x2t bridge). numId 1 is the editor's
+                    // unordered list, 2 the ordered one; the ordered-ness
+                    // rides a `list` carrier so it survives the package.
+                    let ordered = num_id != 1;
+                    let list_style_name = ctx.list_carrier(ordered);
+                    let mut items = vec![list_item_from_paragraph(para, &mut ctx)];
                     while let Some(DocxBlock::Paragraph(p)) = blocks.peek() {
                         if p.properties.num_id != Some(num_id) {
                             break;
                         }
-                        items.push(list_item_from_paragraph(p));
+                        items.push(list_item_from_paragraph(p, &mut ctx));
                         blocks.next();
                     }
                     content.push(OdfTextContent::List(OdfList {
-                        list_style_name: None,
+                        list_style_name: Some(list_style_name),
                         items,
-                        list_type: OdfListType::Unordered,
+                        list_type: if ordered {
+                            OdfListType::Ordered
+                        } else {
+                            OdfListType::Unordered
+                        },
                         continue_numbering: false,
                         start_value: para.properties.start_value,
                     }));
                     continue;
                 }
-                content.push(OdfTextContent::Paragraph(paragraph_to_odf(para)));
+                content.push(OdfTextContent::Paragraph(paragraph_to_odf(para, &mut ctx)));
             }
             DocxBlock::Table(table) => {
                 content.push(OdfTextContent::Table(table_to_odf(table)));
@@ -276,8 +503,268 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
         },
         manifest: vec![],
         fonts: vec![],
-        styles: vec![],
+        styles: ctx.styles,
         automatic_cell_styles: vec![],
+    }
+}
+
+/// Save-side carrier factory: mints (and dedupes) the style-table carriers a
+/// document's direct formatting needs.
+struct OdfSaveCtx {
+    styles: Vec<OdfStyle>,
+    para_n: usize,
+    span_n: usize,
+    link_n: usize,
+    ordered_n: usize,
+    unordered_n: usize,
+    span_carriers: HashMap<Vec<(String, String)>, String>,
+    list_carriers: HashMap<bool, String>,
+    /// The body's hyperlink relationships (rId -> URL) the save resolves.
+    hyperlink_rels: Vec<Relationship>,
+}
+
+impl OdfSaveCtx {
+    fn new(hyperlink_rels: &[Relationship]) -> Self {
+        Self {
+            styles: Vec::new(),
+            para_n: 0,
+            span_n: 0,
+            link_n: 0,
+            ordered_n: 0,
+            unordered_n: 0,
+            span_carriers: HashMap::new(),
+            list_carriers: HashMap::new(),
+            hyperlink_rels: hyperlink_rels.to_vec(),
+        }
+    }
+
+    /// The hyperlink target a run carries: `#anchor` or the relationship's
+    /// URL, with the tooltip. `None` when the run links nowhere.
+    fn run_link(&self, run: &DocxRun) -> Option<(String, Option<String>)> {
+        let href = if let Some(anchor) = &run.hyperlink_anchor {
+            format!("#{anchor}")
+        } else if let Some(rid) = &run.hyperlink_rid {
+            self.hyperlink_rels
+                .iter()
+                .find(|r| &r.id == rid)
+                .map(|r| r.target.clone())?
+        } else {
+            return None;
+        };
+        if href.is_empty() {
+            return None;
+        }
+        Some((href, run.hyperlink_tooltip.clone()))
+    }
+
+    /// A `paragraph` carrier for the paragraph's direct formatting; `None`
+    /// when the paragraph carries nothing beyond defaults. The parent keeps
+    /// the underlying named style id resolvable after the round trip.
+    fn paragraph_carrier(&mut self, props: &DocxParagraphProperties) -> Option<String> {
+        let direct = paragraph_props_to_direct(props)?;
+        self.para_n += 1;
+        let name = format!("P{}", self.para_n);
+        self.styles.push(direct.to_style(&name, None));
+        Some(name)
+    }
+
+    /// A `text` carrier for a run's formatting beyond the typed TextSpan
+    /// fields (font-size, sub/superscript) — or a `link` carrier for a
+    /// hyperlink (href/tooltip). Deduped by property set so equal runs share
+    /// one style.
+    fn span_carrier(
+        &mut self,
+        run: &DocxRun,
+        href: Option<(String, Option<String>)>,
+    ) -> Option<String> {
+        let mut props: Vec<(String, String)> = Vec::new();
+        if let Some((href, tooltip)) = href {
+            props.push((keys::HREF.to_string(), href));
+            if let Some(tip) = tooltip {
+                props.push((keys::TOOLTIP.to_string(), tip));
+            }
+        }
+        if let Some(fs) = run.font_size {
+            props.push((keys::FONT_SIZE.to_string(), half_points_to_pt(fs)));
+        }
+        if let Some(va) = run.vertical_alignment {
+            props.push((
+                keys::TEXT_POSITION.to_string(),
+                vertical_alignment_to_text_position(va).to_string(),
+            ));
+        }
+        // Classic character formatting rides the carrier too: the span
+        // references exactly ONE style, so everything the run holds must be
+        // on it (the typed fields stay in parallel for non-ODT consumers).
+        if run.bold {
+            props.push((
+                "text-properties:font-weight".to_string(),
+                "bold".to_string(),
+            ));
+        }
+        if run.italic {
+            props.push((
+                "text-properties:font-style".to_string(),
+                "italic".to_string(),
+            ));
+        }
+        if run.underline.is_some() {
+            props.push((
+                "text-properties:text-underline-style".to_string(),
+                "solid".to_string(),
+            ));
+            props.push((
+                "text-properties:text-underline-type".to_string(),
+                "single".to_string(),
+            ));
+        }
+        if run.strikethrough {
+            props.push((
+                "text-properties:text-line-through-style".to_string(),
+                "solid".to_string(),
+            ));
+            props.push((
+                "text-properties:text-line-through-type".to_string(),
+                "single".to_string(),
+            ));
+        }
+        if let Some(font) = &run.font {
+            props.push(("text-properties:font-name".to_string(), font.clone()));
+        }
+        if let Some(color) = &run.color {
+            props.push(("text-properties:color".to_string(), format!("#{color}")));
+        }
+        if props.is_empty() {
+            return None;
+        }
+        if let Some(name) = self.span_carriers.get(&props) {
+            return Some(name.clone());
+        }
+        let is_link = props.iter().any(|(k, _)| k == keys::HREF);
+        let name = if is_link {
+            self.link_n += 1;
+            format!("LK{}", self.link_n)
+        } else {
+            self.span_n += 1;
+            format!("TS{}", self.span_n)
+        };
+        let family = if is_link {
+            styling::FAMILY_LINK
+        } else {
+            styling::FAMILY_TEXT
+        };
+        self.styles
+            .push(styling::carrier(&name, family, None, props.clone()));
+        self.span_carriers.insert(props, name.clone());
+        Some(name)
+    }
+
+    /// The `list` carrier for a numbered list (deduped per ordered-ness).
+    fn list_carrier(&mut self, ordered: bool) -> String {
+        if let Some(name) = self.list_carriers.get(&ordered) {
+            return name.clone();
+        }
+        let name = if ordered {
+            self.ordered_n += 1;
+            format!("OL{}", self.ordered_n)
+        } else {
+            self.unordered_n += 1;
+            format!("UL{}", self.unordered_n)
+        };
+        self.styles.push(styling::carrier(
+            &name,
+            styling::FAMILY_LIST,
+            None,
+            vec![(
+                keys::LIST_ORDERED.to_string(),
+                if ordered { "true" } else { "false" }.to_string(),
+            )],
+        ));
+        self.list_carriers.insert(ordered, name.clone());
+        name
+    }
+}
+
+/// DOCX paragraph properties -> paragraph-carrier values (ODF units).
+/// `None` when nothing beyond defaults is set.
+fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<ParagraphDirect> {
+    let mut direct = ParagraphDirect {
+        text_align: props.alignment.map(alignment_to_odf),
+        margin_left: props.indent_left.map(twips_to_cm),
+        margin_right: props.indent_right.map(twips_to_cm),
+        text_indent: match (props.indent_first_line, props.indent_hanging) {
+            // w:ind w:hanging = negative first-line indent in ODF terms.
+            (_, Some(hanging)) => Some(format!("-{}", twips_to_cm(hanging))),
+            (Some(first_line), None) => Some(twips_to_cm(first_line)),
+            (None, None) => None,
+        },
+        margin_top: props.spacing_before.map(twips_to_cm),
+        margin_bottom: props.spacing_after.map(twips_to_cm),
+        line_height: match (props.spacing_line, props.spacing_line_rule) {
+            (Some(line), Some(wo_ooxml::model::LineSpacingRule::Auto)) => Some((
+                keys::LINE_SPACING.to_string(),
+                format!("{}%", (line as f64 / 240.0 * 100.0).round() as i64),
+            )),
+            (Some(line), Some(wo_ooxml::model::LineSpacingRule::Exact)) => {
+                Some((keys::LINE_HEIGHT_EXACT.to_string(), twips_to_pt(line)))
+            }
+            (Some(line), Some(wo_ooxml::model::LineSpacingRule::AtLeast)) => {
+                Some((keys::LINE_HEIGHT_AT_LEAST.to_string(), twips_to_pt(line)))
+            }
+            _ => None,
+        },
+        keep_together: props.keep_lines,
+        keep_with_next: props.keep_next,
+        widow_control: props.widow_control,
+        break_before_page: props.page_break_before,
+    };
+    if direct.is_empty() {
+        None
+    } else {
+        Some(direct)
+    }
+}
+
+/// DOCX alignment -> ODF text-align value.
+fn alignment_to_odf(align: TextAlignment) -> String {
+    match align {
+        TextAlignment::Left => "left".to_string(),
+        TextAlignment::Center => "center".to_string(),
+        TextAlignment::Right => "end".to_string(),
+        TextAlignment::Both => "justify".to_string(),
+    }
+}
+
+/// twips -> ODF length string ("1.2700cm").
+fn twips_to_cm(twips: i32) -> String {
+    format!("{:.4}cm", twips as f64 / TWIPS_PER_CM)
+}
+
+/// twips -> ODF point length ("18pt", "8.5pt").
+fn twips_to_pt(twips: i32) -> String {
+    let pt = twips as f64 / 20.0;
+    if (pt - pt.round()).abs() < f64::EPSILON {
+        format!("{}pt", pt.round() as i64)
+    } else {
+        format!("{pt}pt")
+    }
+}
+
+/// half-points -> ODF font-size ("14pt", "14.5pt").
+fn half_points_to_pt(half_points: u32) -> String {
+    if half_points % 2 == 0 {
+        format!("{}pt", half_points / 2)
+    } else {
+        format!("{:.1}pt", half_points as f64 / 2.0)
+    }
+}
+
+/// DOCX vertical alignment -> style:text-position value.
+fn vertical_alignment_to_text_position(va: VerticalAlignment) -> &'static str {
+    match va {
+        VerticalAlignment::Subscript => "-33% 33%",
+        VerticalAlignment::Superscript => "33% 80%",
+        VerticalAlignment::Baseline => "0% 100%",
     }
 }
 
@@ -302,19 +789,25 @@ fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
     })
 }
 
-/// Paragraph -> TextParagraph with full-fidelity spans.
-fn paragraph_to_odf(para: &DocxParagraph) -> TextParagraph {
+/// Paragraph -> TextParagraph with full-fidelity spans. Direct paragraph
+/// formatting gets a carrier style; the span style reference falls back to
+/// the paragraph's own style id when it carries none.
+fn paragraph_to_odf(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> TextParagraph {
+    let style_name = match ctx.paragraph_carrier(&para.properties) {
+        Some(name) => Some(name),
+        None => para.style_id.clone(),
+    };
     TextParagraph {
         text: runs_text(&para.runs),
-        style_name: para.style_id.clone(),
-        spans: runs_to_spans(&para.runs),
+        style_name,
+        spans: runs_to_spans(&para.runs, ctx),
     }
 }
 
 /// Numbered paragraph -> one OdfListItem (nesting level = w:ilvl).
-fn list_item_from_paragraph(para: &DocxParagraph) -> OdfListItem {
+fn list_item_from_paragraph(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> OdfListItem {
     OdfListItem {
-        content: vec![OdfTextContent::Paragraph(paragraph_to_odf(para))],
+        content: vec![OdfTextContent::Paragraph(paragraph_to_odf(para, ctx))],
         nesting_level: u32::from(para.properties.ilvl.unwrap_or(0)),
     }
 }
@@ -421,16 +914,23 @@ fn sanitize_xml_text(text: &str) -> String {
 }
 
 /// Runs -> full-fidelity spans: bold/italic/underline/strike/font/color
-/// travel intact (the same props an OdfParagraph span holds). `#RRGGBB`.
-fn runs_to_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
+/// travel in the typed fields; anything beyond them (font-size,
+/// sub/superscript, hyperlinks) — and the classic set itself — rides a
+/// style-table carrier referenced by the span, so one style reference
+/// carries the complete formatting. `#RRGGBB`.
+fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     for run in runs {
         if run.text.is_empty() {
             continue;
         }
+        let style_name = {
+            let link = ctx.run_link(run);
+            ctx.span_carrier(run, link)
+        };
         spans.push(TextSpan {
             text: sanitize_xml_text(&run.text),
-            style_name: None,
+            style_name,
             bold: run.bold,
             italic: run.italic,
             underline: run.underline.is_some(),

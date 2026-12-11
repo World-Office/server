@@ -371,7 +371,14 @@ fn build_content_xml(doc: &OdfDocument) -> String {
     xml.push_str(" <office:automatic-styles>\n");
     let mut style_idx = 1u32;
     if let OdfContent::Text { content, .. } = &doc.content {
-        collect_auto_styles(content, &mut xml, &mut style_idx);
+        collect_auto_styles(content, &mut xml, &mut style_idx, &doc.styles);
+        // Ordered/unordered list definitions the body's text:list elements
+        // reference (the ODT carrier for numId/numbering).
+        for style in &doc.styles {
+            if style.family.as_deref() == Some(crate::styling::FAMILY_LIST) {
+                emit_list_style(&mut xml, style);
+            }
+        }
     } else if let OdfContent::Spreadsheet { sheets } = &doc.content {
         // Collect column width styles for all sheets
         for sheet in sheets {
@@ -428,9 +435,11 @@ fn build_content_xml(doc: &OdfDocument) -> String {
             // The body must reference the auto style the collection pass
             // assigned to the Nth formatted span — count formatted spans in
             // the same traversal order (not the style_idx emission counter).
+            // Spans referencing a style-table carrier skip the positional
+            // counter in both passes, so the numbering stays aligned.
             let mut span_ref_idx = 1u32;
             for item in content {
-                serialize_text_content(item, &mut xml, 3, &mut span_ref_idx);
+                serialize_text_content(item, &mut xml, 3, &mut span_ref_idx, &doc.styles);
             }
         }
         OdfContent::Spreadsheet { sheets } => {
@@ -462,13 +471,49 @@ fn span_is_formatted(span: &TextSpan) -> bool {
         || span.color.is_some()
 }
 
+/// Does the span reference a style that exists on the document's style
+/// table (a direct-formatting carrier, or a named style a parsed document
+/// already shipped)? Such spans reference that style directly instead of a
+/// freshly generated positional auto style.
+fn span_references_style(span: &TextSpan, styles: &[OdfStyle]) -> bool {
+    span.style_name
+        .as_deref()
+        .is_some_and(|sn| styles.iter().any(|s| s.name == sn))
+}
+
+/// The `link`-family style a span references, if any.
+fn span_link_carrier<'a>(span: &TextSpan, styles: &'a [OdfStyle]) -> Option<&'a OdfStyle> {
+    span.style_name
+        .as_deref()
+        .and_then(|sn| styles.iter().find(|s| s.name == sn))
+        .filter(|s| s.family.as_deref() == Some(crate::styling::FAMILY_LINK))
+}
+
 /// Collect auto-styles from spans (bold, italic, underline, strike, font,
-/// color) and emit style elements.
-fn collect_auto_styles(content: &[OdfTextContent], xml: &mut String, idx: &mut u32) {
+/// color) and emit style elements. Spans that reference an existing style on
+/// the document's style table are skipped: they reference that style by name
+/// in the body, and the style itself is emitted into styles.xml.
+fn collect_auto_styles(
+    content: &[OdfTextContent],
+    xml: &mut String,
+    idx: &mut u32,
+    styles: &[OdfStyle],
+) {
     for item in content {
         match item {
             OdfTextContent::Paragraph(p) => {
                 for span in &p.spans {
+                    if span_references_style(span, styles) {
+                        // A link span still needs its typed formatting as a
+                        // positional auto style inside the text:a element —
+                        // emit that here so the body's positional numbering
+                        // stays aligned with this pass.
+                        let needs_inner_positional =
+                            span_link_carrier(span, styles).is_some() && span_is_formatted(span);
+                        if !needs_inner_positional {
+                            continue;
+                        }
+                    }
                     if span_is_formatted(span) {
                         emit_span_style(xml, idx, span);
                     }
@@ -476,7 +521,7 @@ fn collect_auto_styles(content: &[OdfTextContent], xml: &mut String, idx: &mut u
             }
             OdfTextContent::List(list) => {
                 for li in &list.items {
-                    collect_auto_styles(&li.content, xml, idx);
+                    collect_auto_styles(&li.content, xml, idx, styles);
                 }
             }
             OdfTextContent::Table(table) => {
@@ -530,6 +575,84 @@ fn emit_span_style(xml: &mut String, idx: &mut u32, span: &TextSpan) {
     writeln!(xml, "/>").unwrap();
     writeln!(xml, "  </style:style>").unwrap();
     *idx += 1;
+}
+
+/// Emit one inline span of a paragraph.
+///
+/// Three cases, in priority order:
+/// 1. the span references a `link`-family style on the style table — emit a
+///    real `text:a` hyperlink (`xlink:href`, optional `office:tooltip`),
+///    wrapping the text (in a positional auto style when the span's typed
+///    formatting needs one);
+/// 2. the span references any other style-table entry (a `text`-family
+///    carrier with e.g. font-size / text-position, or a named style from a
+///    parsed document) — reference it by name, no new auto style;
+/// 3. fall back to the positional `T{n}` auto style generated from the
+///    span's typed formatting.
+fn serialize_span(span: &TextSpan, xml: &mut String, style_idx: &mut u32, styles: &[OdfStyle]) {
+    let carrier = span
+        .style_name
+        .as_deref()
+        .and_then(|sn| styles.iter().find(|s| s.name == sn));
+    if let Some(style) = carrier {
+        if style.family.as_deref() == Some(crate::styling::FAMILY_LINK) {
+            // Hyperlink: href (and tooltip when present) come off the carrier.
+            write!(xml, "<text:a xlink:type=\"simple\"").unwrap();
+            if let Some((_, href)) = style
+                .properties
+                .iter()
+                .find(|(k, _)| k == crate::styling::keys::HREF)
+            {
+                write!(xml, " xlink:href=\"{}\"", escape_xml(href)).unwrap();
+            }
+            if let Some((_, tooltip)) = style
+                .properties
+                .iter()
+                .find(|(k, _)| k == crate::styling::keys::TOOLTIP)
+            {
+                write!(xml, " office:tooltip=\"{}\"", escape_xml(tooltip)).unwrap();
+            }
+            write!(xml, " text:style-name=\"{}\"", escape_xml(&style.name)).unwrap();
+            write!(xml, ">").unwrap();
+            if span_is_formatted(span) {
+                let name = format!("T{}", *style_idx);
+                *style_idx += 1;
+                write!(
+                    xml,
+                    "<text:span text:style-name=\"{}\">{}</text:span>",
+                    name,
+                    escape_xml(&span.text)
+                )
+                .unwrap();
+            } else {
+                write!(xml, "{}", escape_xml(&span.text)).unwrap();
+            }
+            write!(xml, "</text:a>").unwrap();
+            return;
+        }
+        // Text (or other) carrier / named style: reference it directly.
+        write!(
+            xml,
+            "<text:span text:style-name=\"{}\">{}</text:span>",
+            escape_xml(&style.name),
+            escape_xml(&span.text)
+        )
+        .unwrap();
+        return;
+    }
+    if span_is_formatted(span) {
+        let style_name = format!("T{}", *style_idx);
+        *style_idx += 1;
+        write!(
+            xml,
+            "<text:span text:style-name=\"{}\">{}</text:span>",
+            style_name,
+            escape_xml(&span.text)
+        )
+        .unwrap();
+    } else {
+        write!(xml, "{}", escape_xml(&span.text)).unwrap();
+    }
 }
 
 /// Emit a column width style in automatic-styles section.
@@ -635,6 +758,7 @@ fn serialize_text_content(
     xml: &mut String,
     indent: usize,
     style_idx: &mut u32,
+    styles: &[OdfStyle],
 ) {
     let pad = " ".repeat(indent);
     match item {
@@ -649,19 +773,7 @@ fn serialize_text_content(
                 write!(xml, "{}{}", pad, escape_xml(&p.text)).unwrap();
             } else {
                 for span in &p.spans {
-                    if span_is_formatted(span) {
-                        let style_name = format!("T{}", *style_idx);
-                        *style_idx += 1;
-                        write!(
-                            xml,
-                            "<text:span text:style-name=\"{}\">{}</text:span>",
-                            style_name,
-                            escape_xml(&span.text)
-                        )
-                        .unwrap();
-                    } else {
-                        write!(xml, "{}", escape_xml(&span.text)).unwrap();
-                    }
+                    serialize_span(span, xml, style_idx, styles);
                 }
             }
             writeln!(xml, "</text:p>").unwrap();
@@ -704,7 +816,7 @@ fn serialize_text_content(
                     writeln!(xml, "{}<text:list-item>", shell_pad).unwrap();
                 }
                 for sub in &li.content {
-                    serialize_text_content(sub, xml, indent + 2, style_idx);
+                    serialize_text_content(sub, xml, indent + 2, style_idx, styles);
                 }
                 for _ in 0..li.nesting_level.min(16) {
                     writeln!(xml, "{}</text:list-item>", shell_pad).unwrap();
@@ -1191,12 +1303,18 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
          xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
          xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
          xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" \
+         xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
          office:version=\"1.2\">\n\
          <office:styles>\n",
     );
 
-    // Emit named styles from doc.styles
+    // Emit named styles from doc.styles. List definitions travel as real
+    // <text:list-style> elements in content.xml's automatic-styles (they are
+    // not style:style entries), so they are skipped here.
     for style in &doc.styles {
+        if style.family.as_deref() == Some(crate::styling::FAMILY_LIST) {
+            continue;
+        }
         write!(
             xml,
             "  <style:style style:name=\"{}\"",
@@ -1214,9 +1332,20 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
         }
         writeln!(xml, ">").unwrap();
         if !style.properties.is_empty() {
-            write!(xml, "   <style:text-properties").unwrap();
+            // Paragraph-family styles carry their properties on
+            // <style:paragraph-properties>, everything else on
+            // <style:text-properties>. Attribute keys arrive in the parser's
+            // key form ("paragraph-properties:text-align"); they are mapped
+            // to their namespaced attribute ("fo:text-align") so styles.xml
+            // stays valid XML and foreign readers see real ODF attributes.
+            let props_elem = if style.family.as_deref() == Some(crate::styling::FAMILY_PARAGRAPH) {
+                "style:paragraph-properties"
+            } else {
+                "style:text-properties"
+            };
+            write!(xml, "   <{}", props_elem).unwrap();
             for (key, val) in &style.properties {
-                write!(xml, " {}=\"{}\"", escape_xml(key), escape_xml(val)).unwrap();
+                write!(xml, " {}=\"{}\"", style_attr_name(key), escape_xml(val)).unwrap();
             }
             writeln!(xml, "/>").unwrap();
         }
@@ -1226,6 +1355,68 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
     xml.push_str(" </office:styles>\n");
     xml.push_str("</office:document-styles>");
     xml
+}
+
+/// Map a parser-form property key ("paragraph-properties:text-align") to a
+/// namespaced attribute name ("fo:text-align") for styles.xml emission. Keys
+/// that already carry a known namespace prefix pass through untouched.
+fn style_attr_name(key: &str) -> String {
+    const KNOWN_PREFIXES: [&str; 8] = [
+        "fo:", "style:", "xlink:", "office:", "text:", "svg:", "draw:", "table:",
+    ];
+    if KNOWN_PREFIXES.iter().any(|p| key.starts_with(p)) {
+        return key.to_string();
+    }
+    let local = key.rsplit(':').next().unwrap_or(key);
+    let prefix = match local {
+        "text-align" | "text-indent" | "margin-left" | "margin-right" | "margin-top"
+        | "margin-bottom" | "line-height" | "keep-together" | "keep-with-next" | "widows"
+        | "orphans" | "break-before" | "break-after" | "font-size" | "font-weight"
+        | "font-style" | "color" | "font-family" | "background-color" | "border"
+        | "vertical-align" | "hyphenate" => "fo",
+        "text-position"
+        | "font-name"
+        | "line-height-at-least"
+        | "line-spacing"
+        | "text-underline-style"
+        | "text-underline-type"
+        | "text-line-through-style"
+        | "text-line-through-type" => "style",
+        "href" | "type" => "xlink",
+        "tooltip" => "office",
+        _ => "style",
+    };
+    format!("{}:{}", prefix, local)
+}
+
+/// Emit a `text:list-style` definition (ordered number level vs. bullet
+/// level) for a `list`-family carrier. The body's `text:list` elements
+/// reference it by `text:style-name`.
+fn emit_list_style(xml: &mut String, style: &OdfStyle) {
+    let ordered = style
+        .properties
+        .iter()
+        .any(|(k, v)| k == crate::styling::keys::LIST_ORDERED && v == "true");
+    writeln!(
+        xml,
+        "  <text:list-style style:name=\"{}\">",
+        escape_xml(&style.name)
+    )
+    .unwrap();
+    if ordered {
+        writeln!(
+            xml,
+            "   <text:list-level-style-number text:level=\"1\" style:num-format=\"1\" style:num-suffix=\".\"/>"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            xml,
+            "   <text:list-level-style-bullet text:level=\"1\" style:num-format=\"&#8226;\"/>"
+        )
+        .unwrap();
+    }
+    writeln!(xml, "  </text:list-style>").unwrap();
 }
 
 // ---------------------------------------------------------------------------

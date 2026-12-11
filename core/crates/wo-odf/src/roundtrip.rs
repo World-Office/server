@@ -151,6 +151,724 @@ impl FormatRoundtrip for OdfRoundtrip {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fidelity measurement (O-TESTS): per-property round-trip assertions.
+//
+// The 38 tests this file shipped with asserted NOTHING about formatting —
+// that is the hole that let 20 of 29 probed attributes drop from the ODT
+// path unnoticed. These tests drive the REAL pair (OdfSerializer ->
+// OdfParser) property by property and fail naming the property AND the
+// stage where it was lost (WRITTEN = the package does not carry it,
+// PARSED = the reader cannot recover it). Paragraph / extended-span /
+// hyperlink / list properties travel as style-table carriers
+// (crate::styling) — the ODF-canonical mechanism the readers already use.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod fidelity_tests {
+    use super::*;
+    use crate::model::{
+        OdfList, OdfListItem, OdfListType, OdfMetadata, OdfStyle, OdfTextContent, TextHeading,
+        TextParagraph, TextSpan,
+    };
+    use crate::serializer::OdfSerializer;
+    use crate::styling::{self, keys, ParagraphDirect};
+
+    /// Serialize with the real serializer, return (package XML,
+    /// re-parsed document). Any package the parser rejects panics with the
+    /// parse error — an ODT the engine itself cannot re-open is the worst
+    /// possible fidelity failure.
+    fn roundtrip(doc: &OdfDocument) -> (String, OdfDocument) {
+        let bytes = OdfSerializer::new()
+            .serialize(doc)
+            .expect("ODT fidelity: serializer failed to produce a package");
+        let xml =
+            zip_entry_text(&bytes, "content.xml") + "\n" + &zip_entry_text(&bytes, "styles.xml");
+        let parsed = OdfParser::new()
+            .parse(&bytes)
+            .unwrap_or_else(|e| {
+                panic!("ODT fidelity: the saved package does not re-parse ({e}) — the ODT open path is broken")
+            });
+        (xml, parsed)
+    }
+
+    fn zip_entry_text(bytes: &[u8], name: &str) -> String {
+        use std::io::Read;
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive = zip::ZipArchive::new(cursor).expect("ODT package must be a ZIP");
+        let mut s = String::new();
+        archive
+            .by_name(name)
+            .unwrap_or_else(|e| panic!("ODT package missing {name}: {e}"))
+            .read_to_string(&mut s)
+            .expect("entry text");
+        s
+    }
+
+    fn text_doc(content: Vec<OdfTextContent>, styles: Vec<OdfStyle>) -> OdfDocument {
+        OdfDocument {
+            doc_type: OdfType::Text,
+            version: "1.2".to_string(),
+            metadata: OdfMetadata::default(),
+            content: OdfContent::Text {
+                content,
+                page_layouts: vec![],
+                sections: vec![],
+            },
+            manifest: vec![],
+            fonts: vec![],
+            styles,
+            automatic_cell_styles: vec![],
+        }
+    }
+
+    fn plain_span(text: &str) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            style_name: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            font: None,
+            color: None,
+        }
+    }
+
+    fn styled_span(text: &str, style_name: &str) -> TextSpan {
+        TextSpan {
+            style_name: Some(style_name.to_string()),
+            ..plain_span(text)
+        }
+    }
+
+    fn para(text: &str, spans: Vec<TextSpan>, style_name: Option<&str>) -> TextParagraph {
+        TextParagraph {
+            text: text.to_string(),
+            style_name: style_name.map(|s| s.to_string()),
+            spans,
+        }
+    }
+
+    fn top_paragraphs<'a>(doc: &'a OdfDocument) -> Vec<&'a TextParagraph> {
+        let OdfContent::Text { content, .. } = &doc.content else {
+            panic!("parsed document must have Text content");
+        };
+        content
+            .iter()
+            .filter_map(|item| match item {
+                OdfTextContent::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One stage check. Every failure names the property and the stage —
+    /// WRITTEN (the package must carry it) or PARSED (the reader must
+    /// recover it).
+    fn assert_stage(prop: &str, stage: &str, ok: bool, detail: &str) {
+        assert!(
+            ok,
+            "ODT fidelity [{prop}]: LOST at {stage} stage — {detail}"
+        );
+    }
+
+    // ── character properties ───────────────────────────────────────────
+
+    fn assert_char_prop(prop: &str, xml_contains: &str, f: impl Fn(&TextSpan) -> bool) {
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(para(
+                "formatted",
+                vec![TextSpan {
+                    bold: prop == "bold",
+                    italic: prop == "italic",
+                    underline: prop == "underline",
+                    strike: prop == "strikethrough",
+                    color: (prop == "color").then(|| "#CC0000".to_string()),
+                    ..plain_span("formatted")
+                }],
+                None,
+            ))],
+            vec![],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            prop,
+            "WRITTEN",
+            xml.contains(xml_contains),
+            "content.xml/styles.xml must carry the formatting the span model holds",
+        );
+        let parsed_spans = top_paragraphs(&parsed)
+            .into_iter()
+            .flat_map(|p| p.spans.iter())
+            .collect::<Vec<_>>();
+        assert_stage(
+            prop,
+            "PARSED",
+            !parsed_spans.is_empty(),
+            "the reader must produce the span back",
+        );
+        assert_stage(
+            prop,
+            "PARSED",
+            parsed_spans.iter().all(|s| f(s)),
+            "the re-opened span must hold the property",
+        );
+    }
+
+    #[test]
+    fn fidelity_char_bold_roundtrips() {
+        assert_char_prop("bold", "fo:font-weight=\"bold\"", |s| s.bold);
+    }
+
+    #[test]
+    fn fidelity_char_italic_roundtrips() {
+        assert_char_prop("italic", "fo:font-style=\"italic\"", |s| s.italic);
+    }
+
+    #[test]
+    fn fidelity_char_underline_roundtrips() {
+        assert_char_prop("underline", "style:text-underline-style=\"solid\"", |s| {
+            s.underline
+        });
+    }
+
+    #[test]
+    fn fidelity_char_strikethrough_roundtrips() {
+        assert_char_prop(
+            "strikethrough",
+            "style:text-line-through-style=\"solid\"",
+            |s| s.strike,
+        );
+    }
+
+    #[test]
+    fn fidelity_char_color_roundtrips() {
+        assert_char_prop("color", "fo:color=\"#CC0000\"", |s| {
+            s.color.as_deref() == Some("#CC0000")
+        });
+    }
+
+    /// Font size has no typed TextSpan slot; it travels on a `text`
+    /// carrier referenced by the span.
+    #[test]
+    fn fidelity_char_font_size_roundtrips() {
+        let carrier = styling::carrier(
+            "TS1",
+            styling::FAMILY_TEXT,
+            None,
+            vec![(keys::FONT_SIZE.to_string(), "14pt".to_string())],
+        );
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(para(
+                "big",
+                vec![styled_span("big", "TS1")],
+                None,
+            ))],
+            vec![carrier],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            "font-size",
+            "WRITTEN",
+            xml.contains("fo:font-size=\"14pt\""),
+            "styles.xml must carry the carrier's fo:font-size",
+        );
+        let parsed_span = &top_paragraphs(&parsed)[0].spans[0];
+        let name = parsed_span.style_name.clone().unwrap_or_default();
+        assert_stage(
+            "font-size",
+            "PARSED",
+            !name.is_empty(),
+            "the span must keep its style reference through the parse",
+        );
+        let direct = styling::span_direct_from_styles(&parsed.styles, Some(&name))
+            .unwrap_or_else(|| {
+                panic!("ODT fidelity [font-size]: LOST at PARSED stage — style table carries no font-size for {name}")
+            });
+        assert_stage(
+            "font-size",
+            "PARSED",
+            direct.font_size.as_deref() == Some("14pt"),
+            "the resolved font-size must be 14pt",
+        );
+    }
+
+    // ── paragraph properties (carriers) ────────────────────────────────
+
+    fn assert_para_prop(prop: &str, direct: ParagraphDirect, xml_needles: &[&str]) {
+        let style = direct.to_style("P1", Some("Normal"));
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(para(
+                "styled",
+                vec![plain_span("styled")],
+                Some("P1"),
+            ))],
+            vec![style],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        for needle in xml_needles {
+            assert_stage(
+                prop,
+                "WRITTEN",
+                xml.contains(needle),
+                &format!("the package must carry the property (missing: {needle})"),
+            );
+        }
+        let parsed_para = top_paragraphs(&parsed)[0];
+        let back = styling::paragraph_direct_from_styles(&parsed.styles, parsed_para.style_name.as_deref())
+            .unwrap_or_else(|| {
+                panic!("ODT fidelity [{prop}]: LOST at PARSED stage — style table carries no paragraph formatting for {:?}",
+                    parsed_para.style_name)
+            });
+        assert_stage(
+            prop,
+            "PARSED",
+            back == direct,
+            "resolved paragraph formatting {back:?} must equal the source {direct:?}",
+        );
+    }
+
+    #[test]
+    fn fidelity_para_text_align_roundtrips() {
+        for (value, needle) in [
+            ("left", "fo:text-align=\"left\""),
+            ("center", "fo:text-align=\"center\""),
+            ("end", "fo:text-align=\"end\""),
+            ("justify", "fo:text-align=\"justify\""),
+        ] {
+            let prop = format!("text-align={value}");
+            assert_para_prop(
+                &prop,
+                ParagraphDirect {
+                    text_align: Some(value.to_string()),
+                    ..ParagraphDirect::default()
+                },
+                &[needle],
+            );
+        }
+    }
+
+    #[test]
+    fn fidelity_para_indent_left_roundtrips() {
+        assert_para_prop(
+            "indent-left (fo:margin-left)",
+            ParagraphDirect {
+                margin_left: Some("1.27cm".to_string()),
+                ..ParagraphDirect::default()
+            },
+            &["fo:margin-left=\"1.27cm\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_indent_first_line_roundtrips() {
+        assert_para_prop(
+            "indent-first-line (fo:text-indent)",
+            ParagraphDirect {
+                text_indent: Some("0.635cm".to_string()),
+                ..ParagraphDirect::default()
+            },
+            &["fo:text-indent=\"0.635cm\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_indent_hanging_roundtrips() {
+        assert_para_prop(
+            "indent-hanging (margin-left + negative text-indent)",
+            ParagraphDirect {
+                margin_left: Some("1.27cm".to_string()),
+                text_indent: Some("-0.635cm".to_string()),
+                ..ParagraphDirect::default()
+            },
+            &["fo:margin-left=\"1.27cm\"", "fo:text-indent=\"-0.635cm\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_spacing_before_after_roundtrips() {
+        assert_para_prop(
+            "spacing-before/after (fo:margin-top/bottom)",
+            ParagraphDirect {
+                margin_top: Some("0.254cm".to_string()),
+                margin_bottom: Some("0.508cm".to_string()),
+                ..ParagraphDirect::default()
+            },
+            &["fo:margin-top=\"0.254cm\"", "fo:margin-bottom=\"0.508cm\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_line_spacing_and_rules_roundtrips() {
+        for (key, value, needle, prop) in [
+            (
+                keys::LINE_SPACING,
+                "150%",
+                "style:line-spacing=\"150%\"",
+                "line-spacing Auto",
+            ),
+            (
+                keys::LINE_HEIGHT_EXACT,
+                "18pt",
+                "fo:line-height=\"18pt\"",
+                "line-spacing Exact",
+            ),
+            (
+                keys::LINE_HEIGHT_AT_LEAST,
+                "15pt",
+                "style:line-height-at-least=\"15pt\"",
+                "line-spacing AtLeast",
+            ),
+        ] {
+            assert_para_prop(
+                prop,
+                ParagraphDirect {
+                    line_height: Some((key.to_string(), value.to_string())),
+                    ..ParagraphDirect::default()
+                },
+                &[needle],
+            );
+        }
+    }
+
+    #[test]
+    fn fidelity_para_keep_next_roundtrips() {
+        assert_para_prop(
+            "keep-next (fo:keep-with-next)",
+            ParagraphDirect {
+                keep_with_next: true,
+                ..ParagraphDirect::default()
+            },
+            &["fo:keep-with-next=\"always\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_keep_lines_roundtrips() {
+        assert_para_prop(
+            "keep-lines (fo:keep-together)",
+            ParagraphDirect {
+                keep_together: true,
+                ..ParagraphDirect::default()
+            },
+            &["fo:keep-together=\"always\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_widow_control_roundtrips() {
+        assert_para_prop(
+            "widow-control on (widows/orphans 2)",
+            ParagraphDirect {
+                widow_control: Some(true),
+                ..ParagraphDirect::default()
+            },
+            &["fo:widows=\"2\"", "fo:orphans=\"2\""],
+        );
+        assert_para_prop(
+            "widow-control off (widows/orphans 1)",
+            ParagraphDirect {
+                widow_control: Some(false),
+                ..ParagraphDirect::default()
+            },
+            &["fo:widows=\"1\"", "fo:orphans=\"1\""],
+        );
+    }
+
+    #[test]
+    fn fidelity_para_page_break_before_roundtrips() {
+        assert_para_prop(
+            "page-break-before (fo:break-before)",
+            ParagraphDirect {
+                break_before_page: true,
+                ..ParagraphDirect::default()
+            },
+            &["fo:break-before=\"page\""],
+        );
+    }
+
+    // ── page flow: outline level (headings) ────────────────────────────
+
+    #[test]
+    fn fidelity_outline_level_roundtrips_through_headings() {
+        let doc = text_doc(
+            (1..=3)
+                .map(|level| {
+                    OdfTextContent::Heading(TextHeading {
+                        text: format!("H{level}"),
+                        level,
+                        style_name: None,
+                    })
+                })
+                .collect(),
+            vec![],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            "outline-level",
+            "WRITTEN",
+            xml.contains("text:outline-level=\"1\"")
+                && xml.contains("text:outline-level=\"2\"")
+                && xml.contains("text:outline-level=\"3\""),
+            "text:h elements must carry their outline level",
+        );
+        let OdfContent::Text { content, .. } = &parsed.content else {
+            panic!("parsed document must have Text content");
+        };
+        let levels: Vec<u32> = content
+            .iter()
+            .filter_map(|item| match item {
+                OdfTextContent::Heading(h) => Some(h.level),
+                _ => None,
+            })
+            .collect();
+        assert_stage(
+            "outline-level",
+            "PARSED",
+            levels == vec![1, 2, 3],
+            "re-opened heading levels {levels:?} must equal the source [1, 2, 3]",
+        );
+    }
+
+    // ── runs: vertical alignment + hyperlinks ──────────────────────────
+
+    fn assert_vert_align(prop: &str, position: &str) {
+        let carrier = styling::carrier(
+            "TS1",
+            styling::FAMILY_TEXT,
+            None,
+            vec![(keys::TEXT_POSITION.to_string(), position.to_string())],
+        );
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(para(
+                "raised",
+                vec![styled_span("raised", "TS1")],
+                None,
+            ))],
+            vec![carrier],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            prop,
+            "WRITTEN",
+            xml.contains("style:text-position"),
+            "styles.xml must carry the carrier's style:text-position",
+        );
+        let span = &top_paragraphs(&parsed)[0].spans[0];
+        let name = span.style_name.clone().unwrap_or_default();
+        let direct = styling::span_direct_from_styles(&parsed.styles, Some(&name))
+            .unwrap_or_else(|| {
+                panic!("ODT fidelity [{prop}]: LOST at PARSED stage — style table carries no text-position for {name}")
+            });
+        assert_stage(
+            prop,
+            "PARSED",
+            direct.text_position.as_deref() == Some(position),
+            "the resolved text-position must be {position}",
+        );
+    }
+
+    #[test]
+    fn fidelity_run_subscript_roundtrips() {
+        assert_vert_align("vertAlign=subscript", "-33% 33%");
+    }
+
+    #[test]
+    fn fidelity_run_superscript_roundtrips() {
+        assert_vert_align("vertAlign=superscript", "33% 80%");
+    }
+
+    fn assert_hyperlink(href: &str, tooltip: Option<&str>, prop: &str) {
+        let mut props = vec![(keys::HREF.to_string(), href.to_string())];
+        if let Some(tip) = tooltip {
+            props.push((keys::TOOLTIP.to_string(), tip.to_string()));
+        }
+        let carrier = styling::carrier("LK1", styling::FAMILY_LINK, None, props);
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(para(
+                "linked",
+                vec![styled_span("linked", "LK1")],
+                None,
+            ))],
+            vec![carrier],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            prop,
+            "WRITTEN",
+            xml.contains("<text:a") && xml.contains(&format!("xlink:href=\"{href}\"")),
+            "content.xml must carry a real text:a with the address",
+        );
+        if let Some(tip) = tooltip {
+            assert_stage(
+                prop,
+                "WRITTEN",
+                xml.contains(&format!("office:tooltip=\"{tip}\"")),
+                "the text:a must carry the tooltip",
+            );
+        }
+        let span = &top_paragraphs(&parsed)[0].spans[0];
+        let name = span.style_name.clone().unwrap_or_default();
+        let (parsed_href, parsed_tip) =
+            styling::link_direct_from_styles(&parsed.styles, Some(&name))
+                .unwrap_or_else(|| {
+                    panic!("ODT fidelity [{prop}]: LOST at PARSED stage — style table carries no hyperlink for {name}")
+                });
+        assert_stage(
+            prop,
+            "PARSED",
+            parsed_href == href,
+            "the recovered href must be {href}",
+        );
+        if let Some(tip) = tooltip {
+            assert_stage(
+                prop,
+                "PARSED",
+                parsed_tip.as_deref() == Some(tip),
+                "the recovered tooltip must be {tip}",
+            );
+        }
+    }
+
+    #[test]
+    fn fidelity_run_hyperlink_address_roundtrips() {
+        assert_hyperlink("https://example.com/path", None, "hyperlink address");
+    }
+
+    #[test]
+    fn fidelity_run_hyperlink_tooltip_roundtrips() {
+        assert_hyperlink(
+            "https://example.com/path",
+            Some("open me"),
+            "hyperlink tooltip",
+        );
+    }
+
+    #[test]
+    fn fidelity_run_hyperlink_anchor_roundtrips() {
+        assert_hyperlink("#bookmark1", None, "hyperlink anchor");
+    }
+
+    // ── lists: ordered-ness (the numId carrier) + ilvl ─────────────────
+
+    fn list_doc(ordered: bool, style_name: &str, nesting_levels: Vec<u32>) -> OdfDocument {
+        let carrier = styling::carrier(
+            style_name,
+            styling::FAMILY_LIST,
+            None,
+            vec![(
+                keys::LIST_ORDERED.to_string(),
+                if ordered { "true" } else { "false" }.to_string(),
+            )],
+        );
+        let items = nesting_levels
+            .into_iter()
+            .map(|level| OdfListItem {
+                content: vec![OdfTextContent::Paragraph(para(
+                    "item",
+                    vec![plain_span("item")],
+                    None,
+                ))],
+                nesting_level: level,
+            })
+            .collect();
+        let list = OdfList {
+            list_style_name: Some(style_name.to_string()),
+            items,
+            list_type: if ordered {
+                OdfListType::Ordered
+            } else {
+                OdfListType::Unordered
+            },
+            continue_numbering: false,
+            start_value: None,
+        };
+        text_doc(vec![OdfTextContent::List(list)], vec![carrier])
+    }
+
+    fn parsed_list<'a>(doc: &'a OdfDocument, prop: &str) -> &'a OdfList {
+        let OdfContent::Text { content, .. } = &doc.content else {
+            panic!("parsed document must have Text content");
+        };
+        content.iter().find_map(|item| match item {
+            OdfTextContent::List(l) => Some(l),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!("ODT fidelity [{prop}]: LOST at PARSED stage — the list did not survive as a list")
+        })
+    }
+
+    #[test]
+    fn fidelity_list_ordered_roundtrips() {
+        let (xml, parsed) = roundtrip(&list_doc(true, "OL1", vec![0]));
+        assert_stage(
+            "list numId=ordered",
+            "WRITTEN",
+            xml.contains("<text:list-style style:name=\"OL1\">")
+                && xml.contains("text:list-level-style-number"),
+            "the package must define OL1 as a NUMBERED list style",
+        );
+        assert_stage(
+            "list numId=ordered",
+            "PARSED",
+            parsed_list(&parsed, "list numId=ordered").list_type == OdfListType::Ordered,
+            "the re-opened list must be Ordered (numId 2)",
+        );
+    }
+
+    #[test]
+    fn fidelity_list_unordered_roundtrips() {
+        let (xml, parsed) = roundtrip(&list_doc(false, "UL1", vec![0]));
+        assert_stage(
+            "list numId=unordered",
+            "WRITTEN",
+            xml.contains("text:list-level-style-bullet"),
+            "the package must define UL1 as a BULLET list style",
+        );
+        assert_stage(
+            "list numId=unordered",
+            "PARSED",
+            parsed_list(&parsed, "list numId=unordered").list_type == OdfListType::Unordered,
+            "the re-opened list must be Unordered (numId 1)",
+        );
+    }
+
+    #[test]
+    fn fidelity_list_ilvl_roundtrips() {
+        let (_xml, parsed) = roundtrip(&list_doc(true, "OL1", vec![0, 1]));
+        let list = parsed_list(&parsed, "list ilvl");
+        // Flatten the parsed list tree in document order: each item that
+        // directly holds a paragraph contributes its nesting level (the
+        // w:ilvl the bridge restores from it).
+        fn flatten(list: &OdfList, levels: &mut Vec<u32>) {
+            for li in &list.items {
+                let has_para = li
+                    .content
+                    .iter()
+                    .any(|c| matches!(c, OdfTextContent::Paragraph(_)));
+                if has_para {
+                    levels.push(li.nesting_level);
+                }
+                for c in &li.content {
+                    if let OdfTextContent::List(nested) = c {
+                        flatten(nested, levels);
+                    }
+                }
+            }
+        }
+        let mut levels = Vec::new();
+        flatten(list, &mut levels);
+        assert_stage(
+            "list ilvl",
+            "PARSED",
+            levels == vec![0, 1],
+            &format!("item nesting levels {levels:?} must equal the source [0, 1] (w:ilvl)"),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

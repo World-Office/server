@@ -95,10 +95,21 @@ impl OdfParser {
 
         // Parse auto styles from content.xml office:automatic-styles (ODP shapes reference these)
         let auto_styles = self.parse_auto_styles(&content_doc);
-        let all_styles: Vec<OdfStyle> = styles.into_iter().chain(auto_styles).collect();
+        let mut all_styles: Vec<OdfStyle> = styles.into_iter().chain(auto_styles).collect();
 
-        // Parse document body
-        let content = self.parse_content(&content_doc, &doc_type, &mut archive, &all_styles)?;
+        // Parse document body. Hyperlinks carry their href/tooltip on the
+        // element, so the body pass synthesizes `link`-family carrier styles
+        // for them; they join the style table alongside the named and
+        // automatic styles.
+        let mut link_carriers: Vec<OdfStyle> = Vec::new();
+        let content = self.parse_content(
+            &content_doc,
+            &doc_type,
+            &mut archive,
+            &all_styles,
+            &mut link_carriers,
+        )?;
+        all_styles.extend(link_carriers);
 
         Ok(OdfDocument {
             doc_type,
@@ -299,9 +310,10 @@ impl OdfParser {
         doc_type: &OdfType,
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
         styles: &[OdfStyle],
+        link_carriers: &mut Vec<OdfStyle>,
     ) -> Result<OdfContent> {
         match doc_type {
-            OdfType::Text => self.parse_text_content(doc, archive, styles),
+            OdfType::Text => self.parse_text_content(doc, archive, styles, link_carriers),
             OdfType::Spreadsheet => self.parse_spreadsheet_content(doc, archive, styles),
             OdfType::Presentation => self.parse_presentation_content(doc, archive, styles),
             _ => Ok(OdfContent::Generic),
@@ -313,9 +325,11 @@ impl OdfParser {
         doc: &XmlDoc,
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
         styles: &[OdfStyle],
+        link_carriers: &mut Vec<OdfStyle>,
     ) -> Result<OdfContent> {
         let mut content = Vec::new();
         let mut sections = Vec::new();
+        let mut link_counter = 0usize;
 
         for node in doc.descendants() {
             if node.has_tag_name((TEXT_NS, "p")) {
@@ -323,7 +337,7 @@ impl OdfParser {
                 let style_name = node
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(node, styles);
+                let spans = Self::collect_spans(node, styles, link_carriers, &mut link_counter);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
@@ -346,13 +360,19 @@ impl OdfParser {
             } else if node.has_tag_name((TABLE_NS, "table")) {
                 content.push(OdfTextContent::Table(self.parse_table(node)));
             } else if node.has_tag_name((TEXT_NS, "list")) {
-                content.push(OdfTextContent::List(self.parse_list(node, styles, 0)));
+                content.push(OdfTextContent::List(self.parse_list(
+                    node,
+                    styles,
+                    0,
+                    link_carriers,
+                    &mut link_counter,
+                )));
             } else if node.has_tag_name((DRAW_NS, "image")) {
                 if let Some(img) = self.parse_image(node, archive) {
                     content.push(OdfTextContent::Image(img));
                 }
             } else if node.has_tag_name((TEXT_NS, "section")) {
-                sections.push(self.parse_section(node, styles));
+                sections.push(self.parse_section(node, styles, link_carriers, &mut link_counter));
             }
         }
 
@@ -375,7 +395,12 @@ impl OdfParser {
         parts.join("").trim().to_string()
     }
 
-    fn collect_spans(node: roxmltree::Node, styles: &[OdfStyle]) -> Vec<TextSpan> {
+    fn collect_spans(
+        node: roxmltree::Node,
+        styles: &[OdfStyle],
+        link_carriers: &mut Vec<OdfStyle>,
+        link_counter: &mut usize,
+    ) -> Vec<TextSpan> {
         let mut spans = Vec::new();
         for child in node.children() {
             if child.has_tag_name((TEXT_NS, "span")) {
@@ -410,25 +435,108 @@ impl OdfParser {
                     font,
                     color,
                 });
+            } else if child.has_tag_name((TEXT_NS, "a")) {
+                // Hyperlink. The href/tooltip sit on the ELEMENT, not on a
+                // style — synthesize a `link`-family carrier for them so
+                // they land on the style table and survive. Typed
+                // formatting may sit on the link's own style and/or an
+                // inner direct span; resolve from both, inner first.
+                let text = Self::collect_text(child);
+                let link_style_ref = child
+                    .attribute((TEXT_NS, "style-name"))
+                    .map(|s| s.to_string());
+                let inner_span_style: Option<String> = child
+                    .children()
+                    .find(|c| c.has_tag_name((TEXT_NS, "span")))
+                    .and_then(|c| c.attribute((TEXT_NS, "style-name")).map(String::from));
+                let resolve = |key: &str| -> Option<String> {
+                    inner_span_style
+                        .as_deref()
+                        .and_then(|sn| Self::resolve_style_property(styles, sn, key))
+                        .or_else(|| {
+                            link_style_ref
+                                .as_deref()
+                                .and_then(|sn| Self::resolve_style_property(styles, sn, key))
+                        })
+                };
+                *link_counter += 1;
+                let carrier_name = format!("LK{}", *link_counter);
+                let mut props: Vec<(String, String)> = Vec::new();
+                if let Some(href) = child.attribute((XLINK_NS, "href")) {
+                    props.push((crate::styling::keys::HREF.to_string(), href.to_string()));
+                }
+                if let Some(tooltip) = child.attribute((OFFICE_NS, "tooltip")) {
+                    props.push((
+                        crate::styling::keys::TOOLTIP.to_string(),
+                        tooltip.to_string(),
+                    ));
+                }
+                link_carriers.push(crate::styling::carrier(
+                    &carrier_name,
+                    crate::styling::FAMILY_LINK,
+                    None,
+                    props,
+                ));
+                let bold = resolve("text-properties:font-weight")
+                    .is_some_and(|v| v == "bold" || v == "700" || v == "900");
+                let italic = resolve("text-properties:font-style")
+                    .is_some_and(|v| v == "italic" || v == "oblique");
+                let underline =
+                    resolve("text-properties:text-underline-style").is_some_and(|v| v != "none");
+                let strike =
+                    resolve("text-properties:text-line-through-style").is_some_and(|v| v != "none");
+                let font = resolve("text-properties:font-name");
+                let color = resolve("text-properties:color");
+                spans.push(TextSpan {
+                    text,
+                    style_name: Some(carrier_name),
+                    bold,
+                    italic,
+                    underline,
+                    strike,
+                    font,
+                    color,
+                });
             }
         }
         spans
     }
 
-    fn parse_list(&self, list_node: roxmltree::Node, styles: &[OdfStyle], depth: u32) -> OdfList {
+    fn parse_list(
+        &self,
+        list_node: roxmltree::Node,
+        styles: &[OdfStyle],
+        depth: u32,
+        link_carriers: &mut Vec<OdfStyle>,
+        link_counter: &mut usize,
+    ) -> OdfList {
         let list_style_name = list_node
             .attribute((TEXT_NS, "style-name"))
             .map(|s| s.to_string());
 
-        // Detect list type from style name or child elements
-        let list_type = if let Some(style_name) = &list_style_name {
-            if style_name.starts_with("L") || style_name.contains("number") {
-                OdfListType::Ordered
-            } else {
-                OdfListType::Unordered
+        // Ordered-ness comes off the referenced list style's definition
+        // (text:list-style with a number vs. bullet level style); the old
+        // name-shape heuristic stays as the fallback for packages without
+        // one.
+        let list_type = match crate::styling::list_ordered(styles, list_style_name.as_deref()) {
+            Some(ordered) => {
+                if ordered {
+                    OdfListType::Ordered
+                } else {
+                    OdfListType::Unordered
+                }
             }
-        } else {
-            OdfListType::Unordered
+            None => {
+                if let Some(style_name) = &list_style_name {
+                    if style_name.starts_with("L") || style_name.contains("number") {
+                        OdfListType::Ordered
+                    } else {
+                        OdfListType::Unordered
+                    }
+                } else {
+                    OdfListType::Unordered
+                }
+            }
         };
 
         let continue_numbering = list_node
@@ -453,7 +561,7 @@ impl OdfParser {
                     let style_name = child
                         .attribute((TEXT_NS, "style-name"))
                         .map(|s| s.to_string());
-                    let spans = Self::collect_spans(child, styles);
+                    let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
                     item_content.push(OdfTextContent::Paragraph(TextParagraph {
                         text,
                         style_name,
@@ -464,6 +572,8 @@ impl OdfParser {
                         child,
                         styles,
                         depth + 1,
+                        link_carriers,
+                        link_counter,
                     )));
                 }
             }
@@ -551,7 +661,13 @@ impl OdfParser {
         })
     }
 
-    fn parse_section(&self, section_node: roxmltree::Node, styles: &[OdfStyle]) -> OdfSection {
+    fn parse_section(
+        &self,
+        section_node: roxmltree::Node,
+        styles: &[OdfStyle],
+        link_carriers: &mut Vec<OdfStyle>,
+        link_counter: &mut usize,
+    ) -> OdfSection {
         let name = section_node
             .attribute((TEXT_NS, "name"))
             .map(|s| s.to_string());
@@ -570,7 +686,7 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(child, styles);
+                let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
@@ -1222,6 +1338,7 @@ impl OdfParser {
             if node.has_tag_name((OFFICE_NS, "automatic-styles")) {
                 for child in node.children() {
                     if child.has_tag_name((STYLE_NS, "style")) {
+                        // ... existing style:style collection ...
                         let style_name = child
                             .attribute((STYLE_NS, "name"))
                             .unwrap_or("")
@@ -1256,6 +1373,32 @@ impl OdfParser {
                             parent,
                             display_name: None,
                             properties,
+                        });
+                    } else if child.has_tag_name((TEXT_NS, "list-style")) {
+                        // List definitions (text:list-style with number or
+                        // bullet level styles) are the ODT carrier for a
+                        // list's ordered-ness. Record them as `list`-family
+                        // styles with a `list:ordered` marker so
+                        // parse_list can resolve what the body references.
+                        let style_name = child
+                            .attribute((STYLE_NS, "name"))
+                            .unwrap_or("")
+                            .to_string();
+                        if style_name.is_empty() {
+                            continue;
+                        }
+                        let ordered = child
+                            .children()
+                            .any(|c| c.has_tag_name((TEXT_NS, "list-level-style-number")));
+                        styles.push(OdfStyle {
+                            name: style_name,
+                            family: Some(crate::styling::FAMILY_LIST.to_string()),
+                            parent: None,
+                            display_name: None,
+                            properties: vec![(
+                                crate::styling::keys::LIST_ORDERED.to_string(),
+                                if ordered { "true" } else { "false" }.to_string(),
+                            )],
                         });
                     }
                 }
