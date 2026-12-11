@@ -10,13 +10,52 @@ use wo_common::encoding::Encoding;
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
-use wo_html::model::{HtmlBody, HtmlDocument, HtmlHead};
+use wo_html::model::{BlockElement, HtmlBody, HtmlDocument, HtmlHead};
 use wo_html::{HtmlParser, HtmlSerializer};
 use wo_odf::OdfParser;
 
 use wo_txt::parser::TxtDocument;
 use wo_txt::serializer::SerializeOptions;
 use wo_txt::{TxtParser, TxtSerializer};
+
+/// Renders one side of the master page's running header/footer as the html
+/// page-furniture dialect (`div.header` / `div.footer`) — the shape
+/// `furniture_spans` looks for at the html->docx leg. `None` when the page
+/// side carries no paragraphs (no furniture emitted).
+fn odf_furniture_div(
+    paras: Option<&[wo_odf::model::OdfTextContent]>,
+    class: &str,
+    styles: &[wo_odf::model::OdfStyle],
+) -> Option<BlockElement> {
+    let paras = paras?;
+    let mut elements = Vec::new();
+    for item in paras {
+        if let wo_odf::model::OdfTextContent::Paragraph(p) = item {
+            let inlines = odf_paragraph_to_inlines(p, styles);
+            if inlines.is_empty() {
+                continue;
+            }
+            elements.push(BlockElement::Paragraph {
+                content: inlines,
+                id: None,
+                dir: None,
+                align: None,
+                background: None,
+                borders: None,
+
+                writing_mode: None,
+            });
+        }
+    }
+    if elements.is_empty() {
+        return None;
+    }
+    Some(BlockElement::Div {
+        elements,
+        id: None,
+        class: Some(class.to_string()),
+    })
+}
 
 use wo_odf::model::OdfMetadata;
 use wo_odf::OdfSerializer;
@@ -71,6 +110,30 @@ impl FormatConverter for OdtToHtmlConverter {
             .parse(data)
             .map_err(|e| ConversionError::Parse(e.to_string()))?;
 
+        let mut elements = odf_content_to_html_blocks(&doc.content, &doc.styles);
+
+        // ODT-FIDELITY: the default master page's running header/footer ride
+        // the html page-furniture dialect — a LEADING div.header and a
+        // TRAILING div.footer (furniture_spans) — which the html->docx leg
+        // turns into real header/footer parts, fields included. Without this
+        // the running text survives the ODT package and dies at the first
+        // converter leg.
+        let page_layouts: &[wo_odf::model::OdfPageLayout] = match &doc.content {
+            wo_odf::model::OdfContent::Text { page_layouts, .. } => page_layouts,
+            _ => &[],
+        };
+        if let Some(layout) = page_layouts
+            .iter()
+            .find(|l| l.header.as_ref().is_some_and(|h| !h.is_empty()) || l.footer.as_ref().is_some_and(|f| !f.is_empty()))
+        {
+            if let Some(div) = odf_furniture_div(layout.header.as_deref(), "header", &doc.styles) {
+                elements.insert(0, div);
+            }
+            if let Some(div) = odf_furniture_div(layout.footer.as_deref(), "footer", &doc.styles) {
+                elements.push(div);
+            }
+        }
+
         let html_doc = HtmlDocument {
             doc_type: Some("html".into()),
             html_attributes: Vec::new(),
@@ -80,9 +143,7 @@ impl FormatConverter for OdtToHtmlConverter {
                 styles: Vec::new(),
                 links: Vec::new(),
             },
-            body: HtmlBody {
-                elements: odf_content_to_html_blocks(&doc.content),
-            },
+            body: HtmlBody { elements },
         };
 
         let html_string = HtmlSerializer::new().serialize(&html_doc);

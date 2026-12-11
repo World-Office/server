@@ -886,7 +886,14 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     html_inlines_to_docx_runs(content, &mut media, &mut image_rels, &mut comments);
                 paragraphs.push(DocxParagraph {
                     style_id: Some(format!("Heading{level}")),
-                    properties: DocxParagraphProperties::default(),
+                    properties: DocxParagraphProperties {
+                        // ODT-FIDELITY: <h{n}> IS outline level n. The fresh
+                        // editor reads w:outlineLvl on open; the pStyle alone
+                        // is not enough, so the level must be carried as the
+                        // direct property too.
+                        outline_level: Some(*level as u32),
+                        ..Default::default()
+                    },
                     section_properties: None,
                     runs: inlines,
                     ..Default::default()
@@ -3493,8 +3500,14 @@ pub(crate) fn odf_content_to_text_lines(content: &OdfContent) -> Vec<String> {
     lines
 }
 
-/// Convert ODF content to HTML block elements.
-pub(crate) fn odf_content_to_html_blocks(content: &OdfContent) -> Vec<BlockElement> {
+/// Convert ODF content to HTML block elements. `styles` is the document's
+/// style table: span character formatting, hyperlinks and paragraph
+/// alignment resolve through it (ODT-FIDELITY — the saved package is the
+/// truth the converter chain must carry, not a plain-text shadow of it).
+pub(crate) fn odf_content_to_html_blocks(
+    content: &OdfContent,
+    styles: &[wo_odf::model::OdfStyle],
+) -> Vec<BlockElement> {
     let mut result = Vec::new();
 
     let text_items = match content {
@@ -3507,20 +3520,32 @@ pub(crate) fn odf_content_to_html_blocks(content: &OdfContent) -> Vec<BlockEleme
             OdfTextContent::Heading(h) => {
                 result.push(BlockElement::Heading {
                     level: h.level as u8,
-                    content: vec![InlineElement::Text {
-                        text: h.text.clone(),
-                        style: None,
-                    }],
+                    content: odf_span_inlines(&h.text, &h.spans, styles),
                     id: None,
                 });
             }
             OdfTextContent::Paragraph(p) => {
-                let inlines = odf_paragraph_to_inlines(p);
+                // ODT-FIDELITY: the paragraph carrier's fo:text-align becomes
+                // the HTML align attr; the html->docx leg maps it back onto
+                // w:jc (center/right/justify — left is the default and is
+                // emitted as no align at all).
+                let align = wo_odf::styling::paragraph_direct_from_styles(
+                    styles,
+                    p.style_name.as_deref(),
+                )
+                .and_then(|d| d.text_align)
+                .and_then(|v| match v.as_str() {
+                    "center" => Some("center".to_string()),
+                    "end" | "right" => Some("right".to_string()),
+                    "justify" => Some("justify".to_string()),
+                    _ => None,
+                });
+                let inlines = odf_paragraph_to_inlines(p, styles);
                 result.push(BlockElement::Paragraph {
                     content: inlines,
                     id: None,
                     dir: None,
-                    align: None,
+                    align,
                     background: None,
                     borders: None,
 
@@ -3528,43 +3553,49 @@ pub(crate) fn odf_content_to_html_blocks(content: &OdfContent) -> Vec<BlockEleme
                 });
             }
             OdfTextContent::List(list) => {
-                let items: Vec<wo_html::model::ListItem> = list
-                    .items
-                    .iter()
-                    .map(|li| {
-                        let inlines: Vec<InlineElement> = li
-                            .content
-                            .iter()
-                            .filter_map(|c| {
-                                if let OdfTextContent::Paragraph(p) = c {
-                                    Some(InlineElement::Text {
-                                        text: p.text.clone(),
-                                        style: None,
-                                    })
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                        wo_html::model::ListItem { content: inlines }
-                    })
-                    .collect();
+                // ODT-FIDELITY: the wo-html list model is flat (ListItem has
+                // no nested-list field), so ODF's nested text:list markup —
+                // exactly what the ODT writer emits for a level-n item — is
+                // flattened IN ORDER instead of dropped (the old code lost
+                // the nested items' text entirely: <li></li> and an empty
+                // body downstream). Consecutive same-level items group into
+                // one list block; level>0 blocks carry their indent as the
+                // C2-2 margin-left style, which the html->docx leg maps onto
+                // w:ind. The list LEVEL itself (w:ilvl) cannot cross this
+                // leg today — declared in the roundtrip ledger
+                // (indent/outdent).
+                let mut collected: Vec<(u32, wo_html::model::ListItem)> = Vec::new();
+                collect_odf_list_items(list, 0, styles, &mut collected);
 
-                match list.list_type {
-                    wo_odf::model::OdfListType::Ordered => {
-                        result.push(BlockElement::OrderedList {
-                            items,
-                            id: None,
-                            start: list.start_value,
-                            style: None,
-                        });
+                // Group consecutive same-level items into one list block.
+                let mut groups: Vec<(u32, Vec<wo_html::model::ListItem>)> = Vec::new();
+                for (lvl, item) in collected {
+                    match groups.last_mut() {
+                        Some((l, v)) if *l == lvl => v.push(item),
+                        _ => groups.push((lvl, vec![item])),
                     }
-                    wo_odf::model::OdfListType::Unordered => {
-                        result.push(BlockElement::UnorderedList {
-                            items,
-                            id: None,
-                            style: None,
-                        });
+                }
+
+                for (group_idx, (level, run_items)) in groups.iter().enumerate() {
+                    let style = (*level > 0)
+                        .then(|| format!("margin-left: {}px", 30 * level));
+                    let start = if group_idx == 0 { list.start_value } else { None };
+                    match list.list_type {
+                        wo_odf::model::OdfListType::Ordered => {
+                            result.push(BlockElement::OrderedList {
+                                items: run_items.clone(),
+                                id: None,
+                                start,
+                                style,
+                            });
+                        }
+                        wo_odf::model::OdfListType::Unordered => {
+                            result.push(BlockElement::UnorderedList {
+                                items: run_items.clone(),
+                                id: None,
+                                style,
+                            });
+                        }
                     }
                 }
             }
@@ -3602,32 +3633,143 @@ pub(crate) fn odf_content_to_html_blocks(content: &OdfContent) -> Vec<BlockEleme
     result
 }
 
-/// Convert an ODF paragraph (with spans) to HTML inline elements.
-pub(crate) fn odf_paragraph_to_inlines(p: &wo_odf::model::TextParagraph) -> Vec<InlineElement> {
-    if p.spans.is_empty() {
+/// Convert an ODF paragraph (with spans) to HTML inline elements. `styles`
+/// is the document style table (link carriers and text-position resolve
+/// through it).
+pub(crate) fn odf_paragraph_to_inlines(
+    p: &wo_odf::model::TextParagraph,
+    styles: &[wo_odf::model::OdfStyle],
+) -> Vec<InlineElement> {
+    odf_span_inlines(&p.text, &p.spans, styles)
+}
+
+/// ODT-FIDELITY: project an ODF text run's resolved character formatting
+/// onto the wo-html inline tree. The saved package's markers are the truth —
+/// bold/italic/underline/strike resolve onto the span struct, `text:span`
+/// character styles carry text-position (sub/sup) and link-family carriers
+/// carry hyperlinks — and the html->docx leg maps every one of these
+/// variants back onto a real run property, so a marker that survives the
+/// ODT package also survives the converter chain instead of dying as a
+/// plain-text shadow.
+fn odf_span_inlines(
+    text: &str,
+    spans: &[wo_odf::model::TextSpan],
+    styles: &[wo_odf::model::OdfStyle],
+) -> Vec<InlineElement> {
+    if spans.is_empty() {
         // No spans — emit as single text element
-        if p.text.is_empty() {
+        if text.is_empty() {
             return Vec::new();
         }
         return vec![InlineElement::Text {
-            text: p.text.clone(),
+            text: text.to_string(),
             style: None,
         }];
     }
 
-    // Build text from spans; the paragraph text is the full text,
-    // spans provide styling hints (but bold/italic are always false
-    // in the current parser, so just emit spans as text)
     let mut inlines = Vec::new();
-    for span in &p.spans {
-        if !span.text.is_empty() {
-            inlines.push(InlineElement::Text {
-                text: span.text.clone(),
-                style: None,
+    for span in spans {
+        // A field span (text:page-number / text:page-count in a running
+        // header/footer) IS the content — it carries no character style and
+        // may have no cached text, so it must not fall through the empty
+        // -text skip below.
+        if let Some(field) = &span.field {
+            let instr = match field {
+                wo_odf::model::TextSpanField::PageNumber => "PAGE",
+                wo_odf::model::TextSpanField::PageCount => "NUMPAGES",
+            };
+            inlines.push(InlineElement::Field {
+                instr: instr.to_string(),
             });
+            continue;
         }
+        if span.text.is_empty() {
+            continue;
+        }
+        let mut node = InlineElement::Text {
+            text: span.text.clone(),
+            style: None,
+        };
+        if span.underline {
+            node = InlineElement::Underline { content: vec![node] };
+        }
+        if span.strike {
+            node = InlineElement::Strikethrough { content: vec![node] };
+        }
+        // style:text-position shapes the writer emits: "-33% 33%" sub,
+        // "33% 80%" super (percentages) — also accept the literal keyword.
+        if let Some(name) = span.style_name.as_deref() {
+            if let Some(pos) =
+                wo_odf::styling::resolve_prop(styles, name, wo_odf::styling::keys::TEXT_POSITION)
+            {
+                let p = pos.trim();
+                let starts_numeric = p
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '+');
+                if p.starts_with('-') || p.starts_with("sub") {
+                    node = InlineElement::Subscript { content: vec![node] };
+                } else if p.starts_with("super") || starts_numeric {
+                    node = InlineElement::Superscript { content: vec![node] };
+                }
+            }
+        }
+        if span.italic {
+            node = InlineElement::Italic { content: vec![node] };
+        }
+        if span.bold {
+            node = InlineElement::Bold { content: vec![node] };
+        }
+        if let Some((href, tooltip)) =
+            wo_odf::styling::link_direct_from_styles(styles, span.style_name.as_deref())
+        {
+            node = InlineElement::Link {
+                href,
+                title: tooltip,
+                content: vec![node],
+            };
+        }
+        inlines.push(node);
     }
     inlines
+}
+
+/// Flatten an ODF list (including the nested `text:list` items the parser
+/// keeps inside a list-item's content) into ordered (level, item) pairs so
+/// no item's text is lost at the projection.
+fn collect_odf_list_items(
+    list: &wo_odf::model::OdfList,
+    base_level: u32,
+    styles: &[wo_odf::model::OdfStyle],
+    out: &mut Vec<(u32, wo_html::model::ListItem)>,
+) {
+    for li in &list.items {
+        let level = li.nesting_level.max(base_level);
+        for content in &li.content {
+            match content {
+                OdfTextContent::Paragraph(p) => {
+                    out.push((
+                        level,
+                        wo_html::model::ListItem {
+                            content: odf_paragraph_to_inlines(p, styles),
+                        },
+                    ));
+                }
+                OdfTextContent::Heading(h) => {
+                    out.push((
+                        level,
+                        wo_html::model::ListItem {
+                            content: odf_span_inlines(&h.text, &h.spans, styles),
+                        },
+                    ));
+                }
+                OdfTextContent::List(nested) => {
+                    collect_odf_list_items(nested, level, styles, out);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 // ── EPUB helpers ─────────────────────────────────────────────────────
