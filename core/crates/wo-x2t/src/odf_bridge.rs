@@ -15,7 +15,7 @@
 
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow,
+    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow,
     TextHeading, TextParagraph, TextSpan,
 };
 use wo_odf::OdfSerializer;
@@ -32,6 +32,7 @@ const EMU_PER_CM: f64 = 360_000.0;
 pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
     let mut content: Vec<OdfTextContent> = Vec::new();
     let mut image_counter = 0usize;
+    let mut styles: Vec<OdfStyle> = Vec::new();
 
     let mut blocks = body.blocks.iter().peekable();
     while let Some(block) = blocks.next() {
@@ -43,9 +44,12 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
                 }
                 if let Some(num_id) = para.properties.num_id {
                     // Group the consecutive run of numbered paragraphs with
-                    // the same num_id into one list; the docx model carries
-                    // no numbering.xml format, so bullets are the safe
-                    // default list type.
+                    // the same num_id into one list. numId 1 is the editor's
+                    // unordered list, 2 the ordered one; the ordered-ness
+                    // rides a `list` carrier (same mapping as the renderer's
+                    // mirrored bridge) so it survives the package.
+                    let ordered = num_id != 1;
+                    let list_style_name = list_carrier(&mut styles, ordered);
                     let mut items = vec![list_item_from_paragraph(para)];
                     while let Some(DocxBlock::Paragraph(p)) = blocks.peek() {
                         if p.properties.num_id != Some(num_id) {
@@ -55,9 +59,13 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
                         blocks.next();
                     }
                     content.push(OdfTextContent::List(OdfList {
-                        list_style_name: None,
+                        list_style_name: Some(list_style_name),
                         items,
-                        list_type: OdfListType::Unordered,
+                        list_type: if ordered {
+                            OdfListType::Ordered
+                        } else {
+                            OdfListType::Unordered
+                        },
                         continue_numbering: false,
                         start_value: para.properties.start_value,
                     }));
@@ -86,9 +94,36 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
         },
         manifest: vec![],
         fonts: vec![],
-        styles: vec![],
+        styles,
         automatic_cell_styles: vec![],
     }
+}
+
+/// Mint (and dedupe) the `list` style-table carrier a list's ordered-ness
+/// rides on — one OL/UL style per ordered-ness, the same mapping the
+/// renderer's mirrored bridge uses.
+fn list_carrier(styles: &mut Vec<OdfStyle>, ordered: bool) -> String {
+    let existing = styles.iter().find(|s| {
+        s.family.as_deref() == Some(wo_odf::styling::FAMILY_LIST)
+            && s.properties.iter().any(|(k, v)| {
+                k == wo_odf::styling::keys::LIST_ORDERED
+                    && v == (if ordered { "true" } else { "false" })
+            })
+    });
+    if let Some(style) = existing {
+        return style.name.clone();
+    }
+    let name = if ordered { "OL1" } else { "UL1" };
+    styles.push(wo_odf::styling::carrier(
+        name,
+        wo_odf::styling::FAMILY_LIST,
+        None,
+        vec![(
+            wo_odf::styling::keys::LIST_ORDERED.to_string(),
+            if ordered { "true" } else { "false" }.to_string(),
+        )],
+    ));
+    name.to_string()
 }
 
 /// Heading mapping: "HeadingN" style (or an outline level) -> TextHeading.
@@ -109,6 +144,7 @@ fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
         text: runs_text(&para.runs),
         level,
         style_name: None,
+        spans: crate::converters::docx_runs_to_odf_spans(&para.runs),
     })
 }
 
@@ -241,16 +277,23 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     for item in content {
         match item {
             OdfTextContent::Heading(h) => {
-                // Headings keep their level via the HeadingN style; the run
-                // is bold so the level stays visible in viewers (same
-                // convention as the ODT -> DOCX converter).
-                blocks.push(DocxBlock::Paragraph(DocxParagraph {
-                    style_id: Some(format!("Heading{}", h.level)),
-                    runs: vec![DocxRun {
+                // Headings keep their level via the HeadingN style. A
+                // heading with spans brings its styled runs back run by
+                // run (applyHeading2-styled-run); a span-less heading
+                // synthesizes one bold run so the level stays visible in
+                // viewers (same convention as the ODT -> DOCX converter).
+                let runs = if h.spans.is_empty() {
+                    vec![DocxRun {
                         text: h.text.clone(),
                         bold: true,
                         ..DocxRun::default()
-                    }],
+                    }]
+                } else {
+                    spans_to_runs(&h.spans, &h.text)
+                };
+                blocks.push(DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some(format!("Heading{}", h.level)),
+                    runs,
                     ..DocxParagraph::default()
                 }));
             }
@@ -813,4 +856,224 @@ mod tests {
         assert_eq!(parse_length_emu(Some("junk")), 0);
         assert_eq!(parse_length_emu(None), 0);
     }
+
+    // ── CLASS B through the DIRECT CONVERTER path (docx -> odt -> docx):
+    //    the nine attributes the round-trip census measured as
+    //    "persisted-save-xml" must also survive the converter pair. ────────
+
+    /// A docx model with exactly the CLASS B states.
+    fn class_b_body() -> DocxBody {
+        let run = |text: &str| DocxRun {
+            text: text.to_string(),
+            ..DocxRun::default()
+        };
+        DocxBody {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![
+                        DocxRun {
+                            bold: true,
+                            ..run("brave")
+                        },
+                        DocxRun {
+                            italic: true,
+                            ..run("slant")
+                        },
+                        DocxRun {
+                            underline: Some(UnderlineType::Single),
+                            ..run("line")
+                        },
+                        DocxRun {
+                            strikethrough: true,
+                            ..run("struck")
+                        },
+                    ],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("Heading1".to_string()),
+                    runs: vec![run("h1 text")],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("Heading2".to_string()),
+                    runs: vec![run("h2 text")],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("Heading3".to_string()),
+                    runs: vec![run("h3 text")],
+                    ..DocxParagraph::default()
+                }),
+                // applyHeading2-styled-run: the heading keeps its styled
+                // runs as spans.
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("Heading2".to_string()),
+                    runs: vec![
+                        DocxRun {
+                            bold: true,
+                            color: Some("CC0000".to_string()),
+                            ..run("loud")
+                        },
+                        DocxRun {
+                            italic: true,
+                            ..run("calm")
+                        },
+                    ],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    properties: wo_ooxml::model::DocxParagraphProperties {
+                        num_id: Some(2),
+                        ilvl: Some(0),
+                        ..wo_ooxml::model::DocxParagraphProperties::default()
+                    },
+                    runs: vec![run("step one")],
+                    ..DocxParagraph::default()
+                }),
+            ],
+            ..DocxBody::default()
+        }
+    }
+
+    fn roundtrip_class_b() -> DocxBody {
+        let odf = docx_body_to_odf(&class_b_body(), OdfMetadata::default());
+        let bytes = OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize the CLASS B ODT");
+        let parsed = OdfParser::new()
+            .parse(&bytes)
+            .expect("the saved ODT must re-parse");
+        odf_to_docx_body(&parsed)
+    }
+
+    fn rt_run(text: &str) -> DocxRun {
+        roundtrip_class_b()
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| p.runs.iter())
+            .find(|r| r.text == text)
+            .cloned()
+            .unwrap_or_else(|| panic!("CLASS B converter: run '{text}' lost entirely"))
+    }
+
+    #[test]
+    fn class_b_converter_char_formatting_survives() {
+        let brave = rt_run("brave");
+        assert!(brave.bold, "CLASS B converter [bold]: lost docx->odt->docx");
+        let slant = rt_run("slant");
+        assert!(
+            slant.italic,
+            "CLASS B converter [italic]: lost docx->odt->docx"
+        );
+        let line = rt_run("line");
+        assert_eq!(
+            line.underline,
+            Some(UnderlineType::Single),
+            "CLASS B converter [underline]: lost docx->odt->docx"
+        );
+        let struck = rt_run("struck");
+        assert!(
+            struck.strikethrough,
+            "CLASS B converter [strikeThrough]: lost docx->odt->docx"
+        );
+    }
+
+    #[test]
+    fn class_b_converter_headings_survive() {
+        let rt = roundtrip_class_b();
+        let style_of = |text: &str| {
+            rt.blocks
+                .iter()
+                .filter_map(|b| match b {
+                    DocxBlock::Paragraph(p) => Some(p),
+                    _ => None,
+                })
+                .find(|p| p.runs.iter().any(|r| r.text == text))
+                .unwrap_or_else(|| panic!("CLASS B converter: '{text}' lost entirely"))
+                .style_id
+                .clone()
+        };
+        assert_eq!(
+            style_of("h1 text").as_deref(),
+            Some("Heading1"),
+            "CLASS B converter [applyHeading1]: lost docx->odt->docx"
+        );
+        assert_eq!(
+            style_of("h2 text").as_deref(),
+            Some("Heading2"),
+            "CLASS B converter [applyHeading2]: lost docx->odt->docx"
+        );
+        assert_eq!(
+            style_of("h3 text").as_deref(),
+            Some("Heading3"),
+            "CLASS B converter [applyHeading3]: lost docx->odt->docx"
+        );
+    }
+
+    #[test]
+    fn class_b_converter_heading_styled_run_survives() {
+        let rt = roundtrip_class_b();
+        let heading = rt
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .find(|p| p.runs.iter().any(|r| r.text == "loud"))
+            .expect("CLASS B converter: the styled heading lost entirely");
+        assert_eq!(
+            heading.style_id.as_deref(),
+            Some("Heading2"),
+            "CLASS B converter [applyHeading2-styled-run]: heading level lost"
+        );
+        let loud = heading
+            .runs
+            .iter()
+            .find(|r| r.text == "loud")
+            .expect("the styled run must stay its own run");
+        assert!(
+            loud.bold,
+            "CLASS B converter [applyHeading2-styled-run]: bold lost"
+        );
+        assert_eq!(
+            loud.color.as_deref(),
+            Some("CC0000"),
+            "CLASS B converter [applyHeading2-styled-run]: color lost"
+        );
+        let calm = heading
+            .runs
+            .iter()
+            .find(|r| r.text == "calm")
+            .expect("the second styled run must stay its own run");
+        assert!(
+            calm.italic,
+            "CLASS B converter [applyHeading2-styled-run]: italic lost"
+        );
+    }
+
+    #[test]
+    fn class_b_converter_ordered_list_survives() {
+        let rt = roundtrip_class_b();
+        let step = rt
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .find(|p| p.runs.iter().any(|r| r.text == "step one"))
+            .expect("CLASS B converter: the ordered list item lost entirely");
+        assert_eq!(
+            step.properties.num_id,
+            Some(2),
+            "CLASS B converter [insertOrderedList]: ordered numbering lost docx->odt->docx"
+        );
+    }
 }
+

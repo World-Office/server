@@ -599,6 +599,7 @@ mod fidelity_tests {
                         text: format!("H{level}"),
                         level,
                         style_name: None,
+                        spans: vec![],
                     })
                 })
                 .collect(),
@@ -632,6 +633,88 @@ mod fidelity_tests {
     }
 
     // ── runs: vertical alignment + hyperlinks ──────────────────────────
+
+    /// applyHeading2-styled-run: a heading carries styled spans (text:span
+    /// children inside text:h). Both stages: the package must carry the
+    /// spans inside the heading, the reader must hand them back.
+    #[test]
+    fn fidelity_heading_styled_run_roundtrips() {
+        let doc = text_doc(
+            vec![OdfTextContent::Heading(TextHeading {
+                text: "loud calm".to_string(),
+                level: 2,
+                style_name: None,
+                spans: vec![
+                    TextSpan {
+                        bold: true,
+                        color: Some("#CC0000".to_string()),
+                        ..plain_span("loud")
+                    },
+                    TextSpan {
+                        italic: true,
+                        ..plain_span("calm")
+                    },
+                ],
+            })],
+            vec![],
+        );
+        let (xml, parsed) = roundtrip(&doc);
+        assert_stage(
+            "applyHeading2-styled-run",
+            "WRITTEN",
+            xml.contains("<text:h text:outline-level=\"2\">")
+                && xml.contains("fo:font-weight=\"bold\"")
+                && xml.contains("fo:font-style=\"italic\"")
+                && xml.contains("fo:color=\"#CC0000\""),
+            "the heading's styled spans must be inside text:h with their formatting",
+        );
+        let OdfContent::Text { content, .. } = &parsed.content else {
+            panic!("parsed document must have Text content");
+        };
+        let heading = content
+            .iter()
+            .find_map(|item| match item {
+                OdfTextContent::Heading(h) => Some(h),
+                _ => None,
+            })
+            .expect("the heading must come back");
+        assert_stage(
+            "applyHeading2-styled-run",
+            "PARSED",
+            heading.level == 2,
+            "the heading level must come back",
+        );
+        let loud = heading
+            .spans
+            .iter()
+            .find(|s| s.text == "loud")
+            .unwrap_or_else(|| {
+                panic!(
+                    "ODT fidelity [applyHeading2-styled-run]: LOST at PARSED stage — the styled heading run was flattened to plain text"
+                )
+            });
+        assert_stage(
+            "applyHeading2-styled-run",
+            "PARSED",
+            loud.bold && loud.color.as_deref() == Some("#CC0000"),
+            "the heading run must keep bold + color",
+        );
+        let calm = heading
+            .spans
+            .iter()
+            .find(|s| s.text == "calm")
+            .unwrap_or_else(|| {
+                panic!(
+                    "ODT fidelity [applyHeading2-styled-run]: LOST at PARSED stage — the second styled heading run was dropped"
+                )
+            });
+        assert_stage(
+            "applyHeading2-styled-run",
+            "PARSED",
+            calm.italic,
+            "the heading run must keep italic",
+        );
+    }
 
     fn assert_vert_align(prop: &str, position: &str) {
         let carrier = styling::carrier(
@@ -865,6 +948,41 @@ mod fidelity_tests {
             "PARSED",
             levels == vec![0, 1],
             &format!("item nesting levels {levels:?} must equal the source [0, 1] (w:ilvl)"),
+        );
+    }
+
+    /// insertOrderedList, the way-back stage: the list item's paragraph
+    /// must appear ONCE. The reader used to walk the whole document tree
+    /// (`doc.descendants()`), so every list-item paragraph ALSO landed as a
+    /// phantom top-level paragraph — the reopened document showed each
+    /// numbered item twice, once numbered and once plain.
+    #[test]
+    fn fidelity_list_item_not_duplicated_as_plain_paragraph() {
+        let (_xml, parsed) = roundtrip(&list_doc(true, "OL1", vec![0]));
+        let OdfContent::Text { content, .. } = &parsed.content else {
+            panic!("parsed document must have Text content");
+        };
+        let top_plain_copies = content
+            .iter()
+            .filter(|c| matches!(c, OdfTextContent::Paragraph(_)))
+            .count();
+        assert_stage(
+            "list item duplication",
+            "PARSED",
+            top_plain_copies == 0,
+            &format!(
+                "a list item must not reappear as a top-level paragraph (found {top_plain_copies} phantom copies) — the reader must walk office:text children, not the whole tree"
+            ),
+        );
+        let list_items = content
+            .iter()
+            .filter(|c| matches!(c, OdfTextContent::List(_)))
+            .count();
+        assert_stage(
+            "list item duplication",
+            "PARSED",
+            list_items == 1,
+            "the list itself must come back exactly once",
         );
     }
 }

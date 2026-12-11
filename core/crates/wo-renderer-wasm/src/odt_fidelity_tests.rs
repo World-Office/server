@@ -12,7 +12,9 @@
 //! the same claim.
 
 use super::*;
-use wo_ooxml::model::{LineSpacingRule, Relationship, TextAlignment, VerticalAlignment};
+use wo_ooxml::model::{
+    LineSpacingRule, Relationship, TextAlignment, UnderlineType, VerticalAlignment,
+};
 
 /// The document the probe edits: every measured property set the way the
 /// editor ops set them.
@@ -340,3 +342,269 @@ fn odt_save_layout_path_opens_the_saved_package() {
     let model = create_model(&odt, "odt").expect("the layout path must open the saved ODT");
     assert!(model > 0, "layout model handle must be registered");
 }
+
+// ── CLASS B: the nine attributes the round-trip census measured as
+//    "persisted-save-xml" (in the package, lost on the way back) ────────────
+
+/// The CLASS B probe document: exactly the states the nine census rows
+/// (`bold`, `italic`, `underline`, `strikeThrough`, `applyHeading1/2/3`,
+/// `applyHeading2-styled-run`, `insertOrderedList`) plant in the model.
+fn class_b_body() -> DocxBody {
+    let run = |text: &str| DocxRun {
+        text: text.to_string(),
+        ..DocxRun::default()
+    };
+    DocxBody {
+        blocks: vec![
+            // bold / italic / underline / strikeThrough: four marked runs in
+            // one plain paragraph, one attribute each.
+            DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![
+                    DocxRun {
+                        text: "brave".to_string(),
+                        bold: true,
+                        ..run("brave")
+                    },
+                    DocxRun {
+                        text: "slant".to_string(),
+                        italic: true,
+                        ..run("slant")
+                    },
+                    DocxRun {
+                        text: "line".to_string(),
+                        underline: Some(UnderlineType::Single),
+                        ..run("line")
+                    },
+                    DocxRun {
+                        text: "struck".to_string(),
+                        strikethrough: true,
+                        ..run("struck")
+                    },
+                ],
+                ..DocxParagraph::default()
+            }),
+            // applyHeading1/2/3: the style-gallery cards set style_id.
+            DocxBlock::Paragraph(DocxParagraph {
+                style_id: Some("Heading1".to_string()),
+                runs: vec![run("h1 text")],
+                ..DocxParagraph::default()
+            }),
+            DocxBlock::Paragraph(DocxParagraph {
+                style_id: Some("Heading2".to_string()),
+                runs: vec![run("h2 text")],
+                ..DocxParagraph::default()
+            }),
+            DocxBlock::Paragraph(DocxParagraph {
+                style_id: Some("Heading3".to_string()),
+                runs: vec![run("h3 text")],
+                ..DocxParagraph::default()
+            }),
+            // applyHeading2-styled-run: the heading carries a run with its
+            // own character formatting (the census applies H2 to a block
+            // that already holds a styled span).
+            DocxBlock::Paragraph(DocxParagraph {
+                style_id: Some("Heading2".to_string()),
+                runs: vec![
+                    DocxRun {
+                        text: "loud".to_string(),
+                        bold: true,
+                        color: Some("CC0000".to_string()),
+                        ..run("loud")
+                    },
+                    DocxRun {
+                        text: "calm".to_string(),
+                        italic: true,
+                        ..run("calm")
+                    },
+                ],
+                ..DocxParagraph::default()
+            }),
+            // insertOrderedList: the ordered list op plants numId 2.
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    num_id: Some(2),
+                    ilvl: Some(0),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("step one")],
+                ..DocxParagraph::default()
+            }),
+        ],
+        ..DocxBody::default()
+    }
+}
+
+fn save_class_b_as_odt() -> Vec<u8> {
+    let doc = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: Some("word/document.xml".to_string()),
+        shared_strings: Vec::new(),
+        part_count: 1,
+        core_properties: CoreProperties::default(),
+        relationships: Vec::new(),
+        docx_body: Some(class_b_body()),
+        xlsx_workbook: None,
+    };
+    let bytes = OoxmlSerializer::new()
+        .serialize(&doc)
+        .expect("serialize the class-b docx fixture");
+    let handle = create_document(&bytes, "docx").expect("open the fixture");
+    serialize_document_to_odt(handle).expect("save as ODT")
+}
+
+/// One CLASS B attribute: save -> reopen, then find the run carrying
+/// `text` and check it with `check`.
+fn reopened_run_of(text: &str) -> DocxRun {
+    let odt = save_class_b_as_odt();
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    paragraphs(&body)
+        .into_iter()
+        .flat_map(|p| p.runs.iter().cloned())
+        .find(|r| r.text == text)
+        .unwrap_or_else(|| panic!("CLASS B: run '{text}' lost entirely on save->open"))
+}
+
+#[test]
+fn class_b_bold_survives_save_open() {
+    let run = reopened_run_of("brave");
+    assert!(run.bold, "ODT fidelity [bold]: lost on save->open");
+    assert!(
+        !run.italic && run.underline.is_none() && !run.strikethrough,
+        "ODT fidelity [bold]: neighbours must stay clean"
+    );
+}
+
+#[test]
+fn class_b_italic_survives_save_open() {
+    let run = reopened_run_of("slant");
+    assert!(run.italic, "ODT fidelity [italic]: lost on save->open");
+    assert!(
+        !run.bold && run.underline.is_none() && !run.strikethrough,
+        "ODT fidelity [italic]: neighbours must stay clean"
+    );
+}
+
+#[test]
+fn class_b_underline_survives_save_open() {
+    let run = reopened_run_of("line");
+    assert_eq!(
+        run.underline,
+        Some(UnderlineType::Single),
+        "ODT fidelity [underline]: lost on save->open"
+    );
+    assert!(
+        !run.bold && !run.italic && !run.strikethrough,
+        "ODT fidelity [underline]: neighbours must stay clean"
+    );
+}
+
+#[test]
+fn class_b_strike_survives_save_open() {
+    let run = reopened_run_of("struck");
+    assert!(
+        run.strikethrough,
+        "ODT fidelity [strikeThrough]: lost on save->open"
+    );
+    assert!(
+        !run.bold && !run.italic && run.underline.is_none(),
+        "ODT fidelity [strikeThrough]: neighbours must stay clean"
+    );
+}
+
+/// applyHeadingN: the reopened paragraph must carry the HeadingN style.
+fn reopened_heading(text: &str) -> DocxParagraph {
+    let odt = save_class_b_as_odt();
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    paragraphs(&body)
+        .into_iter()
+        .find(|p| p.runs.iter().any(|r| r.text == text))
+        .cloned()
+        .unwrap_or_else(|| panic!("CLASS B: heading '{text}' lost entirely on save->open"))
+}
+
+#[test]
+fn class_b_apply_heading1_survives_save_open() {
+    let para = reopened_heading("h1 text");
+    assert_eq!(
+        para.style_id.as_deref(),
+        Some("Heading1"),
+        "ODT fidelity [applyHeading1]: lost on save->open"
+    );
+}
+
+#[test]
+fn class_b_apply_heading2_survives_save_open() {
+    let para = reopened_heading("h2 text");
+    assert_eq!(
+        para.style_id.as_deref(),
+        Some("Heading2"),
+        "ODT fidelity [applyHeading2]: lost on save->open"
+    );
+}
+
+#[test]
+fn class_b_apply_heading3_survives_save_open() {
+    let para = reopened_heading("h3 text");
+    assert_eq!(
+        para.style_id.as_deref(),
+        Some("Heading3"),
+        "ODT fidelity [applyHeading3]: lost on save->open"
+    );
+}
+
+/// applyHeading2-styled-run: the heading's runs must come back WITH their
+/// own character formatting — a heading that flattens its styled runs into
+/// one plain bold string is data loss the user sees immediately.
+#[test]
+fn class_b_apply_heading2_styled_run_survives_save_open() {
+    let para = reopened_heading("loud");
+    assert_eq!(
+        para.style_id.as_deref(),
+        Some("Heading2"),
+        "ODT fidelity [applyHeading2-styled-run]: the heading level lost on save->open"
+    );
+    let loud = para
+        .runs
+        .iter()
+        .find(|r| r.text == "loud")
+        .expect("the styled run must survive as its own run");
+    assert!(
+        loud.bold,
+        "ODT fidelity [applyHeading2-styled-run]: bold lost on save->open"
+    );
+    assert_eq!(
+        loud.color.as_deref(),
+        Some("CC0000"),
+        "ODT fidelity [applyHeading2-styled-run]: color lost on save->open"
+    );
+    let calm = para
+        .runs
+        .iter()
+        .find(|r| r.text == "calm")
+        .expect("the second styled run must survive as its own run");
+    assert!(
+        calm.italic,
+        "ODT fidelity [applyHeading2-styled-run]: italic lost on save->open"
+    );
+}
+
+#[test]
+fn class_b_insert_ordered_list_survives_save_open() {
+    let odt = save_class_b_as_odt();
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    let step = paragraphs(&body)
+        .into_iter()
+        .find(|p| p.runs.iter().any(|r| r.text == "step one"))
+        .expect("CLASS B: the ordered list item lost entirely on save->open");
+    assert_eq!(
+        step.properties.num_id,
+        Some(2),
+        "ODT fidelity [insertOrderedList]: the ordered numbering lost on save->open"
+    );
+}
+

@@ -501,22 +501,17 @@ fn collect_auto_styles(
 ) {
     for item in content {
         match item {
+            OdfTextContent::Heading(h) => {
+                // A heading carries the same span machinery as a paragraph
+                // (styled runs inside text:h) — the positional numbering
+                // must stay aligned with the body pass.
+                for span in &h.spans {
+                    collect_one_span_auto_style(span, xml, idx, styles);
+                }
+            }
             OdfTextContent::Paragraph(p) => {
                 for span in &p.spans {
-                    if span_references_style(span, styles) {
-                        // A link span still needs its typed formatting as a
-                        // positional auto style inside the text:a element —
-                        // emit that here so the body's positional numbering
-                        // stays aligned with this pass.
-                        let needs_inner_positional =
-                            span_link_carrier(span, styles).is_some() && span_is_formatted(span);
-                        if !needs_inner_positional {
-                            continue;
-                        }
-                    }
-                    if span_is_formatted(span) {
-                        emit_span_style(xml, idx, span);
-                    }
+                    collect_one_span_auto_style(span, xml, idx, styles);
                 }
             }
             OdfTextContent::List(list) => {
@@ -535,6 +530,28 @@ fn collect_auto_styles(
             }
             _ => {}
         }
+    }
+}
+
+/// One span of a paragraph or heading: emit its positional auto style when
+/// the span carries typed formatting and does not reference a style-table
+/// entry. Link spans still consume a positional index for the inner direct
+/// span so the body pass stays numbered in lockstep.
+fn collect_one_span_auto_style(
+    span: &TextSpan,
+    xml: &mut String,
+    idx: &mut u32,
+    styles: &[OdfStyle],
+) {
+    if span_references_style(span, styles) {
+        let needs_inner_positional =
+            span_link_carrier(span, styles).is_some() && span_is_formatted(span);
+        if !needs_inner_positional {
+            return;
+        }
+    }
+    if span_is_formatted(span) {
+        emit_span_style(xml, idx, span);
     }
 }
 
@@ -769,8 +786,11 @@ fn serialize_text_content(
             }
             writeln!(xml, ">").unwrap();
 
+            // Text inside text:p is SIGNIFICANT in ODF — no indentation
+            // may be injected (a leading "    " would become part of the
+            // paragraph text on re-open).
             if p.spans.is_empty() {
-                write!(xml, "{}{}", pad, escape_xml(&p.text)).unwrap();
+                write!(xml, "{}", escape_xml(&p.text)).unwrap();
             } else {
                 for span in &p.spans {
                     serialize_span(span, xml, style_idx, styles);
@@ -783,7 +803,16 @@ fn serialize_text_content(
             if let Some(style) = &h.style_name {
                 write!(xml, " text:style-name=\"{}\"", escape_xml(style)).unwrap();
             }
-            writeln!(xml, ">{}</text:h>", escape_xml(&h.text)).unwrap();
+            writeln!(xml, ">").unwrap();
+            // Same as text:p: heading text is significant, no indentation.
+            if h.spans.is_empty() {
+                write!(xml, "{}", escape_xml(&h.text)).unwrap();
+            } else {
+                for span in &h.spans {
+                    serialize_span(span, xml, style_idx, styles);
+                }
+            }
+            writeln!(xml, "</text:h>").unwrap();
         }
         OdfTextContent::List(list) => {
             write!(xml, "{}<text:list", pad).unwrap();
@@ -1501,6 +1530,7 @@ mod tests {
                 text: "Title".into(),
                 level: 1,
                 style_name: None,
+                spans: vec![],
             }),
             OdfTextContent::Paragraph(TextParagraph {
                 text: "Body text".into(),
@@ -1670,6 +1700,7 @@ mod tests {
                 text: "Chapter 1".into(),
                 level: 1,
                 style_name: None,
+                spans: vec![],
             }),
             OdfTextContent::Paragraph(TextParagraph {
                 text: "Hello roundtrip".into(),
