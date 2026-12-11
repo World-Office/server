@@ -1364,6 +1364,19 @@ impl LayoutEngine {
         self.font_library.load_font(font_data);
     }
 
+    /// REPLACE the engine's font library. `LayoutEngine::new()` starts from
+    /// `FontLibrary::new()`, which scans the host's font directories, and every advance
+    /// (`char_advance` → `best_face_id` → a `SansSerif` query) resolves against whatever that
+    /// scan found — so `load_font` alone does NOT make measurement deterministic: a `SansSerif`
+    /// query still prefers a system face over the embedded ones. Anything that asserts an exact
+    /// layout outcome (a line break, a page boundary, a hyphenation point) has to pin the library
+    /// with this instead. The width cache is dropped with it, since every cached width was
+    /// measured against the old faces.
+    pub fn set_font_library(&mut self, lib: FontLibrary) {
+        self.font_library = lib;
+        self.width_cache.clear();
+    }
+
     /// Measure text width in points using real font metrics.
     pub fn measure_text_width_pt(
         &mut self,
@@ -3652,6 +3665,12 @@ mod tests {
     /// `draw_text_weighted` returned silently for every glyph and the page painted nothing, so
     /// the ink-scan tests below read the page height (1123px for A4) for both columns and failed
     /// with "1123 vs 1123" while passing here. Two faces, the same everywhere.
+    ///
+    /// The ENGINE gets the same two faces and nothing else, via `set_font_library` — its
+    /// `new()` library is a system scan, and `load_font` only ADDS to it, so a `SansSerif`
+    /// advance query would still resolve to a system face. That is what moved the two tests that
+    /// assert an exact layout outcome (the keep-with-next page boundary, the hyphenation break
+    /// point) one glyph between machines.
     fn test_fonts() -> (LayoutEngine, FontLibrary) {
         const FONTS: &[&[u8]] = &[
             include_bytes!("../../../../assets/fonts/liberation/LiberationSans-Regular.ttf"),
@@ -3660,9 +3679,15 @@ mod tests {
         let mut engine = LayoutEngine::new();
         let mut lib = FontLibrary::empty();
         for font in FONTS {
-            engine.load_font(font);
             lib.load_font(font);
         }
+        // FontLibrary is not Clone (it owns a fontdb Database), so the engine gets its own
+        // library built from the same two byte slices.
+        let mut engine_lib = FontLibrary::empty();
+        for font in FONTS {
+            engine_lib.load_font(font);
+        }
+        engine.set_font_library(engine_lib);
         (engine, lib)
     }
 

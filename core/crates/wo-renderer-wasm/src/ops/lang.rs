@@ -387,9 +387,15 @@ mod lang_tests {
         // to a default metric and breaks at a different point on a different machine — which
         // is exactly how this test went red on CI while passing locally.
         let mut engine = crate::layout::LayoutEngine::new();
+        // REPLACE the library, not add to it: `new()` scans the host's font directories and
+        // `char_advance` resolves a `SansSerif` query against them, so an engine that only
+        // `load_font`ed the embedded faces still measures with a system face — which is what
+        // moved this break point by one glyph between machines.
+        let mut lib = wo_renderer::FontLibrary::empty();
         for font in crate::canvas_bridge::LIBERATION_FONTS_HOST {
-            engine.load_font(font);
+            lib.load_font(font);
         }
+        engine.set_font_library(lib);
         let pages = engine.layout_document(&body, "A4", "portrait", 280.0);
         let hyphenated: Vec<String> = pages
             .iter()
