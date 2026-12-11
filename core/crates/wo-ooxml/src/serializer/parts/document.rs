@@ -205,6 +205,7 @@ impl OoxmlSerializer {
                 || para.properties.contextual_spacing
                 || para.properties.page_break_before
                 || para.properties.bidi
+                || para.properties.outline_level.is_some()
                 || para.properties.num_id.is_some()
                 || para.properties.shading.is_some()
                 || para.properties.borders.is_some()
@@ -359,6 +360,16 @@ impl OoxmlSerializer {
                         xml.push_str(&self.serialize_border("right", b));
                     }
                     xml.push_str("</w:pBdr>");
+                }
+                // Outline level (w:outlineLvl). The model's outline level is
+                // the heading level the ops write (1-based); without this
+                // emission the level never reached any package, so every
+                // save dropped it (applyHeading1-relevel fidelity).
+                if let Some(level) = para.properties.outline_level {
+                    xml.push_str(&format!(
+                        "<w:outlineLvl w:val=\"{}\"/>",
+                        level.min(8)
+                    ));
                 }
                 // P4-D01: paragraph-mark revision (w:rPr/w:ins|w:del|
                 // w:moveFrom|w:moveTo) — emitted last in w:pPr, the

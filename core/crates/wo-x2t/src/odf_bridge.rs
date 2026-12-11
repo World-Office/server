@@ -15,13 +15,13 @@
 
 use wo_odf::model::{
     CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow,
-    TextHeading, TextParagraph, TextSpan,
+    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell,
+    TableRow as OdfTableRow, TextHeading, TextParagraph, TextSpan,
 };
 use wo_odf::OdfSerializer;
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxImage, DocxParagraph, DocxRun, DocxTable, DocxTableCell, DocxTableRow,
-    UnderlineType,
+    DocxBlock, DocxBody, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
+    DocxTableCell, DocxTableRow, UnderlineType,
 };
 
 /// One EMU per cm (1 in = 914400 EMU = 2.54 cm).
@@ -135,7 +135,11 @@ fn paragraph_heading(para: &DocxParagraph) -> Option<TextHeading> {
         .and_then(|n| n.parse::<u32>().ok());
     let level = match from_style {
         Some(l) => Some(l),
-        None => para.properties.outline_level.map(|l| l + 1),
+        // The engine model's outline level IS the 1-based heading level
+        // (the heading op writes `{"heading":N}` -> outline_level N) —
+        // text:outline-level carries the same 1-based number. The old
+        // `+ 1` turned an editor-applied Heading1 into an h2.
+        None => para.properties.outline_level.map(|l| l.max(1)),
     }?;
     if level == 0 {
         return None;
@@ -293,6 +297,13 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                 };
                 blocks.push(DocxBlock::Paragraph(DocxParagraph {
                     style_id: Some(format!("Heading{}", h.level)),
+                    // The reopened model carries the outline level the way
+                    // the heading op writes it (1-based), so the level
+                    // survives for the outline/TOC machinery too.
+                    properties: DocxParagraphProperties {
+                        outline_level: Some(h.level),
+                        ..DocxParagraphProperties::default()
+                    },
                     runs,
                     ..DocxParagraph::default()
                 }));
@@ -1076,4 +1087,3 @@ mod tests {
         );
     }
 }
-

@@ -105,6 +105,18 @@ pub struct TextHeading {
     pub spans: Vec<TextSpan>,
 }
 
+/// An ODF text field carried inline in a span. The span's text is the
+/// field's cached result — what the package stores inside the field
+/// element and what renders until a consumer recalculates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TextSpanField {
+    /// `text:page-number` — the current page's number.
+    PageNumber,
+    /// `text:page-count` — the document's total page count.
+    PageCount,
+}
+
 /// An inline text span.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TextSpan {
@@ -122,6 +134,11 @@ pub struct TextSpan {
     /// Font color as `#RRGGBB` (`fo:color`).
     #[serde(default)]
     pub color: Option<String>,
+    /// An ODF text field the span wraps (`text:page-number` inside a
+    /// header, insertPageNumber). A field span carries no character
+    /// style — the element IS the content.
+    #[serde(default)]
+    pub field: Option<TextSpanField>,
 }
 
 /// A table.
@@ -322,6 +339,14 @@ pub struct OdfPageLayout {
     pub margin_left: Option<String>,
     pub margin_right: Option<String>,
     pub orientation: Option<String>,
+    /// The default master page's running header, as paragraphs
+    /// (`office:master-styles` / `style:master-page` / `style:header` —
+    /// insertHeaderFooter's carrier). `None` when the page has no header.
+    #[serde(default)]
+    pub header: Option<Vec<OdfTextContent>>,
+    /// The default master page's running footer (`style:footer`).
+    #[serde(default)]
+    pub footer: Option<Vec<OdfTextContent>>,
 }
 
 /// ODP shape types.

@@ -2150,6 +2150,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2165,6 +2166,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2180,6 +2182,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2195,6 +2198,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2210,6 +2214,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: true,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2225,6 +2230,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2239,6 +2245,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2254,6 +2261,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                             strike: false,
                             font: None,
                             color: None,
+                            field: None,
                         });
                     }
                 }
@@ -2275,6 +2283,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2290,6 +2299,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         strike: false,
                         font: None,
                         color: None,
+                        field: None,
                     });
                 }
             }
@@ -2996,6 +3006,7 @@ pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
             strike: run.strikethrough,
             font: run.font.clone(),
             color: run.color.as_deref().map(|c| format!("#{}", c)),
+            field: None,
         });
     }
     spans
