@@ -52,6 +52,55 @@ fn fidelity_body() -> DocxBody {
                 runs: vec![run("chapter")],
                 ..DocxParagraph::default()
             }),
+            // 1b: the applyHeading1-relevel shape — the paragraph the
+            // heading op produced after H1 then H3: outline level 3, no
+            // Heading style id (apply_para_formatting only writes
+            // outline_level).
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    outline_level: Some(3),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("relevelled")],
+                ..DocxParagraph::default()
+            }),
+            // 1c-1d: the justify verbs the alignment op writes.
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    alignment: Some(TextAlignment::Right),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("right aligned")],
+                ..DocxParagraph::default()
+            }),
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    alignment: Some(TextAlignment::Both),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("justified")],
+                ..DocxParagraph::default()
+            }),
+            // 1e-1f: the indent/outdent shapes — the structure op writes
+            // them as list nesting (num_id 1 + ilvl), not as margins.
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    num_id: Some(1),
+                    ilvl: Some(1),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("indented")],
+                ..DocxParagraph::default()
+            }),
+            DocxBlock::Paragraph(DocxParagraph {
+                properties: DocxParagraphProperties {
+                    num_id: Some(1),
+                    ilvl: Some(0),
+                    ..DocxParagraphProperties::default()
+                },
+                runs: vec![run("outdented")],
+                ..DocxParagraph::default()
+            }),
             // 2-4: an ordered list (numId 2) with a nested second level.
             DocxBlock::Paragraph(DocxParagraph {
                 properties: DocxParagraphProperties {
@@ -163,6 +212,20 @@ fn paragraphs(body: &DocxBody) -> Vec<&DocxParagraph> {
         .collect()
 }
 
+/// One package entry's text (content.xml / styles.xml needles).
+fn zip_entry(bytes: &[u8], name: &str) -> String {
+    use std::io::Read;
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor).expect("ODT package must be a ZIP");
+    let mut s = String::new();
+    archive
+        .by_name(name)
+        .unwrap_or_else(|e| panic!("ODT package missing {name}: {e}"))
+        .read_to_string(&mut s)
+        .expect("entry text");
+    s
+}
+
 #[test]
 fn odt_save_open_preserves_paragraph_direct_formatting() {
     let odt = save_fidelity_doc_as_odt();
@@ -243,6 +306,97 @@ fn odt_save_open_preserves_heading_outline_level() {
         heading.style_id.as_deref(),
         Some("Heading1"),
         "ODT fidelity [outline-level]: the heading level must come back as Heading1"
+    );
+}
+
+#[test]
+fn odt_save_open_preserves_heading_relevel() {
+    // applyHeading1-relevel: H1 then H3 on the same paragraph. The model
+    // shape after the ops is outline_level 3 with NO heading style id (the
+    // heading op writes only the outline level), so the save must level
+    // off that field directly — the old +1 turned the level-1 pass into an
+    // h2 and the relevel into an h4 that reopened without any level.
+    let odt = save_fidelity_doc_as_odt();
+    assert!(
+        zip_entry(&odt, "content.xml").contains("text:outline-level=\"3\""),
+        "ODT fidelity [heading-relevel]: the relevelled paragraph must save as text:h level 3"
+    );
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    let paras = paragraphs(&body);
+    let level3 = paras
+        .iter()
+        .find(|p| p.runs.iter().any(|r| r.text == "relevelled"))
+        .expect("ODT fidelity [heading-relevel]: the relevelled paragraph must survive");
+    assert_eq!(
+        level3.properties.outline_level,
+        Some(3),
+        "ODT fidelity [heading-relevel]: reopened outline_level must be 3"
+    );
+    assert_eq!(
+        level3.style_id.as_deref(),
+        Some("Heading3"),
+        "ODT fidelity [heading-relevel]: the heading style must come back as Heading3"
+    );
+    // The relevelled paragraph itself must no longer claim the pre-relevel
+    // level 1 (the probe's notSurvive) — the fixture's separate chapter
+    // Heading1 legitimately keeps its level 1.
+    assert_ne!(
+        level3.properties.outline_level, Some(1),
+        "ODT fidelity [heading-relevel]: the pre-relevel outline level 1 must be gone from the relevelled paragraph"
+    );
+}
+
+#[test]
+fn odt_save_open_preserves_justify_verbs() {
+    // justifyRight / justifyFull ride the same text-align carrier the
+    // centered kitchen-sink paragraph uses; both verbs must come back.
+    let odt = save_fidelity_doc_as_odt();
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    let find = |text: &str| {
+        paragraphs(&body)
+            .into_iter()
+            .find(|p| p.runs.iter().any(|r| r.text == text))
+            .unwrap_or_else(|| panic!("ODT fidelity [justify]: '{text}' paragraph lost"))
+    };
+    assert_eq!(
+        find("right aligned").properties.alignment,
+        Some(TextAlignment::Right),
+        "ODT fidelity [justify-right]: lost on save->open"
+    );
+    assert_eq!(
+        find("justified").properties.alignment,
+        Some(TextAlignment::Both),
+        "ODT fidelity [justify-full]: lost on save->open"
+    );
+}
+
+#[test]
+fn odt_save_open_preserves_indent_and_outdent_levels() {
+    // The indent/outdent ops write list nesting (num_id 1 + ilvl), so the
+    // save carries the level through the list item's nesting and the open
+    // restores it: indented = ilvl 1, outdented = back to 0.
+    let odt = save_fidelity_doc_as_odt();
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    let find = |text: &str| {
+        paragraphs(&body)
+            .into_iter()
+            .find(|p| p.runs.iter().any(|r| r.text == text))
+            .unwrap_or_else(|| panic!("ODT fidelity [indent]: '{text}' paragraph lost"))
+    };
+    let indented = find("indented");
+    assert_eq!(
+        (indented.properties.num_id, indented.properties.ilvl),
+        (Some(1), Some(1)),
+        "ODT fidelity [indent]: the indented paragraph must come back at list level 1"
+    );
+    let outdented = find("outdented");
+    assert_eq!(
+        outdented.properties.ilvl,
+        Some(0),
+        "ODT fidelity [outdent]: the outdented paragraph must be back at level 0"
     );
 }
 

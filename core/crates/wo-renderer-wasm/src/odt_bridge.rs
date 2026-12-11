@@ -86,6 +86,13 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                 };
                 blocks.push(DocxBlock::Paragraph(DocxParagraph {
                     style_id: Some(format!("Heading{}", h.level)),
+                    // The reopened model carries the outline level the way
+                    // the heading op writes it (1-based), so the level
+                    // survives for the outline/TOC machinery too.
+                    properties: DocxParagraphProperties {
+                        outline_level: Some(h.level),
+                        ..DocxParagraphProperties::default()
+                    },
                     runs,
                     ..DocxParagraph::default()
                 }));
@@ -792,7 +799,12 @@ fn paragraph_heading(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> Option<TextH
         .and_then(|n| n.parse::<u32>().ok());
     let level = match from_style {
         Some(l) => Some(l),
-        None => para.properties.outline_level.map(|l| l + 1),
+        // The engine model's outline level IS the 1-based heading level
+        // (the heading op writes `{"heading":N}` -> outline_level N, the
+        // layout reads it as the level directly) — text:outline-level
+        // carries the same 1-based number. The old `+ 1` turned an
+        // editor-applied Heading1 into an h2 (applyHeading1-relevel).
+        None => para.properties.outline_level.map(|l| l.max(1)),
     }?;
     if level == 0 {
         return None;
