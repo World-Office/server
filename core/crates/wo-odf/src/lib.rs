@@ -8,6 +8,7 @@ pub mod model;
 pub mod parser;
 pub mod roundtrip;
 pub mod serializer;
+pub mod styling;
 
 pub use model::OdfDocument;
 pub use parser::OdfParser;
