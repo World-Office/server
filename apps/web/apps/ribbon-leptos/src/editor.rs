@@ -292,7 +292,7 @@ impl Host {
         // The select tool is armed: hit-test the shapes (the engine's draw-select op
         // paints the selection ring in the next layout) — the text caret stays put.
         if self.view.selecting_shape.try_get().unwrap_or(false) {
-            if let Some(layout) = d.draw_select(x, y) {
+            if let Some(layout) = d.draw_select(x, y, e.shift_key()) {
                 self.view.refresh(&self.pressed, &d, &layout);
                 self.status.set("shape selected".to_string());
                 return;

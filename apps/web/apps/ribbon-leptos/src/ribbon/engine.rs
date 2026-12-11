@@ -349,10 +349,17 @@ impl Doc {
     /// cursor JSON has no `page` field, so the host keeps the page of the last click; a
     /// one-line engine addition (`"page": c.page`) would fix multi-page caret placement.
     /// The select tool's hit-test: `draw-select` at `(page, x, y)` — the engine's own
-    /// shape-at-point op. `None` when the engine had no answer (no shape there) so the
-    /// caller can keep the text-click path; `Some(layout)` repaints with the selection.
-    pub fn draw_select(&self, x: f32, y: f32) -> Option<String> {
-        self.structure_value("draw-select", &format!("{},{}", x, y)).ok()
+    /// shape-at-point op. `add` (a Shift-click) toggles the hit and keeps the rest of the
+    /// selection, so two shapes can be selected for the group / merge ops. `None` when the
+    /// engine had no answer (no shape there) so the caller can keep the text-click path;
+    /// `Some(layout)` repaints with the selection.
+    pub fn draw_select(&self, x: f32, y: f32, add: bool) -> Option<String> {
+        let value = if add {
+            format!("{x},{y} add")
+        } else {
+            format!("{x},{y}")
+        };
+        self.structure_value("draw-select", &value).ok()
     }
 
     pub fn caret_xy(&self) -> Option<(f32, f32)> {

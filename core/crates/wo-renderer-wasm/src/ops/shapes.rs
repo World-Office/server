@@ -25,11 +25,13 @@
 //!   float's side and offsets (`layout::shape_rect`), rasterizes it onto the page among the
 //!   images the painter draws behind the text, and wraps body text around its rect.
 //! * `draw-select` — the Draw tab's selection tool, an engine hit-test: `value` is the
-//!   click position as `x,y` in page pixels; the topmost shape under the point
+//!   click position as `x,y` in page pixels, optionally followed by `add` (the Shift-click);
+//!   the topmost shape under the point
 //!   (`layout::hit_test_shape` — the same placement rule the layout painted) becomes the
-//!   selection, a miss clears it. The ribbon's click → `x,y` plumbing is the Draw panel's
-//!   (the clipboard family owns the control until it rewires); the tool itself lives here,
-//!   with the engine.
+//!   selection, a miss clears it (`add` toggles the hit instead and keeps the rest — the
+//!   multi-select the group / merge ops need). The ribbon's click → `x,y` plumbing is the
+//!   Draw panel's (the clipboard family owns the control until it rewires); the tool itself
+//!   lives here, with the engine.
 //!
 //! The layout now draws a run's inline picture (`DocxRun.image_rid`, see
 //! `layout::place_inline_images`), so a LOADED inline picture is no longer invisible.
@@ -424,18 +426,25 @@ fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// `draw-select x,y` — the Draw tab's selection tool, as an engine hit-test: the topmost
+/// `draw-select x,y [add]` — the Draw tab's selection tool, as an engine hit-test: the topmost
 /// shape under the page point becomes the selection (its `selected` flag, the Draw panel's
 /// op target and the raster's highlight ring); a miss clears the selection, like Word's
-/// click on empty canvas. The rects come from [`crate::layout::hit_test_shape`] — the same
-/// placement rule the layout painted, so a click can never select a rect the page does not
-/// show.
+/// click on empty canvas. With the `add` word (the Shift-click of Word's select tool) the
+/// hit TOGGLES instead: an already-selected shape drops out, a new one joins the selection
+/// (Shift-click on empty canvas keeps the selection as it is). The rects come from
+/// [`crate::layout::hit_test_shape`] — the same placement rule the layout painted, so a
+/// click can never select a rect the page does not show.
 fn draw_select(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let (x, y) = value.split_once(',').ok_or_else(|| {
-        format!(
-            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
-        )
-    })?;
+    let mut words = value.split_whitespace();
+    let (x, y) = words
+        .next()
+        .unwrap_or("")
+        .split_once(',')
+        .ok_or_else(|| {
+            format!(
+                "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+            )
+        })?;
     let x = x.trim().parse::<f32>().map_err(|_| {
         format!(
             "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
@@ -446,12 +455,25 @@ fn draw_select(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
             "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
         )
     })?;
+    let add = matches!(words.next(), Some("add"));
     let hit = crate::layout::hit_test_shape(&ctx.body.shapes, x, y);
-    for shape in &mut ctx.body.shapes {
-        shape.selected = false;
-    }
-    if let Some(i) = hit {
-        ctx.body.shapes[i].selected = true;
+    match (hit, add) {
+        (Some(i), false) => {
+            for shape in &mut ctx.body.shapes {
+                shape.selected = false;
+            }
+            ctx.body.shapes[i].selected = true;
+        }
+        (Some(i), true) => {
+            let picked = &mut ctx.body.shapes[i];
+            picked.selected = !picked.selected;
+        }
+        (None, true) => {}
+        (None, false) => {
+            for shape in &mut ctx.body.shapes {
+                shape.selected = false;
+            }
+        }
     }
     Ok(())
 }
@@ -1275,6 +1297,45 @@ mod shapes_tests {
         assert!(!e.starts_with("draw-select"), "{e}");
         let e = apply("insert-unknown", "", &mut c).expect_err("refused");
         assert_eq!(e, "unknown op for the shapes family: `insert-unknown`");
+    }
+
+    /// `draw-select x,y add` is the Shift-click: the hit TOGGLES and the rest of the
+    /// selection stays — the multi-select the group / merge ops target. A Shift-click on
+    /// empty canvas keeps the selection as it is (Word's behaviour); the plain click still
+    /// replaces the whole selection.
+    #[test]
+    fn draw_select_add_toggles_and_multi_selects() {
+        let mut c = ctx();
+        apply("insert-shape", "rect 100x50", &mut c).expect("insert");
+        apply("insert-shape", "ellipse 100x50", &mut c).expect("insert");
+        let pl = crate::layout::default_page_layout();
+        let at = |c: &OpCtx, i: usize| {
+            let (x, y, w, h) = crate::layout::shape_rect(&c.body.shapes[i], &pl, pl.content_y);
+            format!("{},{}", x + w / 2.0, y + h / 2.0)
+        };
+        // A plain click first (the insert left its shape selected): the selection is now
+        // shape 0 alone. Two Shift-clicks then build the multi-selection the group / merge
+        // ops target.
+        apply("draw-select", &at(&c, 0), &mut c).expect("plain click 1");
+        apply("draw-select", &format!("{} add", at(&c, 1)), &mut c).expect("shift-click 2");
+        assert!(
+            c.body.shapes[0].selected && c.body.shapes[1].selected,
+            "both shapes are selected"
+        );
+        // A third Shift-click on the already-selected shape drops it out again.
+        apply("draw-select", &format!("{} add", at(&c, 0)), &mut c).expect("toggle off");
+        assert!(!c.body.shapes[0].selected && c.body.shapes[1].selected);
+        // A Shift-click on empty canvas keeps the selection (nothing to toggle).
+        apply(
+            "draw-select",
+            &format!("{},{} add", pl.content_x + 5.0, pl.content_y + 5.0),
+            &mut c,
+        )
+        .expect("shift-click away");
+        assert!(!c.body.shapes[0].selected && c.body.shapes[1].selected);
+        // The plain click still replaces the whole selection.
+        apply("draw-select", &at(&c, 0), &mut c).expect("plain click");
+        assert!(c.body.shapes[0].selected && !c.body.shapes[1].selected);
     }
 
     /// A text box is a bordered paragraph after the caret: the model's own `w:pBdr` on all four

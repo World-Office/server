@@ -142,8 +142,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     }
     // The Draw + Layout controls: a bare click (or a select's value) dispatches the engine
     // shape op — every one acts on the document's shape tree, so it really happened and the
-    // page re-lays out.
+    // page re-lays out. The Wrapping control is the one exception: a bare click has no mode
+    // to apply yet, so like textBox/textArt it opens the panel and takes the mode as text.
     if let Some(op) = shape_op(cmd.command) {
+        if cmd.command == "wrapping" && cmd.value.as_deref().map_or(true, str::is_empty) {
+            return Some(open_panel(
+                "wrapping",
+                "wrapping ok (type the wrap mode: square, tight, through, top-and-bottom, none or inline)",
+            ));
+        }
         let (value, ok) = shape_click(cmd.command, cmd.value.as_deref().unwrap_or(""));
         let out = apply_shape(ui, op, &value, ok);
         if out.is_ok() {
@@ -182,7 +189,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// from the `open_panel` literal, so the match is total over the four modes.
 fn command_of(mode: &'static str) -> &'static str {
     match mode {
-        "equation" | "textBox" | "textArt" => mode,
+        "equation" | "textBox" | "textArt" | "wrapping" => mode,
         _ => "image",
     }
 }
@@ -447,6 +454,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 "equation" => "Insert equation",
                 "textBox" => "Insert text box",
                 "textArt" => "Insert WordArt",
+                "wrapping" => "Text wrapping",
                 _ => "Insert picture",
             }}</p>
             <div class="sh-row">
@@ -454,6 +462,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                     placeholder=move || match mode.get() {
                         "equation" => "E=mc^2".to_string(),
                         "textBox" | "textArt" => "Type the text".to_string(),
+                        "wrapping" => "square, tight, through, top-and-bottom, none or inline".to_string(),
                         _ => "data:image/png;base64,… (or base64)".to_string(),
                     }
                     prop:value=move || value.get()
@@ -464,6 +473,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 "equation" => "Lands after the caret paragraph as OMML; drawn in its linear form.".to_string(),
                 "textBox" => "Lands after the caret paragraph as a framed paragraph.".to_string(),
                 "textArt" => "Lands after the caret paragraph as 36-pt bold coloured type.".to_string(),
+                "wrapping" => "Applies to the selected shape — or, with no shape selected, to every floating image.".to_string(),
                 _ => "Lands after the caret paragraph at its native size (PNG, JPEG, GIF, BMP).".to_string(),
             }}</p>
         </div>
@@ -526,8 +536,11 @@ mod tests {
             Some(Err("the shapes panel is not mounted".into()))
         );
         // The text box and WordArt buttons open the panel too (real engine ops since the
-        // engine learned to lay them out).
-        for command in ["textBox", "textArt"] {
+        // engine learned to lay them out) — and the Wrapping control joins them: a bare
+        // click has no wrap mode to apply yet, so it opens the panel and takes the mode as
+        // text (the valued dispatch is `the_draw_and_layout_controls_answer_ok_end_to_end`'s
+        // `("wrapping", Some("tight"))` arm).
+        for command in ["textBox", "textArt", "wrapping"] {
             assert_eq!(
                 exec(&cmd(command, None), &ui()),
                 Some(Err("the shapes panel is not mounted".into())),
