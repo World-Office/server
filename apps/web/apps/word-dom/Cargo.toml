@@ -1,0 +1,40 @@
+[package]
+name = "wo-word-dom"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "word-dom — the Pivot-1 spike: a contenteditable semantic-DOM Word editor driven by wo-ooxml-ops. Standalone trunk workspace (same isolation as ribbon-leptos / wo-editor-shell)."
+
+# Standalone workspace, own Cargo.lock: the leptos/wasm stack must never churn the
+# server lockfile (same trick as ribbon-leptos and wo-editor-shell). The root
+# workspace records this as an `exclude` entry.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+web-sys = { version = "0.3", features = [
+  "Window", "Document", "Element", "HtmlElement", "Node", "NodeList",
+  "Selection", "Range", "Text", "Event", "EventTarget", "InputEvent", "KeyboardEvent",
+  "ClipboardEvent", "DataTransfer", "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
+  "ClipboardEvent", "KeyboardEvent", "InputEvent", "Event", "EventTarget", "DomRect", "HtmlImageElement",
+] }
+console_error_panic_hook = "0.1"
+wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
+wo-ooxml-ops = { path = "../../../../core/crates/wo-ooxml-ops" }
+wo-common = { path = "../../../../core/crates/wo-common" }
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[profile.release]
+opt-level = "z"   # editor: shipped to the browser; size over speed (ADR-F1)
+lto = true
