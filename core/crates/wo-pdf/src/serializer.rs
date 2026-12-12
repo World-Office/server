@@ -32,11 +32,18 @@ impl PdfSerializer {
     ///   1: Catalog
     ///   2: Pages (root page tree node)
     ///   3..(2+n): Individual page objects (n pages)
-    ///   next: Annotation objects (per page, in order)
+    ///   (3+n)..: Annotation objects (per page, in order)
+    ///
+    /// The annotation numbering MUST start after the page objects: reserving
+    /// from 1 collides with the catalog/pages (a PDF object number is defined
+    /// once — the last definition of a duplicate wins on reparse, which
+    /// replaced the catalog/page tree with annotation dicts and made saved
+    /// documents re-open with 0 pages), and the xref /Size is derived from the
+    /// same counter.
     pub fn serialize(&self, doc: &PdfDocument) -> Result<Vec<u8>, String> {
         let mut output = Vec::new();
         let mut offsets: Vec<(u32, usize)> = Vec::new();
-        let mut next_obj: u32 = 1;
+        let mut next_obj: u32 = 3 + doc.pages.len() as u32;
 
         let mut begin_obj = |obj_num: u32, out: &mut Vec<u8>| -> Result<(), String> {
             offsets.push((obj_num, out.len()));
@@ -286,6 +293,111 @@ startxref
             out.starts_with(b"%PDF-1.7"),
             "generation writes 1.7 (got {:?})",
             String::from_utf8_lossy(&out[..std::cmp::min(9, out.len())])
+        );
+    }
+
+    /// G-PDFSAVE root-cause instrument: annotations were numbered from 1,
+    /// colliding with the catalog (1), the page-tree root (2) and the page
+    /// objects (3..). A PDF object number is defined once — the LAST
+    /// definition of a duplicate wins on reparse — so the annotation dicts
+    /// replaced the catalog/page tree and every annotated save re-opened with
+    /// 0 pages. The serializer must number annotations AFTER the page objects
+    /// and write an xref that covers every object exactly once.
+    #[test]
+    fn test_annotated_multipage_roundtrip_preserves_pages_and_annotations_gpdfsave() {
+        let annot = |subtype: &str, contents: &str| PdfAnnotation {
+            subtype: subtype.to_string(),
+            rect: [72.0, 700.0, 200.0, 720.0],
+            contents: Some(contents.to_string()),
+            author: Some("world office".to_string()),
+            modified: None,
+            quad_points: None,
+            color: Some([1.0, 0.9, 0.3]),
+            opacity: Some(0.5),
+            open: None,
+            name: Some("wo-annot-1".to_string()),
+            border: None,
+        };
+        let page = |number: u32, annotations: Vec<PdfAnnotation>| PdfPage {
+            number,
+            width: Some(612.0),
+            height: Some(792.0),
+            text: None,
+            rotation: 0,
+            annotations,
+        };
+        let doc = PdfDocument {
+            version: "1.7".to_string(),
+            page_count: 3,
+            metadata: PdfMetadata::default(),
+            pages: vec![
+                page(1, vec![annot("Highlight", "first"), annot("Text", "second")]),
+                page(2, vec![]),
+                page(3, vec![annot("FreeText", "third")]),
+            ],
+            objects: vec![],
+            linearized: false,
+            xref_type: XrefType::default(),
+            encryption: None,
+        };
+
+        let bytes = PdfSerializer::new().serialize(&doc).expect("serializes");
+        let hay = String::from_utf8_lossy(&bytes);
+
+        // Every object number is defined exactly once (the direct invariant the
+        // duplicate numbering broke — the last definition wins on reparse).
+        let mut defs: Vec<u32> = Vec::new();
+        let mut rest: &str = &hay;
+        while let Some(pos) = rest.find(" 0 obj") {
+            let num: u32 = rest[..pos]
+                .split(|c: char| c.is_ascii_whitespace())
+                .rev()
+                .find(|t| !t.is_empty())
+                .and_then(|t| t.parse().ok())
+                .expect("every object header carries a number");
+            defs.push(num);
+            rest = &rest[pos + " 0 obj".len()..];
+        }
+        let mut uniq = defs.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(
+            defs.len(),
+            uniq.len(),
+            "object numbers are unique (catalog, page tree, pages, annotations) — got {defs:?}"
+        );
+        // 1 catalog + 1 page-tree root + 3 pages + 3 annotations = 8, and the
+        // xref /Size (derived from the same counter that numbered the annots)
+        // covers them all.
+        assert_eq!(defs.len(), 8, "8 objects emitted — got {defs:?}");
+        // /Size is the next free number (highest object + 1) and the xref covers
+        // every object — before the fix this counter also numbered the annots,
+        // so annotated saves wrote /Size 2 with an xref that named nothing.
+        assert!(hay.contains("/Size 9"), "xref /Size covers every object");
+        // Object 1 IS the catalog — the page tree is reachable.
+        let obj1 = &hay[hay.find("1 0 obj").expect("catalog is object 1")..];
+        assert!(
+            obj1.contains("/Type /Catalog"),
+            "object 1 is the catalog, not an annotation that renumbered over it"
+        );
+
+        // The full save→reopen read: pages AND their annotations survive.
+        let back = PdfParser::new().parse(&bytes).expect("the saved pdf reparses");
+        assert_eq!(back.pages.len(), 3, "the page count survives the round trip");
+        let counts: Vec<usize> = back.pages.iter().map(|p| p.annotations.len()).collect();
+        assert_eq!(counts, vec![2, 0, 1], "per-page annotation matrices survive");
+        assert_eq!(back.pages[0].annotations[0].subtype, "Highlight");
+        assert_eq!(
+            back.pages[0].annotations[0].contents.as_deref(),
+            Some("first"),
+            "annotation contents survive"
+        );
+        assert_eq!(back.pages[0].annotations[1].subtype, "Text");
+        assert_eq!(back.pages[2].annotations[0].subtype, "FreeText");
+        assert_eq!(
+            back.pages[2].annotations[0].color,
+            Some([1.0, 0.9, 0.3]),
+            "annotation color survives"
         );
     }
 }

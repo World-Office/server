@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the pdf-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 20,
-    "proved": 18,
-    "gap": 2
+    "proved": 19,
+    "gap": 1
   },
   "controls": {
     "Annotate:cmd-clear-annotations": {
@@ -60,8 +60,8 @@
       "effect": "the 2-page fixture + an annotation — one click — the engine holds a fresh blank one-page pdf (0 annotations), honestly reported as a LOCAL unsaved blank"
     },
     "File:cmd-save": {
-      "verdict": "gap",
-      "effect": "GAP (measured against the LIVE docserver): the save itself is real — the app boots the docserver document via ?doc_id=, a highlight is placed, one click runs the app's pdf → wo-pdf-document → merge → pdf round-trip on the live conversion service and PUTs real annotated pdf bytes (%PDF-, differing from the boot snapshot) through the docserver — but the saved document re-opens EMPTY (\"ready — docserver document: 0 page(s), 0 annotation(s)\"): the conversion service's pdf output carries no pages this app's parser can read, so the save round-trip is lossy and the control stays an honest gap"
+      "verdict": "proved",
+      "effect": "docserver-backed save (G-PDFSAVE): the app boots the docserver document via ?doc_id=, places a highlight, and one click runs its pdf → wo-pdf-document → merge → pdf round-trip on the LIVE conversion service and PUTs the annotated pdf through the docserver; the probe then RE-OPENS the persisted bytes off the docserver and asserts the round trip is lossless — 2 pages and both annotations (the fixture's + the placed highlight) come back out of the engine"
     },
     "View:cmd-next-page": {
       "verdict": "proved",
