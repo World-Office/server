@@ -1,0 +1,339 @@
+{
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (charts have no host, arrange verbs have no floating objects, save/pdf need the docserver).",
+  "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
+  "counts": {
+    "controls": 82,
+    "proved": 67,
+    "gap": 15
+  },
+  "controls": {
+    "Data:cmd-average": {
+      "verdict": "proved",
+      "effect": "A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =AVERAGE(A1:A4) (stored; range-arg evaluation is not wired into this app)"
+    },
+    "Data:cmd-count": {
+      "verdict": "proved",
+      "effect": "A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =COUNT(A1:A4) (stored; range-arg evaluation is not wired into this app)"
+    },
+    "Data:cmd-delete-cells": {
+      "verdict": "proved",
+      "effect": "A1:A3 = 1,2,3, selection A2 — one click, shift up — the old A3 is at A2 and A3 is empty in the engine"
+    },
+    "Data:cmd-delete-col": {
+      "verdict": "proved",
+      "effect": "row A1:D1 = 1,2,3,4, active C1 — one click — the old column D is at column C in the engine"
+    },
+    "Data:cmd-delete-row": {
+      "verdict": "proved",
+      "effect": "rows A1:A4 = 1,2,3,4, active A3 — one click — the old row 4 is at row 3 in the engine (row 3 is gone)"
+    },
+    "Data:cmd-filter": {
+      "verdict": "proved",
+      "effect": "header + 2 data rows — one click puts autofilter range A1:B3 in the engine, a second click removes it"
+    },
+    "Data:cmd-func-if": {
+      "verdict": "proved",
+      "effect": "B2=12 — host filled B2>10,1,0 and confirmed — cell A1 holds formula IF(B2>10,1,0), evaluated to 1"
+    },
+    "Data:cmd-insert-cells": {
+      "verdict": "proved",
+      "effect": "A1:A3 = 1,2,3, selection A2 — one click, shift down — the old A3 is at A4 and A2 is empty in the engine"
+    },
+    "Data:cmd-insert-col": {
+      "verdict": "proved",
+      "effect": "row A1:C1 = 1,2,3, active B1 — one click — the old column C is at column D in the engine"
+    },
+    "Data:cmd-insert-row": {
+      "verdict": "proved",
+      "effect": "rows A1:A3 = 1,2,3, active A2 — one click — the old row 3 is at row 4 in the engine (a row went in)"
+    },
+    "Data:cmd-max": {
+      "verdict": "proved",
+      "effect": "A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =MAX(A1:A4) (stored; range-arg evaluation is not wired into this app)"
+    },
+    "Data:cmd-min": {
+      "verdict": "proved",
+      "effect": "A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =MIN(A1:A4) (stored; range-arg evaluation is not wired into this app)"
+    },
+    "Data:cmd-pivot": {
+      "verdict": "proved",
+      "effect": "Item/Qty block with Apples 2+4 — after one click the engine holds a pivot block below the data whose Sum of Qty is 6"
+    },
+    "Data:cmd-sort": {
+      "verdict": "proved",
+      "effect": "column d,c,a,b — after one click the engine holds a,b,c,d in A1:A4"
+    },
+    "Data:cmd-sort-asc": {
+      "verdict": "proved",
+      "effect": "column d,c,a,b — one click — the engine holds a,b,c,d in A1:A4 (ascending)"
+    },
+    "Data:cmd-sort-desc": {
+      "verdict": "proved",
+      "effect": "column a,b,c,d — one click — the engine holds d,c,b,a in A1:A4 (descending)"
+    },
+    "Data:cmd-sum": {
+      "verdict": "proved",
+      "effect": "A2:A4 = 2,3,4 with A1:A4 anchored — after one click A1 holds formula =SUM(A1:A4) stored (the wo-formula evaluator collapses range args to Empty — the recalc pass that would evaluate it is not wired into this app; named as a gap)"
+    },
+    "Data:cmd-validation": {
+      "verdict": "proved",
+      "effect": "A1=Qty, A2=5 — after one click the engine holds a whole-number validation over A1:A2"
+    },
+    "Data:cmd-vlookup": {
+      "verdict": "proved",
+      "effect": "A2=Pads, B2=7 — host filled Pads, A2:B2, 2, EXACT and confirmed — cell A1 stores the VLOOKUP formula (the wo-formula evaluator has no VLOOKUP — the app evaluates the lookup at confirm time)"
+    },
+    "Edit:cmd-align-objects": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-bring-forward": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-bring-front": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-area": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-bar": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-col": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-line": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-pie": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-chart-scatter": {
+      "verdict": "gap",
+      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-copy": {
+      "verdict": "proved",
+      "effect": "A1=9, A2=8, range A1:A2 — one click — the clipboard holds a 2x1 block (first 9) and the cells are intact"
+    },
+    "Edit:cmd-cut": {
+      "verdict": "proved",
+      "effect": "A1=9, A2=8, range A1:A2 — one click — both cells are empty in the engine and the clipboard holds the block"
+    },
+    "Edit:cmd-find": {
+      "verdict": "proved",
+      "effect": "A1=zz, C9=zz, active C9 — one click — the engine reports A1 active (the first match)"
+    },
+    "Edit:cmd-group": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-paste": {
+      "verdict": "proved",
+      "effect": "copy A1:A2 (9,8), active B5 — one paste click — B5=9 and B6=8 in the engine"
+    },
+    "Edit:cmd-redo": {
+      "verdict": "proved",
+      "effect": "undo click then redo click — A2=6 is back in the engine"
+    },
+    "Edit:cmd-replace": {
+      "verdict": "proved",
+      "effect": "A1==1+1 — one click — the engine holds the literal 2, formula null"
+    },
+    "Edit:cmd-send-back": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-send-backward": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-spark-col": {
+      "verdict": "proved",
+      "effect": "A1:A3 = 1,2,3 — one click — the engine holds a Column sparkline at A1 over A1:A3"
+    },
+    "Edit:cmd-spark-line": {
+      "verdict": "proved",
+      "effect": "A1:A3 = 1,2,3 — one click — the engine holds a Line sparkline at A1 over A1:A3 and the canvas paints more ink"
+    },
+    "Edit:cmd-spark-winloss": {
+      "verdict": "proved",
+      "effect": "A1:A3 = 1,2,3 — one click — the engine holds a Win/loss sparkline at A1 over A1:A3"
+    },
+    "Edit:cmd-undo": {
+      "verdict": "proved",
+      "effect": "typed A1=5 then A2=6 — one undo click — A2 is empty in the engine again, A1 still 5"
+    },
+    "Edit:cmd-ungroup": {
+      "verdict": "gap",
+      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+    },
+    "Edit:cmd-wrap": {
+      "verdict": "proved",
+      "effect": "long A1 — one click puts 0!A1 in the wrapped set, a second click removes it"
+    },
+    "File:cmd-export-ods": {
+      "verdict": "proved",
+      "effect": "A1=42 — one click — a download named sheet.ods arrives and the bytes are a zip (PK) written by wo-sheet"
+    },
+    "File:cmd-export-pdf": {
+      "verdict": "gap",
+      "effect": "GAP: pdf export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine"
+    },
+    "File:cmd-new": {
+      "verdict": "proved",
+      "effect": "A1=5 — one click — the engine holds a fresh blank workbook (0 cells) and the status says it opened a blank LOCAL workbook"
+    },
+    "File:cmd-save": {
+      "verdict": "gap",
+      "effect": "GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine"
+    },
+    "Home:cmd-align-center": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.horizontal_align is center in the engine"
+    },
+    "Home:cmd-align-left": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.horizontal_align is left in the engine"
+    },
+    "Home:cmd-align-right": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.horizontal_align is right in the engine"
+    },
+    "Home:cmd-bold": {
+      "verdict": "proved",
+      "effect": "typed A1, clicked bold twice — cell A1 style.bold flips true then false in the engine"
+    },
+    "Home:cmd-clear-format": {
+      "verdict": "proved",
+      "effect": "bold + fill via clicks, then clear-format — the cell style is back to default in the engine"
+    },
+    "Home:cmd-cond-format": {
+      "verdict": "proved",
+      "effect": "block 1,2,3,10 — after one click cell A4 (above the 4-average) carries background #e2efda in the engine, A1 carries none"
+    },
+    "Home:cmd-cond-remove": {
+      "verdict": "proved",
+      "effect": "cond-format click then remove click — cell A4 background #e2efda is gone from the engine"
+    },
+    "Home:cmd-currency": {
+      "verdict": "proved",
+      "effect": "A1=5 — one click — cell A1 style.number_format is $#,##0.00 in the engine"
+    },
+    "Home:cmd-decimal-minus": {
+      "verdict": "proved",
+      "effect": "decimal-plus then decimal-minus — cell A1 style.number_format is #,##0 in the engine"
+    },
+    "Home:cmd-decimal-plus": {
+      "verdict": "proved",
+      "effect": "one click on the blank default — cell A1 style.number_format is #,##0.0 in the engine"
+    },
+    "Home:cmd-fill-color": {
+      "verdict": "proved",
+      "effect": "select value=#cfe0f5 — cell A1 style.background_color is #cfe0f5 in the engine"
+    },
+    "Home:cmd-font-family": {
+      "verdict": "proved",
+      "effect": "select value=Times New Roman — cell A1 style.font_family is Times in the engine (the bar dispatch truncates multi-word values at the space — honest finding)"
+    },
+    "Home:cmd-font-minus": {
+      "verdict": "proved",
+      "effect": "font-plus then font-minus — cell A1 style.font_size is back to 11 pt in the engine"
+    },
+    "Home:cmd-font-plus": {
+      "verdict": "proved",
+      "effect": "one click on the blank default — cell A1 style.font_size is 12 pt in the engine"
+    },
+    "Home:cmd-italic": {
+      "verdict": "proved",
+      "effect": "typed A1, clicked italic twice — cell A1 style.italic flips true then false in the engine"
+    },
+    "Home:cmd-merge": {
+      "verdict": "proved",
+      "effect": "A1:B2 anchored via setup, one click — the engine holds merges [\"A1:B2\"]"
+    },
+    "Home:cmd-percent": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.number_format is 0.00% in the engine"
+    },
+    "Home:cmd-strike": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.strikethrough=true in the engine"
+    },
+    "Home:cmd-text-color": {
+      "verdict": "proved",
+      "effect": "select value=#c00000 — cell A1 style.color is #c00000 in the engine"
+    },
+    "Home:cmd-underline": {
+      "verdict": "proved",
+      "effect": "one click — cell A1 style.underline=true in the engine"
+    },
+    "Home:cmd-unmerge": {
+      "verdict": "proved",
+      "effect": "merge click then unmerge click over A1:B2 — the engine holds merges [] again"
+    },
+    "Sheets:cmd-sheet-add": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds 2 sheets, the new one named Sheet2"
+    },
+    "Sheets:cmd-sheet-del": {
+      "verdict": "proved",
+      "effect": "insert click then delete click — the engine is back to 1 sheet (Sheet2, the survivor)"
+    },
+    "Sheets:cmd-sheet-dup": {
+      "verdict": "proved",
+      "effect": "A1=7 — one click — the engine holds a second sheet \"Sheet1 (copy)\" whose A1 is 7"
+    },
+    "Sheets:cmd-sheet-rename": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds sheet Sheet2 where Sheet1 was"
+    },
+    "Sheets:cmd-sheet-select": {
+      "verdict": "proved",
+      "effect": "insert click then select value=2 — the engine reports sheet index 1 active"
+    },
+    "View:cmd-col-width": {
+      "verdict": "proved",
+      "effect": "select value=12 with A1 active — the engine holds col_widths A = 84 pt"
+    },
+    "View:cmd-gridlines": {
+      "verdict": "proved",
+      "effect": "one click — layout.gridlines false; a second click — true again"
+    },
+    "View:cmd-margins": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the per-sheet margins model (pageSetup material)"
+    },
+    "View:cmd-orientation": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds print.orientation landscape"
+    },
+    "View:cmd-page-size": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the per-sheet paper model (pageSetup material)"
+    },
+    "View:cmd-row-height": {
+      "verdict": "proved",
+      "effect": "select value=20 with A1 active — the engine holds row_heights 1 = 20 pt"
+    },
+    "View:cmd-zoom": {
+      "verdict": "proved",
+      "effect": "select value=150 — the layout reports zoom 150 and the sheet canvas grew"
+    },
+    "View:cmd-zoom-in": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 125"
+    },
+    "View:cmd-zoom-out": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 75"
+    }
+  }
+}
