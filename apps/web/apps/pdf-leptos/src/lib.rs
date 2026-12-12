@@ -13,6 +13,7 @@
 
 mod ops;
 mod pdfjs;
+mod probe;
 
 use std::sync::Arc;
 
@@ -24,6 +25,29 @@ use wo_editor_shell::command_bus::Command;
 use wo_editor_shell::docclient;
 
 use crate::ops::AppCtx;
+
+/// The visio/presentation apps' `PROBE_CTX` pattern: the gate hooks need the app's
+/// `AppCtx`, and this app owns it.
+static PROBE_CTX: std::sync::OnceLock<std::sync::Arc<ops::AppCtx>> = std::sync::OnceLock::new();
+
+/// `window.woProbe(what)` — the gate's read-only engine view (camelCase on purpose:
+/// JS-facing). Every arm returns JSON; a probe can never mutate.
+pub fn wo_probe(what: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::probe(&what, ctx),
+        None => "{\"error\":\"the app context is not up yet\"}".to_string(),
+    }
+}
+
+/// `window.woSetup(request)` — the gate's SETUP hook: reopens the fixture / moves the
+/// current page / places annotations through the app's own paths (undo history + overlay
+/// included), never the effect itself.
+pub fn wo_setup(request: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::setup(&request, ctx),
+        None => "setup — the app context is not up yet".to_string(),
+    }
+}
 
 /// The one-page blank PDF as bytes — the boot's blank callback (never a docx).
 fn blank_bytes() -> Vec<u8> {
@@ -545,6 +569,22 @@ async fn start_pdfjs(ctx: Arc<AppCtx>, bytes: Vec<u8>) {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    // Gate hooks on window (the trunk loader is an inline module, not importable from a
+    // probe) — the presentation app's registration shape.
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woProbe".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(wo_probe)
+                .into_js_value(),
+        );
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woSetup".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(wo_setup)
+                .into_js_value(),
+        );
+    }
     let search = web_sys::window().and_then(|w| w.location().search().ok());
     let doc_url = search.as_deref().and_then(|q| param(q, "doc"));
     let doc_id = if doc_url.is_some() {
@@ -556,6 +596,7 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async move {
         let status = RwSignal::new("booting — opening the pdf…".to_string());
         let ctx = Arc::new(AppCtx::new(status));
+        let _ = PROBE_CTX.set(ctx.clone());
         let base = docclient::base_url();
         let raw = match doc_url {
             Some(url) => match fetch_doc(&url).await {
