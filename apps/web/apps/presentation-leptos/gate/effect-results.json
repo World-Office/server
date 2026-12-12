@@ -1,0 +1,143 @@
+{
+  "note": "presentation-leptos EFFECT results — one probe per command-bar control (33). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips).",
+  "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
+  "counts": {
+    "controls": 33,
+    "proved": 31,
+    "gap": 2
+  },
+  "controls": {
+    "Design:cmd-bg-gradient": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide background {type Gradient, color #e0e8ff}"
+    },
+    "Design:cmd-bg-none": {
+      "verdict": "proved",
+      "effect": "background solid via a click, then bg-none — the slide background record is GONE from the engine again"
+    },
+    "Design:cmd-bg-solid": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide background {type Solid, color #ffffff}"
+    },
+    "Design:cmd-size-standard": {
+      "verdict": "proved",
+      "effect": "widescreen deck — one click — the engine slide size is 4:3 (10×7.5 in, cx 9144000) and the canvas follows"
+    },
+    "Design:cmd-size-widescreen": {
+      "verdict": "proved",
+      "effect": "standard 4:3 deck (anchored by a click) — one click — the engine slide size is widescreen (cx 12192000)"
+    },
+    "Design:cmd-transition-fade": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Fade, 0.7 s, advance Manual}"
+    },
+    "File:cmd-export-html": {
+      "verdict": "gap",
+      "effect": "GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+    },
+    "File:cmd-export-pptx": {
+      "verdict": "proved",
+      "effect": "3-slide deck — one click — presentation.pptx downloads and its bytes are the engine-serialized zip carrying ppt/slides/slide1..3.xml"
+    },
+    "File:cmd-new": {
+      "verdict": "proved",
+      "effect": "3-slide deck + a shape — one click — the engine holds a fresh blank one-slide deck (0 shapes), honestly reported as a LOCAL unsaved blank"
+    },
+    "File:cmd-save": {
+      "verdict": "gap",
+      "effect": "GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+    },
+    "Home:cmd-add-slide": {
+      "verdict": "proved",
+      "effect": "blank deck — one click — the engine holds 2 slides, the new one empty and current, and the deck is undoable"
+    },
+    "Home:cmd-clear-selection": {
+      "verdict": "proved",
+      "effect": "shape 2 selected — one click — the engine selection is empty and the deck is untouched"
+    },
+    "Home:cmd-delete-shape": {
+      "verdict": "proved",
+      "effect": "shape 3 selected — one click — shape 3 is missing from the engine and slide 1 holds 1 shape; the empty-selection refusal is honest"
+    },
+    "Home:cmd-delete-slide": {
+      "verdict": "proved",
+      "effect": "slide 2 of 3 deleted — the engine holds 2 slides and the old slide 3 (text box + chart) is now slide 2; the last slide refuses to be deleted"
+    },
+    "Home:cmd-duplicate-slide": {
+      "verdict": "proved",
+      "effect": "slide 1 (2 shapes) — one click — the engine holds 4 slides, the copy at index 1 with the same 2 shapes and current"
+    },
+    "Home:cmd-first-slide": {
+      "verdict": "proved",
+      "effect": "viewing slide 3 with a selection — one click — deck.current is 0 and the selection is cleared"
+    },
+    "Home:cmd-last-slide": {
+      "verdict": "proved",
+      "effect": "3-slide deck — one click — deck.current is 2 (the last slide) in the engine"
+    },
+    "Home:cmd-move-shape": {
+      "verdict": "proved",
+      "effect": "shape 2 selected — one nudge click — shape 2 x_in grows by exactly 0.5 in the engine (y untouched)"
+    },
+    "Home:cmd-move-slide-up": {
+      "verdict": "proved",
+      "effect": "viewing slide 2 (4 shapes) — one click — the engine order is 4-shape slide first, and slide 1 refuses to move above itself"
+    },
+    "Home:cmd-next-slide": {
+      "verdict": "proved",
+      "effect": "viewing slide 1 — one click — deck.current is 1 (slide 2) in the engine"
+    },
+    "Home:cmd-prev-slide": {
+      "verdict": "proved",
+      "effect": "viewing slide 3 — one click — deck.current is 1 (slide 2) in the engine"
+    },
+    "Home:cmd-redo": {
+      "verdict": "proved",
+      "effect": "add-slide then undo — one redo click — the deck holds 2 slides again with the same added-slide id"
+    },
+    "Home:cmd-select-all": {
+      "verdict": "proved",
+      "effect": "slide 1 (2 shapes) — one click — the engine selection holds both ids with their full records"
+    },
+    "Home:cmd-undo": {
+      "verdict": "proved",
+      "effect": "add-slide seed — one undo click — the deck is back to 1 slide in the engine and the seed is redoable"
+    },
+    "Insert:cmd-insert-chart": {
+      "verdict": "proved",
+      "effect": "blank slide — one click — the engine holds a chart shape (type bar) with real bounds and it is selected"
+    },
+    "Insert:cmd-insert-connector": {
+      "verdict": "proved",
+      "effect": "blank slide — one click — the engine holds a straight connector with an end arrow and the default stroke fill"
+    },
+    "Insert:cmd-insert-shape": {
+      "verdict": "proved",
+      "effect": "blank slide — one click — the engine holds a textbox shape filled #4f81bd (the palette fill) with real bounds"
+    },
+    "Insert:cmd-insert-textbox": {
+      "verdict": "proved",
+      "effect": "blank slide — one click — the engine holds a textbox shape with the default text, real bounds, and it is selected"
+    },
+    "View:cmd-fit-slide": {
+      "verdict": "proved",
+      "effect": "one click — the layout zoom equals the viewport-fit math the command implements (min of width/height fits, rounded)"
+    },
+    "View:cmd-slide-list": {
+      "verdict": "proved",
+      "effect": "one click hides the slide list (engine slide_list false, 0 thumbnails in the DOM), the second brings it back"
+    },
+    "View:cmd-zoom": {
+      "verdict": "proved",
+      "effect": "select value=150 — the layout reports zoom 150 and the slide canvas is exactly 1920 px wide"
+    },
+    "View:cmd-zoom-in": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 125 and the canvas is exactly 1600 px wide"
+    },
+    "View:cmd-zoom-out": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 75 and the canvas is exactly 960 px wide"
+    }
+  }
+}
