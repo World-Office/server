@@ -220,6 +220,15 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
                     ctx.status.set(note);
                 });
             }
+            // Export SVG/PNG: honest refusals, and the refusal is the DELIVERABLE. The
+            // conversion matrix has no vsdx→svg and no vsdx→png pair (E-SLIDE-VISIO
+            // re-measured live: the docserver answers "Conversion from vsdx to svg/png is
+            // not supported"), and no diagram render pipeline exists anywhere in the fleet
+            // to build one here. The only vsdx targets the matrix has are identity flips
+            // (vsdm — the x2t converter returns the bytes unchanged, so a "vsdm download"
+            // would be this file with a swapped extension) and a JSON bridge dump — neither
+            // is a conversion worth shipping. The app sends its canonical vsdx and surfaces
+            // the server's own sentence; no client-side fake.
             "exportSvg" | "exportPng" => {
                 let ctx = ctx_file.clone();
                 let to = if name == "exportSvg" { "svg" } else { "png" };

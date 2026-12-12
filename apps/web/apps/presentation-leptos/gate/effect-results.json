@@ -1,9 +1,9 @@
 {
-  "note": "presentation-leptos EFFECT results — one probe per command-bar control (33). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those file-path controls drive the LIVE docserver — save and the pptx→html conversion are proved through the real round-trip; without the URL they assert the honest refusal.",
+  "note": "presentation-leptos EFFECT results — one probe per command-bar control (34). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those file-path controls drive the LIVE docserver — save and the pptx→html conversion are proved through the real round-trip; without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
-    "controls": 33,
-    "proved": 33,
+    "controls": 34,
+    "proved": 34,
     "gap": 0
   },
   "controls": {
@@ -34,6 +34,10 @@
     "File:cmd-export-html": {
       "verdict": "proved",
       "effect": "docserver-backed html export: the LIVE server's pptx→html conversion of the app's own serialized 3-slide deck downloads as presentation.html — real html (<!DOCTYPE html>) whose 3 .slide divs carry the deck's own texts (QUARTERLY REVIEW / Q1 Results / THANKS!), engine untouched"
+    },
+    "File:cmd-export-odp": {
+      "verdict": "proved",
+      "effect": "docserver-backed ODP export: the LIVE server's chain pptx→wo-presentation→odp (the fleet's only ODF presentation serializer — the engine writes pptx only) converts the app's own serialized 3-slide deck and presentation.odp downloads — the probe proves the BYTES (PK zip, stored mimetype application/vnd.oasis.opendocument.presentation, inflated content.xml carrying 3 draw:pages + the deck's own texts QUARTERLY REVIEW / Q1 Results / THANKS!, status names the same byte count), engine untouched"
     },
     "File:cmd-export-pptx": {
       "verdict": "proved",

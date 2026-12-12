@@ -1,6 +1,6 @@
 'use strict';
 // effects.cjs — THE presentation-leptos effect cohort: one probe per command-bar control
-// (33), each of which (1) sets the state the control needs through window.woSetup, (2)
+// (34), each of which (1) sets the state the control needs through window.woSetup, (2)
 // drives the control through the REAL bus (a click / a selectOption), and (3) reads the
 // RESULT out of the engine with window.woProbe — never out of the status string alone.
 //
@@ -114,6 +114,51 @@ const cmdExportHtmlDs = async (page, L2, base) => {
   } finally { await ctx.close(); }
 };
 
+// File > Export ODP through the LIVE docserver: the router chains pptx → wo-presentation →
+// odp (the fleet's only ODF presentation serializer — the engine writes pptx only), so the
+// app sends its canonical pptx. The probe proves the DOWNLOADED BYTES: a real ODF container
+// (PK, stored mimetype entry naming the presentation form) whose inflated content.xml
+// carries the deck's 3 draw:pages and the deck's own texts — not a status string.
+const cmdExportOdpDs = async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'fixture');
+    await L.tab(p, 'File');
+    const d = await L.deck(p);
+    L.assert(d.slide_count === 3, `the setup deck is live (${d.slide_count} slides)`);
+    const dlPromise = p.waitForEvent('download', { timeout: 20000 });
+    const st = await L.click(p, 'cmd-export-odp', 20000);
+    L.assert((st || '').startsWith('exportOdp ok'),
+      `the live docserver converted the deck (${String(st).slice(0, 80)})`);
+    const dl = await dlPromise;
+    L.assert(dl.suggestedFilename() === 'presentation.odp',
+      `the download is presentation.odp (${dl.suggestedFilename()})`);
+    const buf = require('node:fs').readFileSync(await dl.path());
+    L.assert(buf.subarray(0, 2).toString('latin1') === 'PK', 'the bytes are a zip container (PK)');
+    L.assert((st || '').includes(`→ ${buf.length} bytes`),
+      `the status sentence names the SAME byte count the download holds (${buf.length})`);
+    const m = buf.indexOf('application/vnd.oasis.opendocument.presentation');
+    L.assert(m > 0, 'the bytes carry the stored ODF mimetype entry (a real presentation container)');
+    const nameAt = buf.indexOf('content.xml');
+    L.assert(nameAt > 0, 'the bytes carry a content.xml entry');
+    const method = buf.readUInt16LE(nameAt - 22);
+    const csize = buf.readUInt32LE(nameAt - 12);
+    L.assert(method === 8 && csize > 0, `content.xml is a deflated entry with ${csize} bytes`);
+    const xml = require('node:zlib').inflateRawSync(
+      buf.subarray(nameAt + buf.readUInt16LE(nameAt - 4) + buf.readUInt16LE(nameAt - 2),
+        nameAt + buf.readUInt16LE(nameAt - 4) + buf.readUInt16LE(nameAt - 2) + csize)).toString('utf8');
+    const pages = (xml.match(/<draw:page[ >]/g) || []).length;
+    L.assert(pages === 3, `content.xml carries the deck's 3 draw:pages (${pages})`);
+    for (const t of ['QUARTERLY REVIEW', 'Q1 Results', 'THANKS!']) {
+      L.assert(xml.includes(t), `content.xml carries the deck's own text (${t})`);
+    }
+    const after = await L.deck(p);
+    L.assert(after.slide_count === 3 && after.slides[0].shapes === 2,
+      'the engine is untouched by the export (3 slides)');
+  } finally { await ctx.close(); }
+};
+
 // ── the rest of the inline controls ──────────────────────────────────────────────────────
 
 // A Design-tab click whose effect is the CURRENT slide's background record.
@@ -163,6 +208,14 @@ const CONTROLS = [
       : { key: 'File:cmd-export-html', verdict: 'gap',
           effect: 'GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck' },
     probe: DS ? cmdExportHtmlDs : fileRefusal('cmd-export-html', 'exportHtml —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-odp', verdict: 'proved',
+          effect: 'docserver-backed ODP export: the LIVE server\'s chain pptx→wo-presentation→odp (the fleet\'s only ODF presentation serializer — the engine writes pptx only) converts the app\'s own serialized 3-slide deck and presentation.odp downloads — the probe proves the BYTES (PK zip, stored mimetype application/vnd.oasis.opendocument.presentation, inflated content.xml carrying 3 draw:pages + the deck\'s own texts QUARTERLY REVIEW / Q1 Results / THANKS!, status names the same byte count), engine untouched' }
+      : { key: 'File:cmd-export-odp', verdict: 'gap',
+          effect: 'GAP: ODP export needs the docserver conversion chain pptx→wo-presentation→odp (no docserver on the static gate, and the engine has no ODP serializer of its own) — the probe asserts the honest refusal and an untouched 3-slide deck' },
+    probe: DS ? cmdExportOdpDs : fileRefusal('cmd-export-odp', 'exportOdp —'),
   },
 
   // ── Design: background records, slide size, transition ──
@@ -318,7 +371,7 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
 
   if (!want) {
     L.writeResults(
-      'presentation-leptos EFFECT results — one probe per command-bar control (33). Each probe ' +
+      'presentation-leptos EFFECT results — one probe per command-bar control (34). Each probe ' +
       'sets the state the control needs through window.woSetup (the app\'s own op paths), drives ' +
       'the control through the REAL bus (a click / selectOption), and reads the RESULT out of the ' +
       'engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). ' +
