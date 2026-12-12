@@ -822,6 +822,87 @@ mod tests {
     }
 
     #[test]
+    fn charts_arm_reports_the_draw_order_z_selection_and_groups() {
+        let ctx = ctx();
+        seed(&ctx, 0, 0, "Sales");
+        seed(&ctx, 1, 0, "2");
+        seed(&ctx, 2, 0, "3");
+        let bus = crate::ops::build_bus().expect("bus builds");
+        seed(&ctx, 5, 4, "7"); // E6 numbers itself: the anchor's used-block read needs a value
+        for (name, at) in [
+            ("insertColumnChart", (0u32, 0u32)),
+            ("insertLineChart", (5u32, 4u32)),
+        ] {
+            ctx.active.set(at);
+            match bus.exec(&Command::new(name), &ctx) {
+                Some(Ok(_)) => {}
+                other => panic!("{name} should work over the data block: {other:?}"),
+            }
+        }
+        let c = read("charts", &ctx);
+        assert_eq!(c["draw_order"], json!(["A1", "E6"]), "the list order IS the draw order");
+        assert_eq!(c["charts"][0]["z"], 0, "z 0 = painted first (back)");
+        assert_eq!(c["charts"][1]["z"], 1);
+        assert_eq!(c["selected"], json!([]), "nothing selected yet");
+        assert!(c["object_layer"].as_str().unwrap_or_default().contains("draw order"));
+        // Arrange through the REAL bus: select via the setup arm, bring the back
+        // chart forward, read the flipped order back.
+        ok_setup("chart-sel A1", &ctx);
+        assert_eq!(read("charts", &ctx)["selected"], json!(["A1"]));
+        match bus.exec(&Command::new("bringForward"), &ctx) {
+            Some(Ok(_)) => {}
+            other => panic!("bringForward should move the selected chart: {other:?}"),
+        }
+        let moved = read("charts", &ctx);
+        assert_eq!(moved["draw_order"], json!(["E6", "A1"]), "the z-move is observable");
+        assert_eq!(moved["charts"][0]["anchor"], "E6", "the probe lists in draw order");
+        assert_eq!(moved["charts"][0]["z"], 0);
+        assert_eq!(moved["charts"][1]["z"], 1);
+        assert_eq!(moved["charts"][1]["anchor"], "A1");
+        // Group + read the group back; the group tag rides each member.
+        ok_setup("chart-sel E6+A1", &ctx);
+        match bus.exec(&Command::new("groupObjects"), &ctx) {
+            Some(Ok(_)) => {}
+            other => panic!("groupObjects should group the selection: {other:?}"),
+        }
+        let grouped = read("charts", &ctx);
+        assert_eq!(grouped["groups"][0]["id"], "g1");
+        assert_eq!(grouped["groups"][0]["members"], json!(["E6", "A1"]));
+        assert_eq!(grouped["charts"][0]["group"], "g1", "the member carries its group");
+        // Reset clears the whole object layer state (selection + groups too).
+        ok_setup("reset", &ctx);
+        let empty = read("charts", &ctx);
+        assert_eq!(empty["draw_order"], json!([]));
+        assert_eq!(empty["groups"], json!([]));
+        assert_eq!(empty["selected"], json!([]));
+    }
+
+    #[test]
+    fn chart_sel_setup_resolves_anchors_on_the_active_sheet_and_refuses_honestly() {
+        let ctx = ctx();
+        seed(&ctx, 0, 0, "9");
+        ctx.active.set((0, 0));
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new("insertColumnChart"), &ctx)
+        {
+            Some(Ok(_)) => {}
+            other => panic!("insertColumnChart should work: {other:?}"),
+        }
+        // A chart-less anchor refuses with the reason (never a guess).
+        let why = setup("chart-sel C3", &ctx);
+        assert!(why.contains("no chart anchored at C3"), "{why}");
+        // A bad ref refuses.
+        let why = setup("chart-sel 3B", &ctx);
+        assert!(why.contains("not an A1"), "{why}");
+        // The real anchor selects; `none` clears.
+        ok_setup("chart-sel A1", &ctx);
+        assert_eq!(read("charts", &ctx)["selected"], json!(["A1"]));
+        ok_setup("chart-sel none", &ctx);
+        assert_eq!(read("charts", &ctx)["selected"], json!([]));
+    }
+
+    #[test]
     fn cell_arm_reads_one_cell_and_reports_empty_cells() {
         let ctx = ctx();
         seed(&ctx, 1, 1, "hello");

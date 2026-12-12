@@ -429,6 +429,8 @@ impl AppCtx {
             let layer = raster::GridLayer {
                 wrapped: ctx.wrapped.get_untracked(),
                 sparks: ctx.sparks.get_untracked(),
+                charts: ctx.charts.get_untracked(),
+                chart_sel: ctx.chart_sel.get_untracked(),
             };
             ctx.doc
                 .with_untracked(|d| raster::sheet_rgba(d, page as usize, w, h, &view, &layer))
@@ -3251,6 +3253,8 @@ mod tests {
         // interior only — the selection box borders are ink in BOTH paints.
         let wb = wb_of(&ctx);
         let layer_wrapped = raster::GridLayer {
+            charts: vec![],
+            chart_sel: vec![],
             wrapped: ctx.wrapped.get_untracked(),
             sparks: vec![],
         };
@@ -3309,7 +3313,7 @@ mod tests {
         // The raster actually draws the chart inside the cell: with a sparkline the cell
         // box gains ink the plain paint does not have.
         let wb = wb_of(&ctx);
-        let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone() };
+        let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone(), charts: vec![], chart_sel: vec![] };
         let (lw, lh) = raster::layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
         let view = raster::GridView { active: (1, 0), range: None, gridlines: false };

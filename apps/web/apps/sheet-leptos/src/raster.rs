@@ -33,8 +33,9 @@ pub struct GridView {
     pub gridlines: bool,
 }
 
-/// The app's render layer: wrapped cells + sparklines. `wo-sheet` has no field for either
-/// (no wrap on `CellStyle`, no sparkline model), so the app carries them and hands them to
+/// The app's render layer: wrapped cells + sparklines + the chart object layer.
+/// `wo-sheet` has no field for any of these (no wrap on `CellStyle`, no
+/// sparkline model, no drawing part), so the app carries them and hands them to
 /// the raster here — one borrow per paint, no state of the raster's own.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct GridLayer {
@@ -42,7 +43,226 @@ pub struct GridLayer {
     pub wrapped: BTreeSet<(usize, u32, u32)>,
     /// The sparklines to draw inside their cells.
     pub sparks: Vec<crate::ops::Spark>,
+    /// The sheet's object layer: the session charts, in the session list's
+    /// order — THE LIST ORDER IS THE DRAW ORDER (index 0 paints first = back).
+    pub charts: Vec<crate::charts::SheetChart>,
+    /// The selected chart ids (the arrange selection — a double border).
+    pub chart_sel: Vec<u64>,
 }
+
+/// The per-kind accent the chart box paints in (the glyph + border). Distinct
+/// per kind so the z-order tests can tell WHICH chart won an overlap.
+fn chart_accent(kind: crate::wo_chart_model::ChartKind) -> (u8, u8, u8) {
+    use crate::wo_chart_model::ChartKind as K;
+    match kind {
+        K::Column => (0x2e, 0x75, 0xb6), // blue
+        K::Bar => (0x70, 0x30, 0xa0),    // purple
+        K::Line => (0x54, 0x82, 0x35),   // green
+        K::Area => (0xbf, 0x8f, 0x00),   // dark gold
+        K::Pie => (0xc5, 0x5a, 0x11),    // orange
+        K::Scatter => (0x00, 0x70, 0xc0), // sky
+        // Radar/Doughnut have no sheet verb; they still paint (radar as a line
+        // glyph, doughnut as a pie) so every ChartKind renders.
+        K::Radar => (0x37, 0x5e, 0x97),   // steel
+        K::Doughnut => (0x9d, 0x4a, 0x0e), // deep orange
+    }
+}
+
+/// One floating chart, painted into its `CHART_COLS × CHART_ROWS` box from the
+/// anchor: opaque white fill (a floating object COVERS the cells it floats
+/// over), an accent border (double when selected), and a real kind glyph of the
+/// chart's first series. The caller paints in list order — later charts cover
+/// earlier ones where boxes overlap, which is exactly the z-order the arrange
+/// verbs permute.
+fn paint_chart(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    chart: &crate::charts::SheetChart,
+    selected: bool,
+    sel_c: (u8, u8, u8),
+) {
+    if x1 <= x0 + 1 || y1 <= y0 + 1 {
+        return; // a thumbnail sliver still paints the rest of the layer honestly
+    }
+    let white = (255, 255, 255);
+    fill_rect(buf, w, h, x0, y0, x1, y1, white);
+    let accent = chart_accent(chart.kind());
+    let border_c = if selected { sel_c } else { accent };
+    stroke_rect(buf, w, h, x0, y0, x1, y1, border_c);
+    if selected {
+        stroke_rect(buf, w, h, x0 + 1, y0 + 1, x1 - 1, y1 - 1, border_c);
+    }
+    // The glyph: the first series' values (a chart without series paints its
+    // box honestly — the border alone is the object).
+    let values: Vec<f64> = chart
+        .chart
+        .series
+        .first()
+        .map(|s| s.data.iter().map(|p| p.value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if values.is_empty() {
+        return;
+    }
+    let pad = 3i64;
+    let (gx0, gy0, gx1, gy1) = (x0 + pad, y0 + pad, x1 - pad, y1 - pad);
+    if gx1 <= gx0 || gy1 <= gy0 {
+        return;
+    }
+    use crate::wo_chart_model::ChartKind as K;
+    match chart.kind() {
+        K::Column => draw_spark_columns(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Bar => draw_chart_bars(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Line => draw_spark_line(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Area => draw_chart_area(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Pie => draw_chart_pie(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Scatter => draw_chart_scatter(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Radar => draw_spark_line(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+        K::Doughnut => draw_chart_pie(buf, w, h, gx0, gy0, gx1, gy1, &values, accent),
+    }
+}
+
+/// A bar chart's glyph: horizontal bars, one per value (OO's `bar` = horizontal).
+fn draw_chart_bars(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    let n = values.len();
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let scale = if max > 0.0 { max } else { 1.0 };
+    let band = (y1 - y0) as f64 / n as f64;
+    for (i, v) in values.iter().enumerate() {
+        let by = y0 + (band * i as f64).round() as i64;
+        let bh = (band.round() as i64).max(1).saturating_sub(1);
+        let bw = ((x1 - x0) as f64 * (v / scale)).round() as i64;
+        fill_rect(buf, w, h, x0, by, x0 + bw.max(1), (by + bh).min(y1), c);
+    }
+}
+
+/// An area chart's glyph: the line, plus the fill under it (the series is the
+/// region, not just the polyline).
+fn draw_chart_area(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    draw_spark_line(buf, w, h, x0, y0, x1, y1, values, c);
+    let n = values.len();
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let span = (max - min).max(1.0);
+    let iw = (x1 - x0) as f64;
+    for px in 0..=(x1 - x0) {
+        let t = if n <= 1 {
+            0.0
+        } else {
+            px as f64 / iw * (n - 1) as f64
+        };
+        let i = t.floor() as usize;
+        let j = (i + 1).min(n - 1);
+        let frac = t - i as f64;
+        let v = values[i] * (1.0 - frac) + values[j] * frac;
+        let y = y1 - ((y1 - y0) as f64 * ((v - min) / span)).round() as i64;
+        fill_rect(buf, w, h, x0 + px, y.max(y0), x0 + px, y1, c);
+    }
+}
+
+/// A pie chart's glyph: a filled disc, wedges sized by the value shares
+/// (alternating the accent and a lighter tint so the slices read).
+fn draw_chart_pie(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    let total: f64 = values.iter().sum();
+    if total <= 0.0 {
+        return;
+    }
+    let cx = (x0 + x1) as f64 / 2.0;
+    let cy = (y0 + y1) as f64 / 2.0;
+    let r = ((x1 - x0).min(y1 - y0)) as f64 / 2.0;
+    let tint = (c.0.min(255 - 60) + 60, c.1.min(255 - 60) + 60, c.2.min(255 - 60) + 60);
+    let two_pi = std::f64::consts::TAU;
+    let mut bounds = Vec::new();
+    let mut acc = 0.0;
+    for v in values {
+        bounds.push((acc / total, (acc + v) / total));
+        acc += v;
+    }
+    let ri = r.round() as i64;
+    for dy in -ri..=ri {
+        for dx in -ri..=ri {
+            let d2 = (dx * dx + dy * dy) as f64;
+            if d2 > r * r {
+                continue;
+            }
+            let mut ang = (-dy as f64).atan2(dx as f64); // 12 o'clock start, clockwise
+            if ang < 0.0 {
+                ang += two_pi;
+            }
+            let frac = ang / two_pi;
+            let color = bounds
+                .iter()
+                .find(|(a, b)| frac >= *a && frac < *b)
+                .map(|_| c)
+                .unwrap_or(tint);
+            let px = cx.round() as i64 + dx;
+            let py = cy.round() as i64 + dy;
+            put(buf, w, h, px, py, color);
+        }
+    }
+}
+
+/// A scatter chart's glyph: one 2×2 dot per value at its (index, value) spot.
+fn draw_chart_scatter(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    values: &[f64],
+    c: (u8, u8, u8),
+) {
+    let n = values.len();
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let span = (max - min).max(1.0);
+    let iw = (x1 - x0) as f64;
+    for (i, v) in values.iter().enumerate() {
+        let px = x0 + (if n <= 1 { iw / 2.0 } else { iw * i as f64 / (n - 1) as f64 }).round() as i64;
+        let py = y1 - ((y1 - y0) as f64 * ((v - min) / span)).round() as i64;
+        fill_rect(buf, w, h, px - 1, py - 1, px + 1, py + 1, c);
+    }
+}
+
+/// One pixel, bounds-checked — the file's own [`put`] with RGBA stride; the
+/// painters use `put`/`fill_rect` directly.
+
 
 /// Visible sheet extent: the used block plus a margin of empty grid, capped so a huge
 /// foreign sheet still paints. `(cols, rows)`.
@@ -666,6 +886,25 @@ pub fn sheet_rgba(
         }
     }
 
+    // The sheet's object layer: the session charts float at their anchors,
+    // painted in LIST order — the list order IS the draw order (index 0 = back).
+    // Each box fills opaquely, so where boxes overlap the higher z covers the
+    // lower: a z-move is a pixel claim, pinned by the host tests below.
+    let page_charts: Vec<&crate::charts::SheetChart> = layer
+        .charts
+        .iter()
+        .filter(|c| c.sheet == page)
+        .collect();
+    for chart in page_charts {
+        let (r1, c1, r2, c2) = crate::charts::chart_box(chart.anchor);
+        let x0 = head_w + (c1 as f64 * COL_W * sx).round() as i64;
+        let y0 = head_h + (r1 as f64 * ROW_H * sy).round() as i64;
+        let x1 = head_w + ((c2 + 1) as f64 * COL_W * sx).round() as i64;
+        let y1 = head_h + ((r2 + 1) as f64 * ROW_H * sy).round() as i64;
+        let selected = layer.chart_sel.contains(&chart.id);
+        paint_chart(&mut buf, w, h, x0, y0, x1, y1, chart, selected, sel_c);
+    }
+
     // Selection: the range boxed light, the active cell boxed bold blue.
     let box_of = |r1: u32, c1: u32, r2: u32, c2: u32| {
         (
@@ -832,5 +1071,154 @@ mod tests {
         assert_eq!(rgba.len(), 320 * 160 * 4);
         let non_white = rgba.chunks_exact(4).filter(|p| p[0] != 255).count();
         assert!(non_white > 50, "a thumbnail is not blank ({non_white})");
+    }
+
+    // ── the chart object layer ──────────────────────────────────────────────
+
+    use crate::wo_chart_model::{Chart, ChartKind};
+
+    /// A numeric sheet + one chart (the object layer's fixture).
+    fn chart_at(kind: ChartKind, anchor: (u32, u32)) -> crate::charts::SheetChart {
+        let mut s = Sheet::new("S");
+        s.set_cell(0, 0, Cell::with_text("v"));
+        for r in 1..4u32 {
+            s.set_cell(r, 0, Cell::with_num(f64::from(r + 1)));
+        }
+        crate::charts::SheetChart::for_range(&s, 0, kind, anchor, (0, 0, 3, 0), "t")
+    }
+
+    /// The pixel at device `(x, y)` of a full-scale paint (sx = sy = 1).
+    fn px_at(rgba: &[u8], w: u32, x: i64, y: i64) -> [u8; 4] {
+        let i = (y as u32 * w + x as u32) as usize * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    fn cell_x(c: u32) -> i64 {
+        (HEAD_W + f64::from(c) * COL_W).round() as i64
+    }
+
+    fn cell_y(r: u32) -> i64 {
+        (HEAD_H + f64::from(r) * ROW_H).round() as i64
+    }
+
+    fn full_scale(wb: &Workbook, layer: &GridLayer) -> (Vec<u8>, u32, u32) {
+        let (lw, lh) = layout_size(&wb.sheets[0]);
+        let (w, h) = (lw as u32, lh as u32);
+        let view = GridView { active: (20, 10), range: None, gridlines: false };
+        (sheet_rgba(wb, 0, w, h, &view, layer).expect("paints"), w, h)
+    }
+
+    #[test]
+    fn a_chart_paints_opaquely_at_its_anchor_and_each_kind_paints_its_glyph() {
+        let mut wb = Workbook::default();
+        wb.add_sheet(Sheet::new("S"));
+        for (kind, label) in [
+            (ChartKind::Column, "column"),
+            (ChartKind::Bar, "bar"),
+            (ChartKind::Line, "line"),
+            (ChartKind::Area, "area"),
+            (ChartKind::Pie, "pie"),
+            (ChartKind::Scatter, "scatter"),
+        ] {
+            let chart = chart_at(kind, (0, 0));
+            let layer = GridLayer { charts: vec![chart.clone()], chart_sel: vec![], ..Default::default() };
+            let (rgba, w, _h) = full_scale(&wb, &layer);
+            let accent = chart_accent(kind);
+            // The border: the box's top edge at the anchor is the accent.
+            let border = px_at(&rgba, w, cell_x(0) + 10, cell_y(0));
+            assert_eq!(
+                [border[0], border[1], border[2]],
+                [accent.0, accent.1, accent.2],
+                "{label}: the chart box border is the kind accent at the anchor"
+            );
+            // The glyph: accent ink INSIDE the box (pad from the border).
+            let ink = (1..(COL_W as i64 * 4) - 2)
+                .flat_map(|dx| (1..(ROW_H as i64 * 8) - 2).map(move |dy| (dx, dy)))
+                .filter(|(dx, dy)| {
+                    let p = px_at(&rgba, w, cell_x(0) + dx, cell_y(0) + dy);
+                    [p[0], p[1], p[2]] == [accent.0, accent.1, accent.2]
+                })
+                .count();
+            assert!(ink > 10, "{label}: the glyph paints accent ink inside the box ({ink})");
+        }
+    }
+
+    #[test]
+    fn the_draw_order_is_the_paint_order_where_boxes_overlap_a_z_move_flips_ink() {
+        let mut wb = Workbook::default();
+        wb.add_sheet(Sheet::new("S"));
+        let col = chart_at(ChartKind::Column, (0, 0)); // box A1:D8
+        let line = chart_at(ChartKind::Line, (2, 2)); // box C3:F10 — overlaps C3:D8
+        let line_accent = chart_accent(ChartKind::Line);
+        // The overlap sample: C3's TOP border over column D — inside A1's box.
+        let (x, y) = (cell_x(3) + 10, cell_y(2));
+        // Line chart on top (later in the list): its border shows there.
+        let top = GridLayer { charts: vec![col.clone(), line.clone()], chart_sel: vec![], ..Default::default() };
+        let (rgba, w, _) = full_scale(&wb, &top);
+        let sample = px_at(&rgba, w, x, y);
+        assert_eq!(
+            [sample[0], sample[1], sample[2]],
+            [line_accent.0, line_accent.1, line_accent.2],
+            "the LATER list entry paints over the earlier one in the overlap"
+        );
+        // The z-order flipped (a send-backward on the line chart): the column
+        // chart paints LAST now, its opaque box erases the line chart's border
+        // from the overlap.
+        let flipped = GridLayer { charts: vec![line.clone(), col.clone()], chart_sel: vec![], ..Default::default() };
+        let (rgba, w, _) = full_scale(&wb, &flipped);
+        let p = px_at(&rgba, w, x, y);
+        assert_ne!(
+            [p[0], p[1], p[2]],
+            [line_accent.0, line_accent.1, line_accent.2],
+            "after the flip the line chart's border is COVERED in the overlap"
+        );
+        assert_eq!([p[0], p[1], p[2]], [255, 255, 255], "the column chart's opaque box won");
+    }
+
+    #[test]
+    fn charts_on_other_pages_do_not_paint_here_and_a_selection_gets_a_double_border() {
+        let mut wb = Workbook::default();
+        wb.add_sheet(Sheet::new("S"));
+        wb.add_sheet(Sheet::new("T"));
+        let chart = chart_at(ChartKind::Column, (0, 0));
+        let id = chart.id;
+        let sel_blue = parse_color("#2b579a").expect("sel color parses");
+        // A sheet-2 chart never paints page 1.
+        let elsewhere = GridLayer {
+            charts: vec![{
+                let mut c = chart.clone();
+                c.sheet = 1;
+                c
+            }],
+            chart_sel: vec![id],
+            ..Default::default()
+        };
+        let (rgba, w, _) = full_scale(&wb, &elsewhere);
+        let interior = px_at(&rgba, w, cell_x(1) + 30, cell_y(1) + 10);
+        assert_eq!(
+            [interior[0], interior[1], interior[2]],
+            [255, 255, 255],
+            "sheet 2's chart is not on page 1 (where its box would be: blank grid)"
+        );
+        // Selected: the double border — both the box edge and its inset are the
+        // selection blue.
+        let selected = GridLayer { charts: vec![chart.clone()], chart_sel: vec![id], ..Default::default() };
+        let (rgba, w, _) = full_scale(&wb, &selected);
+        let outer = px_at(&rgba, w, cell_x(0) + 10, cell_y(0));
+        let inner = px_at(&rgba, w, cell_x(0) + 10, cell_y(0) + 1);
+        assert_eq!([outer[0], outer[1], outer[2]], [sel_blue.0, sel_blue.1, sel_blue.2], "the selected chart's outer border");
+        assert_eq!([inner[0], inner[1], inner[2]], [sel_blue.0, sel_blue.1, sel_blue.2], "the selected chart's inner border");
+        // Unselected: the inset is the white fill, not a border.
+        let plain = GridLayer { charts: vec![chart.clone()], chart_sel: vec![], ..Default::default() };
+        let (rgba, w, _) = full_scale(&wb, &plain);
+        let inner = px_at(&rgba, w, cell_x(0) + 10, cell_y(0) + 1);
+        let outer = px_at(&rgba, w, cell_x(0) + 10, cell_y(0));
+        assert_eq!(
+            [inner[0], inner[1], inner[2]],
+            [255, 255, 255],
+            "an unselected chart has a single border"
+        );
+        let ca = chart_accent(ChartKind::Column);
+        assert_eq!([outer[0], outer[1], outer[2]], [ca.0, ca.1, ca.2]);
     }
 }
