@@ -144,7 +144,8 @@ fn download_blob(bytes: &[u8], filename: &str, mime: &str) -> Result<(), String>
     Ok(())
 }
 
-/// The whole frame: command bar (the React toolbar's 33 commands), status line, the shell's
+/// The whole frame: command bar (the React toolbar's 33 commands + the matrix-reachable
+/// ODP export), status line, the shell's
 /// page canvas driven by the LOCAL raster adapter, the slide list (LeftMenu parity), the
 /// slide-text editor panel (SlideTextEditor parity), click-to-select.
 fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
@@ -272,6 +273,46 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
                                     }
                                 }
                                 Err(e) => format!("exportHtml — {e}"),
+                            }
+                        }
+                    };
+                    ctx.status.set(note);
+                });
+            }
+            // Export ODP through the docserver: the router chains pptx → wo-presentation →
+            // odp (the fleet's only ODF presentation serializer — the engine writes pptx
+            // only), so the app sends its canonical pptx and the matrix decides, the word
+            // app's rule. No docserver → the honest refusal, never a client-side fake.
+            "exportOdp" => {
+                let ctx = ctx_file.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let note = match ctx.serialize() {
+                        Err(e) => format!("exportOdp — {e}"),
+                        Ok(bytes) => {
+                            match wo_editor_shell::app_frame::export_document(
+                                &base, "pptx", "odp", &bytes,
+                            )
+                            .await
+                            {
+                                Ok(out) => {
+                                    let fname = "presentation.odp";
+                                    match download_blob(
+                                        &out,
+                                        fname,
+                                        "application/vnd.oasis.opendocument.presentation",
+                                    ) {
+                                        Ok(()) => format!(
+                                            "exportOdp ok — docserver converted {} → {} bytes (downloaded as {fname})",
+                                            bytes.len(),
+                                            out.len()
+                                        ),
+                                        Err(e) => format!(
+                                            "exportOdp — converted to {} bytes but the download failed: {e}",
+                                            out.len()
+                                        ),
+                                    }
+                                }
+                                Err(e) => format!("exportOdp — {e}"),
                             }
                         }
                     };

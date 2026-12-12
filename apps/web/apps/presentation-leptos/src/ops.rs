@@ -1,5 +1,6 @@
 //! The app's command layer: one [`AppCtx`] (all state as signals), the six
-//! [`wo_editor_shell::command_bus::OpModule`]s that own the React toolbar's 33-command set,
+//! [`wo_editor_shell::command_bus::OpModule`]s that own the React toolbar's 33-command set
+//! plus the ODP export the conversion matrix reaches (pptx → wo-presentation → odp),
 //! and the [`wo_editor_shell::app_frame::BarTab`] spec that drives it.
 //!
 //! The invariant the word app generalized (ADR-F4, enforced by [`CommandBus::audit`]): the
@@ -1094,11 +1095,11 @@ fn toggle_bool(
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
 
-pub const FILE_OWNED: &[&str] = &["newDocument", "saveDocument", "exportHtml", "exportPptx"];
+pub const FILE_OWNED: &[&str] = &["newDocument", "saveDocument", "exportHtml", "exportOdp", "exportPptx"];
 
 fn file_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
-        "newDocument" | "saveDocument" | "exportHtml" | "exportPptx" => Some(Err(
+        "newDocument" | "saveDocument" | "exportHtml" | "exportOdp" | "exportPptx" => Some(Err(
             "the file verbs are async docserver round-trips — this sync fallback exists only so the bus's ownership covers the bar (lib.rs dispatches them before the bus)".to_string(),
         )),
         _ => None,
@@ -1177,6 +1178,7 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-save", "Save", "saveDocument"),
                 BarControl::separator(),
                 BarControl::button("cmd-export-html", "Export HTML", "exportHtml"),
+                BarControl::button("cmd-export-odp", "Export ODP", "exportOdp"),
                 BarControl::button("cmd-export-pptx", "Download PPTX", "exportPptx"),
             ],
         },
@@ -1317,7 +1319,7 @@ mod tests {
             audit.unowned_dispatched,
             audit.owned_undispatched
         );
-        assert_eq!(dispatched.len(), 33, "the bar ships the 33 React commands");
+        assert_eq!(dispatched.len(), 34, "the bar ships the React 33 commands + the ODP export the conversion matrix reaches");
     }
 
     #[test]
@@ -1340,7 +1342,7 @@ mod tests {
             bus.exec(&Command::new("makeCoffee"), &ctx).is_none(),
             "unowned commands must fall through, not fake"
         );
-        for name in ["newDocument", "saveDocument", "exportHtml", "exportPptx"] {
+        for name in ["newDocument", "saveDocument", "exportHtml", "exportOdp", "exportPptx"] {
             let res = bus
                 .exec(&Command::new(name), &ctx)
                 .unwrap_or_else(|| panic!("{name} must be owned"));
