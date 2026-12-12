@@ -62,9 +62,15 @@ fn command_kind(command: &str) -> Option<(ChartKind, &'static str)> {
 }
 
 /// One chart anchored in the workbook: the wo-chart model plus where it sits
-/// and which range fed it.
+/// and which range fed it. The `id` is the object layer's identity: arrange
+/// moves anchors (align) and z-positions (the list order), so selection and
+/// group membership key on the id, never on the anchor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetChart {
+    /// The object-layer id — unique among the session's charts, stable while
+    /// the chart exists (`0` = not yet registered; `charts_exec` stamps the
+    /// real id on every insert).
+    pub id: u64,
     /// The sheet the chart sits on (an index into the workbook's sheets).
     pub sheet: usize,
     /// The cell the chart is anchored at, 0-based `(row, col)`.
@@ -73,6 +79,22 @@ pub struct SheetChart {
     pub source: (u32, u32, u32, u32),
     /// The chart model itself: kind, series, title, axes, legend.
     pub chart: Chart,
+}
+
+/// The floating-object footprint: a chart floats over `CHART_COLS × CHART_ROWS`
+/// cells from its anchor (the on-canvas box the raster paints and the arrange
+/// verbs treat as the object's extent — OO Calc's placed charts float the same way).
+pub const CHART_COLS: u32 = 4;
+pub const CHART_ROWS: u32 = 8;
+
+/// The chart's box `(r1, c1, r2, c2)` — anchor cell through anchor+footprint.
+pub fn chart_box(anchor: (u32, u32)) -> (u32, u32, u32, u32) {
+    (
+        anchor.0,
+        anchor.1,
+        anchor.0 + CHART_ROWS - 1,
+        anchor.1 + CHART_COLS - 1,
+    )
 }
 
 impl SheetChart {
@@ -91,11 +113,17 @@ impl SheetChart {
         chart.title = Some(ChartTitle::new(title));
         chart.series = chart_series(sheet, source);
         Self {
+            id: 0,
             sheet: sheet_idx,
             anchor,
             source,
             chart,
         }
+    }
+
+    /// The object-layer id (unique among the session's charts).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The chart's kind — what a probe reads back. `ChartKind` serializes
@@ -176,7 +204,7 @@ pub fn charts_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>
             .get(sheet_idx)
             .map(|s| SheetChart::for_range(s, sheet_idx, kind, at, src, &title))
     });
-    let Some(chart) = built else {
+    let Some(mut chart) = built else {
         return Some(Err(format!("sheet {sheet_idx} does not exist — nothing to chart")));
     };
     if chart.point_count() == 0 {
@@ -184,6 +212,16 @@ pub fn charts_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>
             "no numeric values in {src_label} — a {label} needs numbers to chart"
         )));
     }
+    // Stamp the object-layer id: unique among the session's charts (max + 1),
+    // stable once stamped — arrange selection and groups key on it.
+    chart.id = ctx
+        .charts
+        .get_untracked()
+        .iter()
+        .map(|c| c.id)
+        .max()
+        .unwrap_or(0)
+        + 1;
     let (series, points) = (chart.series_count(), chart.point_count());
     let replaced = ctx
         .charts
@@ -436,14 +474,17 @@ mod tests {
     }
 
     #[test]
-    fn the_charts_module_is_registered_and_the_stub_list_dropped_the_six() {
+    fn the_charts_module_is_registered_and_arrange_never_swallowed_the_six() {
         let bus: CommandBus<AppCtx> = crate::ops::build_bus().expect("bus builds");
-        for name in CHART_OWNED {
+        for &name in CHART_OWNED {
             assert!(
-                !crate::ops::STUB_OWNED.contains(name),
-                "{name} must not stay a stub"
+                !crate::arrange::ARRANGE_OWNED.contains(&name),
+                "{name} belongs to the charts module, never to arrange"
+            );
+            assert!(
+                bus.exec(&Command::new(name), &ctx()).is_some(),
+                "{name} is owned by some module"
             );
         }
-        let _ = bus; // build_bus itself audited bar-vs-bus elsewhere; ownership is the point here
     }
 }

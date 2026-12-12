@@ -10,9 +10,10 @@
 //!   Untouched by this app.
 //! * THIS app — the format brain: the local xlsx↔engine adapter ([`xlsx`]), the LOCAL grid
 //!   rasterizer ([`raster`]), the command meanings ([`ops`]), the sheet tab strip, the
-//!   session charts ([`charts`], over the wo-chart model), and the
-//!   wasm wiring below (boot, file verbs, click-to-select).
+//!   session charts ([`charts`], over the wo-chart model), the arrange verbs over that
+//!   chart layer ([`arrange`]), and the wasm wiring below (boot, file verbs, click-to-select).
 
+mod arrange;
 mod charts;
 
 // The wo-chart MODEL, compiled from its real source — `core/crates/wo-chart/src/model.rs`,
@@ -229,11 +230,41 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
             } else {
                 ctx_click.range.set(None);
             }
-            status.set(if value.is_empty() {
-                format!("selected {label} (empty cell)")
-            } else {
-                format!("selected {label} = {value}")
+            // Click a chart's anchor cell → that floating object is selected
+            // (the arrange verbs' UI path); any other click clears the chart
+            // selection. Multi-select goes through woSetup("chart-sel A1+E1"),
+            // the same shape as the app's accepted `range A1:B2` setup.
+            let chart_hit = ctx_click.charts.get_untracked().iter().find_map(|ch| {
+                (ch.sheet == page && ch.anchor == (r, c)).then_some(ch.id)
             });
+            let note = match chart_hit {
+                Some(id) => {
+                    ctx_click.chart_sel.set(vec![id]);
+                    let z = ctx_click
+                        .charts
+                        .get_untracked()
+                        .iter()
+                        .filter(|ch| ch.sheet == page)
+                        .position(|ch| ch.id == id)
+                        .unwrap_or(0);
+                    if value.is_empty() {
+                        format!("selected {label} (empty cell) — the chart anchored here is selected (z {z})")
+                    } else {
+                        format!("selected {label} = {value} — the chart anchored here is selected (z {z})")
+                    }
+                }
+                None => {
+                    if !ctx_click.chart_sel.get_untracked().is_empty() {
+                        ctx_click.chart_sel.set(vec![]);
+                    }
+                    if value.is_empty() {
+                        format!("selected {label} (empty cell)")
+                    } else {
+                        format!("selected {label} = {value}")
+                    }
+                }
+            };
+            status.set(note);
         } else {
             status.set(format!("sheet {} has no cell at that point", page + 1));
         }
