@@ -196,7 +196,20 @@ if curl -fsS --max-time 10 "$PUBLIC_URL/word/" | grep -q 'id="root"'; then
   echo "live /word/ is the retired React editor" >&2
   exit 1
 fi
-curl -fsS --max-time 10 "$PUBLIC_URL/word/build-info.json" | grep -q "\"sha\":\"$SHA\""
+# The deployed SHA must be what the LIVE server reports. On a UI-only deploy the docserver was
+# RESTARTED a moment ago (step 3), and /health answers "ok" from a container that is still
+# coming up -- so polling /health alone lets the build-info check below race the restart and
+# read the PREVIOUS bundle. Poll the assertion itself instead: 60 x 2s is generous for a
+# container that took ~10s to come back, and a wrong sha after that is a real failure.
+for i in $(seq 1 60); do
+  live="$(curl -fsS --max-time 10 "$PUBLIC_URL/word/build-info.json" 2>/dev/null || true)"
+  if echo "$live" | grep -q "\"sha\":\"$SHA\""; then
+    echo "live build-info: $live"
+    break
+  fi
+  [ "$i" -eq 60 ] && { echo "live /word/build-info.json never reported sha $SHA (last: ${live:-none})" >&2; exit 1; }
+  sleep 2
+done
 # AI gateway: POST /ai/generate must answer 200 end-to-end (real litellm call).
 # Warn-only so a provisioned-but-down upstream never blocks the stack deploy.
 ai_status="$(curl -sS -o /tmp/deploy-ai.out -w '%{http_code}' --max-time 60 \
