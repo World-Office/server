@@ -253,7 +253,7 @@ mod fidelity_tests {
         }
     }
 
-    fn top_paragraphs<'a>(doc: &'a OdfDocument) -> Vec<&'a TextParagraph> {
+    fn top_paragraphs(doc: &OdfDocument) -> Vec<&TextParagraph> {
         let OdfContent::Text { content, .. } = &doc.content else {
             panic!("parsed document must have Text content");
         };

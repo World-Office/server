@@ -1459,9 +1459,11 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
 
             xml.push_str(" <office:master-styles>\n");
             for layout in &furniture {
-                write!(
+                // writeln! so the trailing newline lives in the macro, not the format
+                // string (clippy::write_with_newline, and -D warnings is a CI bar).
+                writeln!(
                     xml,
-                    "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\">\n",
+                    "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\">",
                     escape_xml(&layout.name)
                 )
                 .unwrap();

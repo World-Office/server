@@ -299,7 +299,7 @@ mod tests {
         let style = direct.to_style("P1", Some("Normal"));
         assert_eq!(style.family.as_deref(), Some(FAMILY_PARAGRAPH));
         assert_eq!(style.parent.as_deref(), Some("Normal"));
-        let back = paragraph_direct_from_styles(&[style.clone()], Some("P1"))
+        let back = paragraph_direct_from_styles(std::slice::from_ref(&style), Some("P1"))
             .expect("carrier must resolve");
         assert_eq!(back, direct, "paragraph carrier must survive the table");
     }

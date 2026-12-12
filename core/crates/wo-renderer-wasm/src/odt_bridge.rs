@@ -174,10 +174,12 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     // text:page-number fields) restore into body.header / body.footer, the
     // slots the insertHeaderFooter / insertPageNumber ops write.
     let (mut header, mut footer) = (None, None);
-    for layout in page_layouts
+    // find() — the loop took page_layouts[0] and broke, which is exactly what
+    // find() says (clippy::never_loop).
+    let layout = page_layouts
         .iter()
-        .filter(|l| l.header.is_some() || l.footer.is_some())
-    {
+        .find(|l| l.header.is_some() || l.footer.is_some());
+    if let Some(layout) = layout {
         header = layout.header.as_ref().map(|items| HeaderFooter {
             blocks: furniture_blocks_from_odf(items, styles, &mut hyperlink_rels, &mut rid_counter),
             style_id: None,
@@ -186,7 +188,6 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
             blocks: furniture_blocks_from_odf(items, styles, &mut hyperlink_rels, &mut rid_counter),
             style_id: None,
         });
-        break;
     }
 
     DocxBody {
@@ -872,7 +873,7 @@ impl OdfSaveCtx {
 /// DOCX paragraph properties -> paragraph-carrier values (ODF units).
 /// `None` when nothing beyond defaults is set.
 fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<ParagraphDirect> {
-    let mut direct = ParagraphDirect {
+    let direct = ParagraphDirect {
         text_align: props.alignment.map(alignment_to_odf),
         margin_left: props.indent_left.map(twips_to_cm),
         margin_right: props.indent_right.map(twips_to_cm),
