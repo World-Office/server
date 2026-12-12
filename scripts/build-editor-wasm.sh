@@ -17,6 +17,14 @@ REPO="$(git rev-parse --show-toplevel)"
 APP="$REPO/apps/web/apps/$APP_NAME"
 OUT="${2:-$APP/dist}"
 OUT="${OUT%.}"   # a trailing dot (gate-style "$$." temp names) is noise
+# Normalize BEFORE the cd into $APP: a relative staging dir is relative to the
+# CALLER's cwd (gates pass e.g. "apps/web/apps/<app>/dist" from the repo root),
+# not to the trunk cwd ($APP) — unresolved, trunk built into
+# <app>/apps/web/apps/<app>/dist and the real dist stayed empty.
+case "$OUT" in
+  /*) ;;
+  *) OUT="$PWD/$OUT" ;;
+esac
 
 command -v trunk >/dev/null 2>&1 || { echo "build-editor-wasm: trunk not on PATH (cargo install trunk)" >&2; exit 1; }
 [ -f "$APP/index.html" ] || { echo "build-editor-wasm: no trunk index.html in $APP" >&2; exit 1; }
