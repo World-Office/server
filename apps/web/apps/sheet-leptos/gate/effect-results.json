@@ -1,10 +1,10 @@
 {
-  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (arrange verbs have no floating objects; the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app serialises the workbook to ODS (wo-sheet's own writer) and sends source_format=ods (xlsx→pdf has no chain), the server's chain finder (ods → wo-spreadsheet → pdf) answers, and the sheet.pdf download's bytes carry the %PDF- magic; without the URL they assert the honest refusal.",
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the sheet's chart-object layer (draw order = list order, read back through woProbe(\"charts\")); save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app serialises the workbook to ODS (wo-sheet's own writer) and sends source_format=ods (xlsx→pdf has no chain), the server's chain finder (ods → wo-spreadsheet → pdf) answers, and the sheet.pdf download's bytes carry the %PDF- magic; without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 82,
-    "proved": 75,
-    "gap": 7
+    "proved": 82,
+    "gap": 0
   },
   "controls": {
     "Data:cmd-average": {
@@ -84,16 +84,16 @@
       "effect": "A2=Pads, B2=7 — host filled Pads, A2:B2, 2, EXACT and confirmed — cell A1 stores the VLOOKUP formula (the wo-formula evaluator has no VLOOKUP — the app evaluates the lookup at confirm time)"
     },
     "Edit:cmd-align-objects": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "charts at A1 and E5 (different rows), both selected — one click — both anchors land in column A (E5 folds left to A5), rows stay; a same-row pair would fold onto one anchor and the command refuses (one chart per anchor)"
     },
     "Edit:cmd-bring-forward": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1 charts, A1 selected — one click — the draw order flips to E1,A1 (z(A1) 0→1); the pixel claim behind it (the later entry paints over the earlier one, a z-move flips the overlap ink) is host-test-pinned in raster.rs"
     },
     "Edit:cmd-bring-front": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1,I1 charts, A1 selected — one click — A1 jumps the whole stack to the front: draw order E1,I1,A1 (with two charts indistinguishable from one step; three pins the whole-stack semantics)"
     },
     "Edit:cmd-chart-area": {
       "verdict": "proved",
@@ -132,8 +132,8 @@
       "effect": "A1=zz, C9=zz, active C9 — one click — the engine reports A1 active (the first match)"
     },
     "Edit:cmd-group": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1 grouped into g1 (members read back through the probe), then a pie in front and ONE bring-forward click on a member moves the group as one unit: draw order I1,A1,E1 with member order preserved"
     },
     "Edit:cmd-paste": {
       "verdict": "proved",
@@ -148,12 +148,12 @@
       "effect": "A1==1+1 — one click — the engine holds the literal 2, formula null"
     },
     "Edit:cmd-send-back": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1,I1 charts, I1 selected — one click — I1 jumps to the back: draw order I1,A1,E1"
     },
     "Edit:cmd-send-backward": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1 charts, E1 selected (z1) — one click — E1 steps over A1 toward the back: draw order E1,A1 (z(E1) 1→0)"
     },
     "Edit:cmd-spark-col": {
       "verdict": "proved",
@@ -172,8 +172,8 @@
       "effect": "typed A1=5 then A2=6 — one undo click — A2 is empty in the engine again, A1 still 5"
     },
     "Edit:cmd-ungroup": {
-      "verdict": "gap",
-      "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1,E1 grouped into g1 — one ungroup click on a member dissolves g1 (the probe reads groups = []), the charts keep their anchors and their draw order"
     },
     "Edit:cmd-wrap": {
       "verdict": "proved",

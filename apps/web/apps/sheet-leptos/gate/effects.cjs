@@ -116,19 +116,59 @@ const printSet = (key, id, effect) => ({
   },
 });
 
-// The honest gaps: the app refuses truthfully, the engine is untouched, and the refusal
-// names the real boundary (no floating objects, no docserver here — the six chart
-// inserts left the gap list: they are real session-held wo-chart models now).
-const honestGap = (key, id, tabName, refusal, effect) => ({
-  meta: { key, verdict: 'gap', effect },
+// The seven arrange verbs (G-SHEET-ARRANGE): REAL verbs over the sheet's object
+// layer (the session charts float at their anchors; the LIST ORDER is the draw
+// order — index 0 = back). Every probe selects charts via woSetup("chart-sel …")
+// (the app's accepted multi-select path, like `range A1:B2`), drives the REAL
+// bus with a click, and reads the RESULT — the active sheet's `draw_order`,
+// per-chart `z`, `selected` and `groups` — back through woProbe("charts").
+// The pixel claim behind draw_order (later list entry paints over the earlier
+// one where boxes overlap; a z-move flips the ink) is pinned by the host raster
+// test raster::tests::the_draw_order_is_the_paint_order_…, the same
+// model-here/pixels-there split the sparkline probes use.
+const twoCharts = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set E1 7');
+  await L.tab(page, 'Edit');
+  await L.click(page, 'cmd-chart-col'); // chart 1 @ A1
+  await L.setup(page, 'active E1');
+  await L.click(page, 'cmd-chart-line'); // chart 2 @ E1
+  const before = await L.probe(page, 'charts');
+  L.assertArr(before.draw_order, ['A1', 'E1'], 'the fixture layer: two charts, draw order A1,E1');
+};
+const threeCharts = async (page) => {
+  await twoCharts(page);
+  await L.setup(page, 'set I1 5', 'active I1');
+  await L.click(page, 'cmd-chart-pie'); // chart 3 @ I1
+  const before = await L.probe(page, 'charts');
+  L.assertArr(before.draw_order, ['A1', 'E1', 'I1'], 'the fixture layer: three charts');
+};
+// The align fixture: charts on DIFFERENT rows (A1 row 0, E5 row 4) so a left-align
+// folds the column without colliding with the one-chart-per-anchor rule.
+const alignFixture = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set E5 9');
+  await L.tab(page, 'Edit');
+  await L.click(page, 'cmd-chart-col'); // @ A1
+  await L.setup(page, 'active E5');
+  await L.click(page, 'cmd-chart-line'); // @ E5
+  const before = await L.probe(page, 'charts');
+  L.assertArr(before.draw_order, ['A1', 'E5'], 'the align fixture: charts at A1 and E5');
+};
+const arrangeProbe = (key, id, opts) => ({
+  meta: { key, verdict: 'proved', effect: opts.effect },
   probe: async (page) => {
-    await L.reset(page);
-    await L.setup(page, 'set A1 keep');
-    await L.tab(page, tabName);
+    await (opts.fixture || twoCharts)(page);
+    if (opts.prepare) await opts.prepare(page);
+    if (opts.select) {
+      await L.setup(page, `chart-sel ${opts.select}`);
+      const sel = await L.probe(page, 'charts');
+      L.assertArr(sel.selected, opts.select.split('+'), `the selection is ${opts.select} before the click`);
+    }
     const st = await L.click(page, id);
-    L.assert((st || '').includes(refusal), `the honest refusal names the gap (${String(st).slice(0, 80)})`);
-    const c = await L.cell(page, 'A1');
-    L.assert(c.raw === 'keep', 'the engine is untouched by the refused command');
+    L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+    const after = await L.probe(page, 'charts');
+    await opts.check(page, after, String(st || ''));
   },
 });
 
@@ -493,20 +533,81 @@ const CONTROLS = [
     'A1:A3 = 1,2,3 — one click — the engine holds a Column sparkline at A1 over A1:A3'),
   spark('Edit:cmd-spark-winloss', 'cmd-spark-winloss', 'Win/loss',
     'A1:A3 = 1,2,3 — one click — the engine holds a Win/loss sparkline at A1 over A1:A3'),
-  honestGap('Edit:cmd-bring-forward', 'cmd-bring-forward', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-send-backward', 'cmd-send-backward', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-bring-front', 'cmd-bring-front', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-send-back', 'cmd-send-back', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-align-objects', 'cmd-align-objects', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-group', 'cmd-group', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-ungroup', 'cmd-ungroup', 'Edit', 'arrange verbs target floating objects',
-    'GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)'),
+  // ── Edit: the seven arrange verbs (G-SHEET-ARRANGE, PATH A — REAL verbs over the
+  // sheet's object layer). OO Calc's toolbar carries these for placed images/shapes/
+  // charts; WO's sheet object layer is the session charts (the raster paints them at
+  // their anchors in list order = draw order). The probes read the moved z back.
+  arrangeProbe('Edit:cmd-bring-forward', 'cmd-bring-forward', {
+    select: 'A1',
+    effect: 'A1,E1 charts, A1 selected — one click — the draw order flips to E1,A1 (z(A1) 0→1); the pixel claim behind it (the later entry paints over the earlier one, a z-move flips the overlap ink) is host-test-pinned in raster.rs',
+    check: async (_page, after) => {
+      L.assertArr(after.draw_order, ['E1', 'A1'], 'bringForward moved A1 one step toward the front');
+      L.assert(after.charts.find((c) => c.anchor === 'A1').z === 1, 'z(A1) reads 1');
+      L.assert(after.charts.find((c) => c.anchor === 'E1').z === 0, 'z(E1) reads 0');
+    },
+  }),
+  arrangeProbe('Edit:cmd-send-backward', 'cmd-send-backward', {
+    select: 'E1',
+    effect: 'A1,E1 charts, E1 selected (z1) — one click — E1 steps over A1 toward the back: draw order E1,A1 (z(E1) 1→0)',
+    check: async (_page, after) => {
+      L.assertArr(after.draw_order, ['E1', 'A1'], 'sendBackward moved E1 one step toward the back');
+      L.assert(after.charts.find((c) => c.anchor === 'E1').z === 0, 'z(E1) reads 0');
+    },
+  }),
+  arrangeProbe('Edit:cmd-bring-front', 'cmd-bring-front', {
+    fixture: threeCharts,
+    select: 'A1',
+    effect: 'A1,E1,I1 charts, A1 selected — one click — A1 jumps the whole stack to the front: draw order E1,I1,A1 (with two charts indistinguishable from one step; three pins the whole-stack semantics)',
+    check: async (_page, after) => {
+      L.assertArr(after.draw_order, ['E1', 'I1', 'A1'], 'bringToFront moved A1 to the front of three');
+      L.assert(after.charts[after.charts.length - 1].anchor === 'A1', 'A1 is the last-painted chart');
+    },
+  }),
+  arrangeProbe('Edit:cmd-send-back', 'cmd-send-back', {
+    fixture: threeCharts,
+    select: 'I1',
+    effect: 'A1,E1,I1 charts, I1 selected — one click — I1 jumps to the back: draw order I1,A1,E1',
+    check: async (_page, after) => {
+      L.assertArr(after.draw_order, ['I1', 'A1', 'E1'], 'sendToBack moved I1 to the back of three');
+    },
+  }),
+  arrangeProbe('Edit:cmd-align-objects', 'cmd-align-objects', {
+    fixture: alignFixture,
+    select: 'A1+E5',
+    effect: 'charts at A1 and E5 (different rows), both selected — one click — both anchors land in column A (E5 folds left to A5), rows stay; a same-row pair would fold onto one anchor and the command refuses (one chart per anchor)',
+    check: async (_page, after, st) => {
+      L.assertArr(after.draw_order, ['A1', 'A5'], 'alignObjects folded E5 left to A5');
+      L.assert(st.includes('left edge — column A'), `the status names the align (${st})`);
+    },
+  }),
+  arrangeProbe('Edit:cmd-group', 'cmd-group', {
+    select: 'A1+E1',
+    effect: 'A1,E1 grouped into g1 (members read back through the probe), then a pie in front and ONE bring-forward click on a member moves the group as one unit: draw order I1,A1,E1 with member order preserved',
+    check: async (page) => {
+      const grouped = await L.probe(page, 'charts');
+      L.assert(grouped.groups.length === 1 && grouped.groups[0].id === 'g1', 'group g1 exists');
+      L.assertArr(grouped.groups[0].members, ['A1', 'E1'], 'g1 holds the selected pair');
+      // a pie chart in front of the group, then one member moves the whole group
+      await L.setup(page, 'set I1 5', 'active I1');
+      await L.click(page, 'cmd-chart-pie');
+      await L.setup(page, 'chart-sel A1');
+      await L.click(page, 'cmd-bring-forward');
+      const moved = await L.probe(page, 'charts');
+      L.assertArr(moved.draw_order, ['I1', 'A1', 'E1'], 'the group moved as one unit (member order kept)');
+    },
+  }),
+  arrangeProbe('Edit:cmd-ungroup', 'cmd-ungroup', {
+    select: 'E1',
+    prepare: async (page) => {
+      await L.setup(page, 'chart-sel A1+E1');
+      await L.click(page, 'cmd-group'); // build the group the verb dissolves
+    },
+    effect: 'A1,E1 grouped into g1 — one ungroup click on a member dissolves g1 (the probe reads groups = []), the charts keep their anchors and their draw order',
+    check: async (_page, after) => {
+      L.assert(after.groups.length === 0, 'the group is dissolved');
+      L.assertArr(after.draw_order, ['A1', 'E1'], 'anchors and draw order survive the dissolve');
+    },
+  }),
 ];
 
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
@@ -556,12 +657,14 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the ' +
       'state the control needs through window.woSetup (the app\'s own op path), drives the ' +
       'control through the REAL bus (a click / selectOption), and reads the RESULT out of the ' +
-      'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). ' +
+      'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts). ' +
       'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
       'effect does not exist in this app and the probe asserts the honest refusal instead ' +
-      '(arrange verbs have no floating objects; the six chart inserts are real session-held ' +
+      '(the six chart inserts are real session-held ' +
       'wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is ' +
-      'host-test-pinned; save/pdf need the docserver). ' +
+      'host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the ' +
+      'sheet\'s chart-object layer (draw order = list order, read back through woProbe("charts")); ' +
+      'save/pdf need the docserver). ' +
       'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
       'through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app ' +
       'serialises the workbook to ODS (wo-sheet\'s own writer) and sends source_format=ods (xlsx→pdf ' +

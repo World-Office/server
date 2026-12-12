@@ -27,6 +27,12 @@ function assert(cond, msg) {
   else { failed++; console.log(`FAIL ${msg}`); }
 }
 
+// Array equality with a readable diff (the arrange probes' draw_order checks).
+function assertArr(actual, want, msg) {
+  const got = JSON.stringify(actual ?? null);
+  assert(got === JSON.stringify(want), `${msg} (got ${got}, want ${JSON.stringify(want)})`);
+}
+
 // ── page helpers ─────────────────────────────────────────────────────────────────────────
 
 async function open(page, base) {
@@ -298,7 +304,7 @@ async function docserverPage(browser, base) {
 }
 
 module.exports = {
-  RESULTS, assert, open, status, reset, setup, tab, click, choose, probe, cell,
+  RESULTS, assert, assertArr, open, status, reset, setup, tab, click, choose, probe, cell,
   ink, fillFuncPanel, record, runControl, solo, writeResults,
   DOCSERVER_URL, preflightDocserver, installDocserverBridge,
   docserverDoc, docserverContents, docserverConvert, docserverPage,
