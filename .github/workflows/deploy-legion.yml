@@ -54,6 +54,38 @@ jobs:
           ref: ${{ inputs.ref || 'leptos-port' }}
         timeout-minutes: 10
 
+      # The five trunk workspaces carry ~17 GB of build cache between them
+      # (measured 2026-12-12: ribbon 11G, sheet 1.9G, presentation 1.5G, pdf 1.4G, visio 1.3G).
+      # actions/checkout gives a FRESH tree every run, so without this the deploy recompiles
+      # all five from scratch -- measured as 12 minutes of the 12m35s step, against ~10s for the
+      # image decision, the restart and the verification combined. One shared cache keyed on the
+      # lockfiles + sources; a miss costs one cold deploy, a hit turns 12 minutes into seconds.
+      - name: Restore the trunk build cache
+        uses: actions/cache@v4
+        with:
+          # Scoped to what the DEPLOY compiles, measured 2026-12-12: the five apps' wasm +
+          # release dirs total 5.3 GB, the cargo registry 1.6 GB. The apps' `target/debug` dirs
+          # (~7 GB in ribbon-leptos alone) are gate-test output and the deploy never touches
+          # them, and the root/core targets (33 G + 6.4 G) belong to the SERVER build, not the
+          # trunk editors — caching those would tar 40 GB to save 12 minutes.
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/web/apps/ribbon-leptos/target/wasm32-unknown-unknown
+            apps/web/apps/ribbon-leptos/target/release
+            apps/web/apps/sheet-leptos/target/wasm32-unknown-unknown
+            apps/web/apps/sheet-leptos/target/release
+            apps/web/apps/presentation-leptos/target/wasm32-unknown-unknown
+            apps/web/apps/presentation-leptos/target/release
+            apps/web/apps/visio-leptos/target/wasm32-unknown-unknown
+            apps/web/apps/visio-leptos/target/release
+            apps/web/apps/pdf-leptos/target/wasm32-unknown-unknown
+            apps/web/apps/pdf-leptos/target/release
+          key: trunk-deploy-${{ runner.os }}-${{ hashFiles('apps/web/apps/*/Cargo.lock', 'core/crates/**/*.rs', 'apps/web/apps/*/src/**/*.rs') }}
+          restore-keys: |
+            trunk-deploy-${{ runner.os }}-
+        timeout-minutes: 12
+
       - name: Deploy and verify
         env:
           OPENCLOUD_VERSION: ${{ inputs.opencloud_version || '9.2.0' }}
