@@ -138,6 +138,15 @@ pub enum DocOp {
         after_para: usize,
         cols: u8,
     },
+
+    /// Apply a paragraph/text/format op inside a table cell's `paragraphs` list.
+    /// The inner op's `para` indexes `cell.paragraphs`; its inverse is wrapped in `InCell`.
+    InCell {
+        table: usize,
+        row: usize,
+        cell: usize,
+        op: Box<DocOp>,
+    },
 }
 
 /// Error type for document operations
@@ -235,7 +244,68 @@ impl<'a> DocModel<'a> {
             DocOp::InsertSectionBreak { after_para, cols } => {
                 self.section_apply_insert_break(*after_para, *cols)
             }
+            DocOp::InCell {
+                table,
+                row,
+                cell,
+                op,
+            } => self.apply_in_cell(*table, *row, *cell, op),
         }
+    }
+
+    fn apply_in_cell(
+        &mut self,
+        table: usize,
+        row: usize,
+        cell: usize,
+        op: &DocOp,
+    ) -> Result<DocOp, DocOpError> {
+        let allowed = matches!(
+            op,
+            DocOp::InsertText { .. }
+                | DocOp::DeleteText { .. }
+                | DocOp::SplitParagraph { .. }
+                | DocOp::MergeWithPrevious { .. }
+                | DocOp::InsertParagraph { .. }
+                | DocOp::DeleteParagraph { .. }
+                | DocOp::SetParagraphProps { .. }
+                | DocOp::FormatRun { .. }
+                | DocOp::SetListLevel { .. }
+        );
+        if !allowed {
+            return Err(DocOpError::Invalid(
+                "only paragraph/text/format ops are valid inside a table cell".into(),
+            ));
+        }
+        let tc = match self.body.blocks.get_mut(table) {
+            Some(DocxBlock::Table(t)) => t
+                .rows
+                .get_mut(row)
+                .and_then(|r| r.cells.get_mut(cell))
+                .ok_or(DocOpError::TableIndexOutOfRange(table, row, cell))?,
+            _ => return Err(DocOpError::TableIndexOutOfRange(table, row, cell)),
+        };
+        let mut tmp = DocxBody::new();
+        tmp.blocks = std::mem::take(&mut tc.paragraphs)
+            .into_iter()
+            .map(DocxBlock::Paragraph)
+            .collect();
+        let res = DocModel { body: &mut tmp }.apply(op);
+        tc.paragraphs = tmp
+            .blocks
+            .into_iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let inverse = res?;
+        Ok(DocOp::InCell {
+            table,
+            row,
+            cell,
+            op: Box::new(inverse),
+        })
     }
 
     /// Typed `w:textDirection/@w:val` of a table cell (e.g. `"tbRl"`,
@@ -263,5 +333,145 @@ impl<'a> DocModel<'a> {
             .and_then(|r| r.cells.get(col))
             .ok_or(DocOpError::TableIndexOutOfRange(table, row, col))?;
         Ok(cell.text_direction())
+    }
+}
+
+#[cfg(test)]
+mod in_cell_tests {
+    use super::*;
+    use wo_ooxml::model::{DocxRun, DocxTable, DocxTableCell, DocxTableProperties, DocxTableRow};
+
+    fn body_with_table() -> DocxBody {
+        let cell = |t: &str| DocxTableCell {
+            paragraphs: vec![DocxParagraph {
+                runs: vec![DocxRun {
+                    text: t.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            column_span: 1,
+            row_span: 1,
+            width: None,
+            shading: None,
+            raw_tc_pr: None,
+        };
+        let mut body = DocxBody::new();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "lead".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Table(DocxTable {
+            rows: vec![DocxTableRow {
+                cells: vec![cell("alpha"), cell("beta")],
+                height: None,
+                is_header: false,
+            }],
+            properties: DocxTableProperties::default(),
+            raw_tbl_pr: None,
+            raw_tbl_grid: None,
+        }));
+        body
+    }
+
+    fn cell_paras(body: &DocxBody, row: usize, col: usize) -> Vec<String> {
+        let DocxBlock::Table(t) = &body.blocks[1] else {
+            panic!("expected table");
+        };
+        t.rows[row].cells[col]
+            .paragraphs
+            .iter()
+            .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn in_cell_split_merge_and_undo_roundtrip() {
+        let mut body = body_with_table();
+        let inv1 = DocModel { body: &mut body }
+            .apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 1,
+                op: Box::new(DocOp::InsertText {
+                    para: 0,
+                    char: 4,
+                    text: " gamma".into(),
+                }),
+            })
+            .unwrap();
+        assert_eq!(cell_paras(&body, 0, 1), vec!["beta gamma"]);
+
+        let inv2 = DocModel { body: &mut body }
+            .apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 1,
+                op: Box::new(DocOp::SplitParagraph { para: 0, char: 4 }),
+            })
+            .unwrap();
+        assert_eq!(cell_paras(&body, 0, 1), vec!["beta", " gamma"]);
+
+        // Undo split (MergeWithPrevious inside cell), then undo insert.
+        DocModel { body: &mut body }.apply(&inv2).unwrap();
+        assert_eq!(cell_paras(&body, 0, 1), vec!["beta gamma"]);
+        DocModel { body: &mut body }.apply(&inv1).unwrap();
+        assert_eq!(cell_paras(&body, 0, 1), vec!["beta"]);
+    }
+
+    #[test]
+    fn in_cell_error_preserves_cell_and_rejects_disallowed_inner_ops() {
+        let mut body = body_with_table();
+        // Inner op fails (char 99 out of range) — cell must stay intact.
+        let err = DocModel { body: &mut body }.apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 0,
+            op: Box::new(DocOp::InsertText {
+                para: 0,
+                char: 99,
+                text: "x".into(),
+            }),
+        });
+        assert!(err.is_err());
+        assert_eq!(cell_paras(&body, 0, 0), vec!["alpha"]);
+
+        // Non-table block index returns TableIndexOutOfRange.
+        assert_eq!(
+            DocModel { body: &mut body }.apply(&DocOp::InCell {
+                table: 0,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::InsertText {
+                    para: 0,
+                    char: 0,
+                    text: "x".into(),
+                }),
+            }),
+            Err(DocOpError::TableIndexOutOfRange(0, 0, 0))
+        );
+
+        // Nested InCell is rejected cleanly.
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::InCell {
+                    table: 1,
+                    row: 0,
+                    cell: 0,
+                    op: Box::new(DocOp::InsertText {
+                        para: 0,
+                        char: 0,
+                        text: "x".into(),
+                    }),
+                }),
+            }),
+            Err(DocOpError::Invalid(_))
+        ));
     }
 }

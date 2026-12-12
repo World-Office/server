@@ -102,63 +102,140 @@ impl EditableDocxBody {
         }
     }
 
+    /// Validate that a run index exists within a table cell paragraph.
+    fn validate_cell_run_index(
+        &self,
+        table: usize,
+        row: usize,
+        cell: usize,
+        para: usize,
+        run: usize,
+    ) -> Result<(), EditableModelError> {
+        let Some(DocxBlock::Table(t)) = self.0.blocks.get(table) else {
+            return Err(EditableModelError::OutOfRange(format!(
+                "table {table} out of range or not a table"
+            )));
+        };
+        let Some(tc) = t.rows.get(row).and_then(|r| r.cells.get(cell)) else {
+            return Err(EditableModelError::OutOfRange(format!(
+                "cell ({row},{cell}) out of range in table {table}"
+            )));
+        };
+        let Some(p) = tc.paragraphs.get(para) else {
+            return Err(EditableModelError::OutOfRange(format!(
+                "paragraph {para} out of range in cell ({row},{cell})"
+            )));
+        };
+        if run >= p.runs.len() {
+            return Err(EditableModelError::OutOfRange(format!(
+                "run {run} out of range in cell ({row},{cell}) para {para}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Map a generic ModelOp to a domain-specific DocOp
     fn map_model_op_to_doc_op(&self, op: &ModelOp) -> Result<DocOp, EditableModelError> {
         match op {
-            ModelOp::Insert { at, content } => {
-                match at {
-                    Path::Text { para, run, char } => {
-                        // Validate that the paragraph and run indices exist
-                        self.validate_run_index(*para, *run)?;
-                        // DocOp::InsertText uses character position within the paragraph;
-                        // the DocModel locates the correct run automatically from char offset.
-                        Ok(DocOp::InsertText {
+            ModelOp::Insert { at, content } => match at {
+                Path::Text { para, run, char } => {
+                    self.validate_run_index(*para, *run)?;
+                    Ok(DocOp::InsertText {
+                        para: *para,
+                        char: *char,
+                        text: content.clone(),
+                    })
+                }
+                Path::Table {
+                    table,
+                    row,
+                    cell,
+                    para,
+                    run,
+                    char,
+                } => {
+                    self.validate_cell_run_index(*table, *row, *cell, *para, *run)?;
+                    Ok(DocOp::InCell {
+                        table: *table,
+                        row: *row,
+                        cell: *cell,
+                        op: Box::new(DocOp::InsertText {
                             para: *para,
                             char: *char,
                             text: content.clone(),
-                        })
-                    }
-                    Path::Table { .. } => Err(EditableModelError::InvalidOp(
-                        "Table insert not yet implemented".to_string(),
-                    )),
-                    _ => Err(EditableModelError::InvalidOp(
-                        "Unsupported path type for insert".to_string(),
-                    )),
+                        }),
+                    })
                 }
-            }
-            ModelOp::Delete { range } => {
-                match (&range.start, &range.end) {
-                    (
-                        Path::Text {
-                            para: start_para,
-                            run: start_run,
-                            char: start_char,
-                        },
-                        Path::Text {
-                            para: end_para,
-                            run: end_run,
-                            char: end_char,
-                        },
-                    ) => {
-                        if start_para != end_para {
-                            return Err(EditableModelError::InvalidOp(
-                                "Cross-paragraph delete not yet supported".to_string(),
-                            ));
-                        }
-                        // Validate run indices exist
-                        self.validate_run_index(*start_para, *start_run)?;
-                        self.validate_run_index(*end_para, *end_run)?;
-                        Ok(DocOp::DeleteText {
-                            para: *start_para,
+                _ => Err(EditableModelError::InvalidOp(
+                    "Unsupported path type for insert".to_string(),
+                )),
+            },
+            ModelOp::Delete { range } => match (&range.start, &range.end) {
+                (
+                    Path::Text {
+                        para: start_para,
+                        run: start_run,
+                        char: start_char,
+                    },
+                    Path::Text {
+                        para: end_para,
+                        run: end_run,
+                        char: end_char,
+                    },
+                ) => {
+                    if start_para != end_para {
+                        return Err(EditableModelError::InvalidOp(
+                            "Cross-paragraph delete not yet supported".to_string(),
+                        ));
+                    }
+                    self.validate_run_index(*start_para, *start_run)?;
+                    self.validate_run_index(*end_para, *end_run)?;
+                    Ok(DocOp::DeleteText {
+                        para: *start_para,
+                        start_char: *start_char,
+                        end_char: *end_char,
+                    })
+                }
+                (
+                    Path::Table {
+                        table: st,
+                        row: sr,
+                        cell: sc,
+                        para: sp,
+                        run: srun,
+                        char: start_char,
+                    },
+                    Path::Table {
+                        table: et,
+                        row: er,
+                        cell: ec,
+                        para: ep,
+                        run: erun,
+                        char: end_char,
+                    },
+                ) => {
+                    if (st, sr, sc, sp) != (et, er, ec, ep) {
+                        return Err(EditableModelError::InvalidOp(
+                            "Cross-paragraph delete not yet supported".to_string(),
+                        ));
+                    }
+                    self.validate_cell_run_index(*st, *sr, *sc, *sp, *srun)?;
+                    self.validate_cell_run_index(*et, *er, *ec, *ep, *erun)?;
+                    Ok(DocOp::InCell {
+                        table: *st,
+                        row: *sr,
+                        cell: *sc,
+                        op: Box::new(DocOp::DeleteText {
+                            para: *sp,
                             start_char: *start_char,
                             end_char: *end_char,
-                        })
-                    }
-                    _ => Err(EditableModelError::InvalidOp(
-                        "Unsupported path type for delete".to_string(),
-                    )),
+                        }),
+                    })
                 }
-            }
+                _ => Err(EditableModelError::InvalidOp(
+                    "Unsupported path type for delete".to_string(),
+                )),
+            },
             ModelOp::Replace { at, content } => match at {
                 Path::Text { para, run, char } => {
                     self.validate_run_index(*para, *run)?;
@@ -168,86 +245,143 @@ impl EditableDocxBody {
                         text: content.clone(),
                     })
                 }
+                Path::Table {
+                    table,
+                    row,
+                    cell,
+                    para,
+                    run,
+                    char,
+                } => {
+                    self.validate_cell_run_index(*table, *row, *cell, *para, *run)?;
+                    Ok(DocOp::InCell {
+                        table: *table,
+                        row: *row,
+                        cell: *cell,
+                        op: Box::new(DocOp::InsertText {
+                            para: *para,
+                            char: *char,
+                            text: content.clone(),
+                        }),
+                    })
+                }
                 _ => Err(EditableModelError::InvalidOp(
                     "Unsupported path type for replace".to_string(),
                 )),
             },
-            ModelOp::Format { range, attrs } => match &range.start {
-                Path::Text {
-                    para,
-                    char: start_char,
-                    ..
-                } => match &range.end {
-                    Path::Text { char: end_char, .. } => {
-                        let mut run_attrs = RunAttrs::default();
-                        for (key, value) in attrs {
-                            match key.as_str() {
-                                "bold" => {
-                                    if let Some(b) = value.as_bool() {
-                                        run_attrs.bold = Some(b);
-                                    }
-                                }
-                                "italic" => {
-                                    if let Some(b) = value.as_bool() {
-                                        run_attrs.italic = Some(b);
-                                    }
-                                }
-                                "underline" => {
-                                    if let Some(s) = value.as_str() {
-                                        run_attrs.underline = Some(parse_underline_type(s));
-                                    }
-                                }
-                                "strikethrough" => {
-                                    if let Some(b) = value.as_bool() {
-                                        run_attrs.strikethrough = Some(b);
-                                    }
-                                }
-                                "font" => {
-                                    if let Some(s) = value.as_str() {
-                                        run_attrs.font = Some(s.to_string());
-                                    }
-                                }
-                                "font_size" => {
-                                    if let Some(n) = value.as_u64() {
-                                        run_attrs.font_size = Some(n as u32);
-                                    } else if let Some(f) = value.as_f64() {
-                                        let rounded = (f.round() as u32).clamp(1, 32767);
-                                        run_attrs.font_size = Some(rounded);
-                                    }
-                                }
-                                "color" => {
-                                    if let Some(s) = value.as_str() {
-                                        run_attrs.color = Some(s.to_string());
-                                    }
-                                }
-                                "highlight" => {
-                                    if let Some(s) = value.as_str() {
-                                        run_attrs.highlight = Some(s.to_string());
-                                    }
-                                }
-                                _ => {}
-                            }
+            ModelOp::Format { range, attrs } => {
+                let run_attrs = attrs_to_run_attrs(attrs);
+                match (&range.start, &range.end) {
+                    (
+                        Path::Text {
+                            para,
+                            char: start_char,
+                            ..
+                        },
+                        Path::Text { char: end_char, .. },
+                    ) => Ok(DocOp::FormatRun {
+                        para: *para,
+                        start_char: *start_char,
+                        end_char: *end_char,
+                        attrs: run_attrs,
+                    }),
+                    (
+                        Path::Table {
+                            table: st,
+                            row: sr,
+                            cell: sc,
+                            para: sp,
+                            char: start_char,
+                            ..
+                        },
+                        Path::Table {
+                            table: et,
+                            row: er,
+                            cell: ec,
+                            para: ep,
+                            char: end_char,
+                            ..
+                        },
+                    ) => {
+                        if (st, sr, sc, sp) != (et, er, ec, ep) {
+                            return Err(EditableModelError::InvalidOp(
+                                "Cross-paragraph format not yet supported".to_string(),
+                            ));
                         }
-                        Ok(DocOp::FormatRun {
-                            para: *para,
-                            start_char: *start_char,
-                            end_char: *end_char,
-                            attrs: run_attrs,
+                        Ok(DocOp::InCell {
+                            table: *st,
+                            row: *sr,
+                            cell: *sc,
+                            op: Box::new(DocOp::FormatRun {
+                                para: *sp,
+                                start_char: *start_char,
+                                end_char: *end_char,
+                                attrs: run_attrs,
+                            }),
                         })
                     }
                     _ => Err(EditableModelError::InvalidOp(
-                        "Format range end must be Text path".to_string(),
+                        "Format range must be matching Text or Table paths".to_string(),
                     )),
-                },
-                _ => Err(EditableModelError::InvalidOp(
-                    "Format range start must be Text path".to_string(),
-                )),
-            },
+                }
+            }
             ModelOp::Move { from: _, to: _ } => Err(EditableModelError::InvalidOp(
                 "Move operation not yet supported".to_string(),
             )),
         }
     }
+}
+
+fn attrs_to_run_attrs(attrs: &BTreeMap<String, serde_json::Value>) -> RunAttrs {
+    let mut run_attrs = RunAttrs::default();
+    for (key, value) in attrs {
+        match key.as_str() {
+            "bold" => {
+                if let Some(b) = value.as_bool() {
+                    run_attrs.bold = Some(b);
+                }
+            }
+            "italic" => {
+                if let Some(b) = value.as_bool() {
+                    run_attrs.italic = Some(b);
+                }
+            }
+            "underline" => {
+                if let Some(s) = value.as_str() {
+                    run_attrs.underline = Some(parse_underline_type(s));
+                }
+            }
+            "strikethrough" => {
+                if let Some(b) = value.as_bool() {
+                    run_attrs.strikethrough = Some(b);
+                }
+            }
+            "font" => {
+                if let Some(s) = value.as_str() {
+                    run_attrs.font = Some(s.to_string());
+                }
+            }
+            "font_size" => {
+                if let Some(n) = value.as_u64() {
+                    run_attrs.font_size = Some(n as u32);
+                } else if let Some(f) = value.as_f64() {
+                    run_attrs.font_size = Some((f.round() as u32).clamp(1, 32767));
+                }
+            }
+            "color" => {
+                if let Some(s) = value.as_str() {
+                    run_attrs.color = Some(s.to_string());
+                }
+            }
+            "highlight" => {
+                if let Some(s) = value.as_str() {
+                    run_attrs.highlight = Some(s.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    run_attrs
 }
 
 impl EditableModel for EditableDocxBody {
@@ -847,5 +981,141 @@ mod editable_model {
         let content = "A😀B";
         assert_eq!(content.chars().count(), 3);
         assert_ne!(content.len(), 3); // Different from byte count
+    }
+
+    // =========================================================================
+    // 9. Path::Table cell operations
+    // =========================================================================
+
+    fn create_table_body() -> EditableDocxBody {
+        use wo_ooxml::model::{DocxTable, DocxTableCell, DocxTableProperties, DocxTableRow};
+        let cell = |text: &str| DocxTableCell {
+            paragraphs: vec![DocxParagraph {
+                runs: vec![DocxRun {
+                    text: text.to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            column_span: 1,
+            row_span: 1,
+            width: None,
+            shading: None,
+            raw_tc_pr: None,
+        };
+        let mut body = DocxBody::new();
+        body.push_paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "Before".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        body.blocks.push(DocxBlock::Table(DocxTable {
+            rows: vec![
+                DocxTableRow {
+                    cells: vec![cell("r0c0"), cell("r0c1")],
+                    height: None,
+                    is_header: false,
+                },
+                DocxTableRow {
+                    cells: vec![cell("r1c0"), cell("r1c1")],
+                    height: None,
+                    is_header: false,
+                },
+            ],
+            properties: DocxTableProperties::default(),
+            raw_tbl_pr: None,
+            raw_tbl_grid: None,
+        }));
+        EditableDocxBody(body)
+    }
+
+    fn cell_text(
+        body: &EditableDocxBody,
+        table: usize,
+        row: usize,
+        col: usize,
+        para: usize,
+    ) -> String {
+        match &body.0.blocks[table] {
+            DocxBlock::Table(t) => t.rows[row].cells[col].paragraphs[para]
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect(),
+            _ => panic!("expected table at block {table}"),
+        }
+    }
+
+    #[test]
+    fn test_table_path_insert_delete_format() {
+        let mut body = create_table_body();
+        let at = Path::Table {
+            table: 1,
+            row: 0,
+            cell: 1,
+            para: 0,
+            run: 0,
+            char: 4,
+        };
+        body.apply(&ModelOp::Insert {
+            at: at.clone(),
+            content: " edited".into(),
+        })
+        .unwrap();
+        assert_eq!(cell_text(&body, 1, 0, 1, 0), "r0c1 edited");
+
+        body.apply(&ModelOp::Delete {
+            range: Range::new(
+                Path::Table {
+                    table: 1,
+                    row: 0,
+                    cell: 1,
+                    para: 0,
+                    run: 0,
+                    char: 4,
+                },
+                Path::Table {
+                    table: 1,
+                    row: 0,
+                    cell: 1,
+                    para: 0,
+                    run: 0,
+                    char: 11,
+                },
+            ),
+        })
+        .unwrap();
+        assert_eq!(cell_text(&body, 1, 0, 1, 0), "r0c1");
+
+        let mut attrs = BTreeMap::new();
+        attrs.insert("bold".to_string(), serde_json::Value::Bool(true));
+        body.apply(&ModelOp::Format {
+            range: Range::new(
+                Path::Table {
+                    table: 1,
+                    row: 0,
+                    cell: 1,
+                    para: 0,
+                    run: 0,
+                    char: 0,
+                },
+                Path::Table {
+                    table: 1,
+                    row: 0,
+                    cell: 1,
+                    para: 0,
+                    run: 0,
+                    char: 4,
+                },
+            ),
+            attrs,
+        })
+        .unwrap();
+        match &body.0.blocks[1] {
+            DocxBlock::Table(t) => assert!(t.rows[0].cells[1].paragraphs[0].runs[0].bold),
+            _ => panic!("expected table"),
+        }
     }
 }
