@@ -9,8 +9,22 @@
 //! * engines (`wo-sheet`, `wo-ooxml`) — the cell model + SheetOps; the xlsx zip parts.
 //!   Untouched by this app.
 //! * THIS app — the format brain: the local xlsx↔engine adapter ([`xlsx`]), the LOCAL grid
-//!   rasterizer ([`raster`]), the command meanings ([`ops`]), the sheet tab strip, and the
+//!   rasterizer ([`raster`]), the command meanings ([`ops`]), the sheet tab strip, the
+//!   session charts ([`charts`], over the wo-chart model), and the
 //!   wasm wiring below (boot, file verbs, click-to-select).
+
+mod charts;
+
+// The wo-chart MODEL, compiled from its real source — `core/crates/wo-chart/src/model.rs`,
+// verbatim via #[path]. A crate path dependency is impossible from this standalone trunk
+// workspace: wo-chart's manifest inherits version/license/serde from the SERVER root
+// workspace's [workspace.package] and it is not a member of the intermediate core/
+// workspace, so the inheritance cannot resolve from here (the walk-up stops at
+// core/Cargo.toml). Compiling the model file itself keeps this honest: the ChartKind and
+// Series the chart commands build are the ENGINE's own types — serde and all — not a
+// second dialect, and wo-chart's own model tests run under `cargo test` in this crate.
+#[path = "../../../../../core/crates/wo-chart/src/model.rs"]
+pub mod wo_chart_model;
 
 mod ops;
 mod probe;

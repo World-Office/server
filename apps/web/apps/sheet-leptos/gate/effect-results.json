@@ -1,10 +1,10 @@
 {
-  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (charts have no host, arrange verbs have no floating objects, save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export quotes the server's own UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the URL they assert the honest refusal.",
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (arrange verbs have no floating objects; the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export quotes the server's own UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 82,
-    "proved": 68,
-    "gap": 14
+    "proved": 74,
+    "gap": 8
   },
   "controls": {
     "Data:cmd-average": {
@@ -96,28 +96,28 @@
       "effect": "GAP: arrange verbs target floating objects — a spreadsheet grid has none (honest refusal asserted, engine untouched)"
     },
     "Edit:cmd-chart-area": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds an Area chart (ChartKind \"area\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-chart-bar": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Bar chart (ChartKind \"bar\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-chart-col": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Column chart (ChartKind \"column\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-chart-line": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Line chart (ChartKind \"line\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-chart-pie": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Pie chart (ChartKind \"pie\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-chart-scatter": {
-      "verdict": "gap",
-      "effect": "GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)"
+      "verdict": "proved",
+      "effect": "A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Scatter chart (ChartKind \"scatter\", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)"
     },
     "Edit:cmd-copy": {
       "verdict": "proved",

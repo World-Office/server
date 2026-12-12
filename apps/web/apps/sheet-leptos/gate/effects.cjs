@@ -117,7 +117,8 @@ const printSet = (key, id, effect) => ({
 });
 
 // The honest gaps: the app refuses truthfully, the engine is untouched, and the refusal
-// names the real boundary (no chart host, no floating objects, no docserver here).
+// names the real boundary (no floating objects, no docserver here — the six chart
+// inserts left the gap list: they are real session-held wo-chart models now).
 const honestGap = (key, id, tabName, refusal, effect) => ({
   meta: { key, verdict: 'gap', effect },
   probe: async (page) => {
@@ -142,6 +143,35 @@ const spark = (key, id, kind, effect) => ({
     const s = (r.sparks || [])[0];
     L.assert(!!s, 'the engine holds a sparkline');
     L.assert(s.kind === kind && s.at === 'A1' && s.src === 'A1:A3', `${kind} at A1 over A1:A3 (${JSON.stringify(s)})`);
+  },
+});
+
+// The six chart inserts (X-SHEET-CHART): one click builds a REAL wo-chart model in the
+// app's session list (src/charts.rs) — the probe reads the chart's ChartKind back
+// through wo-chart's serde, plus its anchor, source range, series names and point
+// count. Persistence is DECLARED DEFERRED, and the probe asserts the declaration: the
+// xlsx writer ships no drawing part (xl/drawings + xl/charts), so the model itself
+// reports "session-only … deferred"; the actual save/reload loss is pinned by the host
+// test charts::tests::undo_keeps_the_session_chart_but_save_reload_loses_it.
+const chartInsert = (key, id, kind, effect) => ({
+  meta: { key, verdict: 'proved', effect },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set A4 4',
+      'set B1 Costs', 'set B2 1', 'set B3 5', 'set B4 2');
+    await L.tab(page, 'Edit');
+    const st = await L.click(page, id);
+    L.assert((st || '').includes('ok'), `the click answers ok (${String(st).slice(0, 80)})`);
+    const c = await L.probe(page, 'charts');
+    const ch = (c.charts || [])[0];
+    L.assert(!!ch, 'the session model holds a chart');
+    L.assert(ch.chartKind === kind, `the model holds ChartKind ${kind} (${ch.chartKind})`);
+    L.assert(ch.anchor === 'A1', `anchored at the active cell A1 (${ch.anchor})`);
+    L.assert(ch.source === 'A1:B4', `the source is the used data block A1:B4 (${ch.source})`);
+    L.assert(ch.series === 2 && ch.points === 6,
+      `the series were read off the sheet: 2 series (Sales/Costs), 6 points (${ch.series} series / ${ch.points} points — ${JSON.stringify(ch.series_names)})`);
+    L.assert(/deferred/.test(c.persistence || ''),
+      `the model declares the save leg deferred (session-only) — ${c.persistence}`);
   },
 });
 
@@ -437,19 +467,21 @@ const CONTROLS = [
   printSet('View:cmd-page-size', 'cmd-page-size',
     'one click — the engine holds the per-sheet paper model (pageSetup material)'),
 
-  // ── Edit: charts (no host), extra sparklines, arrange (no floating objects) ──
-  honestGap('Edit:cmd-chart-col', 'cmd-chart-col', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-chart-line', 'cmd-chart-line', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-chart-pie', 'cmd-chart-pie', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-chart-bar', 'cmd-chart-bar', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-chart-area', 'cmd-chart-area', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
-  honestGap('Edit:cmd-chart-scatter', 'cmd-chart-scatter', 'Edit', 'no chart op is wired into this app yet',
-    'GAP: charts are a wo-chart host — no chart op is wired into this app (honest refusal asserted, engine untouched)'),
+  // ── Edit: the six chart inserts (REAL session-held wo-chart models — the save leg is
+  // declared deferred and the model says so), extra sparklines, arrange (no floating
+  // objects) ──
+  chartInsert('Edit:cmd-chart-col', 'cmd-chart-col', 'column',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Column chart (ChartKind "column", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
+  chartInsert('Edit:cmd-chart-line', 'cmd-chart-line', 'line',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Line chart (ChartKind "line", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
+  chartInsert('Edit:cmd-chart-pie', 'cmd-chart-pie', 'pie',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Pie chart (ChartKind "pie", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
+  chartInsert('Edit:cmd-chart-bar', 'cmd-chart-bar', 'bar',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Bar chart (ChartKind "bar", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
+  chartInsert('Edit:cmd-chart-area', 'cmd-chart-area', 'area',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds an Area chart (ChartKind "area", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
+  chartInsert('Edit:cmd-chart-scatter', 'cmd-chart-scatter', 'scatter',
+    'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Scatter chart (ChartKind "scatter", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
   spark('Edit:cmd-spark-col', 'cmd-spark-col', 'Column',
     'A1:A3 = 1,2,3 — one click — the engine holds a Column sparkline at A1 over A1:A3'),
   spark('Edit:cmd-spark-winloss', 'cmd-spark-winloss', 'Win/loss',
@@ -520,7 +552,9 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). ' +
       'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
       'effect does not exist in this app and the probe asserts the honest refusal instead ' +
-      '(charts have no host, arrange verbs have no floating objects, save/pdf need the docserver). ' +
+      '(arrange verbs have no floating objects; the six chart inserts are real session-held ' +
+      'wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is ' +
+      'host-test-pinned; save/pdf need the docserver). ' +
       'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
       'through the real save/reload round-trip, and the pdf export quotes the server\'s own ' +
       'UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the ' +

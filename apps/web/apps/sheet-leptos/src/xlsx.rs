@@ -11,6 +11,12 @@
 //!   re-parses formulas on `SetCell`, this adapter never invents results.
 //! * styles round-trip for the fields `wo_sheet::CellStyle` models (font, color, fill,
 //!   number format, alignment). Charts / pivot tables / drawings are NOT preserved.
+//!   The Edit tab's six chart inserts hold their charts in the SESSION model
+//!   (`src/charts.rs`) — an xlsx chart is a drawing part (`xl/drawings/` +
+//!   `xl/charts/`) and this writer still ships `charts: vec![]`, so save/reload
+//!   honestly drops them. That loss is DECLARED and pinned by a test
+//!   (`charts::tests::undo_keeps_the_session_chart_but_save_reload_loses_it`); the
+//!   drawing-part writer leg is the follow-up, not a hidden gap.
 //! * column widths: xlsx stores character widths, `wo-sheet` points — 1 char ≈ 7 pt.
 
 use wo_formula::ast::CellValue;

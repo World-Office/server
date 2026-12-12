@@ -353,6 +353,12 @@ pub struct AppCtx {
     /// Cells rendering with wrapped text, keyed `(sheet, row, col)` — app render state
     /// (`CellStyle` has no wrap field to store it in; the raster wraps honestly instead).
     pub wrapped: RwSignal<BTreeSet<(usize, u32, u32)>>,
+    /// The session charts (the Edit tab's six chart inserts): a real
+    /// `wo_chart::Chart` anchored at a cell — see [`crate::charts::SheetChart`].
+    /// App render state, like [`AppCtx::sparks`]: the xlsx save leg (an
+    /// `xl/drawings/` + `xl/charts/` drawing part) is DEFERRED, so a save/reload
+    /// drops them ([`AppCtx::open_bytes`] clears the list) and the tests pin that loss.
+    pub charts: RwSignal<Vec<crate::charts::SheetChart>>,
 }
 
 impl AppCtx {
@@ -372,6 +378,7 @@ impl AppCtx {
             func_panel: RwSignal::new(None),
             sparks: RwSignal::new(vec![]),
             wrapped: RwSignal::new(BTreeSet::new()),
+            charts: RwSignal::new(vec![]),
         };
         ctx.set_sizes();
         ctx
@@ -570,6 +577,10 @@ impl AppCtx {
         let detail = self.install_bytes(bytes)?;
         self.undo.lock().expect("undo lock").clear();
         self.redo.lock().expect("redo lock").clear();
+        // A freshly opened workbook carries no session charts — the xlsx writer ships
+        // no drawing part yet (src/charts.rs declares the save leg deferred), so a
+        // reload honestly starts chartless instead of showing a stale model.
+        self.charts.set(vec![]);
         Ok(detail)
     }
 
@@ -2132,6 +2143,7 @@ pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
         OpModule::new("view", VIEW_OWNED, view_exec),
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
+        OpModule::new("charts", crate::charts::CHART_OWNED, crate::charts::charts_exec),
         OpModule::new("stubs", STUB_OWNED, stub_exec),
     ])
 }
@@ -2293,14 +2305,12 @@ pub fn bar_tabs() -> Vec<BarTab> {
     ]
 }
 
-/// The stub refusals the Edit tab owns (charts / arrange) — one shared helper so every
-/// refusal names its real gap (ADR-F4: never a fake ok). wrapText and the sparklines were
-/// stubs too; they are real commands now (the edit module owns them).
+/// The stub refusals the Edit tab owns (arrange) — one shared helper so every
+/// refusal names its real gap (ADR-F4: never a fake ok). wrapText, the sparklines and
+/// the six chart inserts were stubs too; they are real commands now (the edit module
+/// owns the first two, the charts module owns the chart inserts).
 pub fn stub_reason(name: &str) -> String {
     match name {
-        n if n.starts_with("insert") && (n.contains("Chart")) => {
-            "charts are a wo-chart host — no chart op is wired into this app yet".into()
-        }
         "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" | "alignObjects"
         | "groupObjects" | "ungroupObjects" => {
             "arrange verbs target floating objects — a spreadsheet grid has none".into()
@@ -2309,14 +2319,9 @@ pub fn stub_reason(name: &str) -> String {
     }
 }
 
-/// The stub commands, owned by a module so the bar/bus audit stays exact.
+/// The stub commands, owned by a module so the bar/bus audit stays exact. The six
+/// chart inserts LEFT this list — `crate::charts` owns them over the wo-chart model.
 pub const STUB_OWNED: &[&str] = &[
-    "insertColumnChart",
-    "insertLineChart",
-    "insertPieChart",
-    "insertBarChart",
-    "insertAreaChart",
-    "insertScatterChart",
     "bringForward",
     "sendBackward",
     "bringToFront",
@@ -2343,6 +2348,7 @@ pub fn all_modules() -> Vec<OpModule<'static, AppCtx>> {
         OpModule::new("view", VIEW_OWNED, view_exec),
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
+        OpModule::new("charts", crate::charts::CHART_OWNED, crate::charts::charts_exec),
         OpModule::new("stubs", STUB_OWNED, stub_exec),
     ]
 }
