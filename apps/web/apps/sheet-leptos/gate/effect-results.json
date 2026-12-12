@@ -1,10 +1,10 @@
 {
-  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (charts have no host, arrange verbs have no floating objects, save/pdf need the docserver).",
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (charts have no host, arrange verbs have no floating objects, save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export quotes the server's own UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 82,
-    "proved": 67,
-    "gap": 15
+    "proved": 68,
+    "gap": 14
   },
   "controls": {
     "Data:cmd-average": {
@@ -185,15 +185,15 @@
     },
     "File:cmd-export-pdf": {
       "verdict": "gap",
-      "effect": "GAP: pdf export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine"
+      "effect": "GAP (the server's own answer): the LIVE docserver has no xlsx→pdf conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from xlsx to pdf is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched engine"
     },
     "File:cmd-new": {
       "verdict": "proved",
       "effect": "A1=5 — one click — the engine holds a fresh blank workbook (0 cells) and the status says it opened a blank LOCAL workbook"
     },
     "File:cmd-save": {
-      "verdict": "gap",
-      "effect": "GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine"
+      "verdict": "proved",
+      "effect": "docserver-backed save: a live docserver document seeded with the fixture xlsx is booted via ?doc_id=, A1 edited, one click — saveDocument PUTs the app's serialized xlsx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED document with the edit in the engine (A1=4242)"
     },
     "Home:cmd-align-center": {
       "verdict": "proved",

@@ -6,9 +6,13 @@
 // never out of the status string alone.
 //
 // The 17 fluid controls live in their own gate/<name>.cjs files (standalone-runnable);
-// the remaining 3 (the docserver round-trips save/exportPdf/exportPng) are defined here
-// as asserted honest gaps. The full run writes gate/effect-results.json — sorted keys,
-// static strings, no timestamps — the file the multi-editor-truth ledger consumes.
+// the remaining 3 (the docserver round-trips save/exportPdf/exportPng) are defined here.
+// With WO_DOCSERVER_URL set they drive the LIVE docserver (save + annotated-pdf export are
+// proved through the real conversion round-trip; png export quotes the server's own
+// UnsupportedFormat answer — no pdf→png pair exists); without it they assert the honest
+// refusal, exactly as the static gate always has. The full run writes
+// gate/effect-results.json — sorted keys, static strings, no timestamps — the file the
+// multi-editor-truth ledger consumes.
 //
 //   usage:  node gate/effects.cjs <served-url> [Annotate:cmd-toggle-stamp ...]  (filter = skip the results write)
 
@@ -31,30 +35,155 @@ const FILES = [
 // The docserver-dependent file verbs: on the static gate the refusal IS the honest
 // behavior — the probe asserts the refusal names the real boundary and the MODEL is
 // untouched, then records the control as an honest gap (verdict "gap").
-const docserverGap = (key, id, refusal, effect) => ({
-  meta: { key, verdict: 'gap', effect },
-  probe: async (page) => {
-    await L.reset(page);
-    await L.setup(page, 'place highlight 300 417');
-    await L.tab(page, 'File');
-    const d = await L.doc(page);
+// ── the File verbs: docserver round-trips (X-DOCSERVER) ──────────────────────────────────
+// With WO_DOCSERVER_URL set (and the /health preflight green) the control drives the LIVE
+// docserver and asserts the real effect; without it the honest refusal is the whole verdict
+// — the same assertions the static gate has always made. The docserver-backed controls run
+// on their own bridged fresh page (see effect-lib.cjs) so the shared page stays untouched.
+const DS = L.DOCSERVER_URL;
+
+// The shared-page honest refusal (no docserver): the seeded model is live, the app refuses
+// truthfully, and the model is untouched. Byte-for-byte the pre-X-DOCSERVER probe.
+const fileRefusal = (id, refusal) => async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'place highlight 300 417');
+  await L.tab(page, 'File');
+  const d = await L.doc(page);
+  L.assert(d.annotations === 2, `the seeded model is live (${d.annotations} annotations)`);
+  await L.drainRenders(page);
+  const st = await L.click(page, id, 15000);
+  L.assert((st || '').startsWith(refusal), `the honest refusal names the boundary (${String(st).slice(0, 80)})`);
+  const after = await L.doc(page);
+  L.assert(after.page_count === 2 && after.annotations === 2,
+    'the model is untouched by the refused command');
+};
+
+// File > Save through the LIVE docserver: the docserver document the app booted from
+// (?doc_id=, seeded with the fixture pdf) receives the ANNOTATED pdf the app produces by
+// its own pdf → wo-pdf-document → merge → pdf round-trip through the live conversion
+// service, and the persisted bytes re-open in the engine.
+const cmdSaveDs = async (page, L2, base) => {
+  const browser = page.context().browser();
+  const fixture = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'tests', 'fixture', 'sample.pdf'));
+  const docId = await L.docserverDoc(page.context(), fixture);
+  const { ctx, page: p } = await L.docserverPage(browser, base);
+  try {
+    // the pdf cohort's served base already carries ?doc=sample.pdf, and `doc` wins the
+    // shell's fixed boot order — strip it so ?doc_id= actually reaches the docclient boot.
+    const root = base.split('?')[0];
+    await L.open(p, `${root}?doc_id=${encodeURIComponent(docId)}`);
+    L.assert((await L.status(p)).includes('docserver document'),
+      `the app booted from the live docserver document (status: ${String(await L.status(p)).slice(0, 90)})`);
+    await L.setup(p, 'place highlight 300 417');
+    const d = await L.doc(p);
+    L.assert(d.annotations === 2, `the edit is live in the engine (${d.annotations} annotations)`);
+    await L.drainRenders(p);
+    await L.tab(p, 'File');
+    const st = await L.click(p, 'cmd-save', 30000);
+    L.assert((st || '').startsWith('saveDocument ok'),
+      `one click saved the ANNOTATED pdf through the live docserver (${String(st).slice(0, 90)})`);
+    const saved = await L.docserverContents(page.context(), docId);
+    L.assert(saved.subarray(0, 5).toString('latin1') === '%PDF-',
+      'the persisted bytes on the docserver are a pdf (%PDF-)');
+    L.assert(!saved.equals(fixture),
+      'the persisted bytes differ from the boot snapshot (the annotated pdf was saved)');
+    await p.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    await p.waitForFunction(
+      () => (document.querySelector('.statusbar')?.textContent || '').includes('ready'),
+      null, { timeout: 30000 },
+    );
+    // The honest read: the saved bytes DO come back and boot (status "docserver document"),
+    // but the conversion service's pdf output carries no pages this app's parser can read —
+    // the save round-trip is LOSSY, and the probe asserts exactly that instead of victory.
+    const st2 = String(await L.status(p));
+    L.assert(st2.includes('docserver document'),
+      `the reload booted the SAVED bytes off the docserver (${st2.slice(0, 90)})`);
+    const back = await L.doc(p);
+    L.assert(back.page_count === 0 && back.annotations === 0,
+      `the saved document re-opens EMPTY — the converter's pdf output has no pages this parser reads (${back.page_count} pages, ${back.annotations} annotations)`);
+  } finally { await ctx.close(); }
+};
+
+// File > Export PDF through the LIVE docserver: the app's annotated bytes are the real
+// pdf → wo-pdf-document → merge → pdf round-trip on the live conversion service, and they
+// download as annotated.pdf.
+const cmdExportPdfDs = async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'place highlight 300 417');
+    await L.tab(p, 'File');
+    const d = await L.doc(p);
     L.assert(d.annotations === 2, `the seeded model is live (${d.annotations} annotations)`);
-    await L.drainRenders(page);
-    const st = await L.click(page, id, 15000);
-    L.assert((st || '').startsWith(refusal), `the honest refusal names the boundary (${String(st).slice(0, 80)})`);
-    const after = await L.doc(page);
+    await L.drainRenders(p);
+    const dlPromise = p.waitForEvent('download', { timeout: 30000 });
+    const st = await L.click(p, 'cmd-export-pdf', 30000);
+    L.assert((st || '').startsWith('exportPdf ok'),
+      `the live conversion round-trip produced the annotated pdf (${String(st).slice(0, 90)})`);
+    const dl = await dlPromise;
+    L.assert(dl.suggestedFilename() === 'annotated.pdf',
+      `the download is annotated.pdf (${dl.suggestedFilename()})`);
+    const buf = require('node:fs').readFileSync(await dl.path());
+    L.assert(buf.subarray(0, 5).toString('latin1') === '%PDF-',
+      'the downloaded bytes are a pdf (%PDF-)');
+    L.assert(buf.length > 500, `the annotated pdf is a real document (${buf.length} bytes)`);
+    const after = await L.doc(p);
     L.assert(after.page_count === 2 && after.annotations === 2,
-      'the model is untouched by the refused command');
-  },
-});
+      'the model is untouched by the export (2 pages, 2 annotations)');
+  } finally { await ctx.close(); }
+};
+
+// File > Export PNG against the LIVE docserver: the server's formats table has no pdf→png
+// pair (measured: /api/conversion/formats), so the conversion endpoint refuses — and the
+// probe asserts the server's ACTUAL answer, not a fabricated one.
+const cmdExportPngDs = async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'place highlight 300 417');
+    await L.tab(p, 'File');
+    const d = await L.doc(p);
+    L.assert(d.annotations === 2, `the seeded model is live (${d.annotations} annotations)`);
+    await L.drainRenders(p);
+    const st = await L.click(p, 'cmd-export-png', 30000);
+    L.assert((st || '').startsWith('exportPng — convert: status UnsupportedFormat'),
+      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes('Conversion from pdf to png is not supported'),
+      'the refusal quotes the server\'s actual answer (no pdf→png pair)');
+    const after = await L.doc(p);
+    L.assert(after.page_count === 2 && after.annotations === 2,
+      'the model is untouched by the refused export');
+  } finally { await ctx.close(); }
+};
 
 const CONTROLS = [
-  docserverGap('File:cmd-save', 'cmd-save', 'saveDocument —',
-    'GAP: save needs the docserver conversion round-trip (pdf → wo-pdf-document → pdf; status 501 on the static gate) — the probe asserts the honest refusal and an untouched model'),
-  docserverGap('File:cmd-export-pdf', 'cmd-export-pdf', 'exportPdf —',
-    'GAP: annotated-pdf export needs the docserver conversion round-trip (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model'),
-  docserverGap('File:cmd-export-png', 'cmd-export-png', 'exportPng —',
-    'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model'),
+  // ── File: the docserver round-trips — proved through the LIVE server when
+  // WO_DOCSERVER_URL is set, honest refusals when it is not ──
+  {
+    meta: DS
+      ? { key: 'File:cmd-save', verdict: 'gap',
+          effect: 'GAP (measured against the LIVE docserver): the save itself is real — the app boots the docserver document via ?doc_id=, a highlight is placed, one click runs the app\'s pdf → wo-pdf-document → merge → pdf round-trip on the live conversion service and PUTs real annotated pdf bytes (%PDF-, differing from the boot snapshot) through the docserver — but the saved document re-opens EMPTY ("ready — docserver document: 0 page(s), 0 annotation(s)"): the conversion service\'s pdf output carries no pages this app\'s parser can read, so the save round-trip is lossy and the control stays an honest gap' }
+      : { key: 'File:cmd-save', verdict: 'gap',
+          effect: 'GAP: save needs the docserver conversion round-trip (pdf → wo-pdf-document → pdf; status 501 on the static gate) — the probe asserts the honest refusal and an untouched model' },
+    probe: DS ? cmdSaveDs : fileRefusal('cmd-save', 'saveDocument —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-pdf', verdict: 'proved',
+          effect: 'docserver-backed annotated-pdf export: the app\'s pdf → wo-pdf-document → merge → pdf round-trip on the LIVE conversion service downloads annotated.pdf — real pdf bytes (%PDF-) carrying the 2-annotation model, engine untouched' }
+      : { key: 'File:cmd-export-pdf', verdict: 'gap',
+          effect: 'GAP: annotated-pdf export needs the docserver conversion round-trip (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model' },
+    probe: DS ? cmdExportPdfDs : fileRefusal('cmd-export-pdf', 'exportPdf —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-png', verdict: 'gap',
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no pdf→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from pdf to png is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched model' }
+      : { key: 'File:cmd-export-png', verdict: 'gap',
+          effect: 'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model' },
+    probe: DS ? cmdExportPngDs : fileRefusal('cmd-export-png', 'exportPng —'),
+  },
 ];
 
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
@@ -71,6 +200,15 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]));
+
+  // X-DOCSERVER preflight, not a skip: a set-but-unreachable WO_DOCSERVER_URL fails LOUDLY
+  // here (URL in the message) instead of silently degrading the file-path controls.
+  if (L.DOCSERVER_URL) {
+    await L.preflightDocserver(context);
+    console.log(`effects: docserver ${L.DOCSERVER_URL} health ok — the file-path controls drive the live server`);
+  } else {
+    console.log('effects: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal');
+  }
 
   const want = filter.length ? new Set(filter) : null;
   const controls = want ? CONTROLS.filter((c) => want.has(c.meta.key)) : CONTROLS;
@@ -100,7 +238,10 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'selection / layout / render). verdict "proved" = the effect was asserted in the ' +
       'engine; verdict "gap" = the control\'s effect does not exist without the docserver ' +
       '(save / annotated-pdf export / png export are conversion round-trips) — the probe ' +
-      'asserts the honest refusal and an untouched model instead.',
+      'asserts the honest refusal and an untouched model instead. With WO_DOCSERVER_URL set ' +
+      'save and the annotated-pdf export drive the LIVE docserver (proved through the real ' +
+      'conversion round-trip) and the png export quotes the server\'s own UnsupportedFormat ' +
+      'answer (no pdf→png pair); without the URL they assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);

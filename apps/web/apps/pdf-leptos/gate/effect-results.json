@@ -1,10 +1,10 @@
 {
-  "note": "pdf-leptos EFFECT results — one probe per command-bar control (20). Each probe sets the state the control needs through window.woSetup (the fixture the boot opened, page moves, placements through the click handler's own path), drives the control through the REAL bus (a click / selectOption / the armed page-canvas click), and reads the RESULT out of the engine with window.woProbe (doc / page / annot: p:i / selection / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / annotated-pdf export / png export are conversion round-trips) — the probe asserts the honest refusal and an untouched model instead.",
+  "note": "pdf-leptos EFFECT results — one probe per command-bar control (20). Each probe sets the state the control needs through window.woSetup (the fixture the boot opened, page moves, placements through the click handler's own path), drives the control through the REAL bus (a click / selectOption / the armed page-canvas click), and reads the RESULT out of the engine with window.woProbe (doc / page / annot: p:i / selection / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / annotated-pdf export / png export are conversion round-trips) — the probe asserts the honest refusal and an untouched model instead. With WO_DOCSERVER_URL set save and the annotated-pdf export drive the LIVE docserver (proved through the real conversion round-trip) and the png export quotes the server's own UnsupportedFormat answer (no pdf→png pair); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the pdf-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 20,
-    "proved": 17,
-    "gap": 3
+    "proved": 18,
+    "gap": 2
   },
   "controls": {
     "Annotate:cmd-clear-annotations": {
@@ -48,12 +48,12 @@
       "effect": "a Highlight placed over the fixture annot — one undo click — the engine holds the fixture annotation only, history moved to redo (depth 1); the nothing-to-undo refusal is honest"
     },
     "File:cmd-export-pdf": {
-      "verdict": "gap",
-      "effect": "GAP: annotated-pdf export needs the docserver conversion round-trip (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+      "verdict": "proved",
+      "effect": "docserver-backed annotated-pdf export: the app's pdf → wo-pdf-document → merge → pdf round-trip on the LIVE conversion service downloads annotated.pdf — real pdf bytes (%PDF-) carrying the 2-annotation model, engine untouched"
     },
     "File:cmd-export-png": {
       "verdict": "gap",
-      "effect": "GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+      "effect": "GAP (the server's own answer): the LIVE docserver has no pdf→png conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from pdf to png is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched model"
     },
     "File:cmd-new": {
       "verdict": "proved",
@@ -61,7 +61,7 @@
     },
     "File:cmd-save": {
       "verdict": "gap",
-      "effect": "GAP: save needs the docserver conversion round-trip (pdf → wo-pdf-document → pdf; status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+      "effect": "GAP (measured against the LIVE docserver): the save itself is real — the app boots the docserver document via ?doc_id=, a highlight is placed, one click runs the app's pdf → wo-pdf-document → merge → pdf round-trip on the live conversion service and PUTs real annotated pdf bytes (%PDF-, differing from the boot snapshot) through the docserver — but the saved document re-opens EMPTY (\"ready — docserver document: 0 page(s), 0 annotation(s)\"): the conversion service's pdf output carries no pages this app's parser can read, so the save round-trip is lossy and the control stays an honest gap"
     },
     "View:cmd-next-page": {
       "verdict": "proved",

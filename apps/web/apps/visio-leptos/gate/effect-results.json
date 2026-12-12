@@ -1,10 +1,10 @@
 {
-  "note": "visio-leptos EFFECT results — one probe per command-bar control (30). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / svg / png export are docserver round-trips) or is deliberately not shipped (the find bar / document-wide format Monaco hosts) — the probe asserts the honest refusal and an untouched engine instead.",
+  "note": "visio-leptos EFFECT results — one probe per command-bar control (30). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / svg / png export are docserver round-trips) or is deliberately not shipped (the find bar / document-wide format Monaco hosts) — the probe asserts the honest refusal and an untouched engine instead. With WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through the real save/reload round-trip) and the svg/png exports quote the server's own UnsupportedFormat answer (its /api/conversion/formats has no vsdx→svg or vsdx→png pair); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the visio-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 30,
-    "proved": 25,
-    "gap": 5
+    "proved": 26,
+    "gap": 4
   },
   "controls": {
     "Edit:cmd-copy": {
@@ -33,19 +33,19 @@
     },
     "File:cmd-export-png": {
       "verdict": "gap",
-      "effect": "GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to png is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample"
     },
     "File:cmd-export-svg": {
       "verdict": "gap",
-      "effect": "GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to svg is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample"
     },
     "File:cmd-new": {
       "verdict": "proved",
       "effect": "the 4-shape sample loaded — one click — the engine holds a fresh blank one-page diagram (0 shapes), honestly reported as a LOCAL unsaved blank"
     },
     "File:cmd-save": {
-      "verdict": "gap",
-      "effect": "GAP: save needs the docserver (no docserver session on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+      "verdict": "proved",
+      "effect": "docserver-backed save: a live docserver document seeded with the fixture vsdx is booted via ?doc_id=, a process shape inserted, one click — saveDocument PUTs the app's serialized vsdx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED diagram with 5 shapes in the engine"
     },
     "Home:cmd-clear-selection": {
       "verdict": "proved",

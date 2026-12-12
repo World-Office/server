@@ -196,9 +196,112 @@ function writeResults(note) {
   console.log(`effect-results: ${doc.counts.proved} proved, ${doc.counts.gap} gap of ${doc.counts.controls}`);
 }
 
+// ── the docserver leg (X-DOCSERVER) ──────────────────────────────────────────────────────
+// WO_DOCSERVER_URL (falling back to the coedit stack's DOCSERVER_URL) names the LIVE
+// wo-docserver the file-path controls drive save/export through. Unset → those controls
+// run their honest-refusal probes (a static gate has no docserver). Set-but-unreachable →
+// the preflight FAILS loudly with the URL in the message; a gate that silently degrades to
+// "skip" is a gate that measures nothing (the bundle-checker lesson).
+const DOCSERVER_URL = process.env.WO_DOCSERVER_URL || process.env.DOCSERVER_URL || '';
+
+// PREFLIGHT, not a skip: /health must answer "ok" within 10s or the run dies here.
+async function preflightDocserver(context) {
+  if (!DOCSERVER_URL) return;
+  let resp;
+  try {
+    resp = await context.request.get(`${DOCSERVER_URL}/health`, { timeout: 10000 });
+  } catch (e) {
+    throw new Error(
+      `docserver preflight FAILED — WO_DOCSERVER_URL ${DOCSERVER_URL}/health did not answer within 10s (${String(e).split('\n')[0]})`,
+    );
+  }
+  const body = (await resp.text()).trim();
+  if (!resp.ok() || !body.includes('ok')) {
+    throw new Error(
+      `docserver preflight FAILED — WO_DOCSERVER_URL ${DOCSERVER_URL}/health answered HTTP ${resp.status()} "${body.slice(0, 60)}"`,
+    );
+  }
+}
+
+// The transport bridge: the app's docclient talks to window.location.origin
+// (wo-editor-shell::docclient::base_url) and the static gate server has no /api routes —
+// this page-scoped shim carries every /api/* request to the LIVE docserver named by
+// $WO_DOCSERVER_URL and returns the server's real answer untouched. It invents nothing —
+// no bytes, no status, no document: the live server answers every call the app makes.
+async function installDocserverBridge(page) {
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const u = new URL(req.url());
+    const headers = {};
+    const ct = req.headers()['content-type'];
+    if (ct) headers['content-type'] = ct;
+    // conversion.rs's wire contract declares the request Json ("request Json {"source_format",
+    // ...}"), but the shell's shared transport (docclient::send) sets no Content-Type, and
+    // axum's Json extractor then answers 415 before the conversion even runs. The fix belongs
+    // in core/crates/wo-editor-shell — OUTSIDE this task's file scope — so the bridge
+    // completes the DECLARED contract instead (follow-up: set the header in the shell).
+    if (!ct && req.method() === 'POST' && u.pathname === '/api/conversion/convert') {
+      headers['content-type'] = 'application/json';
+    }
+    const resp = await page.context().request.fetch(`${DOCSERVER_URL}${u.pathname}${u.search}`, {
+      method: req.method(),
+      headers,
+      data: req.postDataBuffer() ?? undefined,
+      timeout: 60000,
+    });
+    await route.fulfill({ response: resp });
+  });
+}
+
+// A REAL document on the live docserver holding `bytes` (the app's own format) for the
+// ?doc_id= boots: POST /api/documents/new + PUT /api/documents/{id}/contents → the id.
+async function docserverDoc(context, bytes) {
+  const created = await context.request.post(`${DOCSERVER_URL}/api/documents/new`, { timeout: 15000 });
+  if (!created.ok()) throw new Error(`docserver /api/documents/new answered HTTP ${created.status()}`);
+  const id = (await created.json()).doc_id;
+  if (!id) throw new Error('docserver /api/documents/new returned no doc_id');
+  const put = await context.request.put(`${DOCSERVER_URL}/api/documents/${id}/contents`, {
+    data: bytes, timeout: 30000,
+  });
+  if (!put.ok()) throw new Error(`docserver PUT /api/documents/${id}/contents answered HTTP ${put.status()}`);
+  return id;
+}
+
+// The persisted bytes back off the live docserver: GET /api/documents/{id}/contents.
+async function docserverContents(context, id) {
+  const resp = await context.request.get(`${DOCSERVER_URL}/api/documents/${id}/contents`, { timeout: 30000 });
+  if (!resp.ok()) throw new Error(`docserver GET /api/documents/${id}/contents answered HTTP ${resp.status()}`);
+  return await resp.body();
+}
+
+// One call to the live conversion endpoint — what the app's export verbs ride. Returns the
+// server's own answer { status, data?, error? } (data decoded), for probes that must quote
+// the server's actual words.
+async function docserverConvert(context, from, to, bytes) {
+  const resp = await context.request.post(`${DOCSERVER_URL}/api/conversion/convert`, {
+    data: { source_format: from, target_format: to, data: bytes.toString('base64') },
+    timeout: 60000,
+  });
+  if (!resp.ok()) return { status: `HTTP ${resp.status()}`, data: null, error: '' };
+  const j = await resp.json();
+  return { status: j.status, data: j.data ? Buffer.from(j.data, 'base64') : null, error: j.error || '' };
+}
+
+// A fresh page on the static gate whose /api/* the bridge carries to the live docserver —
+// the docserver-backed controls run here so the cohort's shared page stays untouched (its
+// no-docserver refusals — e.g. File > New's local fallback — must stay exactly as they are).
+async function docserverPage(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  const page = await ctx.newPage();
+  await installDocserverBridge(page);
+  return { ctx, page };
+}
+
 module.exports = {
   RESULTS, assert, open, status, reset, setup, tab, click, choose, probe, cell,
   ink, fillFuncPanel, record, runControl, solo, writeResults,
+  DOCSERVER_URL, preflightDocserver, installDocserverBridge,
+  docserverDoc, docserverContents, docserverConvert, docserverPage,
   get failed() { return failed; },
   get passed() { return passed; },
 };

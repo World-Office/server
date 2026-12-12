@@ -28,25 +28,6 @@ const FILES = [
 
 // ── the inline controls ──────────────────────────────────────────────────────────────────
 
-// The docserver-dependent file verbs: on the static gate the refusal IS the honest
-// behavior — the probe asserts the refusal names the real boundary and the ENGINE is
-// untouched, then records the control as an honest gap (verdict "gap").
-const docserverGap = (key, id, refusal, effect) => ({
-  meta: { key, verdict: 'gap', effect },
-  probe: async (page) => {
-    await L.reset(page);
-    await L.setup(page, 'fixture');
-    await L.tab(page, 'File');
-    const d = await L.doc(page);
-    L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
-    const st = await L.click(page, id, 15000);
-    L.assert((st || '').startsWith(refusal), `the honest refusal names the boundary (${String(st).slice(0, 80)})`);
-    const after = await L.doc(page);
-    L.assert(after.shapes === 4 && after.page_count === 1,
-      'the engine is untouched by the refused command');
-  },
-});
-
 // An Edit-tab click whose ONLY honest answer is the capability boundary it names — the
 // engine is untouched and the refusal says what is missing (Monaco hosts this port
 // deliberately does not ship).
@@ -67,14 +48,113 @@ const editGap = (key, id, refusal, effect) => ({
   },
 });
 
+// ── the File verbs: docserver round-trips (X-DOCSERVER) ──────────────────────────────────
+// With WO_DOCSERVER_URL set (and the /health preflight green) the control drives the LIVE
+// docserver and asserts the real effect; without it the honest refusal is the whole verdict
+// — the same assertions the static gate has always made. The docserver-backed controls run
+// on their own bridged fresh page (see effect-lib.cjs) so the shared page stays untouched.
+const DS = L.DOCSERVER_URL;
+
+// The shared-page honest refusal (no docserver): the app refuses truthfully, the engine is
+// untouched, and the refusal names the real boundary. Byte-for-byte the pre-X-DOCSERVER probe.
+const fileRefusal = (id, refusal) => async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'fixture');
+  await L.tab(page, 'File');
+  const d = await L.doc(page);
+  L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
+  const st = await L.click(page, id, 15000);
+  L.assert((st || '').startsWith(refusal), `the honest refusal names the boundary (${String(st).slice(0, 80)})`);
+  const after = await L.doc(page);
+  L.assert(after.shapes === 4 && after.page_count === 1,
+    'the engine is untouched by the refused command');
+};
+
+// File > Save through the LIVE docserver: a docserver document seeded with the fixture vsdx
+// is booted via ?doc_id=, a process shape is inserted, one click PUTs the app's serialized
+// vsdx through the live server, and the probe reads the persisted bytes back + re-opens them.
+const cmdSaveDs = async (page, L2, base) => {
+  const browser = page.context().browser();
+  const fixture = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'tests', 'fixture', 'sample.vsdx'));
+  const docId = await L.docserverDoc(page.context(), fixture);
+  const { ctx, page: p } = await L.docserverPage(browser, base);
+  try {
+    await L.open(p, `${base}?doc_id=${encodeURIComponent(docId)}`);
+    L.assert((await L.status(p)).includes('docserver document'),
+      'the app booted from the live docserver document (session set)');
+    await L.setup(p, 'insert process');
+    const d = await L.doc(p);
+    L.assert(d.shapes === 5, `the edit is live in the engine (5 shapes, got ${d.shapes})`);
+    await L.tab(p, 'File');
+    const st = await L.click(p, 'cmd-save', 20000);
+    L.assert((st || '').startsWith('saveDocument ok'),
+      `one click saved through the live docserver (${String(st).slice(0, 80)})`);
+    const saved = await L.docserverContents(page.context(), docId);
+    L.assert(saved.subarray(0, 2).toString('latin1') === 'PK',
+      'the persisted bytes on the docserver are a vsdx zip (PK)');
+    L.assert(!saved.equals(fixture),
+      'the persisted bytes differ from the boot snapshot (the edit was saved)');
+    await p.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    await p.waitForFunction(
+      () => (document.querySelector('.statusbar')?.textContent || '').includes('ready'),
+      null, { timeout: 30000 },
+    );
+    const back = await L.doc(p);
+    L.assert(back.shapes === 5,
+      `the reload re-opened the SAVED bytes off the docserver and the edit came back (${back.shapes} shapes)`);
+  } finally { await ctx.close(); }
+};
+
+// File > Export SVG/PNG against the LIVE docserver: the server's own formats table has no
+// vsdx→svg and no vsdx→png pair (measured: /api/conversion/formats), so the conversion
+// endpoint refuses — and the probe asserts the server's ACTUAL answer, not a fabricated one.
+const exportRefusalDs = (id, verb, fmt) => async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'fixture');
+    await L.tab(p, 'File');
+    const d = await L.doc(p);
+    L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
+    const st = await L.click(p, id, 20000);
+    L.assert((st || '').startsWith(`${verb} — convert: status UnsupportedFormat`),
+      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes(`Conversion from vsdx to ${fmt} is not supported`),
+      `the refusal quotes the server's actual answer (no vsdx→${fmt} pair)`);
+    const after = await L.doc(p);
+    L.assert(after.shapes === 4 && after.page_count === 1,
+      'the engine is untouched by the refused export');
+  } finally { await ctx.close(); }
+};
+
 const CONTROLS = [
-  // ── File: the docserver round-trips are honest gaps on the static gate ──
-  docserverGap('File:cmd-save', 'cmd-save', 'saveDocument —',
-    'GAP: save needs the docserver (no docserver session on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample'),
-  docserverGap('File:cmd-export-svg', 'cmd-export-svg', 'exportSvg —',
-    'GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample'),
-  docserverGap('File:cmd-export-png', 'cmd-export-png', 'exportPng —',
-    'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample'),
+  // ── File: the docserver round-trips — proved through the LIVE server when
+  // WO_DOCSERVER_URL is set, honest refusals when it is not ──
+  {
+    meta: DS
+      ? { key: 'File:cmd-save', verdict: 'proved',
+          effect: 'docserver-backed save: a live docserver document seeded with the fixture vsdx is booted via ?doc_id=, a process shape inserted, one click — saveDocument PUTs the app\'s serialized vsdx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED diagram with 5 shapes in the engine' }
+      : { key: 'File:cmd-save', verdict: 'gap',
+          effect: 'GAP: save needs the docserver (no docserver session on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
+    probe: DS ? cmdSaveDs : fileRefusal('cmd-save', 'saveDocument —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-svg', verdict: 'gap',
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
+      : { key: 'File:cmd-export-svg', verdict: 'gap',
+          effect: 'GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
+    probe: DS ? exportRefusalDs('cmd-export-svg', 'exportSvg', 'svg') : fileRefusal('cmd-export-svg', 'exportSvg —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-png', verdict: 'gap',
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to png is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
+      : { key: 'File:cmd-export-png', verdict: 'gap',
+          effect: 'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
+    probe: DS ? exportRefusalDs('cmd-export-png', 'exportPng', 'png') : fileRefusal('cmd-export-png', 'exportPng —'),
+  },
 
   // ── Edit: the two Monaco-shaped refusals are honest gaps ──
   editGap('Edit:cmd-find', 'cmd-find', 'find — no text find host',
@@ -97,6 +177,15 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]));
+
+  // X-DOCSERVER preflight, not a skip: a set-but-unreachable WO_DOCSERVER_URL fails LOUDLY
+  // here (URL in the message) instead of silently degrading the file-path controls.
+  if (L.DOCSERVER_URL) {
+    await L.preflightDocserver(context);
+    console.log(`effects: docserver ${L.DOCSERVER_URL} health ok — the file-path controls drive the live server`);
+  } else {
+    console.log('effects: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal');
+  }
 
   const want = filter.length ? new Set(filter) : null;
   const controls = want ? CONTROLS.filter((c) => want.has(c.meta.key)) : CONTROLS;
@@ -126,7 +215,11 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'engine; verdict "gap" = the control\'s effect does not exist without the docserver ' +
       '(save / svg / png export are docserver round-trips) or is deliberately not shipped ' +
       '(the find bar / document-wide format Monaco hosts) — the probe asserts the honest ' +
-      'refusal and an untouched engine instead.',
+      'refusal and an untouched engine instead. With WO_DOCSERVER_URL set the save control ' +
+      'drives the LIVE docserver (proved through the real save/reload round-trip) and the ' +
+      'svg/png exports quote the server\'s own UnsupportedFormat answer (its ' +
+      '/api/conversion/formats has no vsdx→svg or vsdx→png pair); without the URL they ' +
+      'assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);

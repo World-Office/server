@@ -1,10 +1,10 @@
 {
-  "note": "presentation-leptos EFFECT results — one probe per command-bar control (33). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips).",
+  "note": "presentation-leptos EFFECT results — one probe per command-bar control (33). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those file-path controls drive the LIVE docserver — save and the pptx→html conversion are proved through the real round-trip; without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 33,
-    "proved": 31,
-    "gap": 2
+    "proved": 33,
+    "gap": 0
   },
   "controls": {
     "Design:cmd-bg-gradient": {
@@ -32,8 +32,8 @@
       "effect": "one click — the engine holds the slide transition {Fade, 0.7 s, advance Manual}"
     },
     "File:cmd-export-html": {
-      "verdict": "gap",
-      "effect": "GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+      "verdict": "proved",
+      "effect": "docserver-backed html export: the LIVE server's pptx→html conversion of the app's own serialized 3-slide deck downloads as presentation.html — real html (<!DOCTYPE html>) whose 3 .slide divs carry the deck's own texts (QUARTERLY REVIEW / Q1 Results / THANKS!), engine untouched"
     },
     "File:cmd-export-pptx": {
       "verdict": "proved",
@@ -44,8 +44,8 @@
       "effect": "3-slide deck + a shape — one click — the engine holds a fresh blank one-slide deck (0 shapes), honestly reported as a LOCAL unsaved blank"
     },
     "File:cmd-save": {
-      "verdict": "gap",
-      "effect": "GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+      "verdict": "proved",
+      "effect": "docserver-backed save: a live docserver document seeded with the fixture pptx is booted via ?doc_id=, the deck grows a 4th slide, one click — saveDocument PUTs the app's serialized pptx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED deck with 4 slides in the engine"
     },
     "Home:cmd-add-slide": {
       "verdict": "proved",

@@ -11,6 +11,23 @@ CRATE="$ROOT/apps/web/apps/pdf-leptos"
 E2E_NM="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 [ -d "$E2E_NM/@playwright/test" ] || { echo "effect: playwright not found at $E2E_NM (set WO_E2E_NODE_MODULES)"; exit 2; }
 
+# ── the docserver leg (X-DOCSERVER) ─────────────────────────────────────────────────────────
+# WO_DOCSERVER_URL (or the coedit stack's DOCSERVER_URL) names the LIVE wo-docserver the
+# file-path controls drive save/export through. Unset → they assert the honest refusal.
+# Set-but-unreachable → FAIL here, loudly, with the URL in the message: PREFLIGHT, not a
+# skip (a gate that silently degrades measures nothing — the bundle-checker lesson).
+WO_DOCSERVER_URL="${WO_DOCSERVER_URL:-${DOCSERVER_URL:-}}"
+export WO_DOCSERVER_URL
+if [ -n "$WO_DOCSERVER_URL" ]; then
+  dh=$(curl -s --max-time 10 "$WO_DOCSERVER_URL/health" || true)
+  case "$dh" in
+    *ok*) echo "effect: docserver $WO_DOCSERVER_URL health ok — the file-path controls drive the live server" ;;
+    *) echo "FAIL effect preflight — WO_DOCSERVER_URL $WO_DOCSERVER_URL/health: ${dh:-no answer}"; exit 1 ;;
+  esac
+else
+  echo "effect: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal"
+fi
+
 cd "$CRATE"
 LOG="$(mktemp)"
 if ! trunk build --release >"$LOG" 2>&1; then grep -E "^error|ERROR|error\[" -A6 "$LOG" | head -60; echo "effect: BUILD FAILED"; exit 1; fi
