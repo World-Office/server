@@ -292,7 +292,7 @@ mod converter_surface_pins {
         ("pdf", include_str!("pdf.rs"), 2, 0),
         ("presentation", include_str!("presentation.rs"), 6, 0),
         ("rtf", include_str!("rtf.rs"), 5, 0),
-        ("spreadsheet", include_str!("spreadsheet.rs"), 6, 0),
+        ("spreadsheet", include_str!("spreadsheet.rs"), 8, 0),
         ("visio", include_str!("visio.rs"), 4, 1),
         ("xps", include_str!("xps.rs"), 5, 0),
     ];

@@ -65,8 +65,9 @@ pub use rtf::{
     TxtToRtfConverter,
 };
 pub use spreadsheet::{
-    OdsToWoSpreadsheetConverter, WoSpreadsheetToOdsConverter, WoSpreadsheetToXlsxConverter,
-    XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
+    OdsToWoSpreadsheetConverter, WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter,
+    WoSpreadsheetToPdfConverter, WoSpreadsheetToXlsxConverter, XlsToWoSpreadsheetConverter,
+    XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
 };
 pub use visio::{
     VsdmToVsdxConverter, VsdxToVsdmConverter, VsdxToWoDiagramConverter, WoDiagramToVsdxConverter,
