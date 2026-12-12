@@ -694,7 +694,9 @@ fn toggle_theme(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
 
 /// Add/remove `dark-canvas` on the body. Wasm-only: the host tests have no DOM, and the
 /// `dark` signal IS the state there (same split as `viewport_px`).
-fn apply_dark_class(on: bool) -> Result<(), String> {
+/// Crate-visible so the gate's `reset` setup verb can restore the light theme (the same
+/// body-class path the command uses).
+pub(crate) fn apply_dark_class(on: bool) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         let body = web_sys::window()
