@@ -51,6 +51,10 @@ wo-formula = { path = "../../../../core/crates/wo-formula" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 
+# Gate hooks (src/probe.rs): serde_json serializes every woProbe arm (the model truth
+# the browser gates read). Already in the tree — wo-sheet and wo-editor-shell depend on it.
+serde_json = "1"
+
 # XLSX packaging: parse_xlsx_book / serialize_xlsx_book (core/crates/wo-ooxml). The engine
 # (wo-sheet) ships the CELL MODEL only — the OOXML zip parts are wo-ooxml's job. The adapter
 # between the two models is LOCAL to this app (src/xlsx.rs), like visio's raster adapter.

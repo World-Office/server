@@ -13,6 +13,7 @@
 //!   wasm wiring below (boot, file verbs, click-to-select).
 
 mod ops;
+mod probe;
 mod raster;
 mod xlsx;
 
@@ -537,9 +538,58 @@ fn SheetTabs(ctx: Arc<AppCtx>) -> impl IntoView {
 /// Boot: `?doc=<url>` xlsx bytes, else `?doc_id=<id>` through the docclient, else the blank
 /// workbook — the shell's fixed order ([`boot_document`]). The app mounts AFTER the boot so
 /// the first paint already has the document (the word app's fetch-then-mount shape).
+
+/// The mounted app the gate hooks read — start() stores it once, before the boot.
+/// The word app's `APP_HANDLE` pattern, minus the handle: this app owns its AppCtx.
+static PROBE_CTX: std::sync::OnceLock<std::sync::Arc<ops::AppCtx>> = std::sync::OnceLock::new();
+
+/// Gate hook: a READ-ONLY view over the wo-sheet engine's real state (cells, formulas,
+/// styles, merges, selection, active sheet, layout, render state). What the pixels and the
+/// status line claim can then be checked against the engine's own state — the word app's
+/// `woProbe`, applied to the grid. camelCase on purpose: JS-facing (gates call
+/// `window.woProbe('model')`). Every arm returns JSON; a probe can never mutate.
+/// camelCase on purpose: JS-facing name.
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woProbe(what: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::probe(&what, ctx),
+        None => "{\"error\":\"the app is not booted yet\"}".to_string(),
+    }
+}
+
+/// The gate's SETUP hook (the `woSetEditMode` pattern): types cells and anchors selection
+/// ranges through the app's OWN op path (undo history + repaint included), so an effect
+/// probe can set up the state a control needs before it clicks the control. camelCase on
+/// purpose: JS-facing name (`window.woSetup('set A1 5')`).
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woSetup(request: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::setup(&request, ctx),
+        None => "setup — the app is not booted yet".to_string(),
+    }
+}
+
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    // Gate hooks on window (the trunk loader is an inline module, not importable from a
+    // probe) — the word app's registration shape.
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woProbe".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(woProbe)
+                .into_js_value(),
+        );
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woSetup".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(woSetup)
+                .into_js_value(),
+        );
+    }
     let search = web_sys::window().and_then(|w| w.location().search().ok());
     let doc_url = search.as_deref().and_then(|q| param(q, "doc"));
     let doc_id = if doc_url.is_some() {
@@ -551,6 +601,7 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async move {
         let status = RwSignal::new("booting — opening the workbook…".to_string());
         let ctx = Arc::new(AppCtx::new(status));
+        let _ = PROBE_CTX.set(ctx.clone());
         let base = docclient::base_url();
         let raw = match doc_url {
             Some(url) => match fetch_doc(&url).await {

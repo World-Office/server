@@ -2040,6 +2040,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "roxmltree",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
