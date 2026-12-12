@@ -142,7 +142,7 @@ const CONTROLS = [
   {
     meta: DS
       ? { key: 'File:cmd-export-svg', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
       : { key: 'File:cmd-export-svg', verdict: 'gap',
           effect: 'GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
     probe: DS ? exportRefusalDs('cmd-export-svg', 'exportSvg', 'svg') : fileRefusal('cmd-export-svg', 'exportSvg —'),
@@ -150,7 +150,7 @@ const CONTROLS = [
   {
     meta: DS
       ? { key: 'File:cmd-export-png', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to png is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to png is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
       : { key: 'File:cmd-export-png', verdict: 'gap',
           effect: 'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
     probe: DS ? exportRefusalDs('cmd-export-png', 'exportPng', 'png') : fileRefusal('cmd-export-png', 'exportPng —'),
@@ -218,7 +218,10 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'refusal and an untouched engine instead. With WO_DOCSERVER_URL set the save control ' +
       'drives the LIVE docserver (proved through the real save/reload round-trip) and the ' +
       'svg/png exports quote the server\'s own UnsupportedFormat answer (its ' +
-      '/api/conversion/formats has no vsdx→svg or vsdx→png pair); without the URL they ' +
+      '/api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured ' +
+      'live; the only vsdx targets the matrix has are identity flips, the x2t vsdm converter ' +
+      'returns the bytes unchanged, and a JSON bridge dump, neither a real conversion, and ' +
+      'no diagram render pipeline exists to build one); without the URL they ' +
       'assert the honest refusal.',
     );
   }
