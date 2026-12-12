@@ -12,6 +12,7 @@
 //!   the slide list, the slide-text editor).
 
 mod ops;
+mod probe;
 mod raster;
 
 use std::sync::Arc;
@@ -26,6 +27,36 @@ use wo_ooxml::OoxmlSerializer;
 use wo_ooxml::PptxPresentation;
 
 use crate::ops::AppCtx;
+
+/// The mounted app the gate hooks read — start() stores it once, before the boot.
+/// The sheet/word apps' `PROBE_CTX` pattern: this app owns its AppCtx.
+static PROBE_CTX: std::sync::OnceLock<std::sync::Arc<ops::AppCtx>> = std::sync::OnceLock::new();
+
+/// Gate hook: a READ-ONLY view over the slide deck's real state (slide size, slides,
+/// shapes with position/size/text/fill, selection, layout, render state) — the sheet
+/// app's `woProbe` shape. camelCase on purpose: JS-facing (gates call
+/// `window.woProbe('deck')`). Every arm returns JSON; a probe can never mutate.
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woProbe(what: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::probe(&what, ctx),
+        None => "{\"error\":\"the app is not booted yet\"}".to_string(),
+    }
+}
+
+/// The gate's SETUP hook (the sheet app's `woSetup` pattern): opens decks, navigates,
+/// selects and inserts shapes through the app's OWN paths (bus mutations + the commands'
+/// view setters — undo history and repaint included), so an effect probe can set up the
+/// state a control needs before it clicks the control.
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woSetup(request: String) -> String {
+    match PROBE_CTX.get() {
+        Some(ctx) => probe::setup(&request, ctx),
+        None => "setup — the app is not booted yet".to_string(),
+    }
+}
 
 /// The one-slide blank presentation as bytes — the boot's blank callback (never a docx).
 fn blank_bytes() -> Vec<u8> {
@@ -512,6 +543,22 @@ fn TextPanel(ctx: Arc<AppCtx>) -> impl IntoView {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    // Gate hooks on window (the trunk loader is an inline module, not importable from a
+    // probe) — the sheet app's registration shape.
+    if let Some(w) = web_sys::window() {
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woProbe".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(woProbe)
+                .into_js_value(),
+        );
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woSetup".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(String) -> String>::new(woSetup)
+                .into_js_value(),
+        );
+    }
     let search = web_sys::window().and_then(|w| w.location().search().ok());
     let doc_url = search.as_deref().and_then(|q| param(q, "doc"));
     let doc_id = if doc_url.is_some() {
@@ -523,6 +570,7 @@ pub fn start() {
     wasm_bindgen_futures::spawn_local(async move {
         let status = RwSignal::new("booting — opening the presentation…".to_string());
         let ctx = Arc::new(AppCtx::new(status));
+        let _ = PROBE_CTX.set(ctx.clone());
         let base = docclient::base_url();
         let raw = match doc_url {
             Some(url) => match fetch_doc(&url).await {

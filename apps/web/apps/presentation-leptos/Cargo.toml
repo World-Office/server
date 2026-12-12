@@ -50,6 +50,10 @@ wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
 # open_bytes can hand OoxmlParser::parse_pptx a ZipArchive).
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 
+# Gate hooks (src/probe.rs): serde_json serializes every woProbe arm (the deck truth the
+# browser gates read). Already in the tree — wo-editor-shell and wo-ooxml depend on it.
+serde_json = "1"
+
 # Engine-first wasm release profile — the workspace's settings under which every wasm bundle
 # in this repo ships (opt-level "z" blows stack frames past the browser's 1 MB wasm stack).
 [profile.release]
