@@ -1,0 +1,91 @@
+{
+  "note": "pdf-leptos EFFECT results — one probe per command-bar control (20). Each probe sets the state the control needs through window.woSetup (the fixture the boot opened, page moves, placements through the click handler's own path), drives the control through the REAL bus (a click / selectOption / the armed page-canvas click), and reads the RESULT out of the engine with window.woProbe (doc / page / annot: p:i / selection / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / annotated-pdf export / png export are conversion round-trips) — the probe asserts the honest refusal and an untouched model instead.",
+  "generated_by": "gate/effect.sh — the pdf-leptos effect cohort (gate/effects.cjs)",
+  "counts": {
+    "controls": 20,
+    "proved": 17,
+    "gap": 3
+  },
+  "controls": {
+    "Annotate:cmd-clear-annotations": {
+      "verdict": "proved",
+      "effect": "fixture annotation + a placed one — one click — the engine holds 0 annotations across both pages while the page text stays; the empty-document refusal is honest"
+    },
+    "Annotate:cmd-delete-annotation": {
+      "verdict": "proved",
+      "effect": "a placed Highlight selected — one click — the engine holds the fixture annotation only again; the nothing-selected AND stale-pointer refusals are honest (the selection pointer itself stays put — measured)"
+    },
+    "Annotate:cmd-toggle-freetext": {
+      "verdict": "proved",
+      "effect": "toggle arms the free-text tool and a page click places a REAL FreeText annotation in the engine (empty editable text, black border, tool color)"
+    },
+    "Annotate:cmd-toggle-highlight": {
+      "verdict": "proved",
+      "effect": "toggle arms the highlight tool and a page click places a REAL Highlight annotation in the engine (rect 300,387→412.5,417 pt, quadPoints, the tool color) with its overlay marker"
+    },
+    "Annotate:cmd-toggle-stamp": {
+      "verdict": "proved",
+      "effect": "toggle arms the stamp tool and a page click places a REAL Stamp annotation in the engine (rect 300,387→412.5,417 pt, the tool color)"
+    },
+    "Annotate:cmd-toggle-strikeout": {
+      "verdict": "proved",
+      "effect": "toggle arms the strikeout tool and a page click places a REAL StrikeOut annotation in the engine (rect 300,387→412.5,417 pt, quadPoints, the tool color)"
+    },
+    "Annotate:cmd-toggle-textnote": {
+      "verdict": "proved",
+      "effect": "toggle arms the text-note tool and a page click places a REAL Text annotation in the engine (empty editable note, tool color no markup quad points)"
+    },
+    "Annotate:cmd-toggle-underline": {
+      "verdict": "proved",
+      "effect": "toggle arms the underline tool and a page click places a REAL Underline annotation in the engine (rect 300,387→412.5,417 pt, quadPoints, the tool color)"
+    },
+    "Edit:cmd-redo": {
+      "verdict": "proved",
+      "effect": "place then undo — one redo click — the Highlight is back in the engine with the same rect and redo is exhausted; the nothing-to-redo refusal is honest"
+    },
+    "Edit:cmd-undo": {
+      "verdict": "proved",
+      "effect": "a Highlight placed over the fixture annot — one undo click — the engine holds the fixture annotation only, history moved to redo (depth 1); the nothing-to-undo refusal is honest"
+    },
+    "File:cmd-export-pdf": {
+      "verdict": "gap",
+      "effect": "GAP: annotated-pdf export needs the docserver conversion round-trip (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+    },
+    "File:cmd-export-png": {
+      "verdict": "gap",
+      "effect": "GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+    },
+    "File:cmd-new": {
+      "verdict": "proved",
+      "effect": "the 2-page fixture + an annotation — one click — the engine holds a fresh blank one-page pdf (0 annotations), honestly reported as a LOCAL unsaved blank"
+    },
+    "File:cmd-save": {
+      "verdict": "gap",
+      "effect": "GAP: save needs the docserver conversion round-trip (pdf → wo-pdf-document → pdf; status 501 on the static gate) — the probe asserts the honest refusal and an untouched model"
+    },
+    "View:cmd-next-page": {
+      "verdict": "proved",
+      "effect": "a 2-page document on page 1 — one click — the engine current page is 2 (0-based 1); at the last page the refusal is honest"
+    },
+    "View:cmd-prev-page": {
+      "verdict": "proved",
+      "effect": "page 2 current (setup) — one click — the engine current page is 1 again; at the first page the refusal is honest"
+    },
+    "View:cmd-toggle-thumbnails": {
+      "verdict": "proved",
+      "effect": "one click — the layout flag flips on AND 2 real thumbnail canvases mount in the DOM (one per page); the second click removes both"
+    },
+    "View:cmd-zoom": {
+      "verdict": "proved",
+      "effect": "select value=150 — the layout reports zoom 150, the viewport transform moves 1.333→2.0 px/pt and the canvas is exactly 1224×1584 px"
+    },
+    "View:cmd-zoom-in": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 125 (the next combo option) and the canvas is exactly 1020×1320 px"
+    },
+    "View:cmd-zoom-out": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 75 and the canvas is exactly 612×792 px"
+    }
+  }
+}
