@@ -63,14 +63,51 @@ if [ ! -e "$NEW" ]; then
 fi
 ln -sfn "editor-ui-$SHA" "$HOME/editor-ui-latest"
 
-# ── 2. Build the docserver image from the staged UI ────────────────────────
+# ── 2. Build the docserver image ONLY when the SERVER changed ───────────────
+# Measured 2026-12-12: the compose file bind-mounts ~/editor-ui-latest/{word,sheet,slide,
+# diagram,pdf} over /app/editor-ui, so the image's own COPY frontend-dist layer is SHADOWED
+# on every deploy (verified: the image layer carries the files, the running container serves
+# the mounts). Rebuilding the image for a UI-only change therefore re-bakes ~15 MB nothing
+# reads. Two paths, one rule — the image is rebuilt when the SERVER can change:
+#   * the docserver crate / workspace manifests / its assets changed, or
+#   * no image exists yet (first deploy on this host), or
+#   * UI_DEPLOY_FORCE_IMAGE=1 (the manual escape hatch).
+# A UI-only deploy just re-points the symlink and recreates the container: seconds, not minutes.
+# .github/workflows/build-docserver-image.yml still bakes the UI into an image on demand, so
+# the mount-less deployment path keeps working — this only stops the AUTOMATED deploy from
+# paying for it every time.
 cd "$REPO"
-rm -rf frontend-dist
-mkdir -p frontend-dist
-cp -a "$NEW/." frontend-dist/
-docker build -t worldoffice/documentserver:latest \
-  -f core/crates/wo-docserver/Dockerfile . >/tmp/docserver-build.log 2>&1
-rm -rf frontend-dist
+SERVER_CHANGED=0
+if [ "${UI_DEPLOY_FORCE_IMAGE:-0}" = "1" ]; then
+  SERVER_CHANGED=1; echo "image build: forced (UI_DEPLOY_FORCE_IMAGE=1)"
+elif ! docker image inspect worldoffice/documentserver:latest >/dev/null 2>&1; then
+  SERVER_CHANGED=1; echo "image build: none present on this host"
+else
+  # The tree the CURRENT image was built from, if the last deploy recorded one.
+  PREV="$(cat "$HOME/.wo-docserver-src-sha" 2>/dev/null || echo "")"
+  if [ -n "$PREV" ] && [ "$PREV" != "$SHA" ]; then
+    if ! git diff --quiet "$PREV" "$SHA" -- \
+        core/crates/wo-docserver services core-enterprise services-enterprise \
+        Cargo.toml Cargo.lock assets 2>/dev/null; then
+      SERVER_CHANGED=1; echo "image build: server-side paths changed since $PREV"
+    fi
+  elif [ -z "$PREV" ]; then
+    # No record (an image built by hand, or the first deploy under this rule): build once.
+    SERVER_CHANGED=1; echo "image build: no recorded source sha — building once to establish the baseline"
+  fi
+fi
+
+if [ "$SERVER_CHANGED" = "1" ]; then
+  rm -rf frontend-dist
+  mkdir -p frontend-dist
+  cp -a "$NEW/." frontend-dist/
+  docker build -t worldoffice/documentserver:latest \
+    -f core/crates/wo-docserver/Dockerfile . >/tmp/docserver-build.log 2>&1
+  rm -rf frontend-dist
+  echo "$SHA" > "$HOME/.wo-docserver-src-sha"
+else
+  echo "image build: SKIPPED — the UI is volume-mounted; recreating the container is enough"
+fi
 echo "docserver image: $(docker images worldoffice/documentserver --format '{{.ID}} {{.CreatedSince}}')"
 
 # ── 2b. Wire the AI env into the compose docserver service ──────────────────
@@ -136,6 +173,15 @@ if ! grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE"; then
 fi
 docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
   -f "$COMPOSE" up -d >/tmp/compose-up.log 2>&1
+# `up -d` is a NO-OP when the image tag did not change (same :latest id) — and a UI-only
+# deploy flips the editor-ui-latest symlink WITHOUT rebuilding the image, so the container
+# would keep serving the previous bundle. Restart the docserver explicitly in that case: the
+# bind mounts are re-read on restart, which is the whole point of the volume-mounted UI.
+if [ "$SERVER_CHANGED" != "1" ]; then
+  docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
+    -f "$COMPOSE" restart docserver >>/tmp/compose-up.log 2>&1
+  echo "docserver restarted so the re-pointed editor-ui mounts are re-read"
+fi
 
 # ── 4. Verify the live deployment ─────────────────────────────────────────
 for i in $(seq 1 30); do

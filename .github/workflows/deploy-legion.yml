@@ -11,6 +11,21 @@ name: deploy-legion
 on:
   push:
     branches: [leptos-port]
+    # Deploy only when something a browser loads actually changed. Measured 2026-12-12:
+    # 4 of the last 8 deploy triggers were test/CI/docs-only commits, each costing a full
+    # prod cycle (~7.5 min, 40 min timeout) for a stack that cannot have changed. The five
+    # trunk-built editors, the docserver and the shipped assets are the deploy surface;
+    # everything else (docs, tests, workflows, the harness) is not.
+    paths:
+      - 'apps/web/apps/**'
+      - 'core/crates/**'
+      - 'core/crates/wo-docserver/**'
+      - 'services/**'
+      - 'assets/**'
+      - 'packages/**'
+      - 'scripts/deploy-legion.sh'
+      - 'tests/parity/make-editor-ui.sh'
+      - '.github/workflows/deploy-legion.yml'
   workflow_dispatch:
     inputs:
       ref:
