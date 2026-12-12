@@ -359,6 +359,13 @@ pub struct AppCtx {
     /// `xl/drawings/` + `xl/charts/` drawing part) is DEFERRED, so a save/reload
     /// drops them ([`AppCtx::open_bytes`] clears the list) and the tests pin that loss.
     pub charts: RwSignal<Vec<crate::charts::SheetChart>>,
+    /// The object layer's selection: the selected chart ids in selection order
+    /// (`crate::arrange` acts on these; a grid click on a chart's anchor cell
+    /// selects it — `lib.rs`). Session state, cleared by a reload.
+    pub chart_sel: RwSignal<Vec<u64>>,
+    /// The chart layer's groups (`crate::arrange::ChartGroup`): members move
+    /// through the draw order as one unit. Session state, cleared by a reload.
+    pub chart_groups: RwSignal<Vec<crate::arrange::ChartGroup>>,
 }
 
 impl AppCtx {
@@ -379,6 +386,8 @@ impl AppCtx {
             sparks: RwSignal::new(vec![]),
             wrapped: RwSignal::new(BTreeSet::new()),
             charts: RwSignal::new(vec![]),
+            chart_sel: RwSignal::new(vec![]),
+            chart_groups: RwSignal::new(vec![]),
         };
         ctx.set_sizes();
         ctx
@@ -579,8 +588,11 @@ impl AppCtx {
         self.redo.lock().expect("redo lock").clear();
         // A freshly opened workbook carries no session charts — the xlsx writer ships
         // no drawing part yet (src/charts.rs declares the save leg deferred), so a
-        // reload honestly starts chartless instead of showing a stale model.
+        // reload honestly starts chartless instead of showing a stale model. The
+        // object layer's selection and groups are session state on the same list.
         self.charts.set(vec![]);
+        self.chart_sel.set(vec![]);
+        self.chart_groups.set(vec![]);
         Ok(detail)
     }
 
@@ -616,6 +628,8 @@ impl AppCtx {
         self.doc.update_untracked(|d| d.active_sheet = idx);
         self.active.set((0, 0));
         self.range.set(None);
+        // The chart selection belongs to the sheet it was made on.
+        self.chart_sel.set(vec![]);
         Ok(format!(
             "sheet {name} active (1 of {count} on the tab strip)"
         ))
@@ -2132,9 +2146,9 @@ fn file_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
 
 // ── the bus + the bar ───────────────────────────────────────────────────────────────────────
 
-/// The bus as the app ships it: seven modules, disjoint ownership, exactly the bar's commands
-/// (the 41-command router vocabulary + the sheet/file/view/edit verbs, honest refusals where
-/// no engine op exists).
+/// The bus as the app ships it: eight modules, disjoint ownership, exactly the bar's commands
+/// (the 41-command router vocabulary + the sheet/file/view/edit verbs, the chart inserts and
+/// the seven arrange verbs — honest refusals where no engine op exists).
 pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
     CommandBus::from_modules(vec![
         OpModule::new("format", FORMAT_OWNED, format_exec),
@@ -2144,7 +2158,7 @@ pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
         OpModule::new("charts", crate::charts::CHART_OWNED, crate::charts::charts_exec),
-        OpModule::new("stubs", STUB_OWNED, stub_exec),
+        OpModule::new("arrange", crate::arrange::ARRANGE_OWNED, crate::arrange::arrange_exec),
     ])
 }
 
@@ -2305,41 +2319,11 @@ pub fn bar_tabs() -> Vec<BarTab> {
     ]
 }
 
-/// The stub refusals the Edit tab owns (arrange) — one shared helper so every
-/// refusal names its real gap (ADR-F4: never a fake ok). wrapText, the sparklines and
-/// the six chart inserts were stubs too; they are real commands now (the edit module
-/// owns the first two, the charts module owns the chart inserts).
-pub fn stub_reason(name: &str) -> String {
-    match name {
-        "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" | "alignObjects"
-        | "groupObjects" | "ungroupObjects" => {
-            "arrange verbs target floating objects — a spreadsheet grid has none".into()
-        }
-        _ => format!("{name} is not implemented in this app yet"),
-    }
-}
+/// The arrange verbs have LEFT the stub list — `crate::arrange` owns them over
+/// the real chart layer, and no stub remains (the app's every unimplemented
+/// verb is owned by a module that names its boundary precisely).
 
-/// The stub commands, owned by a module so the bar/bus audit stays exact. The six
-/// chart inserts LEFT this list — `crate::charts` owns them over the wo-chart model.
-pub const STUB_OWNED: &[&str] = &[
-    "bringForward",
-    "sendBackward",
-    "bringToFront",
-    "sendToBack",
-    "alignObjects",
-    "groupObjects",
-    "ungroupObjects",
-];
-
-fn stub_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
-    if STUB_OWNED.contains(&cmd.name.as_str()) {
-        Some(Err(stub_reason(cmd.name.as_str())))
-    } else {
-        None
-    }
-}
-
-/// The REAL module list (stub module included) — `build_bus` ships exactly this.
+/// The REAL module list — `build_bus` ships exactly this.
 pub fn all_modules() -> Vec<OpModule<'static, AppCtx>> {
     vec![
         OpModule::new("format", FORMAT_OWNED, format_exec),
@@ -2349,7 +2333,7 @@ pub fn all_modules() -> Vec<OpModule<'static, AppCtx>> {
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
         OpModule::new("charts", crate::charts::CHART_OWNED, crate::charts::charts_exec),
-        OpModule::new("stubs", STUB_OWNED, stub_exec),
+        OpModule::new("arrange", crate::arrange::ARRANGE_OWNED, crate::arrange::arrange_exec),
     ]
 }
 
@@ -2553,17 +2537,15 @@ mod tests {
         // blank ctx the plain click installs the default rule on A1:
         let d = ok("dataValidation", &ctx);
         assert!(d.contains("installed on A1"), "{d}");
-        for stub in STUB_OWNED {
-            let why = refused(stub, &ctx);
-            assert!(!why.is_empty(), "{stub} refuses with a reason");
-            assert!(
-                why.contains("honestly")
-                    || why.contains("yet")
-                    || why.contains("none")
-                    || why.contains("no "),
-                "{stub}: {why}"
-            );
-        }
+        // The arrange verbs own their refusals in crate::arrange (tested there);
+        // the old stub list is GONE — no module answers with a vague stub any more.
+        assert!(
+            build_bus()
+                .expect("bus builds")
+                .exec(&Command::new("bringForward"), &ctx)
+                .is_some(),
+            "every bar command is owned by a real module"
+        );
     }
 
     #[test]

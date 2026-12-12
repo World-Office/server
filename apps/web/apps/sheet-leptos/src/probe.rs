@@ -314,18 +314,32 @@ fn render_json(ctx: &AppCtx) -> Value {
     })
 }
 
-/// The session charts (the Edit tab's chart inserts): each chart's anchor, source
-/// range, ChartKind (wo-chart's own serde — "bar"/"column"/"line"/"pie"/"scatter"/
-/// "area"), title, series names and counts — plus the DECLARED persistence boundary:
-/// the charts are session-only, the xlsx drawing leg is deferred, so save/reload
-/// drops them (that loss is pinned by a host test, not hidden).
+/// The session charts — the sheet's object layer. Each chart reports its
+/// anchor, source range, ChartKind (wo-chart's own serde), title, series and
+/// its Z: `z` is the chart's position in ITS SHEET's draw order (0 = painted
+/// first/back, last = front — the raster paints in list order, so where boxes
+/// overlap the higher z covers the lower). Top level: the active sheet's
+/// `draw_order` (the list the arrange verbs permute), the `selected` charts in
+/// selection order, the `groups`, and the DECLARED persistence boundary (the
+/// xlsx drawing leg is deferred, so save/reload drops the layer — pinned by a
+/// host test, not hidden).
 fn charts_json(ctx: &AppCtx) -> Value {
-    let charts: Vec<Value> = ctx
-        .charts
-        .get_untracked()
+    let active = ctx
+        .doc
+        .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+    let charts_signal = ctx.charts.get_untracked();
+    let mut z_counters: BTreeMap<usize, usize> = BTreeMap::new();
+    let charts: Vec<Value> = charts_signal
         .iter()
         .map(|c| {
+            let z = {
+                let counter = z_counters.entry(c.sheet).or_insert(0);
+                let z = *counter;
+                *counter += 1;
+                z
+            };
             json!({
+                "id": c.id,
                 "sheet": c.sheet,
                 "anchor": crate::xlsx::rc_to_a1(c.anchor.0, c.anchor.1),
                 "source": format!(
@@ -338,12 +352,53 @@ fn charts_json(ctx: &AppCtx) -> Value {
                 "series": c.series_count(),
                 "points": c.point_count(),
                 "series_names": c.chart.series.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+                "z": z,
+                "selected": ctx.chart_sel.get_untracked().contains(&c.id),
+                "group": ctx
+                    .chart_groups
+                    .get_untracked()
+                    .iter()
+                    .find(|g| g.members.contains(&c.id))
+                    .map(|g| format!("g{}", g.id)),
+            })
+        })
+        .collect();
+    let draw_order: Vec<String> = charts_signal
+        .iter()
+        .filter(|c| c.sheet == active)
+        .map(|c| crate::xlsx::rc_to_a1(c.anchor.0, c.anchor.1))
+        .collect();
+    let selected: Vec<String> = {
+        let sel = ctx.chart_sel.get_untracked();
+        charts_signal
+            .iter()
+            .filter(|c| c.sheet == active && sel.contains(&c.id))
+            .map(|c| crate::xlsx::rc_to_a1(c.anchor.0, c.anchor.1))
+            .collect()
+    };
+    let groups: Vec<Value> = ctx
+        .chart_groups
+        .get_untracked()
+        .iter()
+        .map(|g| {
+            let members: Vec<String> = charts_signal
+                .iter()
+                .filter(|c| g.members.contains(&c.id))
+                .map(|c| crate::xlsx::rc_to_a1(c.anchor.0, c.anchor.1))
+                .collect();
+            json!({
+                "id": format!("g{}", g.id),
+                "members": members,
             })
         })
         .collect();
     json!({
         "persistence": "session-only — the xlsx save leg (xl/drawings + xl/charts) is deferred; save/reload drops charts",
+        "object_layer": "the session charts float at their anchors — the list order is the draw order (z 0 = back); arrange reorders it",
         "charts": charts,
+        "draw_order": draw_order,
+        "selected": selected,
+        "groups": groups,
     })
 }
 
@@ -419,6 +474,8 @@ fn err(message: &str) -> String {
 ///   range A1:B2      anchor the selection a drag would leave (active = the anchor)
 ///   active <A1>      move the active cell (keeps any anchored range)
 ///   sheet <n|name>   switch the active sheet (1-based number, or exact name)
+///   chart-sel <A1s>  select the charts anchored at those cells (`A1+E1`,
+///                    `A1,A5`, or `none` to clear) — the arrange selection
 pub fn setup(request: &str, ctx: &AppCtx) -> String {
     let mut parts = request.split_whitespace();
     let verb = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -436,6 +493,8 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                     Ok(detail) => {
                         ctx.sparks.set(vec![]);
                         ctx.charts.set(vec![]);
+                        ctx.chart_sel.set(vec![]);
+                        ctx.chart_groups.set(vec![]);
                         ctx.wrapped.set(Default::default());
                         *ctx.clipboard.lock().expect("clipboard lock") = None;
                         // The view state is app-local (the workbook carries none of it):
@@ -486,6 +545,44 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
             }
             Err(e) => format!("setup — {e}"),
         },
+        // The chart layer's multi-select (`chart-sel A1+E1`, `chart-sel none`) —
+        // the arrange verbs' selection path, the same shape as `range A1:B2`
+        // (multi-select is not UI-reachable by a plain grid click; the setup is
+        // the accepted probe anchor, never the effect under test).
+        "chart-sel" => {
+            let wanted = rest.trim();
+            if wanted == "none" || wanted.is_empty() {
+                let n = ctx.chart_sel.get_untracked().len();
+                ctx.chart_sel.set(vec![]);
+                return format!("setup ok — chart selection cleared ({n} dropped)");
+            }
+            let active = ctx
+                .doc
+                .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+            let mut ids = Vec::new();
+            for reference in wanted.split(['+', ',']) {
+                let Ok((r, c)) = crate::xlsx::a1_to_rc(reference.trim()) else {
+                    return format!("setup — {reference:?} is not an A1 ref");
+                };
+                let found = ctx.charts.get_untracked().iter().find_map(|ch| {
+                    (ch.sheet == active && ch.anchor == (r, c)).then_some(ch.id)
+                });
+                match found {
+                    Some(id) => ids.push(id),
+                    None => {
+                        return format!(
+                            "setup — no chart anchored at {} on sheet {} (the layer holds {})",
+                            reference.trim(),
+                            active + 1,
+                            ctx.charts.get_untracked().len()
+                        )
+                    }
+                }
+            }
+            let count = ids.len();
+            ctx.chart_sel.set(ids);
+            format!("setup ok — {count} chart(s) selected")
+        }
         "active" => match crate::xlsx::a1_to_rc(rest.trim()) {
             Ok((r, c)) => {
                 ctx.active.set((r, c));
