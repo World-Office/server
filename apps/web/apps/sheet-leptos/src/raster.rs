@@ -260,10 +260,6 @@ fn draw_chart_scatter(
     }
 }
 
-/// One pixel, bounds-checked — the file's own [`put`] with RGBA stride; the
-/// painters use `put`/`fill_rect` directly.
-
-
 /// Visible sheet extent: the used block plus a margin of empty grid, capped so a huge
 /// foreign sheet still paints. `(cols, rows)`.
 pub fn sheet_extent(sheet: &wo_sheet::model::Sheet) -> (u32, u32) {

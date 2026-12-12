@@ -2321,9 +2321,9 @@ pub fn bar_tabs() -> Vec<BarTab> {
     ]
 }
 
-/// The arrange verbs have LEFT the stub list — `crate::arrange` owns them over
-/// the real chart layer, and no stub remains (the app's every unimplemented
-/// verb is owned by a module that names its boundary precisely).
+// The arrange verbs have LEFT the stub list — `crate::arrange` owns them over
+// the real chart layer, and no stub remains (the app's every unimplemented
+// verb is owned by a module that names its boundary precisely).
 
 /// The REAL module list — `build_bus` ships exactly this.
 pub fn all_modules() -> Vec<OpModule<'static, AppCtx>> {
