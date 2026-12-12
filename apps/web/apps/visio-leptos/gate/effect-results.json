@@ -1,0 +1,131 @@
+{
+  "note": "visio-leptos EFFECT results — one probe per command-bar control (30). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / svg / png export are docserver round-trips) or is deliberately not shipped (the find bar / document-wide format Monaco hosts) — the probe asserts the honest refusal and an untouched engine instead.",
+  "generated_by": "gate/effect.sh — the visio-leptos effect cohort (gate/effects.cjs)",
+  "counts": {
+    "controls": 30,
+    "proved": 25,
+    "gap": 5
+  },
+  "controls": {
+    "Edit:cmd-copy": {
+      "verdict": "proved",
+      "effect": "Rectangle.1 selected — one click — the clipboard holds the shape and the DOCUMENT is untouched (no undo step)"
+    },
+    "Edit:cmd-cut": {
+      "verdict": "proved",
+      "effect": "Rectangle.1 selected — one click — the shape is gone from the engine and the clipboard holds it (undoable); the nothing-selected case is an honest no-op that keeps the clipboard"
+    },
+    "Edit:cmd-find": {
+      "verdict": "gap",
+      "effect": "GAP: no text find host in wo-visio-leptos (shape labels are edited through the engine model, not a find bar) — the probe asserts the honest refusal and an untouched engine"
+    },
+    "Edit:cmd-format": {
+      "verdict": "gap",
+      "effect": "GAP: no document-wide format op (shapes carry their own fill/stroke) — the probe asserts the honest refusal and an untouched engine"
+    },
+    "Edit:cmd-paste": {
+      "verdict": "proved",
+      "effect": "copy of Rectangle.1 — two paste clicks — the engine holds fresh-id copies at +0.25 in then +0.5 in down-right, each paste selected, the offset walk advancing"
+    },
+    "Edit:cmd-replace": {
+      "verdict": "proved",
+      "effect": "Rectangle.1 with label \"Rectangle\" — one click — the ENGINE label becomes the model name \"Rectangle.1\"; a second click relabels nothing (labels already carry the names)"
+    },
+    "File:cmd-export-png": {
+      "verdict": "gap",
+      "effect": "GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+    },
+    "File:cmd-export-svg": {
+      "verdict": "gap",
+      "effect": "GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+    },
+    "File:cmd-new": {
+      "verdict": "proved",
+      "effect": "the 4-shape sample loaded — one click — the engine holds a fresh blank one-page diagram (0 shapes), honestly reported as a LOCAL unsaved blank"
+    },
+    "File:cmd-save": {
+      "verdict": "gap",
+      "effect": "GAP: save needs the docserver (no docserver session on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample"
+    },
+    "Home:cmd-clear-selection": {
+      "verdict": "proved",
+      "effect": "3 shapes selected — one click — the engine selection is empty and the document is untouched"
+    },
+    "Home:cmd-connect": {
+      "verdict": "proved",
+      "effect": "two shapes selected — one click — the engine holds a connector edge 1→2 on page 1 (the glue graph); the empty and one-shape refusals are honest"
+    },
+    "Home:cmd-delete": {
+      "verdict": "proved",
+      "effect": "two connected shapes, one selected — one click — the shape is missing from the engine AND its glued connector is gone; the empty-selection refusal is honest"
+    },
+    "Home:cmd-duplicate": {
+      "verdict": "proved",
+      "effect": "Rectangle.2 selected — one click — the engine holds a third shape Rectangle.2 (copy) with a fresh id at the +1.25/-0.6 in offset, and the copy is the selection"
+    },
+    "Home:cmd-insert-decision": {
+      "verdict": "proved",
+      "effect": "blank page — one click — the engine holds shape Decision.1 (2.5×1.2 in at the staggered center footprint, #4472c4 fill), selected and undoable"
+    },
+    "Home:cmd-insert-ellipse": {
+      "verdict": "proved",
+      "effect": "blank page — one click — the engine holds shape Ellipse.1 (2.5×1.2 in at the staggered center footprint, #4472c4 fill), selected and undoable"
+    },
+    "Home:cmd-insert-process": {
+      "verdict": "proved",
+      "effect": "blank page — one click — the engine holds shape Process.1 (2.5×1.2 in at the staggered center footprint, #4472c4 fill), selected and undoable"
+    },
+    "Home:cmd-insert-rectangle": {
+      "verdict": "proved",
+      "effect": "blank page — one click — the engine holds shape Rectangle.1 (2.5×1.2 in at the page-center footprint, #4472c4 fill, \"Rectangle\" label), selected and undoable"
+    },
+    "Home:cmd-move": {
+      "verdict": "proved",
+      "effect": "Rectangle.1 selected — one click — the shape x moves +0.5 in in the engine (y untouched), the move is undoable"
+    },
+    "Home:cmd-redo": {
+      "verdict": "proved",
+      "effect": "insert then undo — one redo click — the engine holds the ellipse again with the same id and redo is exhausted"
+    },
+    "Home:cmd-select-all": {
+      "verdict": "proved",
+      "effect": "three shapes on page 1 — one click — the engine selection holds all 3 ids with their full records"
+    },
+    "Home:cmd-undo": {
+      "verdict": "proved",
+      "effect": "an ellipse inserted — one undo click — the engine holds 0 shapes again with the history moved to redo (depth 1); the nothing-to-undo refusal is honest"
+    },
+    "View:cmd-fit-page": {
+      "verdict": "proved",
+      "effect": "zoom moved off the default first — one click — the layout zoom equals the min-of-fits the command computes and the canvas fits the window"
+    },
+    "View:cmd-fit-width": {
+      "verdict": "proved",
+      "effect": "one click — the layout zoom equals the width-only fit (taller than the window is allowed) and the canvas width fills the viewport share"
+    },
+    "View:cmd-minimap": {
+      "verdict": "proved",
+      "effect": "one click — the layout flag flips to shown AND the .minimap canvas mounts in the DOM; the second click removes both"
+    },
+    "View:cmd-snap": {
+      "verdict": "proved",
+      "effect": "a shape nudged OFF the grid (x 4.56) — snap on — the next nudge lands the shape EXACTLY on the 0.25 in grid (x 5.0), where snap-off would leave 5.06"
+    },
+    "View:cmd-theme": {
+      "verdict": "proved",
+      "effect": "one click — the layout dark flag flips true AND the body carries the dark-canvas class (the canvases invert); the second click removes both"
+    },
+    "View:cmd-zoom": {
+      "verdict": "proved",
+      "effect": "select value=150 — the layout reports zoom 150 and the page canvas is exactly 1224×1584 px (8.5×11 in at 96 dpi × 1.5)"
+    },
+    "View:cmd-zoom-in": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 125 and the canvas is exactly 1020×1320 px"
+    },
+    "View:cmd-zoom-out": {
+      "verdict": "proved",
+      "effect": "one click from 100 — the layout reports zoom 75 and the canvas is exactly 612×792 px"
+    }
+  }
+}
