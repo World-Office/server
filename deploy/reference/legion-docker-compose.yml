@@ -1,0 +1,222 @@
+---
+services:
+  opencloud:
+    image: quay.io/opencloudeu/opencloud-rolling:9.2.0
+    user: 1000:1000
+    networks:
+      opencloud-net:
+    # Initialize config only when missing. Re-running `opencloud init --force-overwrite`
+    # on every start regenerates random service-user passwords in the YAML, but the LDAP
+    # entries (persisted in opencloud-data volume) keep the old passwords → bind failures.
+    # When upgrading OpenCloud versions, run `opencloud init` manually to migrate config.
+    entrypoint:
+      - /bin/sh
+    command: ["-c", "[ -f /etc/opencloud/opencloud.yaml ] || opencloud init --insecure yes --quiet; opencloud server"]
+    environment:
+      OC_ADD_RUN_SERVICES: ""
+      OC_URL: "https://cloud.graphwiz.ai"
+      OC_LOG_LEVEL: "info"
+      OC_LOG_COLOR: "false"
+      OC_LOG_PRETTY: "false"
+      PROXY_TLS: "false"
+      PROXY_HTTP_ADDR: "0.0.0.0:9200"
+      OC_INSECURE: "true"
+      HOME: /var/lib/opencloud
+      OC_CONFIG_DIR: /etc/opencloud
+      OC_MACHINE_AUTH_API_KEY:  + key + 
+      OC_TRANSFER_SECRET: "'689ace838b5dc2056ece8bde35307b42a77c072967a8c46df5f6f9ce8db7512c'"
+      # Must match COLLABORATION_WOPI_SECRET / collaboration OC_JWT_SECRET so the
+      # REVA token minted by the opencloud service can be validated by collaboration
+      # when dismantling the embedded access token in WOPI JWTs.
+      OC_JWT_SECRET: "s%ph6sliT0FkWT!Yy7W3dyM6q^gR$&mZ"
+      PROXY_ENABLE_BASIC_AUTH: "true"
+      IDM_CREATE_DEMO_USERS: "true"
+      IDM_ADMIN_PASSWORD: "wo-od-2026"
+      # Note: idm/reva/idp service-user passwords are intentionally NOT set via env.
+      # `opencloud init` generates random values and writes them to opencloud.yaml;
+      # all services read the same YAML via the shared opencloud-config volume.
+      # Setting IDM_SVC_PASSWORD / IDM_REVASVC_PASSWORD / IDM_IDPSVC_PASSWORD here
+      # would override YAML at runtime while LDAP keeps the init-time value → mismatch.
+      NOTIFICATIONS_SMTP_HOST: ""
+      NOTIFICATIONS_SMTP_PORT: ""
+      NOTIFICATIONS_SMTP_SENDER: "OpenCloud <noreply@cloud.graphwiz.ai>"
+      NOTIFICATIONS_SMTP_USERNAME: ""
+      NOTIFICATIONS_SMTP_PASSWORD: ""
+      NOTIFICATIONS_SMTP_INSECURE: "false"
+      NOTIFICATIONS_SMTP_AUTHENTICATION: ""
+      NOTIFICATIONS_SMTP_ENCRYPTION: "none"
+      FRONTEND_ARCHIVER_MAX_SIZE: "10000000000"
+      FRONTEND_CHECK_FOR_UPDATES: "true"
+      PROXY_CSP_CONFIG_FILE_LOCATION: /etc/opencloud/csp.yaml
+      OC_PASSWORD_POLICY_BANNED_PASSWORDS_LIST: banned-password-list.txt
+      OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD: "false"
+      OC_SHARING_PUBLIC_WRITEABLE_SHARE_MUST_HAVE_PASSWORD: "false"
+      OC_PASSWORD_POLICY_DISABLED: "true"
+      OCIS_DEFAULT_LANGUAGE: "en"
+      OC_DEFAULT_LANGUAGE: "en"
+      # Collaboration settings
+      NATS_NATS_HOST: 0.0.0.0
+      # WOPI GetFile/PutFile: the collaboration container dials the dataprovider URL the
+      # storage registry advertises. Default is http://localhost:9158 (loopback INSIDE the
+      # opencloud container) - unreachable cross-container, GetFile 500s. Bind on 0.0.0.0
+      # and advertise the compose-net name instead.
+      STORAGE_USERS_HTTP_ADDR: "0.0.0.0:9158"
+      STORAGE_USERS_DATA_SERVER_URL: "http://opencloud:9158/data"
+      GATEWAY_GRPC_ADDR: 0.0.0.0:9142
+      FRONTEND_APP_HANDLER_SECURE_VIEW_APP_ADDR: "https://editor.cloud.graphwiz.ai"
+      GRAPH_AVAILABLE_ROLES: "b1e2218d-eef8-4d4c-b82d-0f1a1b48f3b5,a8d5fe5e-96e3-418d-825b-534dbdf22b99,fb6c3e19-e378-47e5-b277-9732f9de6e21,58c63c02-1d89-4572-916a-870abc5a1b7d,2d00ce52-1fc2-4dbc-8b95-a73b73395f5a,1c996275-f1c9-4e71-abdf-a42f6495e960,312c0871-5ef7-4b3a-85b6-0e4074c64049,aa97fe03-7980-45ac-9e50-b325749fd7e6"
+    volumes:
+      - ./config/opencloud/csp.yaml:/etc/opencloud/csp.yaml
+      - ./config/opencloud/banned-password-list.txt:/etc/opencloud/banned-password-list.txt
+      - opencloud-config:/etc/opencloud
+      - opencloud-data:/var/lib/opencloud
+      - ./config/opencloud/apps:/var/lib/opencloud/web/assets/apps
+    ports:
+      - "192.168.42.42:9200:9200"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9200/.well-known/openid-configuration"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  collaboration:
+    image: quay.io/opencloudeu/opencloud-rolling:9.2.0
+    user: 1000:1000
+    networks:
+      opencloud-net:
+    depends_on:
+      opencloud:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+    command: [ "-c", "opencloud collaboration server" ]
+    environment:
+      COLLABORATION_GRPC_ADDR: 0.0.0.0:9301
+      COLLABORATION_HTTP_ADDR: 0.0.0.0:9300
+      MICRO_REGISTRY: "nats-js-kv"
+      MICRO_REGISTRY_ADDRESS: "opencloud:9233"
+      COLLABORATION_WOPI_SRC: http://collaboration:9300
+      COLLABORATION_APP_NAME: "WorldOffice"
+      COLLABORATION_APP_PRODUCT: "WorldOffice"
+      COLLABORATION_APP_DESCRIPTION: "World Office Document Server"
+      COLLABORATION_APP_ICON: "https://worldoffice.org/favicon.ico"
+      COLLABORATION_APP_ADDR: "https://editor.cloud.graphwiz.ai"
+      COLLABORATION_APP_INSECURE: "true"
+      COLLABORATION_APP_PROOF_DISABLE: "true"
+      COLLABORATION_CS3API_DATAGATEWAY_INSECURE: "true"
+      COLLABORATION_LOG_LEVEL: "info"
+      # Internal OC_URL: collaboration builds the TUS upload (datagateway)
+      # endpoint from it. The public https://cloud.graphwiz.ai/data hairpins
+      # through the VPS and 403s from this container; internal works.
+      OC_URL: "http://opencloud:9200"
+      OC_EVENTS_ENDPOINT: "opencloud:9233"
+      OC_JWT_SECRET: "s%ph6sliT0FkWT!Yy7W3dyM6q^gR$&mZ"
+      HOME: /var/lib/opencloud
+      OC_CONFIG_DIR: /etc/opencloud
+      OC_MACHINE_AUTH_API_KEY:  + key + 
+      COLLABORATION_WOPI_SECRET: "s%ph6sliT0FkWT!Yy7W3dyM6q^gR$&mZ"
+      OC_BASE_DATA_PATH: "/tmp/opencloud"
+    restart: always
+    volumes:
+      - opencloud-config:/etc/opencloud
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── World-Office Rust documentserver (RESTORED 2026-08-29) ────────────
+  # The full-featured editors (word/sheet/slide/diagram/pdf React UIs).
+  # Service definition from docker-compose.yml.rust-backup.20260823,
+  # republished on the same 8082 port the collaboration app provider
+  docserver:
+    image: worldoffice/documentserver:latest
+    networks:
+      opencloud-net:
+    entrypoint:
+      - /bin/sh
+    command: ["-c", "exec /usr/local/bin/wo-docserver"]
+    volumes:
+      - /home/weiss/editor-ui-latest/word:/app/editor-ui/word:ro
+      - /home/weiss/editor-ui-latest/sheet:/app/editor-ui/sheet:ro
+      - /home/weiss/editor-ui-latest/slide:/app/editor-ui/slide:ro
+      - /home/weiss/editor-ui-latest/diagram:/app/editor-ui/diagram:ro
+      - /home/weiss/editor-ui-latest/pdf:/app/editor-ui/pdf:ro
+      # Hunspell dictionaries for the spellchecker. Served by wo-docserver's
+      # /dictionaries/{*path} handler (lib.rs:451). Without this mount, the
+      # handler returns 404 and the editor logs "Missing `aff` in dictionary".
+      - /home/weiss/git/World-Office/server/assets/dictionaries:/app/assets/dictionaries:ro
+    environment:
+      # AI gateway — values are interpolated by docker compose from
+      # scripts/deploy-legion.sh; the key itself never lands in this file.
+      AI_API_KEY: "${AI_API_KEY:-}"
+      AI_BASE_URL: "${AI_BASE_URL:-}"
+      DOCSERVER_PORT: "80"
+      JWT_SECRET: 's%ph6sliT0FkWT!Yy7W3dyM6q^gR$&mZ'
+      WOPI_HOST_URL: "http://collaboration:9300"
+      DOCSERVER_PUBLIC_URL: "https://editor.cloud.graphwiz.ai"
+      WOPI_TOKEN_MODE: passthrough
+      EDITOR_UI_DIR: /app/editor-ui
+    ports:
+      - "192.168.42.42:8082:80"
+    restart: unless-stopped
+    depends_on: []
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── Apache Tika — required by OpenCloud 7.3.0 search/text extraction ──
+  tika:
+    image: apache/tika:latest
+    container_name: opencloud-compose-tika
+    restart: unless-stopped
+    networks:
+      opencloud-net:
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9998"]  # tika image ships no wget/curl; bash TCP connect check
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── nginx-lang — force OpenCloud anonymous login page to English ──
+  # OpenCloud web hard-codes login-page locale to navigator.language (no config
+  # override). This sidecar sits in front of opencloud and sub_filter-rewrites
+  # the expression to "en". Traefik (v77986) routes cloud/ocis.graphwiz.ai here.
+  nginx-lang:
+    image: nginx:alpine
+    restart: unless-stopped
+    networks:
+      opencloud-net:
+    volumes:
+      - ./nginx-lang/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "192.168.42.42:9208:9208"
+    depends_on:
+      - opencloud
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  opencloud-config:
+  opencloud-data:
+
+networks:
+  opencloud-net:

@@ -159,3 +159,6 @@ state-l2e/
 # local docserver runtime state (parity runs create docs)
 /data/docs/
 /data/meta/
+
+# sandbox self-signed TLS certs — regenerate with deploy/demo/setup-certs.sh
+/deploy/demo/certs/

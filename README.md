@@ -216,6 +216,36 @@ docker compose -f docker-compose.yml -f docker-compose.services.yml up -d
 # Editors are available at http://localhost:8081/editor/{document-id}
 ```
 
+### World-Office + OpenCloud demo sandbox
+
+A single-host WOPI demo (OpenCloud storage ⇄ collaboration ⇄ World-Office
+editors) in `deploy/demo/` — documented in [`deploy/demo/README.md`](deploy/demo/README.md):
+
+```bash
+# needs the published images first (see below), then:
+docker compose -f deploy/demo/docker-compose.yml up -d
+# → http://<HOST_IP>:9200  (OpenCloud, demo users)
+# → http://<HOST_IP>:8082/word  (World-Office word editor)
+```
+
+### Build & publish images
+
+```bash
+# Build all images locally (six Rust microservices compile ONCE, plus docserver)
+scripts/build-images.sh                 # + frontend staged from legion (or UI_SOURCE=build)
+
+# Push to the primary registry (registry.openedusuite.org/world-office/*)
+scripts/publish-images.sh
+
+# …and mirror to ghcr.io (requires a valid docker login to ghcr.io)
+scripts/publish-images.sh --mirror-ghcr
+```
+
+Images are tagged `<git-short-sha>` and `latest`. Override with
+`REGISTRY=… NAMESPACE=… TAG=…`. The microservices are built from a single
+compile stage (`services-all.Dockerfile`) — one shared dependency build instead
+of six, cutting build time by ~80%.
+
 ### Development Setup
 
 ```bash

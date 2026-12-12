@@ -1,0 +1,196 @@
+# World-Office + OpenCloud — demo sandbox compose
+# =================================================
+# A single-host demo of the WOPI flow: OpenCloud (file storage / WOPI host)
+# + collaboration service (WOPI proxy) + World-Office docserver (WOPI client
+# with the baked-in editor UI), TLS-terminated by a self-signed nginx sidecar.
+#
+# Derived from the legion production compose (deploy/reference/legion-docker-compose.yml)
+# with hard-won fixes folded in:
+#   * STORAGE_USERS_HTTP_ADDR / STORAGE_USERS_DATA_SERVER_URL — dataprovider must
+#     be reachable cross-container or WOPI GetFile/PutFile 500s (ocis-e2e).
+#   * collaboration OC_URL points at the internal opencloud service (public URL
+#     hairpins and 403s on TUS uploads).
+#   * OC_JWT_SECRET is shared opencloud ⇄ collaboration ⇄ docserver.
+#   * OpenCloud 9.x refuses to boot with a plain-http issuer, so `gw` (nginx)
+#     terminates self-signed TLS on 9200/8082 — TLS in front, HTTP behind, the
+#     same shape production uses (cloud.graphwiz.ai is TLS-fronted too).
+#
+# Usage:
+#   scripts/setup-certs.sh                      # generate self-signed certs once
+#   docker compose -f deploy/demo/docker-compose.yml up -d
+#   # then browse to:
+#   #   https://<HOST_IP>:9200      OpenCloud (demo users, see below)
+#   #   https://<HOST_IP>:8082/word World-Office word editor (standalone demo)
+#
+# Env overrides:
+#   HOST_IP     bind + advertise address   (default: 192.168.42.7, the VPN IP)
+#   IMAGE_TAG   docserver image tag        (default: latest)
+#   OC_VERSION  OpenCloud image version    (default: 9.2.0)
+#
+# Sandbox-only secrets — replace before anything public-facing:
+#   Sandbox OpenCloud admin:  admin / <IDM_ADMIN_PASSWORD>
+#   Demo users (IDM_CREATE_DEMO_USERS=true):  einstein / relativity, marie / radioactivity,
+#   richard / superfluidity, muriel / radioactivity, charlotte / radioactivity, edith / winfinity.
+#   (demo users differ per OpenCloud version — check the image docs)
+
+services:
+  opencloud:
+    image: quay.io/opencloudeu/opencloud-rolling:${OC_VERSION:-9.2.0}
+    user: 1000:1000
+    entrypoint: ["/bin/sh"]
+    command: ["-c", "[ -f /etc/opencloud/opencloud.yaml ] || opencloud init --insecure yes --quiet; opencloud server"]
+    environment:
+      OC_ADD_RUN_SERVICES: ""
+      OC_URL: "https://${HOST_IP:-192.168.42.7}:9200"
+      OC_LOG_LEVEL: "info"
+      OC_LOG_COLOR: "false"
+      OC_LOG_PRETTY: "false"
+      PROXY_TLS: "false"
+      PROXY_HTTP_ADDR: "0.0.0.0:9200"
+      OC_INSECURE: "true"
+      HOME: /var/lib/opencloud
+      OC_CONFIG_DIR: /etc/opencloud
+      OC_MACHINE_AUTH_API_KEY: "0d6adb1ad069e632"
+      OC_TRANSFER_SECRET: "33b6de50f78c2cc3ed161fa0bb874e97"
+      # Shared with collaboration + docserver — REVA token minted by opencloud
+      # must be validatable by collaboration when dismantling WOPI JWTs.
+      OC_JWT_SECRET: "789e5ae0c00d183a7a2f303a1e81d5f3f80e536a9ed2a693"
+      PROXY_ENABLE_BASIC_AUTH: "true"
+      IDM_CREATE_DEMO_USERS: "true"
+      IDM_ADMIN_PASSWORD: "nfggnrz6Cfm6"
+      NOTIFICATIONS_SMTP_HOST: ""
+      NOTIFICATIONS_SMTP_PORT: ""
+      NOTIFICATIONS_SMTP_SENDER: "OpenCloud <noreply@localhost>"
+      NOTIFICATIONS_SMTP_USERNAME: ""
+      NOTIFICATIONS_SMTP_PASSWORD: ""
+      NOTIFICATIONS_SMTP_INSECURE: "false"
+      NOTIFICATIONS_SMTP_AUTHENTICATION: ""
+      NOTIFICATIONS_SMTP_ENCRYPTION: "none"
+      FRONTEND_ARCHIVER_MAX_SIZE: "10000000000"
+      FRONTEND_CHECK_FOR_UPDATES: "false"
+      OC_PASSWORD_POLICY_BANNED_PASSWORDS_LIST: banned-password-list.txt
+      OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD: "false"
+      OC_SHARING_PUBLIC_WRITEABLE_SHARE_MUST_HAVE_PASSWORD: "false"
+      OC_PASSWORD_POLICY_DISABLED: "true"
+      OC_DEFAULT_LANGUAGE: "en"
+      OCIS_DEFAULT_LANGUAGE: "en"
+      # Collaboration wiring
+      NATS_NATS_HOST: 0.0.0.0
+      STORAGE_USERS_HTTP_ADDR: "0.0.0.0:9158"
+      STORAGE_USERS_DATA_SERVER_URL: "http://opencloud:9158/data"
+      GATEWAY_GRPC_ADDR: 0.0.0.0:9142
+      FRONTEND_APP_HANDLER_SECURE_VIEW_APP_ADDR: "https://${HOST_IP:-192.168.42.7}:8082"
+    volumes:
+      - ./config/opencloud/banned-password-list.txt:/etc/opencloud/banned-password-list.txt
+      - opencloud-config:/etc/opencloud
+      - opencloud-data:/var/lib/opencloud
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9200/.well-known/openid-configuration"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: always
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  collaboration:
+    image: quay.io/opencloudeu/opencloud-rolling:${OC_VERSION:-9.2.0}
+    user: 1000:1000
+    depends_on:
+      opencloud:
+        condition: service_healthy
+    entrypoint: ["/bin/sh"]
+    command: ["-c", "opencloud collaboration server"]
+    environment:
+      COLLABORATION_GRPC_ADDR: 0.0.0.0:9301
+      COLLABORATION_HTTP_ADDR: 0.0.0.0:9300
+      MICRO_REGISTRY: "nats-js-kv"
+      MICRO_REGISTRY_ADDRESS: "opencloud:9233"
+      COLLABORATION_WOPI_SRC: http://collaboration:9300
+      COLLABORATION_APP_NAME: "WorldOffice"
+      COLLABORATION_APP_PRODUCT: "WorldOffice"
+      COLLABORATION_APP_DESCRIPTION: "World Office Document Server"
+      COLLABORATION_APP_ADDR: "https://${HOST_IP:-192.168.42.7}:8082"
+      COLLABORATION_APP_INSECURE: "true"
+      COLLABORATION_APP_PROOF_DISABLE: "true"
+      COLLABORATION_CS3API_DATAGATEWAY_INSECURE: "true"
+      COLLABORATION_LOG_LEVEL: "info"
+      # Internal OC_URL: collaboration builds the TUS datagateway endpoint from
+      # it; the public URL hairpins and 403s from inside the container.
+      OC_URL: "http://opencloud:9200"
+      OC_EVENTS_ENDPOINT: "opencloud:9233"
+      OC_JWT_SECRET: "789e5ae0c00d183a7a2f303a1e81d5f3f80e536a9ed2a693"
+      COLLABORATION_WOPI_SECRET: "789e5ae0c00d183a7a2f303a1e81d5f3f80e536a9ed2a693"
+      HOME: /var/lib/opencloud
+      OC_CONFIG_DIR: /etc/opencloud
+      OC_MACHINE_AUTH_API_KEY: "0d6adb1ad069e632"
+      OC_BASE_DATA_PATH: "/tmp/opencloud"
+    restart: always
+    volumes:
+      - opencloud-config:/etc/opencloud
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # World-Office Rust docserver — publisher of the editor UI and WOPI client.
+  # The editor UI (word/sheet/slide/diagram/pdf) is baked INTO the image by
+  # scripts/build-images.sh — no host mounts required (unlike legion prod).
+  docserver:
+    image: registry.openedusuite.org/world-office/docserver:${IMAGE_TAG:-latest}
+    entrypoint: ["/bin/sh"]
+    command: ["-c", "exec /usr/local/bin/wo-docserver"]
+    depends_on:
+      collaboration:
+        condition: service_started
+    environment:
+      DOCSERVER_PORT: "80"
+      JWT_SECRET: "789e5ae0c00d183a7a2f303a1e81d5f3f80e536a9ed2a693"
+      WOPI_HOST_URL: "http://collaboration:9300"
+      DOCSERVER_PUBLIC_URL: "https://${HOST_IP:-192.168.42.7}:8082"
+      WOPI_TOKEN_MODE: passthrough
+      EDITOR_UI_DIR: /app/editor-ui
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Apache Tika — OpenCloud search / text extraction (required since 7.3.0).
+  tika:
+    image: apache/tika:latest
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9998"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # TLS gateway — self-signed cert terminates https on 9200 (OpenCloud) and
+  # 8082 (docserver). Without it OpenCloud 9.x refuses to bootstrap (its IdP
+  # requires an https issuer). Certs: scripts/setup-certs.sh.
+  gw:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      opencloud:
+        condition: service_healthy
+      docserver:
+        condition: service_started
+    ports:
+      - "${HOST_IP:-192.168.42.7}:9200:9200"
+      - "${HOST_IP:-192.168.42.7}:8082:8082"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  opencloud-config:
+  opencloud-data:
