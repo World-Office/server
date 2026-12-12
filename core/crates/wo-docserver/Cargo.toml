@@ -31,6 +31,10 @@ futures-util = { workspace = true }
 zip = { workspace = true }
 roxmltree = { workspace = true }
 wo-x2t = { path = "../wo-x2t" }
+# G-RASTER: the pdfium-backed pdf→png converter (PdfToPngConverter in
+# pdf_png.rs) renders pages through wo_pdf_render::render_page_png; the
+# pdfium .so is vendored into this image's runtime stage by the Dockerfile.
+wo-pdf-render = { path = "../wo-pdf-render" }
 wo-docx-renderer = { path = "../wo-docx-renderer" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 metrics = "0.22"

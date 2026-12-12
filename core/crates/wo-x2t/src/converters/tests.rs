@@ -11793,12 +11793,17 @@ mod ilvl_nesting_tests {
 //     odp->html : SUCCESS  668B text/html (odp -> wo-presentation -> html)
 //     odp->pptx : SUCCESS 2115B PK zip
 //     docx->pdf : SUCCESS  659B %PDF-
-//   NOT REACHABLE before this change (service's own words "Conversion ...
+//   NOT REACHABLE before the E-MATRIX change (service's own words "Conversion ...
 //   is not supported"):
 //     ods->pdf, ods->html, xlsx->pdf — no wo-spreadsheet->{pdf,html} pair.
 //     Fixed here by WoSpreadsheetToPdfConverter + WoSpreadsheetToHtmlConverter.
+//   WAS NOT REACHABLE before G-RASTER (2026-12-12): pdf->png. The pdfium
+//     rasteriser is now wired into the SERVICE — the docserver registers a
+//     pdfium-backed pdf->png converter on top of the bare registry at startup
+//     (wo-docserver pdf_png + ConversionRouter::register), so POST convert
+//     serves a real PNG of page 1 and /api/conversion/formats lists the pair.
 //   STILL NOT REACHABLE (declared, see test_export_parity_declared_absences):
-//     pptx->pdf, odp->pdf, vsdx->svg/png/pdf, pdf->png/svg/html, ods->docx.
+//     pptx->pdf, odp->pdf, vsdx->svg/png/pdf, pdf->svg/html, ods->docx.
 
 /// A small WoSpreadsheet JSON builder for the export-chain tests.
 fn build_export_chain_spreadsheet() -> Vec<u8> {
@@ -12079,14 +12084,24 @@ fn test_export_parity_declared_absences() {
         // Visio -> SVG/PNG/PDF: a diagram to raster/vector is a RENDER.
         // wo-visio has parser+serializer (vsdx <-> wo-visio-diagram) but
         // no renderer. Measured live: all three answer "not supported".
+        // G-RASTER settled this honestly (2026-12-12): there is NO vsdx
+        // render path anywhere in the engine stack — wo-visio ships
+        // lib/model/parser/serializer only, wo-renderer/wo-chart have no
+        // diagram consumer, and visio-leptos rasterises CLIENT-side in
+        // wasm app code (src/raster.rs), which is a browser painting, not
+        // a server conversion. The refusal stays.
         ("vsdx", "svg", "no diagram renderer"),
         ("vsdx", "png", "no diagram renderer"),
         ("vsdx", "pdf", "no diagram renderer"),
-        // PDF -> PNG/SVG: needs a rasteriser. wo-pdf-render (PdfiumBackend)
-        // exists but is an external pdfium-binary backend, not wired into
-        // wo-x2t. PDF -> HTML: no text-to-HTML extractor pair. Measured
-        // live: all three answer "not supported".
-        ("pdf", "png", "no rasteriser wired into x2t"),
+        // PDF -> SVG/HTML: svg needs a VECTOR renderer (pdfium rasterises,
+        // it does not emit vector drawing ops), html needs a pdf→html
+        // text-extractor pair; neither exists. pdf->png USED to sit here
+        // ("no rasteriser wired into x2t") — G-RASTER wired the pdfium
+        // raster in: the docserver registers a pdf->png converter on top of
+        // this bare registry (ConversionRouter::register), so the SERVICE
+        // now serves it. The bare registry itself still carries no raster
+        // pair — pinned positively in router.rs
+        // (register_extends_the_registry_with_runtime_pairs), not here.
         ("pdf", "svg", "no vector renderer wired into x2t"),
         ("pdf", "html", "no pdf->html extractor pair"),
         // NOTE ods->docx measured "not supported" live BEFORE this change,

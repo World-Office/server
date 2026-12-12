@@ -670,8 +670,8 @@ pub(crate) struct ConversionResponse {
 /// `formats` but not in `direct` is served by a chain.
 #[derive(Debug, Serialize)]
 pub(crate) struct FormatsResponse {
-    formats: Vec<[String; 2]>,
-    direct: Vec<[String; 2]>,
+    pub(crate) formats: Vec<[String; 2]>,
+    pub(crate) direct: Vec<[String; 2]>,
     note: String,
 }
 

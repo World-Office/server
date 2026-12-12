@@ -19,6 +19,7 @@ pub mod editor_docs;
 pub mod editor_serve;
 pub mod hosting;
 pub mod plugins;
+pub mod pdf_png;
 pub mod render;
 pub mod static_files;
 pub mod store;
@@ -98,7 +99,18 @@ impl AppState {
             wopi_locks: wopi::WopiLockStore::new(),
             config,
             wopi_client,
-            conversion_router: Arc::new(ConversionRouter::new()),
+            conversion_router: {
+                // G-RASTER: the docserver is the native conversion service;
+                // register the pdfium-backed pdf→png pair on top of the
+                // built-in registry so /api/conversion/formats lists it and
+                // POST /api/conversion/convert serves a real PNG. The
+                // pdfium runtime itself is vendored into this image by the
+                // Dockerfile (PDFIUM_BINDINGS_LIBRARY_PATH) — a converter
+                // that cannot dlopen pdfium in prod would be a fake.
+                let mut router = ConversionRouter::new();
+                router.register(pdf_png::PdfToPngConverter);
+                Arc::new(router)
+            },
         }
     }
 }

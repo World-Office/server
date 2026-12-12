@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the pdf-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 20,
-    "proved": 19,
-    "gap": 1
+    "proved": 20,
+    "gap": 0
   },
   "controls": {
     "Annotate:cmd-clear-annotations": {
@@ -52,8 +52,8 @@
       "effect": "docserver-backed annotated-pdf export: the app's pdf → wo-pdf-document → merge → pdf round-trip on the LIVE conversion service downloads annotated.pdf — real pdf bytes (%PDF-) carrying the 2-annotation model, engine untouched"
     },
     "File:cmd-export-png": {
-      "verdict": "gap",
-      "effect": "GAP (the server's own answer): the LIVE docserver has no pdf→png conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from pdf to png is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched model"
+      "verdict": "proved",
+      "effect": "docserver-backed png export (G-RASTER): the LIVE conversion service now serves pdf→png (a pdfium raster of page 1 registered by the docserver) — one click converts and downloads page.png; the probe asserts the PNG signature, a real rendered-raster size and an untouched model"
     },
     "File:cmd-new": {
       "verdict": "proved",

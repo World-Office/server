@@ -224,7 +224,11 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
             // conversion matrix has no vsdx→svg and no vsdx→png pair (E-SLIDE-VISIO
             // re-measured live: the docserver answers "Conversion from vsdx to svg/png is
             // not supported"), and no diagram render pipeline exists anywhere in the fleet
-            // to build one here. The only vsdx targets the matrix has are identity flips
+            // to build one here — G-RASTER re-investigated (2026-12-12): wo-visio ships
+            // parser+serializer only, wo-renderer/wo-chart have no diagram consumer, and
+            // this app's own src/raster.rs paints CLIENT-side in wasm, which is a browser
+            // rendering, not a server conversion — the honesty rule forbids calling it an
+            // export. The only vsdx targets the matrix has are identity flips
             // (vsdm — the x2t converter returns the bytes unchanged, so a "vsdm download"
             // would be this file with a swapped extension) and a JSON bridge dump — neither
             // is a conversion worth shipping. The app sends its canonical vsdx and surfaces
