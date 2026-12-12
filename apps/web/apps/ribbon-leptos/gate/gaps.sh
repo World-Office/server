@@ -1,14 +1,19 @@
 #!/bin/bash
-# The campaign's done gate (af `goal.done`): the MEASURED gap count must be zero.
+# DIAGNOSTIC REPORT — not a done gate (AGENTS.md, "Done means user outcomes", 2026-12-12).
+#
+# Until 2026-12-12 this script WAS the `af` goal.done gate ("exit 0 iff gaps == 0"). That made
+# "N of N controls answer ok in #status" the target, and the loop optimised for exactly that
+# (~306.6M tokens; the Word editor was still unusable). The gap count tells you WHY a family is
+# stuck. It is never an acceptance condition.
 #
 # A gap is a control whose sweep answer is an honest `(not available — <reason>)` or a real
 # `failed — <error>`. Everything else that is not `ok` is a sweep artifact (a pick-a prompt, a zoom
 # readout, the headless clipboard …) and not a gap — the catalogue rule
-# (docs/superpowers/plans/2026-11-29-leptos-port-gap-catalogue.md). Exit 0 iff gaps == 0; exit 2 when
-# the sweep produced no rows (a crash — never read that as "zero gaps"). Prints a compact summary
-# (the af director sees only the last 1500 chars) and writes the full report to $WO_GAPS_OUT (default
-# /tmp/wo-gaps.md). Parallel accept gates must each set WO_GAPS_OUT and WO_GAPS_LOG per worktree —
-# the sweep's own server port is already unique per run (common.sh), these two paths are not.
+# (docs/superpowers/plans/2026-11-29-leptos-port-gap-catalogue.md). Exit 0 = report written, whatever the
+# count; exit 2 = the sweep produced no rows (a crash — never read that as "zero gaps"). Prints a
+# compact summary and writes the full report to $WO_GAPS_OUT (default /tmp/wo-gaps.md). Parallel runs
+# must each set WO_GAPS_OUT and WO_GAPS_LOG per worktree — the sweep's own server port is already
+# unique per run (common.sh), these two paths are not.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 LOG="${WO_GAPS_LOG:-/tmp/wo-gaps-sweep.log}"
@@ -90,5 +95,6 @@ for (fam, why), ids in sorted(seen.items(), key=lambda kv: (len(kv[1]), kv[0])):
 print("GAPS %d of %d controls (ok %d) — full report: %s" % (len(gaps), len(rows), sum(r["cls"] == "ok" for r in rows), os.environ["WO_GAPS_OUT"]))
 for fam in sorted(by, key=lambda f: -len(by[f])):
     print("%s %d" % (fam, len(by[fam])))
-sys.exit(0 if not gaps else 1)
+print("DIAGNOSTIC ONLY — a gap count is never a done condition (AGENTS.md: Done means user outcomes)")
+sys.exit(0)
 EOF

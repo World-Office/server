@@ -1,5 +1,7 @@
 # World-Office WORKSPACE
 
+> ✅ **BINDING 2026-12-12 — done means user outcomes, not proxy counts.** Every agent and every `af` campaign follows the section "DONE MEANS USER OUTCOMES" below before defining or running a gate. `gate/gaps.sh`, `gate/BASELINE.md` and the `#status` census are diagnostics, never acceptance. Word is the product; `sheet` / `presentation` / `pdf` / `visio` are frozen.
+>
 > 🧨 **REACT REMOVED 2026-11-27.** The repo no longer contains React code: the five `apps/web/apps/*-react` apps, `editor-shell`, `collaboration-react`, `services/admin-panel`, the Tauri PoC, the ONLYOFFICE mobile React app (`apps/web/apps/common/mobile`) and the tracked `frontend-dist/` bundle are deleted. **There is no buildable editor UI in this tree** — prod and staging keep serving the last staged bundle from the `editor-ui` host mounts, and the next UI is the Leptos/WASM port (ADR-F1; PoC in `apps/web/apps/ribbon-leptos/`). Source for everything removed: git history at `1e3c65bb`. Untouched: Rust core, `wo-renderer-wasm`, `wo-x2t-wasm`, the docserver, and the framework-agnostic `packages/*`.
 >
 > ⚠️ **CANONICAL 2026-11-16 (updated: React canvas editor is /word).** The Rust docserver container (`docserver-1`, port `:8082`) is the production editor backend behind `editor.cloud.graphwiz.ai` (traefik route committed as `d363467` in `/opt/git/docker-traefik`). **The python-lineage WYSIWYG word editor was RETIRED from deployment 2026-11-16** and its directory moved off main to branch **`legacy/wysiwyg-python-editor`** (source + `wo-bridge.js` + 159-test gate suite; last main-tree state preserved there). `/word/` now serves the React canvas editor (`apps/web/apps/documenteditor-react`, wasm renderer + typed ops). The Python rewrite at `server/opencloud-docserver/` was REMOVED 2026-10-14 (history at `cf98bf78e`, repo mirror at github.com/World-Office/server-py). The staging OpenCloud stack also runs the Rust docserver (container `docserver`, `:8086`).
@@ -106,7 +108,8 @@ server/
 ## WEB EDITORS (apps/web/)
 
 The React editor apps were removed 2026-11-27 (see banner). What remains in `apps/web/apps/`:
-- ribbon-leptos -- Leptos 0.8 + Trunk WASM ribbon PoC (Home tab only, not a workspace member)
+- ribbon-leptos -- Leptos 0.8 + Trunk WASM ribbon PoC (Home tab only, not a workspace member; canvas editor is reference only)
+- word-dom -- Leptos 0.8 semantic-DOM **Word editor** (the interactive editor going forward; standalone trunk workspace, not a workspace member)
 - common, api -- legacy vanilla JS tree, not built, fate pending
 
 Framework-agnostic packages in `packages/` under `@world-office` namespace:
@@ -189,6 +192,36 @@ The workspace-level `plan/` directory contains operational and developer documen
 | `plan/desktop-app-guide.md` | Tauri desktop: build, features, architecture |
 | `plan/performance.md` | Baseline performance metrics and optimization targets |
 | `plan/collaboration-service-deployment.md` | Coauthoring service deployment notes |
+
+## DONE MEANS USER OUTCOMES (binding for every agent and every `af` campaign)
+
+> Added 2026-12-12. The `wo-gap-closure` loop spent ~306.6M tokens wiring ~200 ribbon controls to
+> frozen `#status` strings and left the Word editor unusable — "the gate asks 'does it answer ok'
+> and got exactly that". It is stopped and must not come back under another name.
+
+1. **Done is a user outcome, never a count.** "The user can write and save a letter and the caret
+   never jumps" can be done. "GAPS 0", "213/213 ok", "pixel diff 0" cannot — a count that can be
+   met without the outcome will be (Goodhart's Law).
+2. **Several independent measures, at least one human.** No single scalar is ever a target.
+3. **Honest failure beats fake success and is never punished.** `(not available — <reason>)` is a
+   valid, useful answer. Wiring a control to answer `ok` is a defect.
+4. **Proxy metrics are diagnostics, never targets.** `gate/gaps.sh`, `gate/BASELINE.md`, the
+   `#status` census (`gate/*.cjs`), `sweep.sh`, `fullframe.sh` and `parity-report.sh` may trip a
+   regression; none of them defines done. Any older doc that makes "GAPS 0" or `#status` parity an
+   acceptance condition is superseded by this section.
+5. **Narrow the surface until quality is possible.** Word is the product. `sheet`, `presentation`,
+   `pdf` and `visio` are **frozen**: bugfixes only — no parity work, no new controls.
+6. **Budget the metric, not just the work.** Every campaign or spike states its kill criteria and
+   time-box before it starts. No campaign extends its own goal, rewrites its own gate, or resumes
+   after a stop.
+
+**The done gate** is a set of Playwright/Jest flows that drive the real UI and assert on document
+and DOM state — never on `#status`: (1) write a letter; (2) edit a report (`rich-fixture.docx`);
+(3) edit a table cell; (4) paste from the web; (5) round-trip five real `.docx` losslessly;
+(6) a **human dogfood card** in the PR template — required, free text, not satisfiable by a script.
+
+**Direction.** The interactive Word editor is `apps/web/apps/word-dom` (Leptos + semantic DOM,
+model and ops in `wo-ooxml` / `wo-ooxml-ops`). `ribbon-leptos`' canvas editor is reference only.
 
 ## ANTI-PATTERNS
 

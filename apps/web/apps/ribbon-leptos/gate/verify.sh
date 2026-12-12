@@ -32,8 +32,8 @@ run engine-clippy "$CORE" cargo clippy -p wo-renderer-wasm -p wo-ooxml --lib -- 
 run engine-tests "$CORE" cargo test -p wo-renderer-wasm -p wo-ooxml --lib
 for sh in "$APP"/gate/*.sh; do
   stem="$(basename "$sh" .sh)"
-  # common.sh is a helper (needs the probe path as $1), gaps.sh is the af `goal.done` gate
-  # (exit 1 while measured gaps remain) — neither is a build check; verify.sh itself is the runner.
+  # common.sh is a helper (needs the probe path as $1), gaps.sh is a diagnostic report — neither
+  # is a build check; verify.sh itself is the runner.
   [ "$stem" = verify ] && continue
   [ "$stem" = gaps ] && continue
   [ "$stem" = common ] && continue

@@ -1,5 +1,8 @@
 # Gate baseline — verified after the Cloud tab landed
 
+> **Regression trip only (2026-12-12).** These counts are diagnostics: they can show that a change
+> moved something, they never define done. See `AGENTS.md`, section "Done means user outcomes".
+
 Regression-proof record for the ribbon chrome gates on `leptos-port`. The
 Online/Cloud tab (`f1c7cbc8` CR-CONTEXT, `bd3843d5` CR-COMMANDS) renders only
 in a WOPI boot (`when: ctx.isWopi` at tab AND control level, see
