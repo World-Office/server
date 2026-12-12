@@ -658,12 +658,54 @@ pub(crate) struct ConversionResponse {
     pub(crate) duration_ms: u64,
 }
 
+/// The wire shape of GET /api/conversion/formats.
+///
+/// `formats` is REACHABILITY — the transitive closure of the router's chain
+/// finder, i.e. exactly the pairs POST /api/conversion/convert can serve
+/// (direct one-step conversions plus chains of up to 3 hops; identity pairs
+/// excluded). It used to list the direct registry pairs only, which misled:
+/// odt->pdf has no direct converter yet succeeds through odt->docx->pdf, so a
+/// client reading the old list refused a conversion that works.
+/// `direct` keeps the registered one-step pairs distinguishable: a pair in
+/// `formats` but not in `direct` is served by a chain.
 #[derive(Debug, Serialize)]
 pub(crate) struct FormatsResponse {
     formats: Vec<[String; 2]>,
+    direct: Vec<[String; 2]>,
+    note: String,
 }
 
-/// POST /api/conversion/convert  —  convert a document via wo-x2t
+const FORMATS_NOTE: &str = "formats = every pair POST /api/conversion/convert can serve \
+(reachability through the conversion-chain finder, direct + chained); direct = the \
+registered one-step pairs. A pair in formats but not direct converts through a chain.";
+
+/// Build the /api/conversion/formats response from a router (pure, so tests can
+/// pin the reachability contract without spinning up the app).
+pub(crate) fn formats_response(router: &wo_x2t::ConversionRouter) -> FormatsResponse {
+    let mut direct: Vec<[String; 2]> = router
+        .registry()
+        .registered_pairs()
+        .into_iter()
+        .map(|(s, t)| [s.to_string(), t.to_string()])
+        .collect();
+    direct.sort();
+    let formats: Vec<[String; 2]> = router
+        .reachable_pairs()
+        .into_iter()
+        .map(|(s, t)| [s, t])
+        .collect();
+    FormatsResponse {
+        formats,
+        direct,
+        note: FORMATS_NOTE.into(),
+    }
+}
+
+/// GET /api/conversion/formats  —  the pairs this service can convert, and which
+/// of them are direct. See [`FormatsResponse`] for the reachability contract.
+pub(crate) async fn conversion_formats(State(state): State<AppState>) -> Json<FormatsResponse> {
+    Json(formats_response(&state.conversion_router))
+}
 pub(crate) async fn conversion_convert(
     State(state): State<AppState>,
     Json(req): Json<ConversionRequest>,
@@ -707,19 +749,6 @@ pub(crate) async fn conversion_convert(
 
     Ok(Json(resp))
 }
-
-/// GET /api/conversion/formats  —  list supported conversion pairs
-pub(crate) async fn conversion_formats(State(state): State<AppState>) -> Json<FormatsResponse> {
-    let pairs = state
-        .conversion_router
-        .registry()
-        .registered_pairs()
-        .into_iter()
-        .map(|(s, t)| [s.to_string(), t.to_string()])
-        .collect();
-
-    Json(FormatsResponse { formats: pairs })
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,5 +783,48 @@ mod tests {
         assert_eq!(a1["runs"], 2);
         assert_eq!(a1["ops"], 4);
         assert_eq!(a1["docs"], 2); // a.docx + b.docx
+    }
+
+    /// E-FORMAT-HONESTY: /api/conversion/formats must answer the question a
+    /// client actually asks — "what can convert do?" — not merely which
+    /// converters are registered. odt->pdf is the measured surprise: no direct
+    /// converter, yet POST convert succeeds through odt->docx->pdf. The
+    /// response lists it under `formats` (reachability) and keeps it out of
+    /// `direct`, with the wire shape (array of 2-element arrays) unchanged.
+    #[test]
+    fn formats_response_lists_reachable_pairs_not_just_direct() {
+        let router = wo_x2t::ConversionRouter::new();
+        let resp = formats_response(&router);
+
+        let to_set = |pairs: &[[String; 2]]| -> std::collections::HashSet<(String, String)> {
+            pairs.iter().map(|p| (p[0].clone(), p[1].clone())).collect()
+        };
+        let formats = to_set(&resp.formats);
+        let direct = to_set(&resp.direct);
+
+        // The surprise pair: reachable but not registered.
+        assert!(
+            formats.contains(&("odt".to_string(), "pdf".to_string())),
+            "odt->pdf converts through the chain — /formats must list it"
+        );
+        assert!(
+            !direct.contains(&("odt".to_string(), "pdf".to_string())),
+            "odt->pdf has no direct converter — it belongs only in formats"
+        );
+
+        // direct ⊆ formats, and every element is a 2-element pair.
+        for p in &direct {
+            assert!(formats.contains(p), "direct pair {p:?} missing from formats");
+        }
+        assert!(resp.formats.iter().all(|p| p.len() == 2));
+        assert!(resp.direct.iter().all(|p| p.len() == 2));
+
+        // The endpoint carries its own semantics so the direct-pairs-only
+        // surprise can never come back silently.
+        let note = resp.note.as_str();
+        assert!(
+            note.contains("formats") && (note.contains("chained") || note.contains("chain")),
+            "the note must say formats is reachability: {note:?}"
+        );
     }
 }

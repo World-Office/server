@@ -379,6 +379,41 @@ impl ConversionRouter {
     pub fn registry(&self) -> &ConverterRegistry {
         &self.registry
     }
+
+    /// Every format pair `convert` can serve: the registry's direct pairs plus
+    /// every pair the chain finder can bridge within `MAX_CHAIN_DEPTH`
+    /// (identity pairs excluded — `convert(s, s)` trivially succeeds but is no
+    /// conversion).
+    ///
+    /// This is the source of truth for "what can this service do": the direct
+    /// registry alone is NOT, because a pair can convert without being
+    /// registered — odt->pdf has no direct converter yet succeeds through
+    /// odt->docx->pdf. The docserver's GET /api/conversion/formats serves this
+    /// closure so a client reading it never refuses a conversion that works.
+    pub fn reachable_pairs(&self) -> Vec<(String, String)> {
+        let mut formats: Vec<String> = self
+            .registry
+            .registered_pairs()
+            .iter()
+            .flat_map(|(s, t)| [(*s).to_string(), (*t).to_string()])
+            .collect();
+        formats.sort();
+        formats.dedup();
+        let mut out = Vec::new();
+        for s in &formats {
+            for t in &formats {
+                if s == t {
+                    continue;
+                }
+                // find_chain covers the direct pairs too (a 1-step chain), so
+                // this is the plain reachability question.
+                if self.find_chain(s, t).is_some() {
+                    out.push((s.clone(), t.clone()));
+                }
+            }
+        }
+        out
+    }
 }
 
 impl Default for ConversionRouter {
@@ -664,6 +699,52 @@ mod tests {
             "expected 60 registered converters, got {}",
             pairs.len()
         );
+    }
+
+    /// E-FORMAT-HONESTY: a pair that CONVERTS must be LISTED as reachable even
+    /// when no direct converter exists. odt->pdf is the measured surprise — the
+    /// old /api/conversion/formats (direct registry pairs only) did not list it,
+    /// yet POST convert succeeds through odt->docx->pdf. A client reading the
+    /// old list refused a conversion that works.
+    #[test]
+    fn reachable_pairs_answer_what_convert_can_do_not_just_direct_pairs() {
+        let router = ConversionRouter::new();
+        let reachable: std::collections::HashSet<(String, String)> = router
+            .reachable_pairs()
+            .into_iter()
+            .collect();
+
+        // The surprise pair: no DIRECT odt->pdf converter, but convert() serves
+        // it through the chain — so the closure must list it.
+        assert!(
+            !router.registry().has_converter("odt", "pdf"),
+            "precondition: odt->pdf is not a registered direct pair"
+        );
+        assert!(router.is_supported("odt", "pdf"));
+        assert_eq!(
+            router.conversion_path("odt", "pdf"),
+            vec!["odt".to_string(), "docx".to_string(), "pdf".to_string()]
+        );
+        assert!(
+            reachable.contains(&("odt".to_string(), "pdf".to_string())),
+            "odt->pdf converts (odt->docx->pdf) — reachability must list it"
+        );
+
+        // Every direct registered pair is reachable too (closure ⊇ registry).
+        for (s, t) in router.registry().registered_pairs() {
+            assert!(
+                reachable.contains(&(s.to_string(), t.to_string())),
+                "direct pair {s}->{t} missing from the reachable closure"
+            );
+        }
+
+        // The declared absences stay OUT: no vsdx route beyond the identity
+        // flip + the JSON bridge, no presentation pdf render.
+        assert!(!reachable.contains(&("vsdx".to_string(), "pdf".to_string())));
+        assert!(!reachable.contains(&("pptx".to_string(), "pdf".to_string())));
+        assert!(!reachable.contains(&("pdf".to_string(), "png".to_string())));
+        // Identity pairs are trivial `convert(s, s)` successes, not conversions.
+        assert!(!reachable.contains(&("odt".to_string(), "odt".to_string())));
     }
 
     // ── Chain conversion tests ──────────────────────────────────────────
