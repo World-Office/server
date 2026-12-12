@@ -826,14 +826,22 @@ fn edit_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "cut" => Some(cut_shapes(cmd, ctx)),
         "copy" => Some(copy_shapes(cmd, ctx)),
         "paste" => Some(paste_shapes(cmd, ctx)),
-        "find" => Some(Err("no text find host — shape labels are edited through the engine model, not a find bar (yet)".into())),
+        // A real text find over the shape labels (the sheet app's idiom): the plain
+        // bar click searches for the document's first label (the bar has no text
+        // field), `find find=term` searches for the term — matches SELECT, the
+        // document is untouched.
+        "find" => Some(find(cmd, ctx)),
         // The text-replace host: shape text lives in the wo-visio model, so a model-level
         // replace is real. The bar button carries no find-bar value: value-less it re-labels
         // the current selection (or every shape, when nothing is selected) from the model's
         // own names; `find=` + optional `with=` turn it into a real find & replace over the
         // shape labels (undoable, like every mutation).
         "replace" => Some(replace(cmd, ctx)),
-        "formatDocument" => Some(Err("no document-wide format op — shapes carry their own fill/stroke".into())),
+        // The document-wide format op (E-FORMAT-HONESTY: was a declared gap). Shapes DO
+        // carry their own fill/stroke — that is exactly what a document-wide op can set:
+        // the plain bar click normalises every shape on every page to the app's insert
+        // standard; `fill=`/`stroke=`/`width=` override just those fields. Undoable.
+        "formatDocument" => Some(format_document(cmd, ctx)),
         _ => None,
     }
 }
@@ -936,6 +944,161 @@ fn replace(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
         Some(f) => replace_text(cmd, ctx, f, cmd.get("with").unwrap_or("")),
         None => replace_labels(cmd, ctx),
     }
+}
+
+// ── module: edit — find + document-wide format (E-FORMAT-HONESTY: the two host gaps) ────────
+
+/// The standard shape format this app paints new shapes with (insert_shape's exact
+/// values) — what a value-less `formatDocument` normalises the document to.
+const STANDARD_FILL: &str = "#4472c4";
+const STANDARD_STROKE: &str = "#1f1f1f";
+const STANDARD_STROKE_WIDTH: f64 = 0.01;
+
+/// A shape's findable label: what the canvas shows — the text, falling back to the
+/// model name for shapes nobody labelled.
+fn shape_label(s: &VisioShape) -> String {
+    s.text
+        .clone()
+        .or_else(|| s.name.clone())
+        .unwrap_or_default()
+}
+
+/// `find` — a REAL text find over the shape labels, the sheet app's idiom: the
+/// plain bar click (the bar has no text field) searches for the document's first
+/// label, `find find=term` (or `value=`) searches for the term — case-insensitive
+/// substring over every shape's label on every page. The matches SELECT through
+/// the same setter a canvas click uses; the document is untouched (selection is
+/// not a mutation — no undo entry, never a fake hit count).
+fn find(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let arg = cmd
+        .get("find")
+        .or_else(|| cmd.get("value"))
+        .map(str::to_string);
+    let term = match arg {
+        Some(v) if v.trim().is_empty() => {
+            return Err("an empty term matches nothing — dispatch `find find=term`".into())
+        }
+        Some(v) => v,
+        None => {
+            // The default term: the document's FIRST label (page order, model
+            // order) — a click on Find has to find something real.
+            match ctx.doc.with_untracked(|d| {
+                d.pages
+                    .iter()
+                    .flat_map(|p| p.shapes.iter())
+                    .map(shape_label)
+                    .find(|l| !l.is_empty())
+            }) {
+                Some(l) => l,
+                None => {
+                    return Err(
+                        "nothing to find — the document has no shape labels (insert a shape, or dispatch `find find=term`)"
+                            .into(),
+                    )
+                }
+            }
+        }
+    };
+    let needle = term.to_lowercase();
+    let (pages, scanned, hits): (usize, usize, Vec<String>) = ctx.doc.with_untracked(|d| {
+        let mut pages = 0usize;
+        let mut scanned = 0usize;
+        let mut hits: Vec<String> = vec![];
+        for p in &d.pages {
+            pages += 1;
+            for s in &p.shapes {
+                scanned += 1;
+                if shape_label(s).to_lowercase().contains(&needle) {
+                    hits.push(s.id.clone());
+                }
+            }
+        }
+        (pages, scanned, hits)
+    });
+    let selected = hits.len();
+    if !hits.is_empty() {
+        let id_list = hits.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        ctx.selection.set(hits);
+        ctx.sync_selection_overlay();
+        return Ok(format!(
+            "found {selected} match(es) for {term:?} in {scanned} shape(s) across {pages} page(s) — selected {selected}: {id_list}"
+        ));
+    }
+    // A miss leaves the view alone — the selection stays what it was.
+    Ok(format!(
+        "found 0 match(es) for {term:?} in {scanned} shape(s) across {pages} page(s)"
+    ))
+}
+
+/// `formatDocument` — the document-wide format op. The plain bar click normalises
+/// EVERY shape on EVERY page to the app's insert standard (fill `#4472c4`, stroke
+/// `#1f1f1f`, width 0.01 — exactly what insert_shape paints); `fill=` / `stroke=` /
+/// `width=` override just those fields, leaving the rest of every shape alone.
+/// Whole document, always — the name is the contract. A value the rasteriser
+/// cannot paint (#rgb / #rrggbb only) or a non-positive width is refused BEFORE
+/// anything mutates. Undoable, like every mutation.
+fn format_document(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+    let fill = match cmd.get("fill") {
+        Some(v) if crate::raster::parse_color(v).is_none() => {
+            return Err(format!("fill={v:?} is not a paintable color — use #rgb or #rrggbb"))
+        }
+        Some(v) => Some(v.to_string()),
+        None => None,
+    };
+    let stroke = match cmd.get("stroke") {
+        Some(v) if crate::raster::parse_color(v).is_none() => {
+            return Err(format!("stroke={v:?} is not a paintable color — use #rgb or #rrggbb"))
+        }
+        Some(v) => Some(v.to_string()),
+        None => None,
+    };
+    let width = match cmd.get("width") {
+        Some(v) => match v.parse::<f64>() {
+            Ok(w) if w.is_finite() && w > 0.0 => Some(w),
+            _ => return Err(format!("width={v:?} is not a positive stroke width (inches of the shape box)")),
+        },
+        None => None,
+    };
+    // The plain click: the whole standard. Explicit args override just their fields.
+    let (fill, stroke, width) = match (fill, stroke, width) {
+        (None, None, None) => (
+            Some(STANDARD_FILL.to_string()),
+            Some(STANDARD_STROKE.to_string()),
+            Some(STANDARD_STROKE_WIDTH),
+        ),
+        given => given,
+    };
+    ctx.mutate(|doc| {
+        let pages = doc.pages.len();
+        let mut shapes = 0usize;
+        for p in &mut doc.pages {
+            for s in &mut p.shapes {
+                if let Some(f) = &fill {
+                    s.fill_color = Some(f.clone());
+                }
+                if let Some(st) = &stroke {
+                    s.stroke_color = Some(st.clone());
+                }
+                if let Some(w) = width {
+                    s.stroke_width = Some(w);
+                }
+                shapes += 1;
+            }
+        }
+        let mut what = String::new();
+        if let Some(f) = &fill {
+            what.push_str(&format!(" fill {f}"));
+        }
+        if let Some(st) = &stroke {
+            what.push_str(&format!(" stroke {st}"));
+        }
+        if let Some(w) = width {
+            what.push_str(&format!(" width {w}"));
+        }
+        Ok(format!(
+            "formatted {shapes} shape(s) across {pages} page(s):{what}"
+        ))
+    })
 }
 
 // ── module: edit — the shape clipboard ──────────────────────────────────────────────────────
@@ -1468,10 +1631,161 @@ mod tests {
         let d3 = ok_cmd(&Command::new("toggleThemeVisio").arg("value", "true"), &ctx);
         assert!(d3.contains("dark theme on"), "{d3}");
         assert!(ctx.dark.get_untracked(), "value=true forces dark");
-        for honest in ["find", "formatDocument"] {
-            let r = refused(honest, &ctx);
-            assert!(!r.is_empty(), "{honest} must explain itself");
-        }
+        // find on an EMPTY document honestly refuses (there is no label to default
+        // to); formatDocument on empty is a real run with an honest zero count.
+        let r = refused("find", &ctx);
+        assert!(r.contains("nothing to find"), "{r}");
+        let d = ok("formatDocument", &ctx);
+        assert!(d.contains("formatted 0 shape(s)"), "{d}");
+    }
+
+    #[test]
+    fn find_searches_the_shape_labels_and_selects_the_matches() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx); // label "Rectangle", name "Rectangle.1"
+        ok("insertProcess", &ctx); // label "Process"
+        ok("insertDecision", &ctx); // label "Decision"
+        ok("clearSelection", &ctx);
+        let depth_before = ctx.undo.lock().expect("undo lock").len();
+
+        // The plain bar click: the document's FIRST label is the term — one real
+        // match, selected, document untouched (selection is not a mutation).
+        let d = ok("find", &ctx);
+        assert!(d.contains("found 1 match(es) for \"Rectangle\""), "{d}");
+        assert!(d.contains("in 3 shape(s) across 1 page(s)"), "{d}");
+        assert_eq!(ctx.selection.get_untracked(), vec!["1".to_string()]);
+        assert_eq!(
+            ctx.undo.lock().expect("undo lock").len(),
+            depth_before,
+            "selection is no mutation"
+        );
+
+        // An explicit term (find= and the sheet idiom value=): matches across the
+        // document, case-insensitive, all selected.
+        let d = ok_cmd(&Command::new("find").arg("find", "ROCESS"), &ctx);
+        assert!(
+            d.contains("found 1 match(es) for \"ROCESS\""),
+            "case-insensitive: {d}"
+        );
+        assert_eq!(ctx.selection.get_untracked(), vec!["2".to_string()]);
+        let d = ok_cmd(&Command::new("find").arg("value", "e"), &ctx);
+        assert!(
+            d.contains("found 3 match(es)"),
+            "\"e\" hits Rectangle, Process and Decision: {d}"
+        );
+        assert_eq!(
+            ctx.selection.get_untracked(),
+            vec!["1".to_string(), "2".to_string(), "3".to_string()]
+        );
+
+        // An unlabelled shape falls back to its model NAME (the canvas shows it).
+        ctx.doc.update_untracked(|doc| doc.pages[0].shapes[2].text = None);
+        let d = ok_cmd(&Command::new("find").arg("find", "Decision.1"), &ctx);
+        assert!(d.contains("found 1 match(es)"), "{d}");
+        assert_eq!(ctx.selection.get_untracked(), vec!["3".to_string()]);
+
+        // No match: 0 found, and the previous selection stays (nothing to move to).
+        ctx.selection.set(vec!["1".into()]);
+        let d = ok_cmd(&Command::new("find").arg("find", "zzz"), &ctx);
+        assert!(d.contains("found 0 match(es)"), "{d}");
+        assert_eq!(
+            ctx.selection.get_untracked(),
+            vec!["1".to_string()],
+            "a miss must not clobber the selection"
+        );
+
+        // An empty term refuses honestly.
+        let r = refused_cmd(&Command::new("find").arg("find", ""), &ctx);
+        assert!(r.contains("an empty term matches nothing"), "{r}");
+        let r = refused_cmd(&Command::new("find").arg("find", "  "), &ctx);
+        assert!(r.contains("an empty term matches nothing"), "{r}");
+    }
+
+    #[test]
+    fn format_document_normalises_every_shape_and_is_undoable() {
+        let ctx = ctx();
+        ok("insertRectangle", &ctx);
+        ok("insertProcess", &ctx);
+        // Give the shapes their own look so the document-wide op has something to change.
+        ctx.doc.update_untracked(|doc| {
+            doc.pages[0].shapes[0].fill_color = Some("#ff0000".into());
+            doc.pages[0].shapes[1].stroke_color = None;
+            doc.pages[0].shapes[1].stroke_width = None;
+        });
+        let depth_before = ctx.undo.lock().expect("undo lock").len();
+
+        // The plain bar click: the app's insert standard, EVERY shape, EVERY page.
+        let d = ok("formatDocument", &ctx);
+        assert!(
+            d.contains("formatted 2 shape(s) across 1 page(s): fill #4472c4 stroke #1f1f1f width 0.01"),
+            "{d}"
+        );
+        ctx.doc.with_untracked(|doc| {
+            for s in &doc.pages[0].shapes {
+                assert_eq!(s.fill_color.as_deref(), Some("#4472c4"), "shape {}", s.id);
+                assert_eq!(s.stroke_color.as_deref(), Some("#1f1f1f"), "shape {}", s.id);
+                assert_eq!(s.stroke_width, Some(0.01), "shape {}", s.id);
+            }
+        });
+        assert_eq!(
+            ctx.undo.lock().expect("undo lock").len(),
+            depth_before + 1,
+            "the format is undoable like every mutation"
+        );
+
+        // Undo really restores the shapes' own look (the VSDX roundtrip uppercases
+        // hex colors — compare paint-equal).
+        ok("undo", &ctx);
+        ctx.doc.with_untracked(|doc| {
+            assert!(doc.pages[0].shapes[0]
+                .fill_color
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("#ff0000")));
+            assert_eq!(doc.pages[0].shapes[1].stroke_color, None);
+            assert_eq!(doc.pages[0].shapes[1].stroke_width, None);
+        });
+
+        // Explicit args override JUST those fields document-wide.
+        let d = ok_cmd(
+            &Command::new("formatDocument").arg("fill", "#0f0").arg("width", "0.02"),
+            &ctx,
+        );
+        assert!(
+            d.contains("formatted 2 shape(s) across 1 page(s): fill #0f0 width 0.02"),
+            "{d}"
+        );
+        ctx.doc.with_untracked(|doc| {
+            for s in &doc.pages[0].shapes {
+                assert_eq!(s.fill_color.as_deref(), Some("#0f0"));
+                assert_eq!(s.stroke_width, Some(0.02));
+            }
+            assert_eq!(
+                doc.pages[0].shapes[0].stroke_color.as_deref(),
+                Some("#1f1f1f"),
+                "stroke untouched when only fill=/width= given"
+            );
+            assert_eq!(
+                doc.pages[0].shapes[1].stroke_color, None,
+                "an unset stroke stays unset — only the given fields change"
+            );
+        });
+
+        // Unpaintable values refuse BEFORE anything mutates (no undo entry).
+        let depth = ctx.undo.lock().expect("undo lock").len();
+        let r = refused_cmd(&Command::new("formatDocument").arg("fill", "red"), &ctx);
+        assert!(r.contains("not a paintable color"), "{r}");
+        let r = refused_cmd(&Command::new("formatDocument").arg("stroke", "#12345"), &ctx);
+        assert!(r.contains("not a paintable color"), "{r}");
+        let r = refused_cmd(&Command::new("formatDocument").arg("width", "-1"), &ctx);
+        assert!(r.contains("not a positive stroke width"), "{r}");
+        assert_eq!(
+            ctx.undo.lock().expect("undo lock").len(),
+            depth,
+            "a refused format rolls back — undo history only reaches real states"
+        );
+        ctx.doc.with_untracked(|doc| {
+            assert_eq!(doc.pages[0].shapes[0].fill_color.as_deref(), Some("#0f0"));
+        });
     }
 
     #[test]
