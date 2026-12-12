@@ -145,7 +145,7 @@ const cmdExportOdpDs = async (page, L2, base) => {
     const method = buf.readUInt16LE(nameAt - 22);
     const csize = buf.readUInt32LE(nameAt - 12);
     L.assert(method === 8 && csize > 0, `content.xml is a deflated entry with ${csize} bytes`);
-    const xml = require('node:zlib').inflateSync(
+    const xml = require('node:zlib').inflateRawSync(
       buf.subarray(nameAt + buf.readUInt16LE(nameAt - 4) + buf.readUInt16LE(nameAt - 2),
         nameAt + buf.readUInt16LE(nameAt - 4) + buf.readUInt16LE(nameAt - 2) + csize)).toString('utf8');
     const pages = (xml.match(/<draw:page[ >]/g) || []).length;
