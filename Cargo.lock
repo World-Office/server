@@ -5717,6 +5717,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wo-docx-renderer",
+ "wo-pdf-render",
  "wo-x2t",
  "zip",
 ]
@@ -5901,6 +5902,17 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "wasm-bindgen",
+ "wo-raster",
+]
+
+[[package]]
+name = "wo-raster"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
