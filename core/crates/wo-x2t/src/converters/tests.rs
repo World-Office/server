@@ -11651,3 +11651,335 @@ mod ilvl_nesting_tests {
         assert!(!html.contains(ILVL_MARK), "flat docs carry no sentinel");
     }
 }
+
+// ── E-MATRIX: spreadsheet export chain (wo-spreadsheet → pdf/html) ──
+//
+// MEASURED 2026-12-12 (live docserver http://192.168.42.42:8082, REAL
+// fixtures — conformance corpus 33-odt-wrapping.odt / 35-ods-basic.ods /
+// 36-odp-basic.odp, presentation-leptos sample.pptx, visio-leptos
+// sample.vsdx, tests/corpus/pdf/01-hello-world.pdf). Answers below are the
+// service's OWN words, not /api/conversion/formats listings (that endpoint
+// lists DIRECT pairs only — odt->pdf works through the chain finder yet is
+// not listed):
+//
+//   WORKING (chain finder reaches them):
+//     odt->pdf  : SUCCESS 2972B %PDF-   (odt -> docx -> pdf)
+//     odt->html : SUCCESS 1560B text/html
+//     ods->xlsx : SUCCESS 3472B PK zip  (ods -> wo-spreadsheet -> xlsx)
+//     pptx->html: SUCCESS 1095B text/html (pptx -> wo-presentation -> html)
+//     odp->html : SUCCESS  668B text/html (odp -> wo-presentation -> html)
+//     odp->pptx : SUCCESS 2115B PK zip
+//     docx->pdf : SUCCESS  659B %PDF-
+//   NOT REACHABLE before this change (service's own words "Conversion ...
+//   is not supported"):
+//     ods->pdf, ods->html, xlsx->pdf — no wo-spreadsheet->{pdf,html} pair.
+//     Fixed here by WoSpreadsheetToPdfConverter + WoSpreadsheetToHtmlConverter.
+//   STILL NOT REACHABLE (declared, see test_export_parity_declared_absences):
+//     pptx->pdf, odp->pdf, vsdx->svg/png/pdf, pdf->png/svg/html, ods->docx.
+
+/// A small WoSpreadsheet JSON builder for the export-chain tests.
+fn build_export_chain_spreadsheet() -> Vec<u8> {
+    use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet};
+    let wo = WoSpreadsheet {
+        version: 3,
+        name: "ExportChain".to_string(),
+        sheet_order: vec!["sheet1".to_string()],
+        sheets: vec![WoSheet {
+            id: "sheet1".to_string(),
+            name: "Budget".to_string(),
+            row_count: 2,
+            column_count: 2,
+            rows: vec![
+                WoRow {
+                    r: 1,
+                    cells: vec![
+                        WoCell {
+                            r: "A1".to_string(),
+                            t: "s".to_string(),
+                            v: "Alpha".to_string(),
+                            s: None,
+                            f: None,
+                        },
+                        WoCell {
+                            r: "B1".to_string(),
+                            t: "n".to_string(),
+                            v: "42".to_string(),
+                            s: None,
+                            f: None,
+                        },
+                    ],
+                },
+                WoRow {
+                    r: 2,
+                    cells: vec![WoCell {
+                        r: "A2".to_string(),
+                        t: "n".to_string(),
+                        v: "3.5".to_string(),
+                        s: None,
+                        f: None,
+                    }],
+                },
+            ],
+            merges: Vec::new(),
+        }],
+        shared_strings: Vec::new(),
+        extra_parts: Vec::new(),
+    };
+    serde_json::to_vec(&wo).unwrap()
+}
+
+#[test]
+fn test_wo_spreadsheet_to_pdf_format_pair() {
+    let converter = WoSpreadsheetToPdfConverter;
+    assert_eq!(converter.source_format(), "wo-spreadsheet");
+    assert_eq!(converter.target_format(), "pdf");
+}
+
+#[test]
+fn test_wo_spreadsheet_to_pdf_is_a_real_text_pdf() {
+    let json = build_export_chain_spreadsheet();
+    let pdf = WoSpreadsheetToPdfConverter
+        .convert(&json)
+        .expect("wo-spreadsheet -> pdf must succeed");
+    assert!(pdf.starts_with(b"%PDF-"), "output must carry the PDF magic");
+    assert!(pdf.windows(5).rev().any(|w| w == b"%%EOF"), "must end %%EOF");
+
+    // REALNESS: parse the generated file back with the workspace PDF parser
+    // and require the sheet's cell text to come out of the content streams.
+    let doc = wo_pdf::PdfParser::new()
+        .parse(&pdf)
+        .expect("generated PDF must parse");
+    assert_eq!(doc.page_count, 1);
+    let text = doc
+        .pages
+        .first()
+        .and_then(|p| p.text.clone())
+        .unwrap_or_default();
+    assert!(text.contains("Budget"), "sheet title on page, got: {text:?}");
+    assert!(text.contains("Alpha"), "cell A1 text rendered, got: {text:?}");
+    assert!(text.contains("42"), "cell B1 text rendered, got: {text:?}");
+    assert!(text.contains("3.5"), "cell A2 text rendered, got: {text:?}");
+}
+
+#[test]
+fn test_wo_spreadsheet_to_pdf_paginates_rows() {
+    use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet};
+    // ~90 rows at 14pt row height on an A4 page => at least 2 pages.
+    let rows: Vec<WoRow> = (1..=90)
+        .map(|r| WoRow {
+            r,
+            cells: vec![WoCell {
+                r: format!("A{r}"),
+                t: "n".to_string(),
+                v: r.to_string(),
+                s: None,
+                f: None,
+            }],
+        })
+        .collect();
+    let wo = WoSpreadsheet {
+        version: 3,
+        name: "Long".to_string(),
+        sheet_order: vec!["s".to_string()],
+        sheets: vec![WoSheet {
+            id: "s".to_string(),
+            name: "Long".to_string(),
+            row_count: 90,
+            column_count: 1,
+            rows,
+            merges: Vec::new(),
+        }],
+        shared_strings: Vec::new(),
+        extra_parts: Vec::new(),
+    };
+    let json = serde_json::to_vec(&wo).unwrap();
+    let pdf = WoSpreadsheetToPdfConverter
+        .convert(&json)
+        .expect("convert must succeed");
+    let doc = wo_pdf::PdfParser::new()
+        .parse(&pdf)
+        .expect("generated PDF must parse");
+    assert!(
+        doc.page_count > 1,
+        "90 rows must paginate, got {} page(s)",
+        doc.page_count
+    );
+}
+
+#[test]
+fn test_wo_spreadsheet_to_html_format_pair_and_content() {
+    let converter = WoSpreadsheetToHtmlConverter;
+    assert_eq!(converter.source_format(), "wo-spreadsheet");
+    assert_eq!(converter.target_format(), "html");
+
+    let json = build_export_chain_spreadsheet();
+    let html = String::from_utf8(
+        converter
+            .convert(&json)
+            .expect("wo-spreadsheet -> html must succeed"),
+    )
+    .unwrap();
+    assert!(html.contains("<table"), "cell grid is a real table: {html}");
+    assert!(html.contains("Alpha"), "cell text present");
+    assert!(html.contains("Budget"), "sheet name present");
+}
+
+#[test]
+fn test_ods_and_xlsx_to_pdf_html_chains_exist() {
+    use crate::router::ConversionRouter;
+    let router = ConversionRouter::new();
+    // The sheet app exports its canonical ODS (wo_sheet::export_ods) and the
+    // word app proves the chain pattern (odt -> docx -> pdf); the sheet side
+    // must chain the same way through wo-spreadsheet.
+    assert_eq!(
+        router.conversion_path("ods", "pdf"),
+        vec!["ods", "wo-spreadsheet", "pdf"]
+    );
+    assert_eq!(
+        router.conversion_path("xlsx", "pdf"),
+        vec!["xlsx", "wo-spreadsheet", "pdf"]
+    );
+    assert_eq!(
+        router.conversion_path("ods", "html"),
+        vec!["ods", "wo-spreadsheet", "html"]
+    );
+    assert_eq!(
+        router.conversion_path("xlsx", "html"),
+        vec!["xlsx", "wo-spreadsheet", "html"]
+    );
+    // The pre-existing sheet chains stay intact.
+    assert_eq!(
+        router.conversion_path("ods", "xlsx"),
+        vec!["ods", "wo-spreadsheet", "xlsx"]
+    );
+}
+
+#[test]
+fn test_ods_export_to_pdf_end_to_end() {
+    use wo_odf::model::{
+        OdfContent, OdfDocument, OdfMetadata, OdfType, SpreadsheetCell as OdfSpreadsheetCell,
+        SpreadsheetRow as OdfSpreadsheetRow, SpreadsheetSheet as OdfSpreadsheetSheet,
+    };
+    use wo_odf::OdfSerializer;
+    // END-TO-END sheet chain, the wo-x2t-side proof required by E-MATRIX:
+    // a real ODS file produced by the same wo-odf serializer that
+    // wo_sheet::export_ods uses (export.rs: build_odf_document + OdfSerializer)
+    // -> OdsToWoSpreadsheetConverter -> WoSpreadsheetToPdfConverter -> a PDF
+    // whose parsed text carries the ODS cell value.
+    let odf_doc = OdfDocument {
+        doc_type: OdfType::Spreadsheet,
+        version: "1.2".to_string(),
+        metadata: OdfMetadata {
+            title: Some("ExportChain".to_string()),
+            ..Default::default()
+        },
+        content: OdfContent::Spreadsheet {
+            sheets: vec![OdfSpreadsheetSheet {
+                name: "Sheet1".to_string(),
+                rows: vec![OdfSpreadsheetRow {
+                    row_num: 1,
+                    cells: vec![
+                        OdfSpreadsheetCell {
+                            column: 0,
+                            row: 1,
+                            text: "Hello".to_string(),
+                            value: None,
+                            formula: None,
+                            cell_type: CellType::String,
+                            col_span: None,
+                            row_span: None,
+                            style_name: None,
+                        },
+                        OdfSpreadsheetCell {
+                            column: 1,
+                            row: 1,
+                            text: "42".to_string(),
+                            value: Some(42.0),
+                            formula: None,
+                            cell_type: CellType::Number,
+                            col_span: None,
+                            row_span: None,
+                            style_name: None,
+                        },
+                    ],
+                }],
+                max_column: 2,
+                col_widths: None,
+                row_heights: None,
+            }],
+        },
+        manifest: Vec::new(),
+        fonts: Vec::new(),
+        styles: Vec::new(),
+        automatic_cell_styles: vec![],
+    };
+    let ods = OdfSerializer::new()
+        .serialize(&odf_doc)
+        .expect("serialize ODS");
+    let wo_json = OdsToWoSpreadsheetConverter
+        .convert(&ods)
+        .expect("ods -> wo-spreadsheet");
+    let pdf = WoSpreadsheetToPdfConverter
+        .convert(&wo_json)
+        .expect("wo-spreadsheet -> pdf");
+    assert!(pdf.starts_with(b"%PDF-"));
+    let doc = wo_pdf::PdfParser::new()
+        .parse(&pdf)
+        .expect("generated PDF must parse");
+    let text = doc
+        .pages
+        .iter()
+        .filter_map(|p| p.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("Hello"),
+        "ODS cell value must survive the whole chain into the PDF, got: {text:?}"
+    );
+}
+
+/// Pins the pairs that measured NOT REACHABLE and must stay ABSENT, each
+/// with its measured reason (the honest-matrix rule: a pair the service
+/// cannot do stays absent — it answers UnsupportedFormat, never fakes).
+#[test]
+fn test_export_parity_declared_absences() {
+    use crate::router::ConversionRouter;
+    let router = ConversionRouter::new();
+    let must_be_absent: &[(&str, &str, &str)] = &[
+        // Presentation -> PDF: a slide deck to PDF is a RENDER. The
+        // workspace has no presentation render pipeline (wo-slide has
+        // model/ops only; wo-docx-renderer's layout is DOCX-specific), and
+        // wo-slide has no page serializer of its own. Measured live:
+        // pptx->pdf and odp->pdf answer "not supported".
+        ("pptx", "pdf", "no presentation renderer"),
+        ("odp", "pdf", "no presentation renderer"),
+        // Visio -> SVG/PNG/PDF: a diagram to raster/vector is a RENDER.
+        // wo-visio has parser+serializer (vsdx <-> wo-visio-diagram) but
+        // no renderer. Measured live: all three answer "not supported".
+        ("vsdx", "svg", "no diagram renderer"),
+        ("vsdx", "png", "no diagram renderer"),
+        ("vsdx", "pdf", "no diagram renderer"),
+        // PDF -> PNG/SVG: needs a rasteriser. wo-pdf-render (PdfiumBackend)
+        // exists but is an external pdfium-binary backend, not wired into
+        // wo-x2t. PDF -> HTML: no text-to-HTML extractor pair. Measured
+        // live: all three answer "not supported".
+        ("pdf", "png", "no rasteriser wired into x2t"),
+        ("pdf", "svg", "no vector renderer wired into x2t"),
+        ("pdf", "html", "no pdf->html extractor pair"),
+        // NOTE ods->docx measured "not supported" live BEFORE this change,
+        // but is honestly reachable NOW: ods -> wo-spreadsheet -> html ->
+        // docx, and html_to_ooxml maps HTML tables to real DOCX tables
+        // (helpers.rs), so the sheet values survive as a table. Not pinned
+        // absent for that reason.
+    ];
+    for (src, tgt, reason) in must_be_absent {
+        assert!(
+            router.conversion_path(src, tgt).is_empty(),
+            "{src}->{tgt} must stay absent ({reason}): a pair the service cannot do must answer UnsupportedFormat, not fake a conversion"
+        );
+        assert!(
+            !router.is_supported(src, tgt),
+            "{src}->{tgt} must not be supported ({reason})"
+        );
+    }
+}

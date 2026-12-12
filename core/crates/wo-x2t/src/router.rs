@@ -26,8 +26,8 @@ use crate::converters::{
     TxtToOdtConverter, TxtToRtfConverter, VsdmToVsdxConverter, VsdxToVsdmConverter,
     VsdxToWoDiagramConverter, WoDiagramToVsdxConverter, WoPdfToPdfConverter,
     WoPresentationToHtmlConverter, WoPresentationToOdpConverter, WoPresentationToPptxConverter,
-    WoSpreadsheetToOdsConverter, WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter,
-    XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
+    WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter, WoSpreadsheetToPdfConverter,
+    WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter, XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
     XpsToDocxConverter, XpsToHtmlConverter, XpsToTxtConverter,
 };
 use crate::model::{ConversionOutput, ConversionResult, ConversionStatus};
@@ -107,6 +107,8 @@ impl ConversionRouter {
         registry.register(OdsToWoSpreadsheetConverter);
         registry.register(WoSpreadsheetToXlsxConverter);
         registry.register(WoSpreadsheetToOdsConverter);
+        registry.register(WoSpreadsheetToPdfConverter);
+        registry.register(WoSpreadsheetToHtmlConverter);
         registry.register(WoSpreadsheetToXlsxConverter);
         registry.register(VsdxToWoDiagramConverter);
         registry.register(WoDiagramToVsdxConverter);
@@ -470,7 +472,10 @@ mod tests {
             router.is_supported("docx", "pdf"),
             "F-403: docx->pdf is a real pair now"
         );
-        assert!(!router.is_supported("xlsx", "pdf"));
+        assert!(
+            router.is_supported("xlsx", "pdf"),
+            "E-MATRIX: xlsx->wo-spreadsheet->pdf chains now"
+        );
     }
 
     /// F-400: a pptx renamed to .docx must fail loudly naming the detected
@@ -645,14 +650,18 @@ mod tests {
         // ODS spreadsheet format converters
         assert!(pairs.contains(&("ods", "wo-spreadsheet")));
         assert!(pairs.contains(&("wo-spreadsheet", "ods")));
+        // Spreadsheet export chains (E-MATRIX): the pairs that give
+        // ods/xlsx a route to pdf/html the way odt routes through docx.
+        assert!(pairs.contains(&("wo-spreadsheet", "pdf")));
+        assert!(pairs.contains(&("wo-spreadsheet", "html")));
         // DOCX -> PDF (F-403)
         assert!(pairs.contains(&("docx", "pdf")));
         // Word 2003 flat XML -> DOCX (F-401)
         assert!(pairs.contains(&("xml", "docx")));
         assert_eq!(
             pairs.len(),
-            58,
-            "expected 58 registered converters, got {}",
+            60,
+            "expected 60 registered converters, got {}",
             pairs.len()
         );
     }
@@ -767,7 +776,10 @@ mod tests {
         assert!(router.is_supported("djvu", "html")); // djvu→txt→html
                                                       // Truly unreachable formats
         assert!(!router.is_supported("pdf", "docx"));
-        assert!(!router.is_supported("xlsx", "pdf"));
+        assert!(
+            router.is_supported("xlsx", "pdf"),
+            "E-MATRIX: xlsx->wo-spreadsheet->pdf chains now"
+        );
     }
 
     #[test]

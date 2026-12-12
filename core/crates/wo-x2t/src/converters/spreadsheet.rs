@@ -18,6 +18,11 @@ use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 use wo_formula::ast::CellValue;
 use wo_formula::eval::eval_str;
 
+use wo_html::model::{
+    BlockElement, HtmlBody, HtmlDocument, HtmlHead, InlineElement, TableCell, TableRow,
+};
+use wo_html::HtmlSerializer;
+
 use crate::spreadsheet_model::{WoCell, WoRow, WoSheet, WoSpreadsheet};
 use wo_ooxml::model::{
     CellType as XlsxCellType, XlsxCell, XlsxCol, XlsxMergeCell, XlsxRow, XlsxSheet,
@@ -472,6 +477,398 @@ impl FormatConverter for WoSpreadsheetToXlsxConverter {
         }
         Ok(serialized)
     }
+}
+
+/// Converts frontend WoSpreadsheet JSON → PDF (paginated A4 grid render).
+///
+/// This pair is what lets `ods->pdf` and `xlsx->pdf` CHAIN through
+/// `wo-spreadsheet` the way `odt->pdf` chains through `docx`
+/// (`ods -> wo-spreadsheet -> pdf`, `xlsx -> wo-spreadsheet -> pdf`).
+/// Measured 2026-12-12 against the live docserver: both `ods->pdf` and
+/// `xlsx->pdf` answered "Conversion ... is not supported" because this
+/// pair was absent, while `ods->xlsx` (the other wo-spreadsheet chain)
+/// already worked.
+///
+/// Fidelity bound (honest, documented): the render covers cell VALUES —
+/// sheet names as page titles, one text run per cell at its column
+/// position, paginated rows. Styling, merges and formulas (cached values
+/// are shown) are not carried over. Text is WinAnsi/Latin-1; other
+/// characters degrade to `?` because no font is embedded. This is the
+/// same fidelity class as `DocxToPdfConverter`'s text-only grid.
+pub struct WoSpreadsheetToPdfConverter;
+
+impl FormatConverter for WoSpreadsheetToPdfConverter {
+    fn source_format(&self) -> &str {
+        "wo-spreadsheet"
+    }
+    fn target_format(&self) -> &str {
+        "pdf"
+    }
+    fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        let wo: WoSpreadsheet = serde_json::from_slice(data)
+            .map_err(|e| ConversionError::Parse(format!("Invalid WoSpreadsheet JSON: {}", e)))?;
+        Ok(render_spreadsheet_pdf(&wo))
+    }
+}
+
+/// A4 portrait page width in points (1/72 inch).
+const SHEET_PDF_PAGE_W: f32 = 595.0;
+/// A4 portrait page height in points.
+const SHEET_PDF_PAGE_H: f32 = 842.0;
+const SHEET_PDF_MARGIN: f32 = 36.0;
+const SHEET_PDF_ROW_HEIGHT: f32 = 14.0;
+const SHEET_PDF_FONT_SIZE: f32 = 9.0;
+const SHEET_PDF_TITLE_SIZE: f32 = 11.0;
+/// Average Helvetica advance width at the body size. Each cell is shown
+/// with its own `Td` move, so this only feeds the column x layout.
+const SHEET_PDF_CHAR_W: f32 = 5.0;
+/// Longest a column gets before cell text is clipped (keeps wide text
+/// columns from pushing later columns off the page).
+const SHEET_PDF_MAX_COL_CHARS: usize = 38;
+
+/// One drawable text run on a PDF page (PDF user space: y grows upward).
+struct SheetPdfLine {
+    x: f32,
+    y: f32,
+    size: f32,
+    text: String,
+}
+
+/// Lay every sheet out as lines grouped into A4 pages. Each sheet starts
+/// on a fresh page with its name as the title line; rows flow downward and
+/// wrap to a new page at the bottom margin.
+fn layout_spreadsheet_pdf_pages(wo: &WoSpreadsheet) -> Vec<Vec<SheetPdfLine>> {
+    let top_y = SHEET_PDF_PAGE_H - SHEET_PDF_MARGIN;
+    let mut pages: Vec<Vec<SheetPdfLine>> = Vec::new();
+    let mut current: Vec<SheetPdfLine> = Vec::new();
+    let mut y = top_y;
+
+    for sheet in &wo.sheets {
+        // Column widths in characters, from the widest cell per column.
+        let mut widths: Vec<usize> = Vec::new();
+        for row in &sheet.rows {
+            for cell in &row.cells {
+                let (col, _) = parse_wo_cell_ref(&cell.r);
+                let idx = col as usize;
+                if idx >= widths.len() {
+                    widths.resize(idx + 1, 4);
+                }
+                let len = cell.v.chars().count().clamp(4, SHEET_PDF_MAX_COL_CHARS);
+                if len > widths[idx] {
+                    widths[idx] = len;
+                }
+            }
+        }
+        let mut xs: Vec<f32> = Vec::new();
+        let mut x = SHEET_PDF_MARGIN;
+        for w in &widths {
+            xs.push(x);
+            x += *w as f32 * SHEET_PDF_CHAR_W + 6.0;
+        }
+
+        // Each sheet begins on a new page (title + rows).
+        if !current.is_empty() {
+            pages.push(std::mem::take(&mut current));
+            y = top_y;
+        }
+        current.push(SheetPdfLine {
+            x: SHEET_PDF_MARGIN,
+            y,
+            size: SHEET_PDF_TITLE_SIZE,
+            text: sheet.name.clone(),
+        });
+        y -= SHEET_PDF_ROW_HEIGHT;
+
+        for row in &sheet.rows {
+            if y < SHEET_PDF_MARGIN + SHEET_PDF_ROW_HEIGHT {
+                pages.push(std::mem::take(&mut current));
+                y = top_y;
+            }
+            for cell in &row.cells {
+                let (col, _) = parse_wo_cell_ref(&cell.r);
+                let idx = col as usize;
+                if idx >= xs.len() {
+                    continue;
+                }
+                let text: String = cell.v.chars().take(widths[idx]).collect();
+                if text.is_empty() {
+                    continue;
+                }
+                current.push(SheetPdfLine {
+                    x: xs[idx],
+                    y,
+                    size: SHEET_PDF_FONT_SIZE,
+                    text,
+                });
+            }
+            y -= SHEET_PDF_ROW_HEIGHT;
+        }
+    }
+    if !current.is_empty() {
+        pages.push(current);
+    }
+    if pages.is_empty() {
+        // An empty workbook still yields one valid page (title only).
+        pages.push(vec![SheetPdfLine {
+            x: SHEET_PDF_MARGIN,
+            y: top_y,
+            size: SHEET_PDF_TITLE_SIZE,
+            text: wo.name.clone(),
+        }]);
+    }
+    pages
+}
+
+/// Escape a string for a PDF literal string (`(...)`): backslash, parens,
+/// and non-WinAnsi characters (which degrade to `?` — the base-14 font is
+/// not embedded, see the converter's fidelity note).
+fn escape_sheet_pdf_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            c if (c as u32) <= 0xFF && !c.is_control() => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
+/// Write a real PDF: catalog, page tree, Type1 Helvetica font (WinAnsi),
+/// one page object + one UNCOMPRESSED content stream per page, xref table,
+/// trailer. Content streams use the plain text operators
+/// (`BT /F1 size Tf x y Td (text) Tj ET`) so `wo_pdf::PdfParser` can read
+/// the cell text back out of the generated file.
+fn render_spreadsheet_pdf(wo: &WoSpreadsheet) -> Vec<u8> {
+    let pages = layout_spreadsheet_pdf_pages(wo);
+    let n = pages.len();
+
+    // Object numbering: 1 catalog, 2 page tree, 3 font; page i (0-based):
+    // page object 4 + 2i, content stream 5 + 2i.
+    let page_ids: Vec<usize> = (0..n).map(|i| 4 + 2 * i).collect();
+    let content_ids: Vec<usize> = (0..n).map(|i| 5 + 2 * i).collect();
+    let total_objects = 3 + 2 * n;
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut offsets: Vec<(usize, usize)> = Vec::new();
+
+    out.extend_from_slice(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+
+    let mut begin_obj = |num: usize, out: &mut Vec<u8>| {
+        offsets.push((num, out.len()));
+        out.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+    };
+
+    // 1: Catalog
+    begin_obj(1, &mut out);
+    out.extend_from_slice(b"<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    // 2: Page tree
+    begin_obj(2, &mut out);
+    out.extend_from_slice(b"<< /Type /Pages /Kids [");
+    for (i, id) in page_ids.iter().enumerate() {
+        out.extend_from_slice(format!("{}{} 0 R", if i == 0 { "" } else { " " }, id).as_bytes());
+    }
+    out.extend_from_slice(format!(" ] /Count {n} >>\nendobj\n").as_bytes());
+    // 3: Body font (standard base-14 Helvetica, WinAnsi encoding)
+    begin_obj(3, &mut out);
+    out.extend_from_slice(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n",
+    );
+
+    for (i, lines) in pages.iter().enumerate() {
+        // Content stream first so the page dict can reference its id.
+        let mut stream = Vec::new();
+        for line in lines {
+            stream.extend_from_slice(
+                format!(
+                    "BT /F1 {} Tf {} {} Td ({}) Tj ET\n",
+                    line.size,
+                    fmt_pdf_num(line.x),
+                    fmt_pdf_num(line.y),
+                    escape_sheet_pdf_string(&line.text)
+                )
+                .as_bytes(),
+            );
+        }
+        let content_id = content_ids[i];
+        begin_obj(content_id, &mut out);
+        out.extend_from_slice(format!("<< /Length {} >>\nstream\n", stream.len()).as_bytes());
+        out.extend_from_slice(&stream);
+        out.extend_from_slice(b"endstream\nendobj\n");
+
+        let page_id = page_ids[i];
+        begin_obj(page_id, &mut out);
+        out.extend_from_slice(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+                fmt_pdf_num(SHEET_PDF_PAGE_W),
+                fmt_pdf_num(SHEET_PDF_PAGE_H),
+                content_id
+            )
+            .as_bytes(),
+        );
+    }
+
+    // xref table + trailer
+    let xref_pos = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", total_objects + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    offsets.sort_by_key(|(num, _)| *num);
+    for (_, off) in &offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            total_objects + 1,
+            xref_pos
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// PDF numbers: trim trailing zeros so coordinates stay short ("595", "36.5").
+fn fmt_pdf_num(v: f32) -> String {
+    let s = format!("{:.2}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Converts frontend WoSpreadsheet JSON → HTML (one real `<table>` per sheet).
+///
+/// Gives `ods->html` and `xlsx->html` a chain (`* -> wo-spreadsheet -> html`)
+/// the same way `wo-presentation -> html` serves `odp->html`. Measured
+/// 2026-12-12 live: both targets answered "not supported" before this pair.
+pub struct WoSpreadsheetToHtmlConverter;
+
+impl FormatConverter for WoSpreadsheetToHtmlConverter {
+    fn source_format(&self) -> &str {
+        "wo-spreadsheet"
+    }
+    fn target_format(&self) -> &str {
+        "html"
+    }
+    fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+        let wo: WoSpreadsheet = serde_json::from_slice(data)
+            .map_err(|e| ConversionError::Parse(format!("Invalid WoSpreadsheet JSON: {}", e)))?;
+
+        let mut elements: Vec<BlockElement> = Vec::new();
+        for sheet in &wo.sheets {
+            elements.push(BlockElement::Heading {
+                level: 2,
+                content: vec![InlineElement::Text {
+                    text: sheet.name.clone(),
+                    style: None,
+                }],
+                id: None,
+            });
+
+            // Column extent: the widest cell ref, or the declared
+            // column_count (capped — a huge declared count must not
+            // generate thousands of empty header cells).
+            let mut max_col = 0usize;
+            for row in &sheet.rows {
+                for cell in &row.cells {
+                    let (col, _) = parse_wo_cell_ref(&cell.r);
+                    max_col = max_col.max(col as usize + 1);
+                }
+            }
+            let cols = max_col.max((sheet.column_count as usize).min(64)).max(1);
+
+            let header_cells: Vec<TableCell> = (0..cols)
+                .map(|c| TableCell {
+                    content: vec![InlineElement::Text {
+                        text: col_letter(c),
+                        style: None,
+                    }],
+                    colspan: 1,
+                    rowspan: 1,
+                })
+                .collect();
+            let mut rows = vec![TableRow {
+                cells: header_cells,
+                is_header: true,
+            }];
+
+            for row in &sheet.rows {
+                let mut placed = vec![String::new(); cols];
+                for cell in &row.cells {
+                    let (col, _) = parse_wo_cell_ref(&cell.r);
+                    let idx = col as usize;
+                    if idx < cols {
+                        placed[idx] = cell.v.clone();
+                    }
+                }
+                rows.push(TableRow {
+                    cells: placed
+                        .into_iter()
+                        .map(|text| TableCell {
+                            content: vec![InlineElement::Text { text, style: None }],
+                            colspan: 1,
+                            rowspan: 1,
+                        })
+                        .collect(),
+                    is_header: false,
+                });
+            }
+
+            elements.push(BlockElement::Table { rows, id: None });
+        }
+        if elements.is_empty() {
+            elements.push(BlockElement::Paragraph {
+                content: vec![InlineElement::Text {
+                    text: wo.name.clone(),
+                    style: None,
+                }],
+                id: None,
+                dir: None,
+                align: None,
+                background: None,
+                borders: None,
+                writing_mode: None,
+            });
+        }
+
+        let html_doc = HtmlDocument {
+            doc_type: Some("html".into()),
+            html_attributes: Vec::new(),
+            head: HtmlHead {
+                title: Some(if wo.name.is_empty() {
+                    "Spreadsheet".to_string()
+                } else {
+                    wo.name.clone()
+                }),
+                meta: Vec::new(),
+                styles: Vec::new(),
+                links: Vec::new(),
+            },
+            body: HtmlBody { elements },
+        };
+        let html = HtmlSerializer::new().serialize(&html_doc);
+        Ok(html.into_bytes())
+    }
+}
+
+/// 0-based column index → spreadsheet letters ("A", "B", ..., "AA", ...).
+fn col_letter(mut col: usize) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push(b'A' + (col % 26) as u8);
+        col /= 26;
+        if col == 0 {
+            break;
+        }
+        col -= 1;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Converts frontend WoSpreadsheet JSON → ODS (OpenDocument Spreadsheet) bytes.
