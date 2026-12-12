@@ -252,6 +252,51 @@ async fn test_conversion_formats_endpoint() {
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
+
+    // E-FORMAT-HONESTY: the endpoint answers what POST convert can do — the
+    // chain-reachable pairs — so a pair that converts (odt->pdf, via
+    // odt->docx->pdf) is listed even though no direct converter exists.
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let listed: Vec<(String, String)> = v["formats"]
+        .as_array()
+        .expect("formats is an array")
+        .iter()
+        .map(|p| {
+            let pair = p.as_array().expect("pair is a 2-element array");
+            (
+                pair[0].as_str().expect("source str").to_string(),
+                pair[1].as_str().expect("target str").to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        listed.contains(&("odt".into(), "pdf".into())),
+        "odt->pdf converts (chain odt->docx->pdf) — /formats must list it, got {} pairs",
+        listed.len()
+    );
+    let direct: Vec<(String, String)> = v["direct"]
+        .as_array()
+        .expect("direct is an array")
+        .iter()
+        .map(|p| {
+            let pair = p.as_array().expect("pair is a 2-element array");
+            (
+                pair[0].as_str().expect("source str").to_string(),
+                pair[1].as_str().expect("target str").to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        !direct.contains(&("odt".into(), "pdf".into())),
+        "odt->pdf is reachable, not a registered direct pair"
+    );
+    assert!(
+        v["note"].as_str().is_some_and(|n| n.contains("chain")),
+        "the response documents its own reachability semantics"
+    );
 }
 
 #[tokio::test]
