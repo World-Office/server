@@ -161,6 +161,26 @@ an honest refusal. The raster draws the chart INSIDE the target cell: a Bresenha
 polyline for line, scaled thin bars for column, green/red zero-tick bars for win/loss.
 Same caveat as wrap: the model is app-local, so sparklines are not serialized into xlsx.
 
+**Charts** (`insertColumnChart` / `insertLineChart` / `insertPieChart` /
+`insertBarChart` / `insertAreaChart` / `insertScatterChart`): real wo-chart models,
+session-held. `src/lib.rs` compiles `core/crates/wo-chart/src/model.rs` VERBATIM via
+`#[path]` — a crate path dependency is impossible from a standalone trunk workspace
+(the manifest inherits from the server root's `[workspace.package]` and the walk-up
+stops at the nested `core/Cargo.toml`), so the bridge compiles the model file itself:
+the ChartKind/Series the commands build are the engine's own types, and wo-chart's own
+model tests run under `cargo test` here. `AppCtx::charts` carries them
+(`SheetChart { sheet, anchor, source, chart: Chart }`, one per anchor — inserting over
+an anchor replaces it), same shape as the sparklines. Source = the selection, or the
+used data block for a single-cell selection (the sparkline/sort rule); the series are
+read off the sheet per column (a text header cell names its column's series, numeric
+cells are its points) and no numeric values is an honest refusal. The probe arm
+`woProbe('charts')` reads each chart's ChartKind back through wo-chart's serde
+("column", "line", "pie", "bar", "scatter", "area"). The caveat, DECLARED and
+test-pinned: the model is app-local, the xlsx writer ships no drawing part
+(`xl/drawings/` + `xl/charts/` — `src/xlsx.rs`), so charts do NOT survive a
+save/reload yet; they DO survive undo (undo snapshots are workbook bytes and the
+session list is render state). The xlsx drawing-part leg is the engine-side follow-up.
+
 The React router's aliases fold onto the same handlers (`currencyFormat` →
 `numberFormatCurrency`, `percentFormat` → `numberFormatPercent`, `decimalFormat` →
 `decreaseDecimal`, `conditionalFormatting` → `conditionalFormat`); owning only the
@@ -173,11 +193,15 @@ canonical names keeps the bar/bus audit exact.
 - Formula cells display their formula text, not a recalculated result (the
   function-arguments host is the one exception: it reports the evaluated value at
   confirm time).
-- Charts, pivot authoring beyond the app's one config, print page-setup: honest
-  refusals (see the command set above). Data-validation rules live in the engine
+- Charts: REAL session-held wo-chart models (see the Charts section above) whose xlsx
+  save leg (an `xl/drawings/` + `xl/charts/` drawing part) is DEFERRED — the loss on
+  save/reload is asserted by a test, never hidden. Pivot authoring beyond the app's
+  one config, print page-setup: honest refusals (see the command set above).
+  Data-validation rules live in the engine
   model (`Sheet.validations`) but do NOT survive an xlsx round-trip yet (the
   wo-ooxml writer has no `<dataValidation>` element) — the undo snapshots share
-  that limitation, like charts.
+  that limitation, like charts were before they moved to the session model (session
+  charts DO survive undo — see the Charts section).
 - Wrap text + sparklines live in app render state (`AppCtx::wrapped` / `AppCtx::sparks`)
   because `CellStyle` has no wrap field and there is no sparkline model in the engine —
   the commands are REAL in the app (the raster renders both, with tests), but neither

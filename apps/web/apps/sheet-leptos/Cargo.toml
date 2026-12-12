@@ -11,6 +11,7 @@ description = "World-Office spreadsheet (xlsx) editor in Rust compiled to wasm (
 # `cargo build --workspace`.
 [workspace]
 
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
@@ -42,6 +43,20 @@ wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
 # The spreadsheet ENGINE: the cell model + SheetOp operations (core/crates/wo-sheet) —
 # workbook/Sheet/Cell, SetCell/InsertRow/Sort/Merge/…, the ONE mutation vocabulary of this app.
 wo-sheet = { path = "../../../../core/crates/wo-sheet" }
+
+# The wo-chart MODEL the Edit tab's six chart commands build (src/charts.rs): a real
+# Chart (ChartKind + series + title) anchored at a cell, in the app's session model —
+# the xlsx drawing leg is deferred there, tests pin the loss. A path dependency on the
+# wo-chart CRATE is impossible from a standalone trunk workspace: its manifest inherits
+# version/license/serde from the SERVER root workspace ([workspace.package]) and it is
+# not a member of the intermediate core/ workspace, so this workspace cannot resolve the
+# inheritance (the walk-up stops at core/Cargo.toml). The bridge is src/lib.rs's #[path]
+# module: model.rs compiled VERBATIM, so the model this app drives IS the engine's, and
+# its own 74 model tests run under `cargo test` here. serde/thiserror/serde_json feed
+# that module's derives (the versions the tree already pins).
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+wo-common = { path = "../../../../core/crates/wo-common" }
 
 # The formula AST the engine's Cell.value carries (wo-sheet re-uses wo-formula's CellValue).
 wo-formula = { path = "../../../../core/crates/wo-formula" }

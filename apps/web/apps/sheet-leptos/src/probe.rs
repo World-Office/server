@@ -6,7 +6,8 @@
 //! * `window.woProbe(what)` — a READ-ONLY view over the wo-sheet engine's real state:
 //!   the workbook's cells (raw, evaluated value, formula, style), merges, column widths,
 //!   row heights, autofilter, validations, print setup, the selection/range, the active
-//!   sheet, and the app's layout/render state. Every arm returns JSON (`{"error":…}` on
+//!   sheet, the app's layout/render state, and the session charts (their `ChartKind`
+//!   read back through wo-chart's serde). Every arm returns JSON (`{"error":…}` on
 //!   a bad arm name). A probe MUST NOT be able to mutate the document — that is what
 //!   makes its reads trustworthy.
 //! * `window.woSetup(request)` — the gate's SETUP hook (the `woSetEditMode` pattern):
@@ -313,6 +314,39 @@ fn render_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// The session charts (the Edit tab's chart inserts): each chart's anchor, source
+/// range, ChartKind (wo-chart's own serde — "bar"/"column"/"line"/"pie"/"scatter"/
+/// "area"), title, series names and counts — plus the DECLARED persistence boundary:
+/// the charts are session-only, the xlsx drawing leg is deferred, so save/reload
+/// drops them (that loss is pinned by a host test, not hidden).
+fn charts_json(ctx: &AppCtx) -> Value {
+    let charts: Vec<Value> = ctx
+        .charts
+        .get_untracked()
+        .iter()
+        .map(|c| {
+            json!({
+                "sheet": c.sheet,
+                "anchor": crate::xlsx::rc_to_a1(c.anchor.0, c.anchor.1),
+                "source": format!(
+                    "{}:{}",
+                    crate::xlsx::rc_to_a1(c.source.0, c.source.1),
+                    crate::xlsx::rc_to_a1(c.source.2, c.source.3)
+                ),
+                "chartKind": serde_json::to_value(c.chart.kind).unwrap_or(Value::Null),
+                "title": c.chart.title.as_ref().map(|t| t.text.clone()),
+                "series": c.series_count(),
+                "points": c.point_count(),
+                "series_names": c.chart.series.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "persistence": "session-only — the xlsx save leg (xl/drawings + xl/charts) is deferred; save/reload drops charts",
+        "charts": charts,
+    })
+}
+
 /// `woProbe(what)` — the arms. Unknown arms answer `{"error": …}`, never a guess.
 pub fn probe(what: &str, ctx: &AppCtx) -> String {
     let arm = what.trim();
@@ -349,6 +383,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "selected" => serde_json::to_string(&selected_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "charts" => serde_json::to_string(&charts_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
 }
@@ -400,6 +435,7 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                     Err(e) => format!("setup — reopen failed: {e}"),
                     Ok(detail) => {
                         ctx.sparks.set(vec![]);
+                        ctx.charts.set(vec![]);
                         ctx.wrapped.set(Default::default());
                         *ctx.clipboard.lock().expect("clipboard lock") = None;
                         // The view state is app-local (the workbook carries none of it):
@@ -551,7 +587,7 @@ mod tests {
         let ctx = ctx();
         seed(&ctx, 0, 0, "keep");
         let before = read("model", &ctx).to_string();
-        for arm in ["model", "sheet", "sheets", "selected", "layout", "render"] {
+        for arm in ["model", "sheet", "sheets", "selected", "layout", "render", "charts"] {
             let _ = probe(arm, &ctx);
         }
         let _ = probe("cell:A1", &ctx);
@@ -636,6 +672,56 @@ mod tests {
         assert_eq!(r["undo_depth"], 3, "the seeds are undoable states (sparks are render state)");
         assert!(r["wrapped"].as_array().expect("wrapped").is_empty());
         assert!(r["clipboard"].is_null(), "no clipboard content yet");
+    }
+
+    #[test]
+    fn charts_arm_reads_the_chart_kind_back_through_the_model() {
+        let ctx = ctx();
+        seed(&ctx, 0, 0, "Sales");
+        seed(&ctx, 1, 0, "2");
+        seed(&ctx, 2, 0, "3");
+        seed(&ctx, 0, 1, "Costs");
+        seed(&ctx, 1, 1, "1");
+        seed(&ctx, 2, 1, "5");
+        // The empty arm answers honestly first.
+        let empty = read("charts", &ctx);
+        assert_eq!(empty["charts"].as_array().map(Vec::len), Some(0));
+        assert!(
+            empty["persistence"].as_str().unwrap_or_default().contains("deferred"),
+            "the arm declares the save leg deferred"
+        );
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new("insertColumnChart"), &ctx)
+        {
+            Some(Ok(_)) => {}
+            other => panic!("insertColumnChart should work over the data block: {other:?}"),
+        }
+        let c = read("charts", &ctx);
+        let ch = &c["charts"][0];
+        assert_eq!(ch["chartKind"], "column", "the ChartKind reads back through wo-chart's serde");
+        assert_eq!(ch["anchor"], "A1", "the chart is anchored at the active cell");
+        assert_eq!(ch["source"], "A1:B3", "the source range is the used data block");
+        assert_eq!(ch["series"], 2);
+        assert_eq!(ch["points"], 4);
+        assert_eq!(ch["series_names"], json!(["Sales", "Costs"]));
+        assert!(ch["title"].as_str().unwrap_or_default().contains("Column chart"));
+        // A second command at a DIFFERENT anchor (inside the data, so the used-block
+        // read finds numbers) reads back its own kind; reset clears the session list.
+        ctx.active.set((1, 0));
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new("insertScatterChart"), &ctx)
+        {
+            Some(Ok(_)) => {}
+            other => panic!("insertScatterChart should work: {other:?}"),
+        }
+        let two = read("charts", &ctx);
+        assert_eq!(two["charts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(two["charts"][1]["chartKind"], "scatter");
+        assert_eq!(two["charts"][1]["anchor"], "A2");
+        ok_setup("reset", &ctx);
+        assert_eq!(read("charts", &ctx)["charts"].as_array().map(Vec::len), Some(0));
     }
 
     #[test]
