@@ -243,22 +243,29 @@ const cmdSaveGap = async (page) => {
   L.assert(c.raw === 'keep', 'the engine is untouched by the refused command');
 };
 
-// File > Export PDF — with the live server the export RIDE the conversion endpoint, which
-// has no xlsx→pdf pair (measured: /api/conversion/formats); the probe asserts the server's
-// actual refusal instead of a fabricated success.
+// File > Export PDF — the docserver-backed export, proved by its RESULT. The app
+// serialises the workbook to ODS (wo-sheet's own writer) and POSTs source_format=ods —
+// xlsx→pdf has no chain; the router's chain finder reaches pdf from ods
+// (ods → wo-spreadsheet → pdf). The probe asserts the download named sheet.pdf and reads
+// the BYTES: they must carry the %PDF- magic — never the status string alone.
 const cmdExportPdfDs = async (page, L2, base) => {
   const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
   try {
     await L.open(p, base);
-    await L.setup(p, 'set A1 x');
+    await L.setup(p, 'set A1 42');
     await L.tab(p, 'File');
-    const st = await L.click(p, 'cmd-export-pdf', 20000);
-    L.assert((st || '').startsWith('exportPdf — convert: status UnsupportedFormat'),
-      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
-    L.assert((st || '').includes('Conversion from xlsx to pdf is not supported'),
-      'the refusal quotes the server\'s actual answer (no xlsx→pdf pair)');
+    const dlPromise = p.waitForEvent('download', { timeout: 30000 });
+    const st = await L.click(p, 'cmd-export-pdf', 30000);
+    L.assert((st || '').startsWith('exportPdf ok'),
+      `the export answers ok (${String(st).slice(0, 100)})`);
+    const dl = await dlPromise;
+    L.assert(dl.suggestedFilename() === 'sheet.pdf',
+      `the download is sheet.pdf (${dl.suggestedFilename()})`);
+    const buf = require('node:fs').readFileSync(await dl.path());
+    L.assert(buf.subarray(0, 5).toString('latin1') === '%PDF-',
+      `the bytes are a PDF — %PDF- magic (${buf.length} bytes)`);
     const c = await L.cell(p, 'A1');
-    L.assert(c.raw === 'x', 'the engine is untouched by the refused export');
+    L.assert(c.raw === '42', 'the engine is untouched by the export');
   } finally { await ctx.close(); }
 };
 
@@ -286,8 +293,8 @@ const CONTROLS = [
   },
   {
     meta: DS
-      ? { key: 'File:cmd-export-pdf', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no xlsx→pdf conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from xlsx to pdf is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched engine' }
+      ? { key: 'File:cmd-export-pdf', verdict: 'proved',
+          effect: 'docserver-backed export: one click — the app serialises the workbook to ODS (wo-sheet\'s own writer) and POSTs source_format=ods (xlsx→pdf has no chain); the docserver\'s chain finder (ods → wo-spreadsheet → pdf) answers real PDF bytes, the download named sheet.pdf arrives and its bytes carry the %PDF- magic' }
       : { key: 'File:cmd-export-pdf', verdict: 'gap',
           effect: 'GAP: pdf export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine' },
     probe: DS ? cmdExportPdfDs : cmdExportPdfGap,
@@ -556,8 +563,10 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is ' +
       'host-test-pinned; save/pdf need the docserver). ' +
       'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
-      'through the real save/reload round-trip, and the pdf export quotes the server\'s own ' +
-      'UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the ' +
+      'through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app ' +
+      'serialises the workbook to ODS (wo-sheet\'s own writer) and sends source_format=ods (xlsx→pdf ' +
+      'has no chain), the server\'s chain finder (ods → wo-spreadsheet → pdf) answers, and the ' +
+      'sheet.pdf download\'s bytes carry the %PDF- magic; without the ' +
       'URL they assert the honest refusal.',
     );
   }

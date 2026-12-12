@@ -302,19 +302,27 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
             "exportPdf" => {
                 let ctx = ctx_file.clone();
                 wasm_bindgen_futures::spawn_local(async move {
-                    let note = match ctx.serialize() {
-                        Err(e) => format!("exportPdf — {e}"),
-                        Ok(bytes) => {
+                    // Export parity: the docserver has NO xlsx->pdf conversion (the pair
+                    // answers UnsupportedFormat — there is no chain from a native xlsx).
+                    // The word app's rule applies: serialise the CANONICAL source format —
+                    // here wo-sheet's own ODS writer (the same bytes Export ODS downloads) —
+                    // and send THAT as source_format=ods; the router's chain finder reaches
+                    // pdf from ods (ods → wo-spreadsheet → pdf). The native xlsx stays the
+                    // SAVE byte format (saveDocument above); only the export changes. A
+                    // refusal surfaces the server's own words — never a fabricated ok.
+                    let note = match ctx.doc.with_untracked(|d| wo_sheet::export_ods(d)) {
+                        Err(e) => format!("exportPdf — ods serialize: {e}"),
+                        Ok(ods) => {
                             match wo_editor_shell::app_frame::export_document(
-                                &base, "xlsx", "pdf", &bytes,
+                                &base, "ods", "pdf", &ods,
                             )
                             .await
                             {
                                 Ok(out) => {
                                     match download_blob(&out, "sheet.pdf", "application/pdf") {
                                         Ok(()) => format!(
-                                            "exportPdf ok — docserver converted {} → {} bytes (downloaded as sheet.pdf)",
-                                            bytes.len(),
+                                            "exportPdf ok — docserver converted ods ({} bytes) → pdf ({} bytes, downloaded as sheet.pdf)",
+                                            ods.len(),
                                             out.len()
                                         ),
                                         Err(e) => format!(
