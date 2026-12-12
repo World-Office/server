@@ -1,0 +1,16 @@
+'use strict';
+// PDF-LEPTOS EFFECT PROBE — View > Zoom in.
+// One click steps to the NEXT zoom option (100→125): the viewport transform and the canvas
+// follow. Read OUT OF THE ENGINE with window.woProbe('layout').
+const L = require('./effect-lib.cjs');
+
+module.exports.meta = { key: 'View:cmd-zoom-in', verdict: 'proved', effect: 'one click from 100 — the layout reports zoom 125 (the next combo option) and the canvas is exactly 1020×1320 px' };
+module.exports.probe = async (page, L) => {
+  await L.reset(page);
+  await L.tab(page, 'View');
+  await L.click(page, 'cmd-zoom-in');
+  const l = await L.layout(page);
+  L.assert(l.zoom === 125, `zoom 125 in the layout (${l.zoom})`);
+  L.assert(l.canvas_px[0] === 1020 && l.canvas_px[1] === 1320,
+    `the canvas really is 1020×1320 px (${l.canvas_px})`);
+};
