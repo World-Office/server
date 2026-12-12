@@ -1,10 +1,10 @@
 {
-  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (arrange verbs have no floating objects; the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export quotes the server's own UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the URL they assert the honest refusal.",
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (arrange verbs have no floating objects; the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; save/pdf need the docserver). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app serialises the workbook to ODS (wo-sheet's own writer) and sends source_format=ods (xlsx→pdf has no chain), the server's chain finder (ods → wo-spreadsheet → pdf) answers, and the sheet.pdf download's bytes carry the %PDF- magic; without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 82,
-    "proved": 74,
-    "gap": 8
+    "proved": 75,
+    "gap": 7
   },
   "controls": {
     "Data:cmd-average": {
@@ -184,8 +184,8 @@
       "effect": "A1=42 — one click — a download named sheet.ods arrives and the bytes are a zip (PK) written by wo-sheet"
     },
     "File:cmd-export-pdf": {
-      "verdict": "gap",
-      "effect": "GAP (the server's own answer): the LIVE docserver has no xlsx→pdf conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from xlsx to pdf is not supported\"; the probe drives the export through the live server, asserts that refusal and an untouched engine"
+      "verdict": "proved",
+      "effect": "docserver-backed export: one click — the app serialises the workbook to ODS (wo-sheet's own writer) and POSTs source_format=ods (xlsx→pdf has no chain); the docserver's chain finder (ods → wo-spreadsheet → pdf) answers real PDF bytes, the download named sheet.pdf arrives and its bytes carry the %PDF- magic"
     },
     "File:cmd-new": {
       "verdict": "proved",
