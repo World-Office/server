@@ -93,15 +93,19 @@ const cmdSaveDs = async (page, L2, base) => {
       () => (document.querySelector('.statusbar')?.textContent || '').includes('ready'),
       null, { timeout: 30000 },
     );
-    // The honest read: the saved bytes DO come back and boot (status "docserver document"),
-    // but the conversion service's pdf output carries no pages this app's parser can read —
-    // the save round-trip is LOSSY, and the probe asserts exactly that instead of victory.
+    // The honest read: the saved bytes come back and boot ("docserver document"),
+    // and the RE-OPENED document carries the pages and the annotations — the
+    // annotate→save→reopen round trip is lossless (G-PDFSAVE: the conversion
+    // service's wo→pdf used to emit annotation objects that collided with the
+    // page tree, which made every saved document re-open with 0 pages).
     const st2 = String(await L.status(p));
     L.assert(st2.includes('docserver document'),
       `the reload booted the SAVED bytes off the docserver (${st2.slice(0, 90)})`);
     const back = await L.doc(p);
-    L.assert(back.page_count === 0 && back.annotations === 0,
-      `the saved document re-opens EMPTY — the converter's pdf output has no pages this parser reads (${back.page_count} pages, ${back.annotations} annotations)`);
+    L.assert(back.page_count === 2,
+      `the saved document re-opens with its pages (${back.page_count} pages)`);
+    L.assert(back.annotations === 2,
+      `the saved annotations survive the reopen (${back.annotations} annotations)`);
   } finally { await ctx.close(); }
 };
 
@@ -162,8 +166,8 @@ const CONTROLS = [
   // WO_DOCSERVER_URL is set, honest refusals when it is not ──
   {
     meta: DS
-      ? { key: 'File:cmd-save', verdict: 'gap',
-          effect: 'GAP (measured against the LIVE docserver): the save itself is real — the app boots the docserver document via ?doc_id=, a highlight is placed, one click runs the app\'s pdf → wo-pdf-document → merge → pdf round-trip on the live conversion service and PUTs real annotated pdf bytes (%PDF-, differing from the boot snapshot) through the docserver — but the saved document re-opens EMPTY ("ready — docserver document: 0 page(s), 0 annotation(s)"): the conversion service\'s pdf output carries no pages this app\'s parser can read, so the save round-trip is lossy and the control stays an honest gap' }
+      ? { key: 'File:cmd-save', verdict: 'proved',
+          effect: 'docserver-backed save (G-PDFSAVE): the app boots the docserver document via ?doc_id=, places a highlight, and one click runs its pdf → wo-pdf-document → merge → pdf round-trip on the LIVE conversion service and PUTs the annotated pdf through the docserver; the probe then RE-OPENS the persisted bytes off the docserver and asserts the round trip is lossless — 2 pages and both annotations (the fixture\'s + the placed highlight) come back out of the engine' }
       : { key: 'File:cmd-save', verdict: 'gap',
           effect: 'GAP: save needs the docserver conversion round-trip (pdf → wo-pdf-document → pdf; status 501 on the static gate) — the probe asserts the honest refusal and an untouched model' },
     probe: DS ? cmdSaveDs : fileRefusal('cmd-save', 'saveDocument —'),

@@ -1262,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn local_serialize_round_trips_annotation_free_documents_but_not_annotated_ones() {
+    fn local_serialize_round_trips_annotated_documents_gpdfsave() {
         // The app uses the LOCAL serializer ONLY for the blank document (File > New's
         // fallback) — annotation-free, so the engine's round trip is exact there.
         let blank = blank_pdf();
@@ -1272,14 +1272,10 @@ mod tests {
         assert_eq!(back.pages.len(), 1);
         assert_eq!(back.pages[0].annotations.len(), 0);
 
-        // Annotated documents do NOT survive a local serialize → parse round trip today:
-        // wo-pdf's serializer reserves annotation object numbers starting at 1, colliding
-        // with the catalog (next_obj is never advanced past the page objects). This is the
-        // ENGINE's gap (core/crates/wo-pdf — out of this app's scope), and it is exactly
-        // why save/export ride the docserver conversion round-trip
-        // (pdf → wo-pdf-document → merge → pdf, the React app's annotation-conversion.ts
-        // flow) instead of the local serializer. Pinned loudly: when the engine is fixed,
-        // flip this assertion to the round trip.
+        // Annotated documents DO survive the local serialize → parse round trip now:
+        // wo-pdf's serializer numbers the annotation objects AFTER the page objects
+        // (G-PDFSAVE — it used to reserve them from 1, colliding with the catalog and
+        // the page tree, which is what made annotated saves re-open with 0 pages).
         let ctx = ctx();
         ctx.open_bytes(FIXTURE).expect("opens");
         place_annotation(&ctx, 1, 72.0, 400.0, Tool::FreeText).expect("places");
@@ -1289,16 +1285,20 @@ mod tests {
             .expect("the engine serializes (a PDF header at least)");
         assert!(wo_pdf::is_pdf_file(&bytes));
         let reparsed = PdfParser::new().parse(&bytes).expect("parses");
+        assert_eq!(
+            reparsed.pages.len(),
+            doc.pages.len(),
+            "the page count survives the annotated round trip"
+        );
         let annotated_round_trip = reparsed
             .pages
             .iter()
             .flat_map(|p| p.annotations.iter().map(|a| a.subtype.clone()))
             .collect::<Vec<_>>();
         assert!(
-            !(annotated_round_trip.contains(&"Text".to_string())
-                && annotated_round_trip.contains(&"FreeText".to_string())),
-            "the engine's annotated round trip does not survive yet (got {annotated_round_trip:?}); \
-             if wo-pdf's serializer numbering is fixed, flip this test to assert both subtypes"
+            annotated_round_trip.contains(&"Text".to_string())
+                && annotated_round_trip.contains(&"FreeText".to_string()),
+            "the fixture's Text and the placed FreeText survive (got {annotated_round_trip:?})"
         );
     }
 
