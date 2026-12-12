@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the visio-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 30,
-    "proved": 26,
-    "gap": 4
+    "proved": 28,
+    "gap": 2
   },
   "controls": {
     "Edit:cmd-copy": {
@@ -16,12 +16,12 @@
       "effect": "Rectangle.1 selected — one click — the shape is gone from the engine and the clipboard holds it (undoable); the nothing-selected case is an honest no-op that keeps the clipboard"
     },
     "Edit:cmd-find": {
-      "verdict": "gap",
-      "effect": "GAP: no text find host in wo-visio-leptos (shape labels are edited through the engine model, not a find bar) — the probe asserts the honest refusal and an untouched engine"
+      "verdict": "proved",
+      "effect": "the plain click searches for the document's FIRST label (\"Start\" — the bar has no text field) and SELECTS the match (woProbe selection ids = [\"1\"], status counts it); with another shape pre-selected the same click still finds \"Start\" (the search is document-wide, not selection-scoped); the document is untouched and no undo entry ever lands (selection is not a mutation)"
     },
     "Edit:cmd-format": {
-      "verdict": "gap",
-      "effect": "GAP: no document-wide format op (shapes carry their own fill/stroke) — the probe asserts the honest refusal and an untouched engine"
+      "verdict": "proved",
+      "effect": "one click normalises EVERY shape on the page to the app's insert standard — all four fixture fills (#34a853 / #4285f4 / #fbbc04 / #ea4335) become #4472c4 in the ENGINE (woProbe shape reads, stroke #1f1f1f), the run reports \"formatted 4 shape(s) across 1 page(s)\", and one undo step restores each shape's own fill exactly"
     },
     "Edit:cmd-paste": {
       "verdict": "proved",

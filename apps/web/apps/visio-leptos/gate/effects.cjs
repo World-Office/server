@@ -4,9 +4,11 @@
 // drives the control through the REAL bus (a click / a selectOption), and (3) reads the
 // RESULT out of the engine with window.woProbe — never out of the status string alone.
 //
-// The 25 fluid controls live in their own gate/<name>.cjs files (standalone-runnable);
-// the remaining 5 (the docserver-dependent file verbs and the two Monaco-shaped honest
-// refusals) are defined here as asserted honest gaps. The full run writes
+// The 24 fluid controls live in their own gate/<name>.cjs files (standalone-runnable);
+// the remaining 6 are defined here: the four docserver-dependent file verbs (proved
+// through the LIVE server when WO_DOCSERVER_URL answers, honest refusals when it does
+// not) and the two Edit hosts E-FORMAT-HONESTY turned from declared gaps into proved
+// controls (find, formatDocument). The full run writes
 // gate/effect-results.json — sorted keys, static strings, no timestamps — the file the
 // multi-editor-truth ledger consumes.
 //
@@ -28,26 +30,7 @@ const FILES = [
 
 // ── the inline controls ──────────────────────────────────────────────────────────────────
 
-// An Edit-tab click whose ONLY honest answer is the capability boundary it names — the
-// engine is untouched and the refusal says what is missing (Monaco hosts this port
-// deliberately does not ship).
-const editGap = (key, id, refusal, effect) => ({
-  meta: { key, verdict: 'gap', effect },
-  probe: async (page) => {
-    await L.reset(page);
-    await L.setup(page, 'fixture');
-    await L.tab(page, 'Edit');
-    const d = await L.doc(page);
-    L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
-    const st = await L.click(page, id);
-    L.assert((st || '').startsWith(refusal), `the honest refusal names the boundary (${String(st).slice(0, 80)})`);
-    const after = await L.doc(page);
-    L.assert(after.shapes === 4 && after.connectors === 3,
-      'the engine is untouched by the refused command');
-    L.assert((await L.render(page)).undo_depth === 0, 'no undo entry either');
-  },
-});
-
+// The File verbs: docserver round-trips (X-DOCSERVER).
 // ── the File verbs: docserver round-trips (X-DOCSERVER) ──────────────────────────────────
 // With WO_DOCSERVER_URL set (and the /health preflight green) the control drives the LIVE
 // docserver and asserts the real effect; without it the honest refusal is the whole verdict
@@ -156,11 +139,67 @@ const CONTROLS = [
     probe: DS ? exportRefusalDs('cmd-export-png', 'exportPng', 'png') : fileRefusal('cmd-export-png', 'exportPng —'),
   },
 
-  // ── Edit: the two Monaco-shaped refusals are honest gaps ──
-  editGap('Edit:cmd-find', 'cmd-find', 'find — no text find host',
-    'GAP: no text find host in wo-visio-leptos (shape labels are edited through the engine model, not a find bar) — the probe asserts the honest refusal and an untouched engine'),
-  editGap('Edit:cmd-format', 'cmd-format', 'formatDocument — no document-wide format op',
-    'GAP: no document-wide format op (shapes carry their own fill/stroke) — the probe asserts the honest refusal and an untouched engine'),
+// ── Edit: the two former host gaps are REAL hosts now (E-FORMAT-HONESTY) ──
+{
+  meta: { key: 'Edit:cmd-find', verdict: 'proved',
+    effect: 'the plain click searches for the document\'s FIRST label ("Start" — the bar has no text field) and SELECTS the match (woProbe selection ids = ["1"], status counts it); with another shape pre-selected the same click still finds "Start" (the search is document-wide, not selection-scoped); the document is untouched and no undo entry ever lands (selection is not a mutation)' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.setup(page, 'fixture');
+    await L.tab(page, 'Edit');
+    const d = await L.doc(page);
+    L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
+    L.assert((await L.selection(page)).count === 0, 'nothing selected before the find');
+    const depth0 = (await L.render(page)).undo_depth;
+    const st = await L.click(page, 'cmd-find');
+    L.assert((st || '').includes('found 1 match(es) for "Start"'),
+      `the plain click found the first label (${String(st).slice(0, 80)})`);
+    const sel = await L.selection(page);
+    L.assert(sel.count === 1 && sel.ids[0] === '1', `the match selected (${JSON.stringify(sel.ids)})`);
+    L.assert((await L.render(page)).undo_depth === depth0, 'no undo entry — selection is not a mutation');
+    // Document-wide, not selection-scoped: pre-select a different shape, the same click
+    // still finds "Start" and selects IT.
+    await L.setup(page, 'select 4');
+    const st2 = await L.click(page, 'cmd-find');
+    L.assert((st2 || '').includes('found 1 match(es) for "Start"'),
+      `the search stays document-wide with a selection live (${String(st2).slice(0, 70)})`);
+    const sel2 = await L.selection(page);
+    L.assert(sel2.count === 1 && sel2.ids[0] === '1', 'the found shape is selected, not the pre-selected one');
+    const after = await L.doc(page);
+    L.assert(after.shapes === 4 && after.connectors === 3, 'the engine is untouched by find');
+  },
+},
+{
+  meta: { key: 'Edit:cmd-format', verdict: 'proved',
+    effect: 'one click normalises EVERY shape on the page to the app\'s insert standard — all four fixture fills (#34a853 / #4285f4 / #fbbc04 / #ea4335) become #4472c4 in the ENGINE (woProbe shape reads, stroke #1f1f1f), the run reports "formatted 4 shape(s) across 1 page(s)", and one undo step restores each shape\'s own fill exactly' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.setup(page, 'fixture');
+    await L.tab(page, 'Edit');
+    const before = {};
+    for (const id of ['1', '2', '3', '4']) before[id] = (await L.shape(page, id)).fill;
+    const distinct = [...new Set(Object.values(before))];
+    L.assert(distinct.length === 4, `the fixture carries four distinct fills (${distinct.join(',')})`);
+    const st = await L.click(page, 'cmd-format');
+    L.assert((st || '').includes('formatted 4 shape(s) across 1 page(s): fill #4472c4 stroke #1f1f1f width 0.01'),
+      `the document-wide run reports its scope (${String(st).slice(0, 90)})`);
+    for (const id of ['1', '2', '3', '4']) {
+      const sh = await L.shape(page, id);
+      L.assert(sh.fill === '#4472c4' && sh.stroke === '#1f1f1f',
+        `shape ${id} carries the standard (fill ${sh.fill}, stroke ${sh.stroke})`);
+    }
+    L.assert((await L.render(page)).undo_depth === 1, 'the format is undoable (one snapshot)');
+    await L.tab(page, 'Home');
+    await L.click(page, 'cmd-undo');
+    for (const id of ['1', '2', '3', '4']) {
+      const sh = await L.shape(page, id);
+      // The VSDX roundtrip uppercases hex — compare paint-equal.
+      L.assert(String(sh.fill).toLowerCase() === String(before[id]).toLowerCase(),
+        `undo restores shape ${id}'s own fill (${sh.fill})`);
+    }
+    L.assert((await L.doc(page)).shapes === 4, 'the document shape count is untouched');
+  },
+},
 ];
 
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
