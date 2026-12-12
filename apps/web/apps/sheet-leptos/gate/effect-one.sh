@@ -9,6 +9,11 @@ NAME="${1:?usage: effect-one.sh <basename-without-.cjs>}"
 E2E_NM="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 [ -f "$CRATE/gate/$NAME.cjs" ] || { echo "effect-one: no gate/$NAME.cjs"; exit 2; }
 [ -d "$E2E_NM/@playwright/test" ] || { echo "effect-one: playwright not found at $E2E_NM"; exit 2; }
+# X-DOCSERVER plumbing: WO_DOCSERVER_URL (or DOCSERVER_URL) names the live docserver the
+# file-path controls drive when the FULL cohort runs (gate/effect.sh preflights /health).
+# The standalone controls are local-effect probes and never touch the docserver.
+WO_DOCSERVER_URL="${WO_DOCSERVER_URL:-${DOCSERVER_URL:-}}"
+export WO_DOCSERVER_URL
 
 cd "$CRATE"
 LOG="$(mktemp)"

@@ -158,12 +158,110 @@ const zoomStep = (key, id, want, effect) => ({
   },
 });
 
+// ── the File verbs: docserver round-trips (X-DOCSERVER) ──────────────────────────────────
+// With WO_DOCSERVER_URL set (and the /health preflight green) the control drives the LIVE
+// docserver and asserts the real effect; without it the honest refusal is the whole verdict
+// — the same assertions the static gate has always made. A conversion the live server
+// itself refuses (its /api/conversion/formats has no such pair) stays a gap, and the probe
+// quotes the server's actual answer instead of declaring victory.
+const DS = L.DOCSERVER_URL;
+
+// File > Save — the docserver-backed round-trip: a live docserver document seeded with the
+// fixture xlsx is booted via ?doc_id=, the sheet is edited, and one click PUTs the app's
+// serialized xlsx through the live server; the probe then reads the persisted bytes back
+// off the server and re-opens them, reading the edit out of the engine.
+const cmdSaveDs = async (page, L2, base) => {
+  const browser = page.context().browser();
+  const fixture = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'tests', 'fixture', 'sample.xlsx'));
+  const docId = await L.docserverDoc(page.context(), fixture);
+  const { ctx, page: p } = await L.docserverPage(browser, base);
+  try {
+    await L.open(p, `${base}?doc_id=${encodeURIComponent(docId)}`);
+    L.assert((await L.status(p)).includes('docserver document'),
+      'the app booted from the live docserver document (session set)');
+    await L.setup(p, 'set A1 4242');
+    await L.tab(p, 'File');
+    const st = await L.click(p, 'cmd-save', 20000);
+    L.assert((st || '').startsWith('saveDocument ok'),
+      `one click saved through the live docserver (${String(st).slice(0, 80)})`);
+    const saved = await L.docserverContents(page.context(), docId);
+    L.assert(saved.subarray(0, 2).toString('latin1') === 'PK',
+      'the persisted bytes on the docserver are an xlsx zip (PK)');
+    L.assert(!saved.equals(fixture),
+      'the persisted bytes differ from the boot snapshot (the edit was saved)');
+    await p.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    await p.waitForFunction(
+      () => (document.querySelector('.statusbar')?.textContent || '').includes('ready'),
+      null, { timeout: 30000 },
+    );
+    const back = await L.cell(p, 'A1');
+    L.assert(back.raw === '4242',
+      `the reload re-opened the SAVED bytes off the docserver and the edit came back (A1=${back.raw})`);
+  } finally { await ctx.close(); }
+};
+
+// File > Save — the static-gate honest refusal, byte-for-byte the pre-docserver assertion.
+const cmdSaveGap = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'set A1 keep');
+  await L.tab(page, 'File');
+  const st = await L.click(page, 'cmd-save');
+  L.assert((st || '').includes('saveDocument —'),
+    `the honest refusal names the gap (${String(st).slice(0, 80)})`);
+  const c = await L.cell(page, 'A1');
+  L.assert(c.raw === 'keep', 'the engine is untouched by the refused command');
+};
+
+// File > Export PDF — with the live server the export RIDE the conversion endpoint, which
+// has no xlsx→pdf pair (measured: /api/conversion/formats); the probe asserts the server's
+// actual refusal instead of a fabricated success.
+const cmdExportPdfDs = async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'set A1 x');
+    await L.tab(p, 'File');
+    const st = await L.click(p, 'cmd-export-pdf', 20000);
+    L.assert((st || '').startsWith('exportPdf — convert: status UnsupportedFormat'),
+      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes('Conversion from xlsx to pdf is not supported'),
+      'the refusal quotes the server\'s actual answer (no xlsx→pdf pair)');
+    const c = await L.cell(p, 'A1');
+    L.assert(c.raw === 'x', 'the engine is untouched by the refused export');
+  } finally { await ctx.close(); }
+};
+
+const cmdExportPdfGap = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'set A1 keep');
+  await L.tab(page, 'File');
+  const st = await L.click(page, 'cmd-export-pdf');
+  L.assert((st || '').includes('exportPdf —'),
+    `the honest refusal names the gap (${String(st).slice(0, 80)})`);
+  const c = await L.cell(page, 'A1');
+  L.assert(c.raw === 'keep', 'the engine is untouched by the refused command');
+};
+
 const CONTROLS = [
-  // ── File: the two docserver round-trips are honest gaps on the static gate ──
-  honestGap('File:cmd-save', 'cmd-save', 'File', 'saveDocument —',
-    'GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine'),
-  honestGap('File:cmd-export-pdf', 'cmd-export-pdf', 'File', 'exportPdf —',
-    'GAP: pdf export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine'),
+  // ── File: the docserver round-trips — proved through the LIVE server when
+  // WO_DOCSERVER_URL is set, honest refusals when it is not ──
+  {
+    meta: DS
+      ? { key: 'File:cmd-save', verdict: 'proved',
+          effect: 'docserver-backed save: a live docserver document seeded with the fixture xlsx is booted via ?doc_id=, A1 edited, one click — saveDocument PUTs the app\'s serialized xlsx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED document with the edit in the engine (A1=4242)' }
+      : { key: 'File:cmd-save', verdict: 'gap',
+          effect: 'GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine' },
+    probe: DS ? cmdSaveDs : cmdSaveGap,
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-pdf', verdict: 'gap',
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no xlsx→pdf conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from xlsx to pdf is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched engine' }
+      : { key: 'File:cmd-export-pdf', verdict: 'gap',
+          effect: 'GAP: pdf export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched engine' },
+    probe: DS ? cmdExportPdfDs : cmdExportPdfGap,
+  },
 
   // ── Home: styles and formats (flagship files above; the rest here) ──
   styleToggle('Home:cmd-underline', 'cmd-underline', 'underline',
@@ -387,6 +485,15 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]));
 
+  // X-DOCSERVER preflight, not a skip: a set-but-unreachable WO_DOCSERVER_URL fails LOUDLY
+  // here (URL in the message) instead of silently degrading the file-path controls.
+  if (L.DOCSERVER_URL) {
+    await L.preflightDocserver(context);
+    console.log(`effects: docserver ${L.DOCSERVER_URL} health ok — the file-path controls drive the live server`);
+  } else {
+    console.log('effects: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal');
+  }
+
   const want = filter.length ? new Set(filter) : null;
   const controls = want ? CONTROLS.filter((c) => want.has(c.meta.key)) : CONTROLS;
   if (want) for (const k of want) {
@@ -413,7 +520,11 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout). ' +
       'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
       'effect does not exist in this app and the probe asserts the honest refusal instead ' +
-      '(charts have no host, arrange verbs have no floating objects, save/pdf need the docserver).',
+      '(charts have no host, arrange verbs have no floating objects, save/pdf need the docserver). ' +
+      'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
+      'through the real save/reload round-trip, and the pdf export quotes the server\'s own ' +
+      'UnsupportedFormat answer (its /api/conversion/formats has no xlsx→pdf pair); without the ' +
+      'URL they assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);
