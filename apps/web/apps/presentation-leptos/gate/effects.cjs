@@ -25,25 +25,96 @@ const FILES = [
   'insert-textbox.cjs', 'insert-shape.cjs', 'insert-connector.cjs', 'insert-chart.cjs',
 ];
 
-// ── the inline controls ──────────────────────────────────────────────────────────────────
+// ── the File verbs: docserver round-trips (X-DOCSERVER) ──────────────────────────────────
+// With WO_DOCSERVER_URL set (and the /health preflight green) the control drives the LIVE
+// docserver and asserts the real effect; without it the honest refusal is the whole verdict
+// — the same assertions the static gate has always made. The docserver-backed controls run
+// on their own bridged fresh page (see effect-lib.cjs) so the shared page's local fallbacks
+// stay untouched.
+const DS = L.DOCSERVER_URL;
 
-// The honest gaps: the app refuses truthfully (no docserver on the static gate), the engine
-// is untouched, and the refusal names the real boundary.
-const docserverGap = (key, id, refusal, effect) => ({
-  meta: { key, verdict: 'gap', effect },
-  probe: async (page) => {
-    await L.reset(page);
-    await L.setup(page, 'fixture');
-    await L.tab(page, 'File');
-    const d = await L.deck(page);
+// The shared-page honest refusal (no docserver): the app refuses truthfully, the engine is
+// untouched, and the refusal names the real boundary. Byte-for-byte the pre-X-DOCSERVER probe.
+const fileRefusal = (id, refusal) => async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'fixture');
+  await L.tab(page, 'File');
+  const d = await L.deck(page);
+  L.assert(d.slide_count === 3, `the setup deck is live (${d.slide_count} slides)`);
+  const st = await L.click(page, id, 15000);
+  L.assert((st || '').startsWith(refusal), `the honest refusal names the docserver boundary (${String(st).slice(0, 80)})`);
+  const after = await L.deck(page);
+  L.assert(after.slide_count === 3 && after.slides[0].shapes === 2,
+    'the engine is untouched by the refused command');
+};
+
+// File > Save through the LIVE docserver: a docserver document seeded with the fixture pptx
+// is booted via ?doc_id=, the deck grows a slide, one click PUTs the app's serialized pptx
+// through the live server, and the probe reads the persisted bytes back + re-opens them.
+const cmdSaveDs = async (page, L2, base) => {
+  const browser = page.context().browser();
+  const fixture = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'tests', 'fixture', 'sample.pptx'));
+  const docId = await L.docserverDoc(page.context(), fixture);
+  const { ctx, page: p } = await L.docserverPage(browser, base);
+  try {
+    await L.open(p, `${base}?doc_id=${encodeURIComponent(docId)}`);
+    L.assert((await L.status(p)).includes('docserver document'),
+      'the app booted from the live docserver document (session set)');
+    await L.setup(p, 'add-slide');
+    const d = await L.deck(p);
+    L.assert(d.slide_count === 4, `the edit is live in the engine (4 slides, got ${d.slide_count})`);
+    await L.tab(p, 'File');
+    const st = await L.click(p, 'cmd-save', 20000);
+    L.assert((st || '').startsWith('saveDocument ok'),
+      `one click saved through the live docserver (${String(st).slice(0, 80)})`);
+    const saved = await L.docserverContents(page.context(), docId);
+    L.assert(saved.subarray(0, 2).toString('latin1') === 'PK',
+      'the persisted bytes on the docserver are a pptx zip (PK)');
+    L.assert(!saved.equals(fixture),
+      'the persisted bytes differ from the boot snapshot (the edit was saved)');
+    await p.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    await p.waitForFunction(
+      () => (document.querySelector('.statusbar')?.textContent || '').includes('ready'),
+      null, { timeout: 30000 },
+    );
+    const back = await L.deck(p);
+    L.assert(back.slide_count === 4,
+      `the reload re-opened the SAVED bytes off the docserver and the edit came back (${back.slide_count} slides)`);
+  } finally { await ctx.close(); }
+};
+
+// File > Export HTML through the LIVE docserver: the server's pptx→html conversion of the
+// app's OWN serialized deck downloads as presentation.html — real html carrying the deck.
+const cmdExportHtmlDs = async (page, L2, base) => {
+  const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
+  try {
+    await L.open(p, base);
+    await L.setup(p, 'fixture');
+    await L.tab(p, 'File');
+    const d = await L.deck(p);
     L.assert(d.slide_count === 3, `the setup deck is live (${d.slide_count} slides)`);
-    const st = await L.click(page, id, 15000);
-    L.assert((st || '').startsWith(refusal), `the honest refusal names the docserver boundary (${String(st).slice(0, 80)})`);
-    const after = await L.deck(page);
+    const dlPromise = p.waitForEvent('download', { timeout: 20000 });
+    const st = await L.click(p, 'cmd-export-html', 20000);
+    L.assert((st || '').startsWith('exportHtml ok'),
+      `the live docserver converted the deck (${String(st).slice(0, 80)})`);
+    const dl = await dlPromise;
+    L.assert(dl.suggestedFilename() === 'presentation.html',
+      `the download is presentation.html (${dl.suggestedFilename()})`);
+    const html = require('node:fs').readFileSync(await dl.path(), 'utf8');
+    L.assert(html.startsWith('<!DOCTYPE html>'), 'the bytes are real html (<!DOCTYPE html>)');
+    const slides = (html.match(/class="slide"/g) || []).length;
+    L.assert(slides === 3, `the html carries the deck's 3 slides (${slides} .slide divs)`);
+    for (const t of ['QUARTERLY REVIEW', 'Q1 Results', 'THANKS!']) {
+      L.assert(html.includes(t), `the html carries the deck's own text (${t})`);
+    }
+    const after = await L.deck(p);
     L.assert(after.slide_count === 3 && after.slides[0].shapes === 2,
-      'the engine is untouched by the refused command');
-  },
-});
+      'the engine is untouched by the export (3 slides)');
+  } finally { await ctx.close(); }
+};
+
+// ── the rest of the inline controls ──────────────────────────────────────────────────────
 
 // A Design-tab click whose effect is the CURRENT slide's background record.
 const background = (key, id, type, color, effect) => ({
@@ -75,11 +146,24 @@ const zoomStep = (key, id, want, canvasW, effect) => ({
 });
 
 const CONTROLS = [
-  // ── File: the two docserver round-trips are honest gaps on the static gate ──
-  docserverGap('File:cmd-save', 'cmd-save', 'saveDocument —',
-    'GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck'),
-  docserverGap('File:cmd-export-html', 'cmd-export-html', 'exportHtml —',
-    'GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck'),
+  // ── File: the docserver round-trips — proved through the LIVE server when
+  // WO_DOCSERVER_URL is set, honest refusals when it is not ──
+  {
+    meta: DS
+      ? { key: 'File:cmd-save', verdict: 'proved',
+          effect: 'docserver-backed save: a live docserver document seeded with the fixture pptx is booted via ?doc_id=, the deck grows a 4th slide, one click — saveDocument PUTs the app\'s serialized pptx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED deck with 4 slides in the engine' }
+      : { key: 'File:cmd-save', verdict: 'gap',
+          effect: 'GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck' },
+    probe: DS ? cmdSaveDs : fileRefusal('cmd-save', 'saveDocument —'),
+  },
+  {
+    meta: DS
+      ? { key: 'File:cmd-export-html', verdict: 'proved',
+          effect: 'docserver-backed html export: the LIVE server\'s pptx→html conversion of the app\'s own serialized 3-slide deck downloads as presentation.html — real html (<!DOCTYPE html>) whose 3 .slide divs carry the deck\'s own texts (QUARTERLY REVIEW / Q1 Results / THANKS!), engine untouched' }
+      : { key: 'File:cmd-export-html', verdict: 'gap',
+          effect: 'GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck' },
+    probe: DS ? cmdExportHtmlDs : fileRefusal('cmd-export-html', 'exportHtml —'),
+  },
 
   // ── Design: background records, slide size, transition ──
   background('Design:cmd-bg-solid', 'cmd-bg-solid', 'Solid', '#ffffff',
@@ -205,6 +289,15 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]));
 
+  // X-DOCSERVER preflight, not a skip: a set-but-unreachable WO_DOCSERVER_URL fails LOUDLY
+  // here (URL in the message) instead of silently degrading the file-path controls.
+  if (L.DOCSERVER_URL) {
+    await L.preflightDocserver(context);
+    console.log(`effects: docserver ${L.DOCSERVER_URL} health ok — the file-path controls drive the live server`);
+  } else {
+    console.log('effects: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal');
+  }
+
   const want = filter.length ? new Set(filter) : null;
   const controls = want ? CONTROLS.filter((c) => want.has(c.meta.key)) : CONTROLS;
   if (want) for (const k of want) {
@@ -231,7 +324,9 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). ' +
       'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
       'effect does not exist without the docserver and the probe asserts the honest refusal ' +
-      'instead (save / html export are docserver round-trips).',
+      'instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those ' +
+      'file-path controls drive the LIVE docserver — save and the pptx→html conversion are ' +
+      'proved through the real round-trip; without the URL they assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);
