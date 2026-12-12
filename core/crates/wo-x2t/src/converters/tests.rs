@@ -11123,6 +11123,129 @@ mod bridge_converter_tests {
         assert_eq!(v["pages"][0]["height"].as_f64(), Some(792.0));
     }
 
+    /// G-PDFSAVE — THE root-cause instrument for the pdf save gap. The app's
+    /// annotate→save→reopen path is pdf → wo-pdf-document (convert) → merge the
+    /// editor's annotations into the JSON → wo-pdf-document → pdf (convert) →
+    /// PdfParser (the reopen). The PLAIN round trip above passed while the
+    /// MERGED path re-opened EMPTY (0 pages): PdfSerializer numbered the
+    /// annotation objects from 1, colliding with the catalog (1) and the page
+    /// tree (2, 3..) — the last definition of a duplicate object wins on
+    /// reparse, so the annotation dicts replaced the page tree. The converted
+    /// bytes must carry every page and both the fixture and the placed
+    /// annotations.
+    #[test]
+    fn test_bridge_annotated_save_reopen_preserves_pages_gpdfsave() {
+        let stream = |body: &str| {
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                body.len(),
+                body
+            )
+        };
+        // A REAL multi-page fixture: 3 pages with content streams, one /Annots
+        // entry on page 1 (the pdf-leptos tests/fixture/sample.pdf shape).
+        let source = format!(
+            "%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R /Annots [6 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 9 0 R >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 10 0 R >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Text /Rect [440 640 560 700] /Contents (fixture note) >>
+endobj
+7 0 obj
+<< /Title (Three Pager) >>
+endobj
+{}{}{}
+trailer
+<< /Size 11 /Root 1 0 R /Info 7 0 R >>
+startxref
+0
+%%EOF
+",
+            stream("BT /F1 12 Tf 72 700 Td (Page one) Tj ET"),
+            stream("BT /F1 12 Tf 72 700 Td (Page two) Tj ET"),
+            stream("BT /F1 12 Tf 72 700 Td (Page three) Tj ET"),
+        )
+        .into_bytes();
+
+        // The app's read: the fixture (annotation included) is live in the model.
+        let opened = wo_pdf::PdfParser::new()
+            .parse(&source)
+            .expect("the fixture pdf opens");
+        assert_eq!(opened.pages.len(), 3, "the fixture is a real 3-page pdf");
+        assert_eq!(opened.pages[0].annotations.len(), 1);
+
+        // pdf → wo-pdf-document on the conversion service.
+        let wo_json = PdfToWoPdfConverter
+            .convert(&source)
+            .expect("pdf -> wo-pdf-document");
+        let mut value: Value = serde_json::from_slice(&wo_json).expect("wo JSON parses");
+        assert_eq!(value["pages"].as_array().map(Vec::len), Some(3));
+
+        // merge_annotations_json: every page's annotations array is REPLACED by
+        // the model's — here the fixture annotation plus a placed highlight
+        // (the probe's "place highlight 300 417" lands on page 1).
+        let fixture_annots = value["pages"][0]["annotations"].clone();
+        value["pages"][0]["annotations"] = serde_json::json!([
+            fixture_annots[0],
+            {
+                "subtype": "Highlight",
+                "rect": [72.0, 700.0, 212.5, 730.0],
+                "contents": "placed in the editor",
+                "quadPoints": [72.0, 700.0, 212.5, 700.0, 72.0, 730.0, 212.5, 730.0],
+                "color": [1.0, 0.9, 0.3]
+            }
+        ]);
+        let merged = serde_json::to_vec(&value).expect("the merged JSON serializes");
+
+        // wo-pdf-document → pdf — the bytes the app PUTs to the docserver.
+        let saved = WoPdfToPdfConverter
+            .convert(&merged)
+            .expect("wo-pdf-document -> pdf");
+        assert!(saved.starts_with(b"%PDF-"));
+
+        // THE REOPEN: the saved bytes boot again through the app's parser —
+        // the page count AND the annotations must survive (this is exactly
+        // the read that answered "0 page(s), 0 annotation(s)" before the fix).
+        let back = wo_pdf::PdfParser::new()
+            .parse(&saved)
+            .expect("the SAVED pdf re-opens");
+        assert_eq!(
+            back.pages.len(),
+            3,
+            "the page count survives annotate→save→reopen"
+        );
+        assert_eq!(back.pages[1].annotations.len(), 0);
+        assert_eq!(back.pages[2].annotations.len(), 0);
+        assert_eq!(
+            back.pages[0].annotations.len(),
+            2,
+            "the fixture + placed annotations survive the round trip"
+        );
+        assert_eq!(back.pages[0].annotations[0].subtype, "Text");
+        assert_eq!(
+            back.pages[0].annotations[0].contents.as_deref(),
+            Some("fixture note")
+        );
+        assert_eq!(back.pages[0].annotations[1].subtype, "Highlight");
+        assert_eq!(
+            back.pages[0].annotations[1].contents.as_deref(),
+            Some("placed in the editor")
+        );
+    }
+
     #[test]
     fn test_bridge_wo_pdf_to_pdf_invalid_json() {
         let result = WoPdfToPdfConverter.convert(b"\x00garbage");
