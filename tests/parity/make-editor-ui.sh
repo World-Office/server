@@ -43,32 +43,18 @@ build_editor() {
   bash "$REPO/scripts/build-editor-wasm.sh" "$app" "$STAGE/$dir" \
     || { echo "$dir wasm build failed" >&2; exit 1; }
 }
-# Built CONCURRENTLY, not in sequence. Each app is its own trunk workspace with its own
-# target/, so the five builds share nothing but the cargo registry lock; measured 2026-12-12
-# the serial run costs ~16s warm (word 9s + the rest), and the deploy calls this on every
-# trigger. FAIL FAST: any editor failing aborts the whole staging (a half-staged UI is the
-# 2026-12-05 incident shape), so the wait is collected explicitly rather than by `set -e`
-# inside a background job (which would only kill that one job and leave a partial tree).
-_pids=()
-for pair in "ribbon-leptos word" "sheet-leptos sheet" "presentation-leptos slide" \
-            "visio-leptos diagram" "pdf-leptos pdf"; do
-  # shellcheck disable=SC2086  # intentional word-splitting of the pair
-  set -- $pair
-  build_editor "$1" "$2" >"$STAGE/.$2.build.log" 2>&1 &
-  # `<pid>:<dir>` — a colon cannot appear in a pid, so the split is unambiguous.
-  _pids+=("$!:$2")
-done
-_rc=0
-for entry in "${_pids[@]}"; do
-  pid="${entry%%:*}"; dir="${entry#*:}"
-  if ! wait "$pid"; then
-    echo "$dir wasm build failed" >&2
-    tail -n 20 "$STAGE/.$dir.build.log" >&2 || true
-    _rc=1
-  fi
-done
-[ "$_rc" -eq 0 ] || { rm -rf "$STAGE"; exit 1; }
-rm -f "$STAGE"/.*.build.log
+# SEQUENTIAL on purpose. Concurrent builds were tried and reverted the same day: the legion
+# runner's cgroup is capped at MemoryMax=8G (ansible-managed github_runner role) and a cold
+# parallel run of five trunk/rustc processes sits right at that ceiling (measured MemoryCurrent
+# 7.5G, and two deploy runs died with "the self-hosted runner lost communication with the
+# server" -- the OOM signature). The host has ~38 GB free, but the cap is the cap; 3 seconds of
+# wall-clock is not worth an OOM on the deploy path. If this is ever parallelised again, raise
+# the runner's MemoryMax first.
+build_editor ribbon-leptos        word
+build_editor sheet-leptos         sheet
+build_editor presentation-leptos  slide
+build_editor visio-leptos         diagram
+build_editor pdf-leptos           pdf
 printf '{"sha":"%s","builtAt":"%s"}\n' "$SHA" "$(date -u +%F)" > "$STAGE/build-info.json"
 for d in word sheet slide diagram pdf; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
 
