@@ -5,15 +5,17 @@
 
 mod dom;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use web_sys::{Element, HtmlElement};
 
-use dom::{Caret, DomCtx, caret_dom, caret_to_model, reconcile_para};
+use dom::{
+    Caret, DomCtx, Target, caret_dom, caret_to_model, count_paras, get_para, reconcile_para,
+};
 use wo_ooxml::OoxmlParser;
-use wo_ooxml::model::{DocxBlock, DocxBody, OoxmlDocument};
+use wo_ooxml::model::{DocxBody, OoxmlDocument};
 use wo_ooxml_ops::{DocModel, DocOp, RunAttrs};
 
 /// The parity fixture — a running footer, a field TOC and an anchored comment; see
@@ -30,6 +32,64 @@ thread_local! {
     /// The status line IS a Leptos signal — a plain thread_local String is invisible to the
     /// reactivity (the spike's 4th finding: the status never updated although every op ran).
     static STATUS: RwSignal<String> = RwSignal::new(String::new());
+    /// Active IME composition start caret; `Some` while the browser owns preedit rendering.
+    static COMPOSING: Cell<Option<Caret>> = const { Cell::new(None) };
+}
+
+fn target_para(target: Target) -> usize {
+    match target {
+        Target::Body(i) => i,
+        Target::Cell { para, .. } => para,
+    }
+}
+
+fn wrap_op(target: Target, op: DocOp) -> DocOp {
+    match target {
+        Target::Body(_) => op,
+        Target::Cell {
+            table, row, cell, ..
+        } => DocOp::InCell {
+            table,
+            row,
+            cell,
+            op: Box::new(op),
+        },
+    }
+}
+
+fn next_para(target: Target) -> Target {
+    match target {
+        Target::Body(i) => Target::Body(i + 1),
+        Target::Cell {
+            table,
+            row,
+            cell,
+            para,
+        } => Target::Cell {
+            table,
+            row,
+            cell,
+            para: para + 1,
+        },
+    }
+}
+
+fn prev_para(target: Target) -> Option<Target> {
+    match target {
+        Target::Body(i) if i > 0 => Some(Target::Body(i - 1)),
+        Target::Cell {
+            table,
+            row,
+            cell,
+            para,
+        } if para > 0 => Some(Target::Cell {
+            table,
+            row,
+            cell,
+            para: para - 1,
+        }),
+        _ => None,
+    }
 }
 
 fn set_status(s: impl Into<String>) {
@@ -51,12 +111,11 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
     DOM.with(|dom| {
         let mut dom = dom.borrow_mut();
         dom.revision += 1;
-        // Paragraph count changed (Enter / merge): re-render the whole page — rare, so a
-        // caret restore through the model offset is acceptable here.
-        let rendered = dom.rendered_blocks;
-        let now = BODY.with(|b| b.borrow().blocks.len());
+        // Paragraph count changed (Enter / merge, in body or cell): re-render the page — rare,
+        // so a caret restore through the model offset is acceptable here.
+        let rendered = dom.rendered_paras;
         let body = BODY.with(|b| b.borrow().clone());
-        if rendered != now {
+        if rendered != count_paras(&body) {
             dom.render_all(&body);
         } else {
             reconcile_para(&mut dom, &body);
@@ -81,9 +140,14 @@ fn restore_caret(c: Caret) {
 
 /// `beforeinput` — THE editing path. Every edit is intercepted, turned into a `DocOp`, and
 /// the browser's own DOM mutation is cancelled (`prevent_default`), so the DOM can never
-/// drift from the model.
+/// drift from the model. Exception: during an active IME composition (`compositionstart` ..
+/// `compositionend`), the browser renders preedit natively and `compositionend` commits the
+/// final string into the model and reconciles the DOM back to canonical spans.
 fn on_beforeinput(ev: web_sys::InputEvent) {
     let input_type = ev.input_type();
+    if input_type == "insertCompositionText" || COMPOSING.with(|c| c.get().is_some()) {
+        return;
+    }
     // Cancel the browser's own mutation FIRST: whatever happens below, the DOM must never
     // drift from the model. (An early return before this line was the spike's second finding:
     // the native insertion went through and the caret-restore then fought it.)
@@ -92,7 +156,8 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
         set_status("caret not in a block");
         return;
     };
-    let mut merge_caret: Option<usize> = None;
+    let para = target_para(c.target);
+    let mut merge_caret: Option<(Target, usize)> = None;
     let result = (|| -> Result<DocOp, String> {
         match input_type.as_str() {
             "insertText" => {
@@ -103,68 +168,92 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                 let mut offset = c.offset;
                 let mut last = None;
                 for ch in text.chars() {
-                    last = Some(apply(DocOp::InsertText {
-                        para: c.block,
-                        char: offset,
-                        text: ch.to_string(),
-                    })?);
+                    last = Some(apply(wrap_op(
+                        c.target,
+                        DocOp::InsertText {
+                            para,
+                            char: offset,
+                            text: ch.to_string(),
+                        },
+                    ))?);
                     offset += 1;
                 }
                 last.ok_or_else(|| "insertText without data".to_string())
             }
-            "insertReplacementText" => apply(DocOp::InsertText {
-                para: c.block,
-                char: c.offset,
-                text: ev.data().unwrap_or_default(),
-            }),
-            "insertParagraph" => apply(DocOp::SplitParagraph {
-                para: c.block,
-                char: c.offset,
-            }),
+            "insertReplacementText" => apply(wrap_op(
+                c.target,
+                DocOp::InsertText {
+                    para,
+                    char: c.offset,
+                    text: ev.data().unwrap_or_default(),
+                },
+            )),
+            "insertParagraph" => apply(wrap_op(
+                c.target,
+                DocOp::SplitParagraph {
+                    para,
+                    char: c.offset,
+                },
+            )),
             "deleteContentBackward" => {
                 if c.offset > 0 {
-                    apply(DocOp::DeleteText {
-                        para: c.block,
-                        start_char: c.offset - 1,
-                        end_char: c.offset,
-                    })
-                } else if c.block > 0 {
+                    apply(wrap_op(
+                        c.target,
+                        DocOp::DeleteText {
+                            para,
+                            start_char: c.offset - 1,
+                            end_char: c.offset,
+                        },
+                    ))
+                } else if let Some(prev) = prev_para(c.target) {
                     // The caret lands at the join point: the previous paragraph's length
                     // BEFORE the merge (the spike's 5th finding: it went to 0, so the next
                     // Backspace hit the document start instead of the joined text).
-                    merge_caret = Some(para_len(c.block - 1));
-                    apply(DocOp::MergeWithPrevious { para: c.block })
+                    merge_caret = Some((prev, para_len(prev)));
+                    apply(wrap_op(c.target, DocOp::MergeWithPrevious { para }))
                 } else {
-                    return Err("delete at document start".into());
+                    return Err(match c.target {
+                        Target::Body(_) => "delete at document start".into(),
+                        Target::Cell { .. } => "delete at cell start".into(),
+                    });
                 }
             }
             "deleteContentForward" => {
-                let len = para_len(c.block);
+                let len = para_len(c.target);
                 if c.offset < len {
-                    apply(DocOp::DeleteText {
-                        para: c.block,
-                        start_char: c.offset,
-                        end_char: c.offset + 1,
-                    })
+                    apply(wrap_op(
+                        c.target,
+                        DocOp::DeleteText {
+                            para,
+                            start_char: c.offset,
+                            end_char: c.offset + 1,
+                        },
+                    ))
                 } else {
                     return Err("delete at paragraph end".into());
                 }
             }
             "deleteWordBackward" => {
-                let (s, e) = word_range(c.block, c.offset, true);
-                apply(DocOp::DeleteText {
-                    para: c.block,
-                    start_char: s,
-                    end_char: e,
-                })
+                let (s, e) = word_range(c.target, c.offset, true);
+                apply(wrap_op(
+                    c.target,
+                    DocOp::DeleteText {
+                        para,
+                        start_char: s,
+                        end_char: e,
+                    },
+                ))
             }
             "deleteWordForward" => {
-                let (s, e) = word_range(c.block, c.offset, false);
-                apply(DocOp::DeleteText {
-                    para: c.block,
-                    start_char: s,
-                    end_char: e,
-                })
+                let (s, e) = word_range(c.target, c.offset, false);
+                apply(wrap_op(
+                    c.target,
+                    DocOp::DeleteText {
+                        para,
+                        start_char: s,
+                        end_char: e,
+                    },
+                ))
             }
             // Everything else (historyUndo/Redo, formatBold…) is handled by the keydown
             // interceptor or deliberately left to the browser's native behaviour in the
@@ -178,30 +267,72 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
             REDO.with(|r| r.borrow_mut().clear());
             // The model knows where the caret must be. NEVER read it back from the DOM here:
             // Chrome may still be holding its pre-event selection when this runs.
-            let new_offset = match input_type.as_str() {
-                "insertText" | "insertReplacementText" => {
-                    c.offset + ev.data().map(|d| d.chars().count()).unwrap_or(0)
+            let (target, new_offset) = match input_type.as_str() {
+                "insertText" | "insertReplacementText" => (
+                    c.target,
+                    c.offset + ev.data().map(|d| d.chars().count()).unwrap_or(0),
+                ),
+                "deleteContentBackward" => {
+                    merge_caret.unwrap_or((c.target, c.offset.saturating_sub(1)))
                 }
-                "deleteContentBackward" => merge_caret.unwrap_or(c.offset.saturating_sub(1)),
-                "deleteWordBackward" => word_range(c.block, c.offset, true).0,
-                "deleteContentForward" | "deleteWordForward" => c.offset,
-                "insertParagraph" => 0,
-                _ => c.offset,
-            };
-            // Enter / merge changed the block count: the caret goes to the start of the new
-            // paragraph (split) or stays at the merge point.
-            let block = match input_type.as_str() {
-                "insertParagraph" => c.block + 1,
-                "deleteContentBackward" if merge_caret.is_some() => c.block - 1,
-                _ => c.block,
+                "deleteWordBackward" => (c.target, word_range(c.target, c.offset, true).0),
+                "deleteContentForward" | "deleteWordForward" => (c.target, c.offset),
+                "insertParagraph" => (next_para(c.target), 0),
+                _ => (c.target, c.offset),
             };
             restore_caret(Caret {
-                block,
+                target,
                 offset: new_offset,
             });
             set_status(input_type);
         }
         Err(e) => set_status(e),
+    }
+}
+
+fn on_compositionstart(_ev: web_sys::CompositionEvent) {
+    COMPOSING.with(|c| c.set(model_caret()));
+}
+
+fn on_compositionend(ev: web_sys::CompositionEvent) {
+    let Some(start) = COMPOSING.with(|c| c.take()) else {
+        return;
+    };
+    let text = ev.data().unwrap_or_default();
+    // Always invalidate the paragraph's cached signature so reconcile replaces the browser's
+    // native preedit DOM nodes with the canonical model spans (even if composition cancelled).
+    DOM.with(|dom| dom.borrow().invalidate_para(start.target));
+    if text.is_empty() {
+        let body = BODY.with(|b| b.borrow().clone());
+        DOM.with(|dom| reconcile_para(&mut dom.borrow_mut(), &body));
+        restore_caret(start);
+        set_status("compositioncancel");
+        return;
+    }
+    let op = wrap_op(
+        start.target,
+        DocOp::InsertText {
+            para: target_para(start.target),
+            char: start.offset,
+            text: text.clone(),
+        },
+    );
+    match apply(op) {
+        Ok(inv) => {
+            UNDO.with(|u| u.borrow_mut().push(inv));
+            REDO.with(|r| r.borrow_mut().clear());
+            restore_caret(Caret {
+                target: start.target,
+                offset: start.offset + text.chars().count(),
+            });
+            set_status("compositionend");
+        }
+        Err(e) => {
+            let body = BODY.with(|b| b.borrow().clone());
+            DOM.with(|dom| reconcile_para(&mut dom.borrow_mut(), &body));
+            restore_caret(start);
+            set_status(e);
+        }
     }
 }
 
@@ -214,14 +345,18 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
         return;
     };
     let text = dt.get_data("text/plain").unwrap_or_default();
+    let para = target_para(c.target);
     let mut last = None;
     let mut offset = c.offset;
     for ch in text.chars() {
-        match apply(DocOp::InsertText {
-            para: c.block,
-            char: offset,
-            text: ch.to_string(),
-        }) {
+        match apply(wrap_op(
+            c.target,
+            DocOp::InsertText {
+                para,
+                char: offset,
+                text: ch.to_string(),
+            },
+        )) {
             Ok(inv) => last = Some(inv),
             Err(e) => {
                 set_status(e);
@@ -234,7 +369,7 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
         UNDO.with(|u| u.borrow_mut().push(inv));
     }
     restore_caret(Caret {
-        block: c.block,
+        target: c.target,
         offset: c.offset + text.chars().count(),
     });
     set_status("paste");
@@ -255,25 +390,28 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
             ev.prevent_default();
             let attrs = match key.as_str() {
                 "b" => RunAttrs {
-                    bold: Some(!run_is_bold(c.block, s)),
+                    bold: Some(!run_is_bold(c.target, s)),
                     ..Default::default()
                 },
                 "i" => RunAttrs {
-                    italic: Some(!run_is_italic(c.block, s)),
+                    italic: Some(!run_is_italic(c.target, s)),
                     ..Default::default()
                 },
                 _ => RunAttrs {
-                    underline: (!run_is_underlined(c.block, s))
+                    underline: (!run_is_underlined(c.target, s))
                         .then_some(wo_ooxml::model::UnderlineType::Single),
                     ..Default::default()
                 },
             };
-            match apply(DocOp::FormatRun {
-                para: c.block,
-                start_char: s,
-                end_char: e,
-                attrs,
-            }) {
+            match apply(wrap_op(
+                c.target,
+                DocOp::FormatRun {
+                    para: target_para(c.target),
+                    start_char: s,
+                    end_char: e,
+                    attrs,
+                },
+            )) {
                 Ok(inv) => {
                     UNDO.with(|u| u.borrow_mut().push(inv));
                     set_status(key);
@@ -299,16 +437,16 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
     }
 }
 
-fn para_len(block: usize) -> usize {
-    BODY.with(|b| match b.borrow().blocks.get(block) {
-        Some(DocxBlock::Paragraph(p)) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
-        _ => 0,
+fn para_len(target: Target) -> usize {
+    BODY.with(|b| match get_para(&b.borrow(), target) {
+        Some(p) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
+        None => 0,
     })
 }
 
 /// Word boundary for Ctrl/⌘+Backspace/Delete — a simple split on whitespace/punctuation.
-fn word_range(block: usize, offset: usize, backward: bool) -> (usize, usize) {
-    let text: Vec<char> = paragraph_text(block).chars().collect();
+fn word_range(target: Target, offset: usize, backward: bool) -> (usize, usize) {
+    let text: Vec<char> = paragraph_text(target).chars().collect();
     let n = text.len();
     let is_w = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
     if backward {
@@ -332,10 +470,10 @@ fn word_range(block: usize, offset: usize, backward: bool) -> (usize, usize) {
     }
 }
 
-fn paragraph_text(block: usize) -> String {
-    BODY.with(|b| match b.borrow().blocks.get(block) {
-        Some(DocxBlock::Paragraph(p)) => p.runs.iter().map(|r| r.text.as_str()).collect(),
-        _ => String::new(),
+fn paragraph_text(target: Target) -> String {
+    BODY.with(|b| match get_para(&b.borrow(), target) {
+        Some(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+        None => String::new(),
     })
 }
 
@@ -345,32 +483,32 @@ fn selection_range(c: &Caret) -> Option<(usize, usize)> {
     page.as_ref()
         .and_then(dom::selection_to_model)
         .map(|r| match r {
-            dom::ModelRange::Within { block, start, end } if block == c.block => {
+            dom::ModelRange::Within { target, start, end } if target == c.target => {
                 (start.min(end), start.max(end))
             }
             _ => (c.offset, c.offset),
         })
 }
 
-fn run_is_bold(block: usize, at: usize) -> bool {
-    BODY.with(|b| run_attr_at(&b.borrow(), block, at, |r| r.bold))
+fn run_is_bold(target: Target, at: usize) -> bool {
+    BODY.with(|b| run_attr_at(&b.borrow(), target, at, |r| r.bold))
 }
 
-fn run_is_italic(block: usize, at: usize) -> bool {
-    BODY.with(|b| run_attr_at(&b.borrow(), block, at, |r| r.italic))
+fn run_is_italic(target: Target, at: usize) -> bool {
+    BODY.with(|b| run_attr_at(&b.borrow(), target, at, |r| r.italic))
 }
 
-fn run_is_underlined(block: usize, at: usize) -> bool {
-    BODY.with(|b| run_attr_at(&b.borrow(), block, at, |r| r.underline.is_some()))
+fn run_is_underlined(target: Target, at: usize) -> bool {
+    BODY.with(|b| run_attr_at(&b.borrow(), target, at, |r| r.underline.is_some()))
 }
 
 fn run_attr_at(
     body: &DocxBody,
-    block: usize,
+    target: Target,
     at: usize,
     f: impl Fn(&wo_ooxml::model::DocxRun) -> bool,
 ) -> bool {
-    let Some(DocxBlock::Paragraph(p)) = body.blocks.get(block) else {
+    let Some(p) = get_para(body, target) else {
         return false;
     };
     let mut off = 0usize;
@@ -505,6 +643,14 @@ fn attach_editing_listeners(page: &Element) {
     page.add_event_listener_with_callback("beforeinput", bi.as_ref().unchecked_ref())
         .ok();
     bi.forget();
+    let cs = Closure::<dyn FnMut(web_sys::CompositionEvent)>::wrap(Box::new(on_compositionstart));
+    page.add_event_listener_with_callback("compositionstart", cs.as_ref().unchecked_ref())
+        .ok();
+    cs.forget();
+    let ce = Closure::<dyn FnMut(web_sys::CompositionEvent)>::wrap(Box::new(on_compositionend));
+    page.add_event_listener_with_callback("compositionend", ce.as_ref().unchecked_ref())
+        .ok();
+    ce.forget();
     let paste = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::wrap(Box::new(on_paste));
     page.add_event_listener_with_callback("paste", paste.as_ref().unchecked_ref())
         .ok();
@@ -529,7 +675,7 @@ fn PageDom() -> impl IntoView {
             DOM.with(|dom| {
                 let mut dom = dom.borrow_mut();
                 dom.page = Some(el);
-                if dom.rendered_blocks == 0 {
+                if dom.rendered_paras == 0 {
                     let body = BODY.with(|b| b.borrow().clone());
                     dom.render_all(&body);
                 }
@@ -561,13 +707,16 @@ fn toggle_format(is: fn(&wo_ooxml::model::DocxRun) -> bool, make: fn(bool) -> Ru
         return;
     };
     let body = BODY.with(|b| b.borrow().clone());
-    let attrs = make(!run_attr_at(&body, c.block, s, is));
-    match apply(DocOp::FormatRun {
-        para: c.block,
-        start_char: s,
-        end_char: e,
-        attrs,
-    }) {
+    let attrs = make(!run_attr_at(&body, c.target, s, is));
+    match apply(wrap_op(
+        c.target,
+        DocOp::FormatRun {
+            para: target_para(c.target),
+            start_char: s,
+            end_char: e,
+            attrs,
+        },
+    )) {
         Ok(inv) => {
             UNDO.with(|u| u.borrow_mut().push(inv));
             set_status("format");
@@ -598,7 +747,20 @@ pub fn wo_caret() -> String {
         return "no page".into();
     };
     match caret_to_model(&page) {
-        Some(c) => format!("{}:{}", c.block, c.offset),
+        Some(Caret {
+            target: Target::Body(b),
+            offset,
+        }) => format!("{b}:{offset}"),
+        Some(Caret {
+            target:
+                Target::Cell {
+                    table,
+                    row,
+                    cell,
+                    para,
+                },
+            offset,
+        }) => format!("{table}:{row}:{cell}:{para}:{offset}"),
         None => {
             let sel = web_sys::window().and_then(|w| w.get_selection().ok().flatten());
             let desc = match sel {

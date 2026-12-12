@@ -143,3 +143,139 @@ fn type_enter_backspace_bold_undo_and_round_trip() {
         "footer survives"
     );
 }
+
+/// Table cell editing round-trips through DOCX serialize → re-parse.
+#[test]
+fn table_cell_edit_bold_split_undo_and_round_trip() {
+    use wo_ooxml::model::{
+        DocxBody, DocxParagraph, DocxRun, DocxTable, DocxTableCell, DocxTableProperties,
+        DocxTableRow,
+    };
+
+    let cell = |t: &str| DocxTableCell {
+        paragraphs: vec![DocxParagraph {
+            runs: vec![DocxRun {
+                text: t.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        column_span: 1,
+        row_span: 1,
+        width: None,
+        shading: None,
+        raw_tc_pr: None,
+    };
+    let mut body = DocxBody::new();
+    body.push_paragraph(DocxParagraph {
+        runs: vec![DocxRun {
+            text: "Before table".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    body.blocks.push(DocxBlock::Table(DocxTable {
+        rows: vec![
+            DocxTableRow {
+                cells: vec![cell("cell r0c0"), cell("cell r0c1")],
+                height: None,
+                is_header: false,
+            },
+            DocxTableRow {
+                cells: vec![cell("cell r1c0"), cell("cell r1c1")],
+                height: None,
+                is_header: false,
+            },
+        ],
+        properties: DocxTableProperties::default(),
+        raw_tbl_pr: None,
+        raw_tbl_grid: None,
+    }));
+
+    // Insert, split, bold inside cell (0, 1).
+    DocModel { body: &mut body }
+        .apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 1,
+            op: Box::new(DocOp::InsertText {
+                para: 0,
+                char: 9,
+                text: " edited".into(),
+            }),
+        })
+        .unwrap();
+    let inv_bold = DocModel { body: &mut body }
+        .apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 1,
+            op: Box::new(DocOp::FormatRun {
+                para: 0,
+                start_char: 10,
+                end_char: 16,
+                attrs: RunAttrs {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            }),
+        })
+        .unwrap();
+    DocModel { body: &mut body }
+        .apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 1,
+            op: Box::new(DocOp::SplitParagraph { para: 0, char: 9 }),
+        })
+        .unwrap();
+
+    // Serialize → re-parse: edited cell text and two cell paragraphs survive DOCX round-trip.
+    let out = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".into(),
+        content_types: vec![],
+        main_part: Some("word/document.xml".into()),
+        shared_strings: vec![],
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: vec![],
+        docx_body: Some(body.clone()),
+        xlsx_workbook: None,
+    };
+    let bytes = OoxmlSerializer::new().serialize(&out).expect("serializes");
+    let reopened = OoxmlParser::new().parse(&bytes).expect("re-parses");
+    let body2 = reopened.docx_body.unwrap();
+    let DocxBlock::Table(t2) = &body2.blocks[1] else {
+        panic!("expected table at block 1 after re-parse");
+    };
+    let paras: Vec<String> = t2.rows[0].cells[1]
+        .paragraphs
+        .iter()
+        .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect())
+        .collect();
+    assert_eq!(paras, vec!["cell r0c1", " edited"]);
+    assert!(
+        t2.rows[0].cells[1].paragraphs[1]
+            .runs
+            .iter()
+            .any(|r| r.bold && r.text.contains("edited")),
+        "bold inside table cell survives DOCX round-trip"
+    );
+
+    // Undo merge + bold works cleanly on the in-memory model.
+    DocModel { body: &mut body }
+        .apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 1,
+            op: Box::new(DocOp::MergeWithPrevious { para: 1 }),
+        })
+        .unwrap();
+    DocModel { body: &mut body }.apply(&inv_bold).unwrap();
+    let DocxBlock::Table(t) = &body.blocks[1] else {
+        panic!("expected table");
+    };
+    assert_eq!(t.rows[0].cells[1].paragraphs.len(), 1);
+    assert!(!t.rows[0].cells[1].paragraphs[0].runs.iter().any(|r| r.bold));
+}

@@ -10,19 +10,31 @@ use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 use web_sys::{Document as DomDocument, Element, Node, Text};
 
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxRun};
+use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
 
-/// A caret position in model coordinates: top-level block index + Unicode char offset.
+/// Which paragraph in the model a caret or op addresses: top-level body or inside a table cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Body(usize),
+    Cell {
+        table: usize,
+        row: usize,
+        cell: usize,
+        para: usize,
+    },
+}
+
+/// A caret position in model coordinates: paragraph target + Unicode char offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caret {
-    pub block: usize,
+    pub target: Target,
     pub offset: usize,
 }
 
 /// A DOM selection mapped into the model.
 pub enum ModelRange {
     Within {
-        block: usize,
+        target: Target,
         start: usize,
         end: usize,
     },
@@ -32,35 +44,75 @@ pub enum ModelRange {
 #[derive(Default)]
 pub struct DomCtx {
     pub page: Option<Element>,
-    /// block index → the `<p>`/`<table>` element that projects it.
-    pub blocks: HashMap<usize, Element>,
-    /// The same map restricted to paragraphs that carry text (caret targets).
-    pub paras: HashMap<usize, Element>,
-    pub rendered_blocks: usize,
+    /// Every rendered `<p>` (body and table-cell) keyed by its model target.
+    pub paras: HashMap<Target, Element>,
+    pub rendered_paras: usize,
     pub revision: u64,
 }
 
+/// Total number of paragraphs (body + table cells) — used to detect splits/merges.
+pub fn count_paras(body: &DocxBody) -> usize {
+    body.blocks
+        .iter()
+        .map(|b| match b {
+            DocxBlock::Paragraph(_) => 1,
+            DocxBlock::Table(t) => t
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .map(|c| c.paragraphs.len())
+                .sum(),
+            DocxBlock::Image(_) => 0,
+        })
+        .sum()
+}
+
+/// Look up a paragraph in `body` by its `Target`.
+pub fn get_para(body: &DocxBody, target: Target) -> Option<&DocxParagraph> {
+    match target {
+        Target::Body(i) => match body.blocks.get(i) {
+            Some(DocxBlock::Paragraph(p)) => Some(p),
+            _ => None,
+        },
+        Target::Cell {
+            table,
+            row,
+            cell,
+            para,
+        } => match body.blocks.get(table) {
+            Some(DocxBlock::Table(t)) => t
+                .rows
+                .get(row)
+                .and_then(|r| r.cells.get(cell))
+                .and_then(|c| c.paragraphs.get(para)),
+            _ => None,
+        },
+    }
+}
+
 impl DomCtx {
-    /// Full render: the page's children are replaced. Only on open and when the block COUNT
+    /// Full render: the page's children are replaced. Only on open and when the paragraph COUNT
     /// changes (Enter / merge), never on plain typing.
     pub fn render_all(&mut self, body: &DocxBody) {
         let Some(page) = self.page.clone() else {
             return;
         };
         page.set_inner_html("");
-        self.blocks.clear();
         self.paras.clear();
         index_images(body);
         for (i, block) in body.blocks.iter().enumerate() {
-            let el = render_block(i, block);
+            let el = render_block(i, block, &mut self.paras);
             page.append_child(&el).ok();
-            self.blocks.insert(i, el.clone());
-            if matches!(block, DocxBlock::Paragraph(_)) {
-                self.paras.insert(i, el);
-            }
         }
-        self.rendered_blocks = body.blocks.len();
+        self.rendered_paras = self.paras.len();
         self.revision += 1;
+    }
+
+    /// Force the next `reconcile_para` to rewrite `target` (used after native IME preedit).
+    pub fn invalidate_para(&self, target: Target) {
+        if let Some(el) = self.paras.get(&target) {
+            let _ = el.remove_attribute("data-sig");
+        }
     }
 }
 
@@ -68,31 +120,13 @@ impl DomCtx {
 /// run (text runs) — marker runs (comment anchors, field chars, bookmarks, sdt, revisions)
 /// are emitted as hidden `<span class="marker">` so their model position stays visible to
 /// the mapping code without being selectable text.
-pub fn render_block(i: usize, block: &DocxBlock) -> Element {
+pub fn render_block(i: usize, block: &DocxBlock, paras: &mut HashMap<Target, Element>) -> Element {
     let doc = web_sys::window().unwrap().document().unwrap();
     match block {
         DocxBlock::Paragraph(p) => {
-            let el = doc.create_element("p").unwrap();
+            let el = render_para_el(&doc, p);
             el.set_attribute("data-block", &i.to_string()).ok();
-            if let Some(style) = &p.style_id {
-                el.set_attribute("data-style", style).ok();
-            }
-            el.set_attribute(
-                "data-sig",
-                &p.runs
-                    .iter()
-                    .map(run_signature)
-                    .collect::<Vec<_>>()
-                    .join("|"),
-            )
-            .ok();
-            apply_para_css(&el, &p.properties);
-            for run in &p.runs {
-                el.append_child(&run_node(&doc, run)).ok();
-            }
-            if p.runs.is_empty() {
-                el.append_child(&doc.create_text_node("\u{200B}")).ok(); // keep the empty <p> caret-able
-            }
+            paras.insert(Target::Body(i), el.clone());
             el
         }
         DocxBlock::Table(t) => {
@@ -103,12 +137,18 @@ pub fn render_block(i: usize, block: &DocxBlock) -> Element {
                 for (c, cell) in row.cells.iter().enumerate() {
                     let td = doc.create_element("td").unwrap();
                     td.set_attribute("data-cell", &format!("{r}:{c}")).ok();
-                    for p in &cell.paragraphs {
-                        let pe = doc.create_element("p").unwrap();
-                        apply_para_css(&pe, &p.properties);
-                        for run in &p.runs {
-                            pe.append_child(&run_node(&doc, run)).ok();
-                        }
+                    for (pi, p) in cell.paragraphs.iter().enumerate() {
+                        let pe = render_para_el(&doc, p);
+                        pe.set_attribute("data-cell-para", &pi.to_string()).ok();
+                        paras.insert(
+                            Target::Cell {
+                                table: i,
+                                row: r,
+                                cell: c,
+                                para: pi,
+                            },
+                            pe.clone(),
+                        );
                         td.append_child(&pe).ok();
                     }
                     tr.append_child(&td).ok();
@@ -136,6 +176,30 @@ pub fn render_block(i: usize, block: &DocxBlock) -> Element {
             el
         }
     }
+}
+
+fn render_para_el(doc: &DomDocument, p: &DocxParagraph) -> Element {
+    let el = doc.create_element("p").unwrap();
+    if let Some(style) = &p.style_id {
+        el.set_attribute("data-style", style).ok();
+    }
+    el.set_attribute(
+        "data-sig",
+        &p.runs
+            .iter()
+            .map(run_signature)
+            .collect::<Vec<_>>()
+            .join("|"),
+    )
+    .ok();
+    apply_para_css(&el, &p.properties);
+    for run in &p.runs {
+        el.append_child(&run_node(doc, run)).ok();
+    }
+    if p.runs.is_empty() {
+        el.append_child(&doc.create_text_node("\u{200B}")).ok(); // keep empty <p> caret-able
+    }
+    el
 }
 
 fn apply_para_css(el: &Element, props: &wo_ooxml::model::DocxParagraphProperties) {
@@ -304,12 +368,12 @@ fn b64(bytes: &[u8]) -> String {
 
 // ── reconcile: the paragraph's <p> element is kept, its children are rewritten ──────────────
 
-/// After a `DocOp`, sync every rendered paragraph whose text/formatting changed with the
-/// model. Because the `<p>` node identity is preserved, the browser's Selection (which is
-/// anchored to text nodes inside it) is re-pointed by the caller's `caret_dom`.
+/// After a `DocOp`, sync every rendered paragraph (body or table cell) whose text/formatting
+/// changed with the model. Because the `<p>` node identity is preserved, the browser's Selection
+/// (which is anchored to text nodes inside it) is re-pointed by the caller's `caret_dom`.
 pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
-    for (i, el) in dom.paras.clone() {
-        let Some(DocxBlock::Paragraph(p)) = body.blocks.get(i) else {
+    for (target, el) in dom.paras.clone() {
+        let Some(p) = get_para(body, target) else {
             continue;
         };
         // Compare the run SIGNATURE (text AND formatting), not just the text: a FormatRun
@@ -326,22 +390,12 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         }
         el.set_attribute("data-sig", &want).ok();
         el.set_inner_html("");
+        let doc = web_sys::window().unwrap().document().unwrap();
         for run in &p.runs {
-            el.append_child(&run_node(
-                &web_sys::window().unwrap().document().unwrap(),
-                run,
-            ))
-            .ok();
+            el.append_child(&run_node(&doc, run)).ok();
         }
         if p.runs.is_empty() {
-            el.append_child(
-                &web_sys::window()
-                    .unwrap()
-                    .document()
-                    .unwrap()
-                    .create_text_node("\u{200B}"),
-            )
-            .ok();
+            el.append_child(&doc.create_text_node("\u{200B}")).ok();
         }
     }
     dom.revision += 1;
@@ -357,7 +411,7 @@ fn run_signature(r: &DocxRun) -> String {
 
 // ── Selection ↔ model ───────────────────────────────────────────────────────────────────────
 
-/// The caret (anchor == focus) as `(block, char_offset)`. A range selection returns the
+/// The caret (anchor == focus) as `(Target, char_offset)`. A range selection returns the
 /// focus; callers that need both ends use [`selection_to_model`].
 pub fn caret_to_model(page: &Element) -> Option<Caret> {
     let sel = web_sys::window()?.get_selection().ok().flatten()?;
@@ -367,10 +421,9 @@ pub fn caret_to_model(page: &Element) -> Option<Caret> {
     let range = sel.get_range_at(0).ok()?;
     let node = range.end_container().ok()?;
     let off = range.end_offset().ok()? as usize;
-    let p = ancestor_p(node.clone(), page)?;
-    let block = p.get_attribute("data-block")?.parse().ok()?;
+    let (target, p) = ancestor_target(node.clone(), page)?;
     let offset = offset_in_block(&p, &node, off);
-    Some(Caret { block, offset })
+    Some(Caret { target, offset })
 }
 
 /// The selection as a model range; `AcrossBlocks` when anchor and focus sit in different
@@ -385,28 +438,26 @@ pub fn selection_to_model(page: &Element) -> Option<ModelRange> {
     let ao = range.start_offset().ok()? as usize;
     let fn_ = range.end_container().ok()?;
     let fo = range.end_offset().ok()? as usize;
-    let pa = ancestor_p(an.clone(), page)?;
-    let pf = ancestor_p(fn_.clone(), page)?;
-    let ba: usize = pa.get_attribute("data-block")?.parse().ok()?;
-    let bf: usize = pf.get_attribute("data-block")?.parse().ok()?;
-    if ba != bf {
+    let (ta, pa) = ancestor_target(an.clone(), page)?;
+    let (tf, pf) = ancestor_target(fn_.clone(), page)?;
+    if ta != tf {
         return Some(ModelRange::AcrossBlocks);
     }
     let s = offset_in_block(&pa, &an, ao);
     let e = offset_in_block(&pf, &fn_, fo);
     Some(ModelRange::Within {
-        block: ba,
+        target: ta,
         start: s,
         end: e,
     })
 }
 
-/// Place the caret at a model offset inside the page's block `i`.
+/// Place the caret at a model offset inside the page's paragraph `c.target`.
 pub fn caret_dom(page: &Element, c: Caret) {
     let Some(doc) = page.owner_document() else {
         return;
     };
-    let Some(p) = find_p(page, c.block) else {
+    let Some(p) = find_p(page, c.target) else {
         return;
     };
     let Some((node, off)) = dom_point(&p, c.offset) else {
@@ -424,20 +475,59 @@ pub fn caret_dom(page: &Element, c: Caret) {
     let _ = sel.add_range(&range);
 }
 
-fn find_p(page: &Element, block: usize) -> Option<Element> {
-    let p: Element = page
-        .query_selector(&format!("[data-block=\"{block}\"]"))
-        .ok()
-        .flatten()?;
-    Some(p)
+fn find_p(page: &Element, target: Target) -> Option<Element> {
+    let selector = match target {
+        Target::Body(block) => format!("[data-block=\"{block}\"]"),
+        Target::Cell {
+            table,
+            row,
+            cell,
+            para,
+        } => format!(
+            "[data-block=\"{table}\"] [data-cell=\"{row}:{cell}\"] [data-cell-para=\"{para}\"]"
+        ),
+    };
+    page.query_selector(&selector).ok().flatten()
 }
 
-fn ancestor_p(mut node: Node, page: &Element) -> Option<Element> {
+/// Walk up from `node` to the enclosing `<p>` — either a cell `<p data-cell-para>` inside
+/// `<td data-cell="r:c">` inside `<table data-block="t">`, or a top-level `<p data-block="i">`.
+fn ancestor_target(mut node: Node, page: &Element) -> Option<(Target, Element)> {
+    let mut cell_para: Option<(usize, Element)> = None;
+    let mut cell_rc: Option<(usize, usize)> = None;
     loop {
         if node.node_type() == Node::ELEMENT_NODE {
             if let Some(el) = node.dyn_ref::<Element>() {
-                if el.has_attribute("data-block") {
-                    return Some(el.clone());
+                if cell_para.is_none() {
+                    if let Some(pi) = el
+                        .get_attribute("data-cell-para")
+                        .and_then(|s| s.parse().ok())
+                    {
+                        cell_para = Some((pi, el.clone()));
+                    }
+                }
+                if cell_rc.is_none() {
+                    if let Some(rc) = el.get_attribute("data-cell") {
+                        if let Some((r, c)) = rc.split_once(':') {
+                            if let (Ok(r), Ok(c)) = (r.parse(), c.parse()) {
+                                cell_rc = Some((r, c));
+                            }
+                        }
+                    }
+                }
+                if let Some(block) = el.get_attribute("data-block").and_then(|s| s.parse().ok()) {
+                    if let (Some((para, pe)), Some((row, cell))) = (cell_para, cell_rc) {
+                        return Some((
+                            Target::Cell {
+                                table: block,
+                                row,
+                                cell,
+                                para,
+                            },
+                            pe,
+                        ));
+                    }
+                    return Some((Target::Body(block), el.clone()));
                 }
                 if el.is_same_node(Some(page)) {
                     return None;

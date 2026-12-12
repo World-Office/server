@@ -23,9 +23,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 web-sys = { version = "0.3", features = [
   "Window", "Document", "Element", "HtmlElement", "Node", "NodeList",
-  "Selection", "Range", "Text", "Event", "EventTarget", "InputEvent", "KeyboardEvent",
-  "ClipboardEvent", "DataTransfer", "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
-  "ClipboardEvent", "KeyboardEvent", "InputEvent", "Event", "EventTarget", "DomRect", "HtmlImageElement",
+  "Selection", "Range", "Text", "Event", "EventTarget", "InputEvent",
+  "CompositionEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
+  "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
+  "DomRect", "HtmlImageElement",
 ] }
 console_error_panic_hook = "0.1"
 wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
