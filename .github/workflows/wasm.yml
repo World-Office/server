@@ -58,6 +58,69 @@ jobs:
         run: node tools/gen-lucide-icons.mjs --check
         timeout-minutes: 5
 
+  # Bundle budget gate: build the word editor's trunk dist and measure what
+  # actually ships (the *_bg.wasm payload + js glue + css, per-kind budgets).
+  # scripts/bundle-size-check.js used to parse <script src> from dist/index.html,
+  # find none (trunk inlines its loader), and "[SKIP] no entry chunks found" its
+  # way through every run while prod served a 7.6 MB uncompressed wasm. This job
+  # is what makes the budget real: the checker FAILS if a built dist yields no
+  # trunk entry chunk, and on any file over its kind budget (wasm default 10 MB).
+  # Only ribbon-leptos is built here — the other four dists stay "skipped"
+  # (never a failure); their dists are measured where they get built (parity).
+  bundle-budget:
+    name: Editor bundle budget (ribbon-leptos)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: wasm32-unknown-unknown
+        timeout-minutes: 10
+
+      - name: Install system dependencies
+        run: |
+          if command -v apt-get &> /dev/null; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxml2-dev libxmlsec1-dev
+          elif command -v pacman &> /dev/null; then
+            sudo pacman -S --noconfirm pkg-config openssl
+          elif command -v apk &> /dev/null; then
+            sudo apk add pkgconfig openssl-dev
+          else
+            echo "No known package manager found"
+            exit 1
+          fi
+        timeout-minutes: 5
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bundle-budget
+        timeout-minutes: 5
+
+      # trunk is the editor build system (scripts/build-editor-wasm.sh refuses
+      # to run without it); not preinstalled on the runner.
+      - name: Install trunk
+        run: cargo install trunk --locked
+        timeout-minutes: 25
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+        timeout-minutes: 5
+
+      - name: Build ribbon-leptos dist
+        run: bash scripts/build-editor-wasm.sh ribbon-leptos apps/web/apps/ribbon-leptos/dist
+        timeout-minutes: 30
+
+      - name: Check bundle budget
+        run: node scripts/bundle-size-check.js
+        timeout-minutes: 5
+
   build-wasm-x2t:
     name: Build wo-x2t-wasm
     runs-on: ubuntu-latest
