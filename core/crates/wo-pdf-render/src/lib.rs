@@ -24,7 +24,10 @@ pub use renderer::{Annotation, PdfRenderer, PdfiumBackend, Rect};
 
 pub mod acroform;
 mod annotation;
+pub mod raster;
 mod text;
+
+pub use raster::render_page_png;
 
 // Test utilities: pdfium keeps process-global library state, so only **one**
 // backend can be initialized per process (a second `PdfiumBackend::new()`
@@ -32,12 +35,33 @@ mod text;
 // test therefore shares the backend created by the first caller. pdfium
 // itself is not thread-safe, so the guard also serializes pdfium-backed
 // tests against each other while the default test harness runs in parallel.
-#[cfg(test)]
+//
+// G-RASTER: the shared backend is no longer test-only. `raster::render_page_png`
+// (the pdf→png conversion the docserver serves) runs on the SAME process-wide
+// backend + lock, because a per-call `PdfiumBackend::new()` would fail on the
+// second conversion.
+// pdfium itself is not thread-safe, so the guard also serializes pdfium-backed
+// tests against each other while the default test harness runs in parallel.
+//
+// G-RASTER: the shared backend is no longer test-only. `raster::render_page_png`
+// (the pdf→png conversion the docserver serves) runs on the SAME process-wide
+// backend + lock, because a per-call `PdfiumBackend::new()` would fail on the
+// second conversion.
 use std::sync::OnceLock;
-#[cfg(test)]
-static TEST_BACKEND: OnceLock<Result<PdfiumBackend, String>> = OnceLock::new();
-#[cfg(test)]
-static PDFIUM_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+static SHARED_BACKEND: OnceLock<Result<PdfiumBackend, String>> = OnceLock::new();
+pub(crate) static PDFIUM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Returns the process-wide pdfium backend, initializing it on first use.
+///
+/// Errors (carrying the init failure reason) when the pdfium runtime cannot
+/// be loaded in this environment — no vendored library from `build.rs` and
+/// no pdfium on the platform loader path.
+pub(crate) fn shared_backend() -> Result<&'static PdfiumBackend, crate::PdfError> {
+    match SHARED_BACKEND.get_or_init(|| PdfiumBackend::new().map_err(|e| e.to_string())) {
+        Ok(backend) => Ok(backend),
+        Err(reason) => Err(crate::PdfError::InitFailed(reason.clone())),
+    }
+}
 
 /// Test guard around the process-global [`PdfiumBackend`].
 ///
@@ -73,21 +97,24 @@ impl std::ops::Deref for PdfiumTestGuard {
 /// ```
 #[cfg(test)]
 pub fn test_backend_or_skip() -> Option<PdfiumTestGuard> {
-    let backend = match TEST_BACKEND.get_or_init(|| PdfiumBackend::new().map_err(|e| e.to_string()))
-    {
+    let backend = match shared_backend() {
         Ok(backend) => backend,
-        Err(reason) => {
+        Err(crate::PdfError::InitFailed(reason)) => {
             eprintln!(
                 "skipping pdfium-backed assertions: pdfium runtime unavailable ({reason}); \
                  set PDFIUM_BINDINGS_LIBRARY_PATH or let build.rs vendor libpdfium"
             );
             return None;
         }
+        Err(e) => {
+            eprintln!("skipping pdfium-backed assertions: {e}");
+            return None;
+        }
     };
 
     // A poisoned lock only means another pdfium-backed test failed; keep
     // going so the remaining tests still exercise the backend.
-    let _pdfium_lock = PDFIUM_TEST_LOCK
+    let _pdfium_lock = PDFIUM_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -111,6 +138,9 @@ pub enum PdfError {
     /// The requested page index is out of range.
     #[error("page {page} is out of range (document has {total} pages)")]
     PageOutOfRange { page: u32, total: u32 },
+    /// The rendered page could not be encoded as PNG (G-RASTER).
+    #[error("png encode failed: {0}")]
+    Encode(String),
     /// An I/O error occurred.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

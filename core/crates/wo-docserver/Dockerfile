@@ -26,6 +26,22 @@ ENV CARGO_TARGET_DIR=/app/target
 RUN cargo build --release -p wo-docserver
 
 # ---------------------------------------------------------------------------
+# G-RASTER: stage the pdfium runtime for the pdf→png conversion.
+#
+# wo-pdf-render's build.rs vendors libpdfium (auto-download, or the CI cache
+# from .github/actions/setup-pdfium-cache) and the docserver binary dlopen()s
+# it AT RUNTIME — the conversion service cannot serve pdf→png without the
+# .so present in the runtime image. Copy whatever version was vendored to a
+# stable path; this fails the build loudly if pdfium went missing (a
+# converter that dlopens nothing in prod is a fake).
+# ---------------------------------------------------------------------------
+RUN mkdir -p /app/pdfium && \
+    vendored="$(find /usr/local/cargo/pdfium-vendored "$HOME/.cargo/pdfium-vendored" \
+        -name 'libpdfium.so' -print -quit 2>/dev/null)" && \
+    [ -n "$vendored" ] && \
+    cp "$vendored" /app/pdfium/libpdfium.so
+
+# ---------------------------------------------------------------------------
 # Stage 2: Minimal runtime image
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS runtime
@@ -44,6 +60,16 @@ WORKDIR /app
 
 # Copy the compiled binary from the builder stage.
 COPY --from=builder --chown=worldoffice:worldoffice /app/target/release/wo-docserver /usr/local/bin/wo-docserver
+
+# G-RASTER: the pdf→png conversion (wo-docserver pdf_png, via
+# wo_pdf_render::render_page_png) dlopen()s libpdfium AT RUNTIME. Without
+# this library in the runtime stage every pdf→png conversion would answer
+# "pdfium render backend unavailable" — an honest failure, but a converter
+# that cannot run in prod is a fake. PDFIUM_BINDINGS_LIBRARY_PATH is the
+# first resolution step in PdfiumBackend::new(), so pinning it here makes
+# the load independent of the path build.rs baked in at compile time.
+ENV PDFIUM_BINDINGS_LIBRARY_PATH=/app/pdfium/libpdfium.so
+COPY --from=builder --chown=worldoffice:worldoffice /app/pdfium/libpdfium.so /app/pdfium/libpdfium.so
 
 # Copy pre-built frontend editor UI assets (built by CI and extracted to
 # frontend-dist/).  Each subdirectory matches a Vite base path:

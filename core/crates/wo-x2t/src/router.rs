@@ -380,6 +380,20 @@ impl ConversionRouter {
         &self.registry
     }
 
+    /// Register an extra converter on top of the built-in registry (G-RASTER).
+    ///
+    /// The pdf→png pair is wired this way: its engine is the pdfium runtime,
+    /// which is dlopen'd at RUNTIME from a library vendored into the
+    /// docserver image — a deploy property of the native conversion service,
+    /// not something the (also wasm-built) x2t crate hard-depends on. The
+    /// docserver registers its pdfium-backed converter here at startup, so
+    /// the pair behaves like any built-in one: the chain finder routes it,
+    /// `is_supported` answers true, and `reachable_pairs` lists it in
+    /// `/api/conversion/formats`.
+    pub fn register<C: FormatConverter + 'static>(&mut self, converter: C) {
+        self.registry.register(converter);
+    }
+
     /// Every format pair `convert` can serve: the registry's direct pairs plus
     /// every pair the chain finder can bridge within `MAX_CHAIN_DEPTH`
     /// (identity pairs excluded — `convert(s, s)` trivially succeeds but is no
@@ -701,6 +715,59 @@ mod tests {
         );
     }
 
+    /// G-RASTER: the runtime registration seam the docserver uses. A
+    /// converter registered on top of the built-in registry must behave
+    /// exactly like a built-in pair — direct routing, is_supported, and the
+    /// reachable closure that feeds /api/conversion/formats.
+    #[test]
+    fn register_extends_the_registry_with_runtime_pairs() {
+        use crate::converter::FormatConverter;
+        use crate::error::ConversionError;
+
+        // A stand-in for the docserver's pdfium-backed pdf->png converter:
+        // the seam is what is under test here, the pdfium side is proven in
+        // wo-pdf-render (raster::tests) and wo-docserver (pdf_png::tests).
+        struct FakePdfToPngConverter;
+        impl FormatConverter for FakePdfToPngConverter {
+            fn source_format(&self) -> &str {
+                "pdf"
+            }
+            fn target_format(&self) -> &str {
+                "png"
+            }
+            fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
+                Ok(format!("png of {}", String::from_utf8_lossy(data)).into_bytes())
+            }
+        }
+
+        let mut router = ConversionRouter::new();
+        assert!(
+            !router.is_supported("pdf", "png"),
+            "precondition: the bare registry has no raster pair"
+        );
+        router.register(FakePdfToPngConverter);
+
+        assert!(router.is_supported("pdf", "png"));
+        assert_eq!(
+            router.conversion_path("pdf", "png"),
+            vec!["pdf".to_string(), "png".to_string()],
+            "a registered runtime pair routes DIRECTLY"
+        );
+        let result = router.convert("pdf", "png", b"page");
+        assert_eq!(result.status, ConversionStatus::Success);
+        assert_eq!(result.output.unwrap().format, "png");
+        assert!(router
+            .reachable_pairs()
+            .contains(&("pdf".to_string(), "png".to_string())),
+            "the registered pair must appear in the reachability closure (/api/conversion/formats)");
+        // The chain finder bridges THROUGH the runtime pair too: the
+        // wo-pdf-document JSON bridge can now reach png via pdf.
+        assert!(
+            router.is_supported("wo-pdf-document", "png"),
+            "pdf->png being direct makes wo-pdf-document->png reachable through the chain finder"
+        );
+    }
+
     /// E-FORMAT-HONESTY: a pair that CONVERTS must be LISTED as reachable even
     /// when no direct converter exists. odt->pdf is the measured surprise — the
     /// old /api/conversion/formats (direct registry pairs only) did not list it,
@@ -739,7 +806,11 @@ mod tests {
         }
 
         // The declared absences stay OUT: no vsdx route beyond the identity
-        // flip + the JSON bridge, no presentation pdf render.
+        // flip + the JSON bridge, no presentation pdf render. pdf->png is
+        // also absent from THIS bare closure — the docserver registers the
+        // pdfium-backed pair on top of the registry at startup (G-RASTER,
+        // see wo-docserver pdf_png), which is why the BARE registry still
+        // has no raster pair.
         assert!(!reachable.contains(&("vsdx".to_string(), "pdf".to_string())));
         assert!(!reachable.contains(&("pptx".to_string(), "pdf".to_string())));
         assert!(!reachable.contains(&("pdf".to_string(), "png".to_string())));

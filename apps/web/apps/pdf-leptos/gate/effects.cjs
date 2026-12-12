@@ -138,9 +138,9 @@ const cmdExportPdfDs = async (page, L2, base) => {
   } finally { await ctx.close(); }
 };
 
-// File > Export PNG against the LIVE docserver: the server's formats table has no pdf→png
-// pair (measured: /api/conversion/formats), so the conversion endpoint refuses — and the
-// probe asserts the server's ACTUAL answer, not a fabricated one.
+// File > Export PNG through the LIVE docserver (G-RASTER): the docserver
+// registers a pdfium-backed pdf→png pair, so the conversion endpoint serves a
+// real PNG raster of the first page and the app downloads it as page.png.
 const cmdExportPngDs = async (page, L2, base) => {
   const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
   try {
@@ -150,14 +150,21 @@ const cmdExportPngDs = async (page, L2, base) => {
     const d = await L.doc(p);
     L.assert(d.annotations === 2, `the seeded model is live (${d.annotations} annotations)`);
     await L.drainRenders(p);
+    const dlPromise = p.waitForEvent('download', { timeout: 30000 });
     const st = await L.click(p, 'cmd-export-png', 30000);
-    L.assert((st || '').startsWith('exportPng — convert: status UnsupportedFormat'),
-      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
-    L.assert((st || '').includes('Conversion from pdf to png is not supported'),
-      'the refusal quotes the server\'s actual answer (no pdf→png pair)');
+    L.assert((st || '').startsWith('exportPng ok'),
+      `the live pdf→png conversion produced the download (${String(st).slice(0, 90)})`);
+    const dl = await dlPromise;
+    L.assert(dl.suggestedFilename() === 'page.png',
+      `the download is page.png (${dl.suggestedFilename()})`);
+    const buf = require('node:fs').readFileSync(await dl.path());
+    L.assert(buf.subarray(0, 8).toString('latin1') === '\x89PNG\r\n\x1a\n',
+      'the downloaded bytes are a real PNG (signature)');
+    L.assert(buf.length > 1000,
+      `the png is a rendered page raster, not a stub (${buf.length} bytes)`);
     const after = await L.doc(p);
     L.assert(after.page_count === 2 && after.annotations === 2,
-      'the model is untouched by the refused export');
+      'the model is untouched by the export (2 pages, 2 annotations)');
   } finally { await ctx.close(); }
 };
 
@@ -182,8 +189,8 @@ const CONTROLS = [
   },
   {
     meta: DS
-      ? { key: 'File:cmd-export-png', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no pdf→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from pdf to png is not supported"; the probe drives the export through the live server, asserts that refusal and an untouched model' }
+      ? { key: 'File:cmd-export-png', verdict: 'proved',
+          effect: 'docserver-backed png export (G-RASTER): the LIVE conversion service now serves pdf→png (a pdfium raster of page 1 registered by the docserver) — one click converts and downloads page.png; the probe asserts the \x89PNG signature, a real rendered-raster size and an untouched model' }
       : { key: 'File:cmd-export-png', verdict: 'gap',
           effect: 'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched model' },
     probe: DS ? cmdExportPngDs : fileRefusal('cmd-export-png', 'exportPng —'),

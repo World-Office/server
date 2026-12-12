@@ -18,6 +18,9 @@ pdfium-render = { version = "0.9", default-features = false, features = [
     "pdfium_latest",
     "thread_safe",
 ] }
+# G-RASTER: the pdf→png raster (render_page_png) encodes the rendered RGBA
+# page as PNG through the shared raster engine.
+wo-raster = { path = "../wo-raster" }
 thiserror = { workspace = true }
 serde = { workspace = true }
 

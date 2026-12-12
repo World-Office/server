@@ -231,6 +231,38 @@ impl PdfiumBackend {
         // 72 DPI is the base resolution in PDF (1 point = 1/72 inch)
         dpi / 72.0
     }
+
+    /// Returns the requested page's dimensions in points (1/72 inch) as
+    /// `(width, height)` — the same geometry [`PdfRenderer::render_page`]
+    /// rasterises, so a caller can size its output buffer from real page
+    /// geometry instead of duplicating the DPI math (G-RASTER: the x2t
+    /// pdf→png converter wraps the RGBA bytes in a PNG header this way).
+    ///
+    /// # Contract
+    /// - Returns `Err(PdfError::PageOutOfRange)` if `page >= page_count`.
+    /// - The first page is index 0.
+    pub fn page_size(&self, bytes: &[u8], page: u32) -> Result<(f32, f32), crate::PdfError> {
+        let document = self
+            .pdfium
+            .load_pdf_from_byte_slice(bytes, None)
+            .map_err(|e| crate::PdfError::PdfiumError(e.to_string()))?;
+
+        let pages = document.pages();
+
+        let total_pages = pages.len() as u32;
+        if page >= total_pages {
+            return Err(crate::PdfError::PageOutOfRange {
+                page,
+                total: total_pages,
+            });
+        }
+
+        let pdf_page = pages
+            .get(page as c_int)
+            .map_err(|e| crate::PdfError::PdfiumError(e.to_string()))?;
+
+        Ok((pdf_page.width().value, pdf_page.height().value))
+    }
 }
 
 impl PdfRenderer for PdfiumBackend {
