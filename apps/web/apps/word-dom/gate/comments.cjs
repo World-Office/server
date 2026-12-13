@@ -74,7 +74,7 @@ async function flow(ctx, check) {
   const c2 = shown.find((c) => c.id === '2');
   const fixtureComments = m.comments.filter((c) => c.id === '1' || c.id === '2');
   check(
-    "a paragraph that carries a comment shows the comment's text in the margin beside it",
+    "a paragraph that carries a comment shows the comment's text in the margin beside it (rich-fixture.docx)",
     m.comments.length === 2 &&
       fixtureComments.length === 2 &&
       shown.length === 2 &&
