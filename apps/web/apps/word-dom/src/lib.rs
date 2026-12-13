@@ -18,12 +18,13 @@ use dom::{
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{
     Comment, DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, SectPrGeometry, TextAlignment,
+    UnderlineType,
 };
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
-use wo_ooxml_ops::next_comment_id;
 use wo_ooxml_ops::{
     DocModel, DocOp, ListKind, MarginPreset, Orientation, PageSetup, PaperSize, RunAttrs, WrapMode,
 };
+use wo_ooxml_ops::{LINK_COLOR, next_comment_id, next_link_id};
 
 /// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
 const INDENT_STEP_TWIPS: i32 = 720;
@@ -117,6 +118,12 @@ thread_local! {
     static COMMENT_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
     /// Where the New comment box sits: the top of the selection it is about (viewport px).
     static COMMENT_POS: RwSignal<f64> = RwSignal::new(150.0);
+    /// The Insert › Link dialog is open (Insert tab › Link).
+    static LINK_OPEN: RwSignal<bool> = RwSignal::new(false);
+    /// What the Link dialog is about — remembered when it opened, so it survives the dialog's
+    /// box taking the focus: a range (that text becomes the link), a caret (the address is
+    /// inserted as the linked text — Word's rule), or nothing (no caret in the document).
+    static LINK_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -294,6 +301,7 @@ fn init_signals() {
     let _ = spell_check();
     let _ = comment_editor_open();
     let _ = comment_pos();
+    let _ = link_open();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
@@ -1139,6 +1147,11 @@ fn attach_editing_listeners(page: &Element) {
     page.add_event_listener_with_callback("keydown", kd.as_ref().unchecked_ref())
         .ok();
     kd.forget();
+    // A click on a link places the caret and never navigates; Ctrl+click opens the address.
+    let cl = Closure::<dyn FnMut(web_sys::MouseEvent)>::wrap(Box::new(on_page_click));
+    page.add_event_listener_with_callback("click", cl.as_ref().unchecked_ref())
+        .ok();
+    cl.forget();
     // Ctrl+H / Ctrl+F and the open dialog's Escape / Enter reach this window-level listener
     // from anywhere — from the page (its own handler bubbles up) as from the dialog's boxes.
     let wk = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::wrap(Box::new(on_window_keydown));
@@ -1165,6 +1178,307 @@ fn attach_editing_listeners(page: &Element) {
         .add_event_listener_with_callback("resize", rz.as_ref().unchecked_ref())
         .ok();
     rz.forget();
+}
+
+// ── Insert: Link ───────────────────────────────────────────────────────────────────────────────
+
+fn link_input() -> Option<web_sys::HtmlInputElement> {
+    find_input_element("link-address")
+}
+
+/// The link at model offset `offset` of `target`: the range of its text in the paragraph
+/// (every run that shares the relationship) and the address. `None` when the text there is
+/// not linked.
+fn link_at(body: &DocxBody, target: Target, offset: usize) -> Option<((usize, usize), String)> {
+    let p = get_para(body, target)?;
+    let mut pos = 0usize;
+    let mut rid: Option<String> = None;
+    for run in &p.runs {
+        let len = run.text.chars().count();
+        if len > 0 && pos <= offset && offset < pos + len {
+            rid = run.hyperlink_rid.clone();
+            break;
+        }
+        pos += len;
+    }
+    let rid = rid?;
+    let (mut start, mut end, mut pos) = (None, None, 0usize);
+    for run in &p.runs {
+        let len = run.text.chars().count();
+        if run.hyperlink_rid.as_deref() == Some(rid.as_str()) {
+            if start.is_none() {
+                start = Some(pos);
+            }
+            end = Some(pos + len);
+        }
+        pos += len;
+    }
+    let url = wo_ooxml_ops::link_url(body, &rid)
+        .unwrap_or_default()
+        .to_string();
+    Some(((start?, end?), url))
+}
+
+/// Insert › Link: the dialog opens for the selection — the live range when there is one; else
+/// the link the caret sits in, whose address the box shows to be changed or removed (an empty
+/// address takes it off); else the caret itself, where OK inserts the address as the linked
+/// text (Word's rule). What the dialog is about is remembered here: its box takes the focus
+/// and with it the browser's selection.
+fn open_link_dialog() {
+    let rng = selection_before();
+    let live = matches!(&rng, Some(ModelRange::Within { start, end, .. }) if end > start);
+    let body = BODY.with(|b| b.borrow().clone());
+    let (sel, prefill) = match rng {
+        Some(_) if live => (rng, String::new()),
+        _ => match model_caret() {
+            Some(c) => match link_at(&body, c.target, c.offset) {
+                Some(((start, end), url)) => (
+                    Some(ModelRange::Within {
+                        target: c.target,
+                        start,
+                        end,
+                    }),
+                    url,
+                ),
+                None => (Some(caret_range(c)), String::new()),
+            },
+            None => (None, String::new()),
+        },
+    };
+    let text = match &sel {
+        Some(ModelRange::Within { target, start, end }) => {
+            text_between(*target, *start.min(end), *start.max(end))
+        }
+        _ => String::new(),
+    };
+    LINK_SEL.with(|s| *s.borrow_mut() = sel);
+    if let Some(input) = link_input() {
+        input.set_value(&prefill);
+    }
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("link-text"))
+    {
+        el.set_text_content(Some(&text));
+    }
+    LINK_OPEN.with(|l| l.set(true));
+}
+
+/// OK in the Link dialog: the text it is about becomes a link to the address — one
+/// `DocOp::SetLink`, one history step (Word's hyperlink look included), the selection comes
+/// back. With the caret alone the address is inserted as the linked text (two ops, one step).
+/// An empty address on a link takes the link off; with nothing linked there is nothing to
+/// make, and the dialog stays open.
+fn apply_link() {
+    let address = link_input()
+        .map(|i| i.value().trim().to_string())
+        .unwrap_or_default();
+    let Some(ModelRange::Within { target, start, end }) = LINK_SEL.with(|s| s.borrow().clone())
+    else {
+        set_status("click in the document first");
+        return;
+    };
+    let (s, e) = (start.min(end), start.max(end));
+    let para = target_para(target);
+    let body = BODY.with(|b| b.borrow().clone());
+    let before = Some(ModelRange::Within {
+        target,
+        start: s,
+        end: e,
+    });
+    let done = |status: String| {
+        LINK_OPEN.with(|l| l.set(false));
+        focus_page();
+        set_status(status);
+    };
+    if address.is_empty() {
+        if s >= e || link_at(&body, target, s).is_none() {
+            set_status("the link needs an address");
+            return;
+        }
+        let op = DocOp::SetLink {
+            para,
+            start_char: s,
+            end_char: e,
+            rid: None,
+            url: String::new(),
+            underline: None,
+            color: None,
+        };
+        match apply(wrap_op(target, op)) {
+            Ok(inv) => {
+                record(inv, before.clone());
+                restore_selection(before);
+                done("link removed".to_string());
+            }
+            Err(e) => set_status(e),
+        }
+        return;
+    }
+    let rid = next_link_id(&body);
+    let look = (Some(UnderlineType::Single), Some(LINK_COLOR.to_string()));
+    if s < e {
+        let op = DocOp::SetLink {
+            para,
+            start_char: s,
+            end_char: e,
+            rid: Some(rid),
+            url: address.clone(),
+            underline: look.0,
+            color: look.1,
+        };
+        match apply(wrap_op(target, op)) {
+            Ok(inv) => {
+                record(inv, before.clone());
+                restore_selection(before);
+                let text = text_between(target, s, e);
+                done(format!("link ok (linked \"{text}\" → {address})"));
+            }
+            Err(e) => set_status(e),
+        }
+        return;
+    }
+    let n = address.chars().count();
+    let inserted = apply(wrap_op(
+        target,
+        DocOp::InsertText {
+            para,
+            char: s,
+            text: address.clone(),
+        },
+    ));
+    let Ok(inv_insert) = inserted else {
+        set_status(inserted.unwrap_err());
+        return;
+    };
+    let op = DocOp::SetLink {
+        para,
+        start_char: s,
+        end_char: s + n,
+        rid: Some(rid),
+        url: address.clone(),
+        underline: look.0,
+        color: look.1,
+    };
+    match apply(wrap_op(target, op)) {
+        Ok(inv_link) => {
+            record_many(vec![inv_insert, inv_link], before);
+            restore_caret(Caret {
+                target,
+                offset: s + n,
+            });
+            done(format!("link ok (inserted \"{address}\" → {address})"));
+        }
+        Err(e) => {
+            // The address is in the text already: that step stays undoable on its own.
+            record(inv_insert, before);
+            restore_caret(Caret {
+                target,
+                offset: s + n,
+            });
+            done(e);
+        }
+    }
+}
+
+/// Cancel (or Escape) in the Link dialog: nothing changes, the selection comes back.
+fn cancel_link() {
+    LINK_OPEN.with(|l| l.set(false));
+    restore_selection(LINK_SEL.with(|s| s.borrow_mut().take()));
+    focus_page();
+    set_status("link cancelled");
+}
+
+/// A click on a link in the page: a plain click places the caret and nothing else — the
+/// editor never navigates away (the selection is the browser's own, set on mousedown);
+/// Ctrl+click (⌘ on a Mac) opens the address in a new tab, Word's way to follow a link.
+fn on_page_click(ev: web_sys::MouseEvent) {
+    let Some(href) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|e| e.closest("a[href]").ok().flatten())
+        .and_then(|a| a.get_attribute("href"))
+    else {
+        return;
+    };
+    ev.prevent_default();
+    if ev.ctrl_key() || ev.meta_key() {
+        // Only an address a browser may open — no script, no data document.
+        let opens = web_sys::Url::new(&href).ok().is_some_and(|u| {
+            matches!(
+                u.protocol().as_str(),
+                "http:" | "https:" | "mailto:" | "ftp:"
+            )
+        });
+        if opens && let Some(w) = web_sys::window() {
+            w.open_with_url_and_target_and_features(&href, "_blank", "noopener")
+                .ok();
+        }
+    }
+}
+
+/// The Insert › Link dialog: Word's small floating window — the Address, the text the link
+/// will be about, OK and Cancel. Plain DOM like the Find dialog, always mounted so it can be
+/// filled and focused the moment it opens; its box takes the focus, its buttons keep the
+/// document's selection.
+fn link_dialog() -> AnyView {
+    // The box takes the keyboard the moment the dialog shows (the reactive class lands
+    // after the click — an effect runs after the render effects), with its content selected
+    // so typing replaces the address being edited.
+    Effect::new(move |_| {
+        if link_open()
+            && let Some(input) = link_input()
+        {
+            input.focus().ok();
+            input.select();
+        }
+    });
+    view! {
+        <div
+            class="link-window"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Insert Hyperlink"
+            class:closed=move || !link_open()
+            on:mousedown=find_dialog_mousedown
+        >
+            <div class="find-title">"Insert Hyperlink"</div>
+            <div class="find-row">
+                <span class="find-lbl">"Address:"</span>
+                <input
+                    id="link-address"
+                    class="find-box"
+                    type="text"
+                    aria-label="Address"
+                    autocomplete="off"
+                    placeholder="https://"
+                />
+            </div>
+            <div class="find-row">
+                <span class="find-lbl">"Text to display:"</span>
+                <span id="link-text"></span>
+            </div>
+            <div class="find-actions">
+                <button
+                    id="link-ok"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| apply_link()
+                >
+                    "OK"
+                </button>
+                <button
+                    id="link-cancel"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| cancel_link()
+                >
+                    "Cancel"
+                </button>
+            </div>
+        </div>
+    }
+    .into_any()
 }
 
 // ── the application window chrome ───────────────────────────────────────────────────────────────
@@ -1268,6 +1582,10 @@ fn spell_check() -> bool {
 
 fn comment_editor_open() -> bool {
     COMMENT_EDITOR.with(|c| c.get())
+}
+
+fn link_open() -> bool {
+    LINK_OPEN.with(|l| l.get())
 }
 
 fn comment_pos() -> f64 {
@@ -2423,14 +2741,28 @@ fn on_window_keydown(ev: web_sys::KeyboardEvent) {
         discard_comment();
         return;
     }
-    if !find_open() {
-        return;
-    }
-    // Enter on a focused dialog button is that button's click — do not find as well.
+    // Enter on a focused dialog button is that button's click — do not find or apply as well.
     let on_button = ev
         .target()
         .and_then(|t| t.dyn_into::<web_sys::HtmlButtonElement>().ok())
         .is_some();
+    if link_open() {
+        match key.as_str() {
+            "escape" => {
+                ev.prevent_default();
+                cancel_link();
+            }
+            "enter" if !on_button => {
+                ev.prevent_default();
+                apply_link();
+            }
+            _ => {}
+        }
+        return;
+    }
+    if !find_open() {
+        return;
+    }
     match key.as_str() {
         "escape" => {
             ev.prevent_default();
@@ -2922,6 +3254,11 @@ const ICON_LETTER: &[&str] = &["M4.5 1.5h7v13h-7z", "M8.5 4h2v2h-2z", "M6 9h4", 
 const ICON_COMMENTS: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z"];
 const ICON_NEW_COMMENT: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z", "M8 5.5v3", "M6.5 7h3"];
 const ICON_SPELL_CHECK: &[&str] = &["M2 4h7", "M2 8h5", "M2 12h6", "M9.5 11.5l2 2 3.5-4"];
+const ICON_LINK: &[&str] = &[
+    "M6.5 9.5l3-3",
+    "M7.5 4.5l1-1a2.6 2.6 0 0 1 3.7 3.7l-1 1",
+    "M8.5 11.5l-1 1a2.6 2.6 0 0 1-3.7-3.7l1-1",
+];
 const ICON_PAGE_BREAK: &[&str] = &[
     "M3.5 1.5h9v3.5h-9z",
     "M1 8h2.2",
@@ -3705,6 +4042,12 @@ fn PageDom() -> impl IntoView {
                                     },
                                 )}
                                 {group(
+                                    "Links",
+                                    view! {
+                                        {rbtn("Link", ICON_LINK, move |_| open_link_dialog())}
+                                    },
+                                )}
+                                {group(
                                     "Pages",
                                     view! {
                                         {rbtn("Page break", ICON_PAGE_BREAK, move |_| insert_page_break())}
@@ -3834,6 +4177,8 @@ fn PageDom() -> impl IntoView {
         {find_dialog()}
         // The New comment box (Review › New comment), closed by default.
         {comment_editor()}
+        // The Insert › Link dialog, closed by default.
+        {link_dialog()}
     }
 }
 
