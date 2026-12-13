@@ -1,0 +1,10 @@
+mark: a drag inside a paragraph selects exactly that text
+mark: a drag that ends in the next paragraph selects from the press to the release point
+mark: a drag upwards across paragraphs selects the text in between
+mark: typing replaces exactly the dragged selection
+mark: double-click selects one word
+mark: triple-click selects the whole paragraph
+mark: Shift+Click extends the selection into the next paragraph
+mark: Ctrl+A selects the whole document body
+mark: Ctrl+B bolds exactly the dragged selection and nothing else
+mark: Undo restores the dragged selection's text and formatting

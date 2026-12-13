@@ -1,0 +1,16 @@
+gui: the toolbar sits on the top edge of the window
+gui: the document area starts right below the toolbar
+gui: opening a document does not scroll the window
+gui: the document area scrolls on its own
+gui: scrolling the document leaves the toolbar where it is
+gui: the toolbar is on top at 1920x1080 too
+gui: the document's file name is shown in a tab above the ribbon
+gui: the ribbon shows the tabs File, Home and View and no empty tab
+gui: the Home tab shows the Clipboard, Font and Paragraph groups
+gui: the View tab shows the Zoom group and switches back to Home
+gui: every ribbon button carries an icon and a name a person understands
+gui: the ribbon fits a 1280-pixel window without scrolling
+gui: Undo, Redo, Bold, Italic and Underline act on the document from the ribbon
+gui: Save downloads the document as .docx from the ribbon
+gui: the status bar shows the number of words in the document
+gui: the zoom control scales the page
