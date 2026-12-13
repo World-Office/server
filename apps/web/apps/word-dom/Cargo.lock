@@ -1965,6 +1965,7 @@ dependencies = [
  "wo-common",
  "wo-ooxml",
  "wo-ooxml-ops",
+ "zip",
 ]
 
 [[package]]

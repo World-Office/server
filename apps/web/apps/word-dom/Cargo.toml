@@ -35,6 +35,7 @@ wo-common = { path = "../../../../core/crates/wo-common" }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "z"   # editor: shipped to the browser; size over speed (ADR-F1)
