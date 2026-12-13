@@ -22,7 +22,7 @@ async function open(url, query = '') {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(url + query, { waitUntil: 'load' });
   await page.waitForSelector('.page', { timeout: 20000 });
-  return { browser, page, errors, url, mod: url + JS };
+  return { browser, context: ctx, page, errors, url, mod: url + JS };
 }
 
 // The wasm module's exported functions (wo_model, wo_caret, ...).
@@ -49,6 +49,10 @@ const domCellParas = (page, table, row, cell) =>
     (els) => els.map((e) => e.textContent.replace(/\u200B/g, '')),
   );
 
+// Text of every cell of a table, row by row (each cell flattened to one string).
+const domCells = (page, table) =>
+  page.$$eval(`.page > [data-block="${table}"] td`, (els) => els.map((e) => e.textContent.replace(/\u200B/g, '')));
+
 // What the user sees selected — independent of the model's own caret bookkeeping.
 const domSel = (page) =>
   page.evaluate(() => {
@@ -56,11 +60,14 @@ const domSel = (page) =>
     return { text: s.toString(), collapsed: s.isCollapsed };
   });
 
-// Put the caret at a model offset of a top-level paragraph, the way a click would.
-async function placeCaret(page, block, offset) {
+// Put the caret at a model offset of a top-level paragraph, the way a click would. `cell` =
+// [table, row, column] reaches into a cell paragraph.
+async function placeCaret(page, block, offset, cell) {
   await page.focus('.page');
-  const ok = await page.evaluate(({ block, offset }) => {
-    const p = document.querySelector(`.page > [data-block="${block}"]`);
+  const ok = await page.evaluate(({ block, offset, cell }) => {
+    const p = cell
+      ? document.querySelector(`.page > [data-block="${cell[0]}"] [data-cell="${cell[1]}:${cell[2]}"] [data-cell-para="${block}"]`)
+      : document.querySelector(`.page > [data-block="${block}"]`);
     const tw = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
     let n;
     let seen = 0;
@@ -88,20 +95,34 @@ async function placeCaret(page, block, offset) {
     s.removeAllRanges();
     s.addRange(r);
     return true;
-  }, { block, offset });
+  }, { block, offset, cell });
   if (!ok) throw new Error(`placeCaret: no paragraph ${block}`);
 }
 
 const type = (page, text) => page.keyboard.type(text);
 const press = (page, key) => page.keyboard.press(key);
 
+// Put text (and, like a copy from a web page, HTML) on the clipboard, then paste with Ctrl+V —
+// the browser's own paste pipeline, not a hand-made event.
+async function paste(ctx, { text, html }) {
+  await ctx.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ctx.url });
+  await ctx.page.evaluate(async ({ text, html }) => {
+    const item = { 'text/plain': new Blob([text], { type: 'text/plain' }) };
+    if (html) item['text/html'] = new Blob([html], { type: 'text/html' });
+    await navigator.clipboard.write([new ClipboardItem(item)]);
+  }, { text, html });
+  await ctx.page.keyboard.press('Control+V');
+}
+
 // A real mouse click where `placeCaret` would put the caret — the way a user does it.
-// `double` selects the word under the point.
-async function clickAt(page, block, offset, { double = false } = {}) {
-  await placeCaret(page, block, offset);
+// `double` selects the word under the point; `cell` = [table, row, column].
+async function clickAt(page, block, offset, { double = false, cell } = {}) {
+  await placeCaret(page, block, offset, cell);
   const b = await page.evaluate(() => {
     const r = getSelection().getRangeAt(0).cloneRange();
     r.collapse(true);
+    // A click only lands inside the viewport: bring the target into view first.
+    r.startContainer.parentElement.scrollIntoView({ block: 'center' });
     const b = r.getBoundingClientRect();
     return { x: b.left + 1, y: b.top + b.height / 2 };
   });
@@ -165,4 +186,4 @@ async function run(label, query, flow) {
   }
 }
 
-module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domSel, placeCaret, clickAt, type, press, saveAndReopen, run };
+module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domCells, domSel, placeCaret, clickAt, type, press, paste, saveAndReopen, run };
