@@ -1131,7 +1131,7 @@ mod tests {
         let runs = runs_of(&body, 0);
         assert_eq!(
             shape(&runs),
-            [">ins 1", "X", "<ins", "a", ">del 2", "c", "<del", "b", "d"]
+            [">ins 1", "X", "<ins", "a", ">del 2", "b", "<del", "cd"]
         );
         assert_eq!(
             span_at(&runs, 0).map(|(r, s, e)| (r.kind, s, e)),
@@ -1155,8 +1155,9 @@ mod tests {
             ]
         );
         assert_eq!(spans_overlapping(&runs, 1, 2), vec![]);
-        // Plain characters of a range: the struck-through "b" is not plain.
-        assert_eq!(untracked_chars(&runs, 0, 4), 3);
+        // Plain characters of a range: the tracked "X" and the struck-through "b" are not
+        // plain — "a" and "c" are.
+        assert_eq!(untracked_chars(&runs, 0, 4), 2);
         assert_eq!(untracked_chars(&runs, 2, 3), 0);
         assert_eq!(untracked_chars(&runs, 1, 4), 2);
     }
