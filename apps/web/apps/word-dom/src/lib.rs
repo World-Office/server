@@ -2209,11 +2209,14 @@ fn PageDom() -> impl IntoView {
                                         {rbtn_toggle_icon("Align centre", ICON_ALIGN_CENTER, || caret_fmt().align == TextAlignment::Center, move |_| set_alignment(TextAlignment::Center))}
                                         {rbtn_toggle_icon("Align right", ICON_ALIGN_RIGHT, || caret_fmt().align == TextAlignment::Right, move |_| set_alignment(TextAlignment::Right))}
                                         {rbtn_toggle_icon("Justify", ICON_ALIGN_JUSTIFY, || caret_fmt().align == TextAlignment::Both, move |_| set_alignment(TextAlignment::Both))}
-                                        {rbtn_toggle("Bullets", ICON_BULLETS, || caret_fmt().bullet, move |_| set_list(ListKind::Bullet))}
-                                        {rbtn_toggle("Numbering", ICON_NUMBERING, || caret_fmt().number, move |_| set_list(ListKind::Number))}
+                                        // Bullets, Numbering and the indents as icons, as Word's ribbon
+                                        // shows the whole Paragraph group (the name is the tooltip): the row
+                                        // must still hold the Styles gallery at 1280 px.
+                                        {rbtn_toggle_icon("Bullets", ICON_BULLETS, || caret_fmt().bullet, move |_| set_list(ListKind::Bullet))}
+                                        {rbtn_toggle_icon("Numbering", ICON_NUMBERING, || caret_fmt().number, move |_| set_list(ListKind::Number))}
                                         {rbtn_icon("No list", ICON_NO_LIST, move |_| list_off())}
-                                        {rbtn("Increase indent", ICON_INDENT_INCREASE, move |_| indent(1))}
-                                        {rbtn("Decrease indent", ICON_INDENT_DECREASE, move |_| indent(-1))}
+                                        {rbtn_icon("Increase indent", ICON_INDENT_INCREASE, move |_| indent(1))}
+                                        {rbtn_icon("Decrease indent", ICON_INDENT_DECREASE, move |_| indent(-1))}
                                     },
                                 )}
                                 {group("Styles", styles_gallery())}
