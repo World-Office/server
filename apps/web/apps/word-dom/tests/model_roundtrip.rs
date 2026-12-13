@@ -427,3 +427,144 @@ fn insert_table_types_in_first_cell_and_round_trips() {
         text_of(doc.docx_body.as_ref().unwrap(), 0)
     );
 }
+
+/// Insert › Picture's model path: a PNG inserted after paragraph 0 at its own pixel size (the
+/// IHDR's 120 × 80, 9525 EMU to the pixel) is an image block with the file's bytes; the file
+/// Save writes carries the picture as Word does — a drawing inside a paragraph, the bytes as a
+/// media part, a relationship the blip embeds — and re-opening it gives the picture back at
+/// the same size; Undo takes the picture out again.
+#[test]
+fn insert_picture_lands_after_the_paragraph_and_round_trips() {
+    use std::io::{Cursor, Read};
+
+    use wo_ooxml_ops::WrapMode;
+
+    let doc = OoxmlParser::new()
+        .parse(FIXTURE_DOCX)
+        .expect("fixture parses");
+    let mut body = doc.docx_body.clone().expect("fixture has a body");
+    let blocks_before = body.blocks.len();
+    let media_before: Vec<String> = body.media.iter().map(|m| m.name.clone()).collect();
+
+    // A PNG's signature and IHDR — enough for the package to carry it as image/png.
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    png.extend_from_slice(b"\x00\x00\x00\x0dIHDR");
+    png.extend_from_slice(&120u32.to_be_bytes());
+    png.extend_from_slice(&80u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0]);
+
+    // 1. The picture after paragraph 0, at the size its header carries.
+    let undo_insert = DocModel { body: &mut body }
+        .apply(&DocOp::InsertImage {
+            after_para: 0,
+            bytes: png.clone(),
+            width_emu: 120 * 9525,
+            height_emu: 80 * 9525,
+            wrap: WrapMode::Inline,
+        })
+        .unwrap();
+    assert_eq!(undo_insert, DocOp::DeleteParagraph { para: 1 });
+    assert_eq!(body.blocks.len(), blocks_before + 1);
+    let DocxBlock::Image(img) = &body.blocks[1] else {
+        panic!("expected the picture at block 1");
+    };
+    assert_eq!(img.bytes, png);
+    assert_eq!((img.width_emu, img.height_emu), (120 * 9525, 80 * 9525));
+    assert_eq!(img.wrap_mode, "inline");
+
+    // 2. Save: the picture is a paragraph with a drawing, its bytes a media part, a relationship.
+    let saved = OoxmlSerializer::new()
+        .serialize(&OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Docx,
+            version: "1.0".into(),
+            content_types: vec![],
+            main_part: Some("word/document.xml".into()),
+            shared_strings: vec![],
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: vec![],
+            docx_body: Some(body.clone()),
+            xlsx_workbook: None,
+        })
+        .expect("serializes");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&saved)).expect("a zip package");
+    let mut names: Vec<String> = (0..archive.len())
+        .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_string()))
+        .collect();
+    names.sort();
+    let media: Vec<&String> = names
+        .iter()
+        .filter(|n| n.starts_with("word/media/") && !media_before.iter().any(|m| **n == *m))
+        .collect();
+    assert_eq!(media.len(), 1, "one new media part: {names:?}");
+    assert!(media[0].ends_with(".png"), "{}", media[0]);
+    let mut part = Vec::new();
+    archive
+        .by_name(media[0])
+        .unwrap()
+        .read_to_end(&mut part)
+        .unwrap();
+    assert_eq!(part, png, "the bytes come back byte for byte");
+    let mut document_xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut document_xml)
+        .unwrap();
+    assert!(
+        document_xml.contains("<w:p><w:r><w:drawing><wp:inline"),
+        "the drawing is inside a paragraph: {document_xml}"
+    );
+    assert!(document_xml.contains("<wp:extent cx=\"1143000\" cy=\"762000\"/>"));
+    let rid = document_xml
+        .split("<a:blip r:embed=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the blip embeds a relationship");
+    let mut rels = String::new();
+    archive
+        .by_name("word/_rels/document.xml.rels")
+        .unwrap()
+        .read_to_string(&mut rels)
+        .unwrap();
+    let target = media[0].trim_start_matches("word/");
+    assert!(
+        rels.contains(&format!(
+            "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{target}\"/>"
+        )),
+        "{rels}"
+    );
+    drop(archive);
+
+    // 3. Re-open: the picture is a paragraph whose run embeds the part, at the same size.
+    let reopened = OoxmlParser::new().parse(&saved).expect("re-parses");
+    let body2 = reopened.docx_body.unwrap();
+    assert_eq!(body2.blocks.len(), blocks_before + 1);
+    let DocxBlock::Paragraph(p2) = &body2.blocks[1] else {
+        panic!("expected the picture paragraph at block 1 after re-parse");
+    };
+    let run = p2
+        .runs
+        .iter()
+        .find(|r| r.image_rid.is_some())
+        .expect("an image run");
+    assert_eq!(run.image_rid.as_deref(), Some(rid));
+    assert_eq!(run.image_width_emu, Some(120 * 9525));
+    assert_eq!(run.image_height_emu, Some(80 * 9525));
+    assert!(
+        body2
+            .media
+            .iter()
+            .any(|m| m.name == *media[0] && m.bytes == png)
+    );
+
+    // 4. Undo: the document is exactly what it was.
+    DocModel { body: &mut body }
+        .apply(&undo_insert)
+        .expect("the inverse takes the picture out");
+    assert_eq!(body.blocks.len(), blocks_before);
+    assert_eq!(
+        text_of(&body, 0),
+        text_of(doc.docx_body.as_ref().unwrap(), 0)
+    );
+}
