@@ -206,8 +206,10 @@ fn render_para_el(doc: &DomDocument, p: &DocxParagraph) -> Element {
     for run in &p.runs {
         el.append_child(&run_node(doc, run)).ok();
     }
-    if p.runs.is_empty() {
-        el.append_child(&doc.create_text_node("\u{200B}")).ok(); // keep empty <p> caret-able
+    if p.runs.iter().all(|r| r.text.is_empty()) {
+        // A paragraph without characters has no text node to put a caret in — the blank
+        // template's paragraph has one empty run. Keep it caret-able.
+        el.append_child(&doc.create_text_node("\u{200B}")).ok();
     }
     el
 }
@@ -404,7 +406,7 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         for run in &p.runs {
             el.append_child(&run_node(&doc, run)).ok();
         }
-        if p.runs.is_empty() {
+        if p.runs.iter().all(|r| r.text.is_empty()) {
             el.append_child(&doc.create_text_node("\u{200B}")).ok();
         }
     }

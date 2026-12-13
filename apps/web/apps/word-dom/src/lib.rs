@@ -461,50 +461,61 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
     let Some(dt) = ev.clipboard_data() else {
         return;
     };
-    let text = dt.get_data("text/plain").unwrap_or_default();
+    let text = dt
+        .get_data("text/plain")
+        .unwrap_or_default()
+        .replace('\r', "");
     let mut c = c;
-    let mut before = selection_before();
-    match replace_selection(&before, &c) {
-        Ok(Some(at)) => {
-            c.offset = at;
-            before = Some(caret_range(c));
-        }
+    match replace_selection(&selection_before(), &c) {
+        Ok(Some(at)) => c.offset = at,
         Ok(None) => {}
         Err(e) => {
             set_status(e);
             return;
         }
     }
-    let para = target_para(c.target);
+    let mut target = c.target;
     let mut offset = c.offset;
-    for ch in text.chars() {
-        match apply(wrap_op(
-            c.target,
-            DocOp::InsertText {
-                para,
-                char: offset,
-                text: ch.to_string(),
-            },
-        )) {
-            // One history entry per character, like typing.
-            Ok(inv) => record(
-                inv,
-                Some(caret_range(Caret {
-                    target: c.target,
-                    offset,
-                })),
-            ),
-            Err(e) => {
-                set_status(e);
-                return;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            // A line break in pasted text starts a new paragraph, as in Word — never a raw
+            // newline inside a run.
+            match apply(wrap_op(
+                target,
+                DocOp::SplitParagraph {
+                    para: target_para(target),
+                    char: offset,
+                },
+            )) {
+                Ok(inv) => record(inv, Some(caret_range(Caret { target, offset }))),
+                Err(e) => {
+                    set_status(e);
+                    return;
+                }
             }
+            target = next_para(target);
+            offset = 0;
         }
-        offset += 1;
+        for ch in line.chars() {
+            match apply(wrap_op(
+                target,
+                DocOp::InsertText {
+                    para: target_para(target),
+                    char: offset,
+                    text: ch.to_string(),
+                },
+            )) {
+                // One history entry per character, like typing.
+                Ok(inv) => record(inv, Some(caret_range(Caret { target, offset }))),
+                Err(e) => {
+                    set_status(e);
+                    return;
+                }
+            }
+            offset += 1;
+        }
     }
-    restore_caret(Caret {
-        target: c.target,
-        offset: c.offset + text.chars().count(),
-    });
+    restore_caret(Caret { target, offset });
     set_status("paste");
 }
 
@@ -667,8 +678,9 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// The edited document as DOCX bytes (what Save sends).
-fn current_docx() -> Result<Vec<u8>, String> {
+/// The edited document as DOCX bytes (what Save sends). Public for the native round-trip
+/// test, which drives the same open → save path.
+pub fn current_docx() -> Result<Vec<u8>, String> {
     let doc = OoxmlDocument {
         format: wo_ooxml::model::OoxmlFormat::Docx,
         version: "1.0".into(),
@@ -798,6 +810,7 @@ fn PageDom() -> impl IntoView {
                 .dyn_into()
                 .expect("node_ref is a <div>");
             attach_editing_listeners(&el);
+            let focus_target = el.clone();
             DOM.with(|dom| {
                 let mut dom = dom.borrow_mut();
                 dom.page = Some(el);
@@ -806,6 +819,15 @@ fn PageDom() -> impl IntoView {
                     dom.render_all(&body);
                 }
             });
+            // Opening the editor puts the user into the document, ready to type.
+            focus_target.unchecked_ref::<HtmlElement>().focus().ok();
+            caret_dom(
+                &focus_target,
+                Caret {
+                    target: Target::Body(0),
+                    offset: 0,
+                },
+            );
         });
     });
     view! {
