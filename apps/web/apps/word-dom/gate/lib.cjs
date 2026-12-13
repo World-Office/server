@@ -144,6 +144,41 @@ async function saveAndReopen(ctx, name) {
   return fs.readFileSync(file);
 }
 
+// The entry names of a zip file (a .docx), read from its local file headers — so a flow can
+// assert on the file Save produced (e.g. that it carries word/numbering.xml) without a zip
+// dependency. Entry names are stored uncompressed in the headers, so a plain scan finds them.
+function zipEntryNames(buf) {
+  const names = [];
+  for (let i = 0; i + 30 <= buf.length; i++) {
+    if (buf[i] !== 0x50 || buf[i + 1] !== 0x4b || buf[i + 2] !== 0x03 || buf[i + 3] !== 0x04) continue;
+    const nameLen = buf.readUInt16LE(i + 26);
+    const extraLen = buf.readUInt16LE(i + 28);
+    names.push(buf.subarray(i + 30, i + 30 + nameLen).toString('utf8'));
+    i += 29 + nameLen + extraLen;
+  }
+  return names;
+}
+
+// The bytes of one zip entry, inflated — for entries a .docx stores with deflate (XML parts).
+const zlib = require('zlib');
+function zipEntry(buf, name) {
+  for (let i = 0; i + 30 <= buf.length; i++) {
+    if (buf[i] !== 0x50 || buf[i + 1] !== 0x4b || buf[i + 2] !== 0x03 || buf[i + 3] !== 0x04) continue;
+    const method = buf.readUInt16LE(i + 8);
+    const size = buf.readUInt32LE(i + 18);
+    const nameLen = buf.readUInt16LE(i + 26);
+    const extraLen = buf.readUInt16LE(i + 28);
+    const entryName = buf.subarray(i + 30, i + 30 + nameLen).toString('utf8');
+    const start = i + 30 + nameLen + extraLen;
+    if (entryName === name) {
+      const data = buf.subarray(start, start + size);
+      return method === 8 ? zlib.inflateRawSync(data).toString('utf8') : data.toString('utf8');
+    }
+    i = start + size - 1;
+  }
+  return null;
+}
+
 function checks(label) {
   let failed = 0;
   return {
@@ -187,3 +222,6 @@ async function run(label, query, flow) {
 }
 
 module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domCells, domSel, placeCaret, clickAt, type, press, paste, saveAndReopen, run };
+// Added for the para flow (helpers are only ever added here — never a changed line).
+module.exports.zipEntryNames = zipEntryNames;
+module.exports.zipEntry = zipEntry;

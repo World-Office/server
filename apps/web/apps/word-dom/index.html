@@ -93,6 +93,15 @@
     .page a { color: #0563c1; text-decoration: underline; }
     .page .marker { display: none; }   /* comment/field/bookmark marker runs: kept in the model, invisible in the DOM */
     .page .comment-hl { background: #fff8c4; }
+    /* List paragraphs: the marker is a ::before fed by data-marker — never a text node, so it stays
+       out of the selection, the caret mapping and the DOM text. The paragraph carries the list indent
+       as padding and a negative text-indent one gutter wide (--hang, set inline), the classic hanging
+       indent: the marker sits in the gutter, the text (and every wrapped line) at the indent. */
+    .page p[data-marker]::before {
+      content: attr(data-marker);
+      display: inline-block; width: calc(var(--hang) - 0.25em); padding-right: 0.25em;
+      text-align: right; text-indent: 0; color: #202124;
+    }
 
     /* ── the status bar ────────────────────────────────────────────────────────────────────── */
     #statusbar {

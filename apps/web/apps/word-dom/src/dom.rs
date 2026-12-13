@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 use web_sys::{Document as DomDocument, Element, Node, Text};
 
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
+use wo_ooxml::model::{
+    DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties, DocxRun,
+};
 
 /// Which paragraph in the model a caret or op addresses: top-level body or inside a table cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +25,30 @@ pub enum Target {
         para: usize,
     },
 }
+
+/// How a list paragraph shows its marker, resolved from the document's numbering definitions
+/// and the list items before it (an item's number depends on them). The DOM carries the text in
+/// `data-marker` and the indents in the `style`; see index.html for the `::before` that paints it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListVisual {
+    /// `true` for a bullet glyph, `false` for a counter — what `data-list` says.
+    pub bullet: bool,
+    /// The level (`w:ilvl`), 0-based.
+    pub level: u8,
+    /// The marker text: the level's glyph, or its `lvlText` mask with every `%N` substituted.
+    pub marker: String,
+    /// Left indent of the text in twips: the paragraph's own `w:ind`, else the level's.
+    pub left_tw: i32,
+    /// The hanging gutter the marker sits in (twips); 0 when the paragraph sets a first-line
+    /// indent instead.
+    pub hanging_tw: i32,
+}
+
+/// Word's list indents when neither the paragraph nor the level says (the html→docx template's):
+/// half an inch for the first level, a quarter more per level, a quarter-inch hanging gutter.
+const LIST_INDENT_BASE: i32 = 720;
+const LIST_INDENT_STEP: i32 = 360;
+const LIST_HANGING: i32 = 360;
 
 /// A caret position in model coordinates: paragraph target + Unicode char offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +136,9 @@ impl DomCtx {
         page.set_inner_html("");
         self.paras.clear();
         index_images(body);
+        let lists = list_visuals(body);
         for (i, block) in body.blocks.iter().enumerate() {
-            let el = render_block(i, block, &mut self.paras);
+            let el = render_block(i, block, &lists, &mut self.paras);
             page.append_child(&el).ok();
         }
         self.rendered_paras = self.paras.len();
@@ -130,11 +157,16 @@ impl DomCtx {
 /// run (text runs) — marker runs (comment anchors, field chars, bookmarks, sdt, revisions)
 /// are emitted as hidden `<span class="marker">` so their model position stays visible to
 /// the mapping code without being selectable text.
-pub fn render_block(i: usize, block: &DocxBlock, paras: &mut HashMap<Target, Element>) -> Element {
+pub fn render_block(
+    i: usize,
+    block: &DocxBlock,
+    lists: &HashMap<Target, ListVisual>,
+    paras: &mut HashMap<Target, Element>,
+) -> Element {
     let doc = web_sys::window().unwrap().document().unwrap();
     match block {
         DocxBlock::Paragraph(p) => {
-            let el = render_para_el(&doc, p);
+            let el = render_para_el(&doc, p, lists.get(&Target::Body(i)));
             el.set_attribute("data-block", &i.to_string()).ok();
             paras.insert(Target::Body(i), el.clone());
             el
@@ -148,17 +180,15 @@ pub fn render_block(i: usize, block: &DocxBlock, paras: &mut HashMap<Target, Ele
                     let td = doc.create_element("td").unwrap();
                     td.set_attribute("data-cell", &format!("{r}:{c}")).ok();
                     for (pi, p) in cell.paragraphs.iter().enumerate() {
-                        let pe = render_para_el(&doc, p);
+                        let target = Target::Cell {
+                            table: i,
+                            row: r,
+                            cell: c,
+                            para: pi,
+                        };
+                        let pe = render_para_el(&doc, p, lists.get(&target));
                         pe.set_attribute("data-cell-para", &pi.to_string()).ok();
-                        paras.insert(
-                            Target::Cell {
-                                table: i,
-                                row: r,
-                                cell: c,
-                                para: pi,
-                            },
-                            pe.clone(),
-                        );
+                        paras.insert(target, pe.clone());
                         td.append_child(&pe).ok();
                     }
                     tr.append_child(&td).ok();
@@ -188,21 +218,14 @@ pub fn render_block(i: usize, block: &DocxBlock, paras: &mut HashMap<Target, Ele
     }
 }
 
-fn render_para_el(doc: &DomDocument, p: &DocxParagraph) -> Element {
+fn render_para_el(doc: &DomDocument, p: &DocxParagraph, list: Option<&ListVisual>) -> Element {
     let el = doc.create_element("p").unwrap();
     if let Some(style) = &p.style_id {
         el.set_attribute("data-style", style).ok();
     }
-    el.set_attribute(
-        "data-sig",
-        &p.runs
-            .iter()
-            .map(run_signature)
-            .collect::<Vec<_>>()
-            .join("|"),
-    )
-    .ok();
-    apply_para_css(&el, &p.properties);
+    el.set_attribute("data-sig", &para_signature(p, list)).ok();
+    apply_para_css(&el, &p.properties, list);
+    apply_list_attrs(&el, list);
     for run in &p.runs {
         el.append_child(&run_node(doc, run)).ok();
     }
@@ -214,8 +237,11 @@ fn render_para_el(doc: &DomDocument, p: &DocxParagraph) -> Element {
     el
 }
 
-fn apply_para_css(el: &Element, props: &wo_ooxml::model::DocxParagraphProperties) {
+/// The paragraph's inline style: alignment, indents (a list paragraph's text sits at the list
+/// indent with its marker in the hanging gutter), spacing. twips → pt (÷20).
+fn apply_para_css(el: &Element, props: &DocxParagraphProperties, list: Option<&ListVisual>) {
     let mut css = String::new();
+    let pt = |tw: i32| format!("{}pt", tw as f32 / 20.0);
     if let Some(a) = props.alignment {
         css.push_str(match a {
             wo_ooxml::model::TextAlignment::Left => "text-align:left;",
@@ -224,12 +250,27 @@ fn apply_para_css(el: &Element, props: &wo_ooxml::model::DocxParagraphProperties
             wo_ooxml::model::TextAlignment::Both => "text-align:justify;",
         });
     }
-    // twips → pt (÷20).
-    if let Some(v) = props.indent_left {
-        css.push_str(&format!("margin-left:{}pt;", v as f32 / 20.0));
+    if let Some(list) = list {
+        // The list's own indent, not the paragraph's margin: the first line starts one gutter
+        // to the left (where the marker is), the rest at the text indent.
+        css.push_str(&format!("padding-left:{};", pt(list.left_tw)));
+        if list.hanging_tw > 0 {
+            css.push_str(&format!(
+                "text-indent:-{};--hang:{};",
+                pt(list.hanging_tw),
+                pt(list.hanging_tw)
+            ));
+        }
     }
-    if let Some(v) = props.indent_first_line {
-        css.push_str(&format!("text-indent:{}pt;", v as f32 / 20.0));
+    if list.is_none()
+        && let Some(v) = props.indent_left
+    {
+        css.push_str(&format!("margin-left:{};", pt(v)));
+    }
+    if list.is_none_or(|l| l.hanging_tw == 0)
+        && let Some(v) = props.indent_first_line
+    {
+        css.push_str(&format!("text-indent:{};", pt(v)));
     }
     if let Some(v) = props.spacing_before {
         css.push_str(&format!("margin-top:{}pt;", v as f32 / 20.0));
@@ -237,7 +278,10 @@ fn apply_para_css(el: &Element, props: &wo_ooxml::model::DocxParagraphProperties
     if let Some(v) = props.spacing_after {
         css.push_str(&format!("margin-bottom:{}pt;", v as f32 / 20.0));
     }
-    if !css.is_empty() {
+    // Always written: a paragraph that lost its last property must not keep the old style.
+    if css.is_empty() {
+        el.remove_attribute("style").ok();
+    } else {
         el.set_attribute("style", &css).ok();
     }
 }
@@ -384,29 +428,25 @@ fn b64(bytes: &[u8]) -> String {
 /// changed with the model. Because the `<p>` node identity is preserved, the browser's Selection
 /// (which is anchored to text nodes inside it) is re-pointed by the caller's `caret_dom`.
 pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
+    let lists = list_visuals(body);
     for (target, el) in dom.paras.clone() {
         let Some(p) = get_para(body, target) else {
             continue;
         };
+        let list = lists.get(&target);
         // Compare the run SIGNATURE (text AND formatting), not just the text: a FormatRun
         // changes no text, and a text-only comparison left the DOM showing the old style
-        // (the spike's 6th finding). Paragraph properties (alignment, indents, spacing) are
-        // part of what a person sees — a SetParagraphProps must re-render them too.
-        let want = format!(
-            "{:?}|{}",
-            p.properties,
-            p.runs
-                .iter()
-                .map(run_signature)
-                .collect::<Vec<_>>()
-                .join("|")
-        );
+        // (the spike's 6th finding). Paragraph properties (alignment, indents, spacing) and
+        // the list marker are part of what a person sees — a SetParagraphProps, a new list
+        // item before this one, must re-render them too.
+        let want = para_signature(p, list);
         if el.get_attribute("data-sig").as_deref() == Some(want.as_str()) {
             continue;
         }
         el.set_attribute("data-sig", &want).ok();
         el.set_inner_html("");
-        apply_para_css(&el, &p.properties);
+        apply_para_css(&el, &p.properties, list);
+        apply_list_attrs(&el, list);
         let doc = web_sys::window().unwrap().document().unwrap();
         for run in &p.runs {
             el.append_child(&run_node(&doc, run)).ok();
@@ -416,6 +456,247 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         }
     }
     dom.revision += 1;
+}
+
+/// Everything the DOM projection of a paragraph depends on: its properties, its list marker
+/// and its runs.
+fn para_signature(p: &DocxParagraph, list: Option<&ListVisual>) -> String {
+    format!(
+        "{:?}|{:?}|{}",
+        p.properties,
+        list,
+        p.runs
+            .iter()
+            .map(run_signature)
+            .collect::<Vec<_>>()
+            .join("|")
+    )
+}
+
+/// The attributes the CSS reads a list paragraph's marker from: `data-marker` (the text),
+/// `data-list` (bullet or number) and `data-level`. A plain paragraph carries none.
+fn apply_list_attrs(el: &Element, list: Option<&ListVisual>) {
+    for attr in ["data-marker", "data-list", "data-level"] {
+        el.remove_attribute(attr).ok();
+    }
+    if let Some(list) = list {
+        el.set_attribute("data-list", if list.bullet { "bullet" } else { "number" })
+            .ok();
+        el.set_attribute("data-level", &list.level.to_string()).ok();
+        el.set_attribute("data-marker", &list.marker).ok();
+    }
+}
+
+/// Every list paragraph's marker: one pass over the body (and each table cell, which numbers
+/// on its own) counting list items the way Word does — a paragraph continues the list of the
+/// `numId` it names, an item one level up restarts the deeper levels, anything else ends it.
+pub fn list_visuals(body: &DocxBody) -> HashMap<Target, ListVisual> {
+    let mut out = HashMap::new();
+    let Some(numbering) = body.numbering.as_ref().filter(|n| !n.is_empty()) else {
+        return out;
+    };
+    // Non-paragraph blocks break the body's list runs: number each run of paragraphs alone.
+    let mut targets: Vec<Target> = Vec::new();
+    let mut run: Vec<&DocxParagraph> = Vec::new();
+    let flush = |run: &mut Vec<&DocxParagraph>,
+                 targets: &mut Vec<Target>,
+                 out: &mut HashMap<Target, ListVisual>| {
+        let visuals = visuals_in(run, numbering);
+        out.extend(targets.drain(..).zip(visuals.into_iter().flatten()));
+        run.clear();
+    };
+    for (i, block) in body.blocks.iter().enumerate() {
+        match block {
+            DocxBlock::Paragraph(p) => {
+                run.push(p);
+                targets.push(Target::Body(i));
+            }
+            DocxBlock::Table(t) => {
+                flush(&mut run, &mut targets, &mut out);
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        let paras: Vec<&DocxParagraph> = cell.paragraphs.iter().collect();
+                        let visuals = visuals_in(&paras, numbering);
+                        out.extend(
+                            (0..cell.paragraphs.len())
+                                .map(|pi| Target::Cell {
+                                    table: i,
+                                    row: r,
+                                    cell: c,
+                                    para: pi,
+                                })
+                                .zip(visuals.into_iter().flatten()),
+                        );
+                    }
+                }
+            }
+            DocxBlock::Image(_) => flush(&mut run, &mut targets, &mut out),
+        }
+    }
+    flush(&mut run, &mut targets, &mut out);
+    out
+}
+
+/// The marker of each paragraph in one run of consecutive paragraphs (`None` for a plain one,
+/// or a list paragraph whose definition the document does not carry).
+fn visuals_in(paras: &[&DocxParagraph], numbering: &DocxNumbering) -> Vec<Option<ListVisual>> {
+    let mut out = Vec::with_capacity(paras.len());
+    // The list being counted (`numId`) and, per level, how many items of it were seen since
+    // the level last restarted.
+    let mut current: Option<u32> = None;
+    let mut counts: Vec<u32> = Vec::new();
+    for p in paras {
+        let Some(num_id) = p.properties.num_id.filter(|n| *n != 0) else {
+            current = None;
+            out.push(None);
+            continue;
+        };
+        let level = p.properties.ilvl.unwrap_or(0);
+        let Some(def) = numbering.level_for(num_id, u32::from(level)) else {
+            current = None;
+            out.push(None);
+            continue;
+        };
+        if current != Some(num_id) {
+            current = Some(num_id);
+            counts.clear();
+        }
+        counts.resize(usize::from(level) + 1, 0);
+        counts[usize::from(level)] += 1;
+        let values: Vec<u32> = counts
+            .iter()
+            .enumerate()
+            .map(|(ilvl, seen)| {
+                let start = numbering
+                    .start_override(num_id, ilvl as u32)
+                    .or_else(|| {
+                        numbering
+                            .level_for(num_id, ilvl as u32)
+                            .and_then(|l| l.start)
+                    })
+                    .unwrap_or(1);
+                start + seen - 1
+            })
+            .collect();
+        let num_fmt = def.num_fmt.as_deref().unwrap_or("decimal");
+        if num_fmt == "none" {
+            out.push(None);
+            continue;
+        }
+        let bullet = num_fmt == "bullet";
+        let marker = if bullet {
+            def.lvl_text
+                .clone()
+                .unwrap_or_else(|| "\u{2022}".to_string())
+        } else {
+            let mask = def
+                .lvl_text
+                .clone()
+                .unwrap_or_else(|| format!("%{}", level + 1));
+            fill_mask(&mask, num_id, &values, numbering)
+        };
+        let ilvl = i32::from(level);
+        let left_tw = p
+            .properties
+            .indent_left
+            .or(def.indent_left)
+            .unwrap_or(LIST_INDENT_BASE + LIST_INDENT_STEP * ilvl);
+        let hanging_tw = if p.properties.indent_first_line.is_some() {
+            0
+        } else {
+            p.properties
+                .indent_hanging
+                .or(def.indent_hanging)
+                .unwrap_or(LIST_HANGING)
+        };
+        out.push(Some(ListVisual {
+            bullet,
+            level,
+            marker,
+            left_tw,
+            hanging_tw,
+        }));
+    }
+    out
+}
+
+/// A `lvlText` mask with its `%N` placeholders filled: N is 1-based and names the level whose
+/// counter (and number format) is used — `%1.%2` renders "2.1".
+fn fill_mask(mask: &str, num_id: u32, values: &[u32], numbering: &DocxNumbering) -> String {
+    let mut out = String::new();
+    let mut chars = mask.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%'
+            && let Some(d) = chars.peek().and_then(|d| d.to_digit(10)).filter(|d| *d > 0)
+        {
+            chars.next();
+            let ilvl = d - 1;
+            let value = values.get(ilvl as usize).copied().unwrap_or(1);
+            let fmt = numbering
+                .level_for(num_id, ilvl)
+                .and_then(|l| l.num_fmt.clone())
+                .unwrap_or_else(|| "decimal".to_string());
+            out.push_str(&format_number(&fmt, value));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A counter in a `numFmt`: the formats Word's lists use, decimal for anything else.
+fn format_number(num_fmt: &str, value: u32) -> String {
+    let letters = |upper: bool| -> String {
+        let mut s = String::new();
+        let mut n = value.max(1);
+        while n > 0 {
+            let letter = (b'a' + ((n - 1) % 26) as u8) as char;
+            s.insert(
+                0,
+                if upper {
+                    letter.to_ascii_uppercase()
+                } else {
+                    letter
+                },
+            );
+            n = (n - 1) / 26;
+        }
+        s
+    };
+    let roman = |upper: bool| -> String {
+        const TABLE: [(u32, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut n = value.max(1);
+        let mut s = String::new();
+        for (v, sym) in TABLE {
+            while n >= v {
+                s.push_str(sym);
+                n -= v;
+            }
+        }
+        if upper { s.to_uppercase() } else { s }
+    };
+    match num_fmt {
+        "lowerLetter" => letters(false),
+        "upperLetter" => letters(true),
+        "lowerRoman" => roman(false),
+        "upperRoman" => roman(true),
+        "decimalZero" => format!("{value:02}"),
+        _ => value.to_string(),
+    }
 }
 
 /// Everything the DOM projection of a run depends on.
