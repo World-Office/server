@@ -27,11 +27,13 @@ web-sys = { version = "0.3", features = [
   "CompositionEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
   "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
   "DomRect", "HtmlImageElement", "HtmlInputElement", "FileList", "File",
-  "Navigator", "Clipboard", "HtmlSelectElement", "HtmlButtonElement", "CssStyleDeclaration",
+  "Navigator", "Clipboard", "ClipboardItem", "HtmlSelectElement", "HtmlButtonElement", "CssStyleDeclaration",
 ] }
 console_error_panic_hook = "0.1"
 wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
 wo-ooxml-ops = { path = "../../../../core/crates/wo-ooxml-ops" }
+# Rich paste: the in-repo HTML parser reads what a web page or Word put on the clipboard.
+wo-html = { path = "../../../../core/crates/wo-html" }
 wo-common = { path = "../../../../core/crates/wo-common" }
 
 [dev-dependencies]

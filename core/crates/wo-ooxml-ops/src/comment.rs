@@ -47,7 +47,7 @@ fn collect_anchor_ids(runs: &[DocxRun], used: &mut Vec<u32>) {
 /// Split the text runs of `runs` at model char offset `offset`, each half keeping the run's
 /// formatting. A run that carries a marker of its own (a comment anchor with text, a field
 /// char) stays whole: its marker must not be duplicated.
-fn split_runs_at(runs: &mut Vec<DocxRun>, offset: usize) {
+pub(super) fn split_runs_at(runs: &mut Vec<DocxRun>, offset: usize) {
     let mut pos = 0usize;
     let mut i = 0usize;
     while i < runs.len() {
