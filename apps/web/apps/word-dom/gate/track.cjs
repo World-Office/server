@@ -73,7 +73,7 @@ async function flow(ctx, check) {
   await page.waitForTimeout(200);
 
   // ── the Review tab has the switch, off by default ───────────────────────────────────────────
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByRole('tab', { name: 'Review', exact: true }).click();
   const sw = await trackSwitch(page);
   // Off by default also means: what is typed while it is off is recorded as nothing.
   await L.placeCaret(page, 0, 0);
@@ -170,12 +170,14 @@ async function flow(ctx, check) {
   await L.press(page, 'Backspace');
   const buf = await L.saveAndReopen(ctx, 'track-saved.docx');
   const reopened = await L.model(ctx);
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByRole('tab', { name: 'Review', exact: true }).click();
   const swAfter = await trackSwitch(page);
   const revsAfter = revisions(reopened);
   const insTextR = revsAfter.filter(([k]) => k === 'Insertion').map(([, , , t]) => t).join('');
   const insR = revsAfter.find(([k, , a]) => k === 'Insertion' && a === 'Anonymous');
-  const delR = revsAfter.find(([k, , , t]) => k === 'Deletion' && t === 'Alpha');
+  // Chromium on Windows selects a double-clicked word WITH its trailing space (the Windows
+  // convention, as in Word); on Linux without. Either is a faithful record of the selection.
+  const delR = revsAfter.find(([k, , , t]) => k === 'Deletion' && (t === 'Alpha' || t === 'Alpha '));
   const xml = L.zipEntry(buf, 'word/document.xml');
   const settings = L.zipEntry(buf, 'word/settings.xml');
   check(
