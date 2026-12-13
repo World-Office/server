@@ -14,4 +14,4 @@ pub mod text;
 
 // Re-export main types for convenience
 pub use model::{EditableDocxBody, EditableModelError, UnderlineTypeFromStr};
-pub use ops::{DocModel, DocOp, DocOpError, ListKind, RunAttrs, WrapMode};
+pub use ops::{DocModel, DocOp, DocOpError, ListKind, PAGE_BREAK, RunAttrs, WrapMode};

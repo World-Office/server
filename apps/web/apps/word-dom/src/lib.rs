@@ -13,7 +13,7 @@ use web_sys::{Element, HtmlElement};
 
 use dom::{
     Caret, DomCtx, ModelRange, Target, caret_dom, caret_range, caret_to_model, count_paras,
-    get_para, reconcile_para, sel_dom, selection_to_model,
+    get_para, page_layout, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, TextAlignment};
@@ -260,13 +260,15 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
     DOM.with(|dom| {
         let mut dom = dom.borrow_mut();
         dom.revision += 1;
-        // Paragraph count changed (Enter / merge, in body or cell), or a block came or went
-        // (a table, a picture): re-render the page — rare, so a caret restore through the
-        // model offset is acceptable here.
+        // Paragraph count changed (Enter / merge, in body or cell), a block came or went (a
+        // table, a picture), or the sheets changed (a page break came, went or moved: the
+        // text after it belongs on another page): re-render the page — rare, so a caret
+        // restore through the model offset is acceptable here.
         let rendered = dom.rendered_paras;
         let blocks = dom.rendered_blocks;
         let body = BODY.with(|b| b.borrow().clone());
-        if rendered != count_paras(&body) || blocks != body.blocks.len() {
+        let layout = page_layout(&body);
+        if rendered != count_paras(&body) || blocks != body.blocks.len() || !dom.lays_out(&layout) {
             dom.render_all(&body);
         } else {
             reconcile_para(&mut dom, &body);
@@ -733,6 +735,13 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
         ev.key().to_ascii_lowercase(),
     );
     if !ctrl {
+        return;
+    }
+    if key == "enter" {
+        // Ctrl+Enter is Word's page break, not a paragraph split: the browser must not turn
+        // it into `insertParagraph`.
+        ev.prevent_default();
+        insert_page_break();
         return;
     }
     match key.as_str() {
@@ -1861,6 +1870,77 @@ fn insert_picture(bytes: Vec<u8>, name: &str) {
     }
 }
 
+/// Insert › Page break, and Ctrl+Enter: Word's page break at the caret, through
+/// `InsertPageBreak` — one op, so Undo takes it back and the text that moved to the new page
+/// returns. The text after the caret — the rest of the paragraph, else the next block —
+/// starts on a new page; at the start of a paragraph an empty paragraph holding the break
+/// stays behind on the current page. The caret lands at the start of that text. A break at
+/// the very end of the document gets an empty paragraph after it (Word always leaves one to
+/// type in), where the caret lands — its own step in the history, like a picture's.
+fn insert_page_break() {
+    let Some(c) = model_caret() else {
+        return;
+    };
+    if matches!(c.target, Target::Cell { .. }) {
+        // A page is a body thing: no page break inside a table cell (Word's rule too).
+        set_status("a page break cannot go inside a table cell");
+        focus_page();
+        return;
+    }
+    let before = selection_before();
+    let para = target_para(c.target);
+    let at_end = c.offset == para_len(c.target);
+    let last = BODY.with(|b| b.borrow().blocks.len() == para + 1);
+    match apply(DocOp::InsertPageBreak {
+        para,
+        char: c.offset,
+    }) {
+        Ok(inv) => {
+            record(inv, before);
+            // Where the text after the break starts: the paragraph after the break when that
+            // is a paragraph, else the first paragraph block after it (past a table or a
+            // picture).
+            let next = BODY.with(|b| {
+                let blocks = &b.borrow().blocks;
+                (para + 1..blocks.len()).find(|i| matches!(blocks[*i], DocxBlock::Paragraph(_)))
+            });
+            let caret_block = next.unwrap_or(para + 1);
+            if at_end && last {
+                // The break ends the document: a paragraph to type in, on the new page.
+                let following = BODY.with(|b| {
+                    get_para(&b.borrow(), Target::Body(para)).map(|p| DocxParagraph {
+                        style_id: p.style_id.clone(),
+                        properties: p.properties.clone(),
+                        ..Default::default()
+                    })
+                });
+                if let Some(new_para) = following {
+                    match apply(DocOp::InsertParagraph {
+                        after: para,
+                        para: new_para,
+                    }) {
+                        Ok(inv) => record(
+                            inv,
+                            Some(caret_range(Caret {
+                                target: Target::Body(para),
+                                offset: c.offset,
+                            })),
+                        ),
+                        Err(e) => set_status(e),
+                    }
+                }
+            }
+            restore_caret(Caret {
+                target: Target::Body(caret_block),
+                offset: 0,
+            });
+            focus_page();
+            set_status("page break");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
 // ── inline-SVG icons: 16×16 paths, stroke currentColor, rendered 18 px ──────────────────────────
 
 const ICON_DOC: &[&str] = &["M3.5 1.5h6l3 3v10h-9z", "M9.5 1.5v3h3"];
@@ -1981,6 +2061,15 @@ const ICON_PICTURE: &[&str] = &[
     "M2.5 3.5h11v9h-11z",
     "M2.5 10.5 6 7l3 3 2-2 2.5 2.5",
     "M11 5.75v.01",
+];
+/// Two pages one above the other, the rule between them dashed: a page break.
+const ICON_PAGE_BREAK: &[&str] = &[
+    "M3.5 1.5h9v3.5h-9z",
+    "M1 8h2.2",
+    "M5.2 8h2.2",
+    "M9.4 8h2.2",
+    "M13.6 8H15",
+    "M3.5 11h9v3.5h-9z",
 ];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
@@ -2691,6 +2780,12 @@ fn PageDom() -> impl IntoView {
                                     view! {
                                         {rbtn("Picture", ICON_PICTURE, move |_| picture_pick(picture_input))}
                                         {hidden_file_input(picture_input, "image/*", picture_chosen)}
+                                    },
+                                )}
+                                {group(
+                                    "Pages",
+                                    view! {
+                                        {rbtn("Page break", ICON_PAGE_BREAK, move |_| insert_page_break())}
                                     },
                                 )}
                             </div>

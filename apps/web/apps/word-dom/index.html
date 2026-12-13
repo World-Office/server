@@ -105,9 +105,13 @@
     .swatch:hover { outline: 2px solid #1a73e8; }
     /* ── the document ──────────────────────────────────────────────────────────────────────── */
     #pages { flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
+    /* The document host: the contenteditable, centred like a sheet of paper. It holds the
+       pages — one .page.sheet per page, stacked with a gap, so a page break starts the text
+       after it on the next page (Rust builds them; there is no pagination yet). */
+    .page { box-sizing: border-box; width: 21cm; margin: 0 auto; outline: none; caret-color: #000; }
     /* A4 at SectPr margins (set inline by Rust from w:pgSz / w:pgMar; these are the OO defaults). */
-    .page { box-sizing: border-box; width: 21cm; min-height: 29.7cm; margin: 0 auto 18px; padding: 2.54cm 3.17cm 2.54cm 3.17cm;
-            background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); outline: none; caret-color: #000; }
+    .page.sheet { box-sizing: border-box; width: auto; min-height: 29.7cm; margin: 0 0 18px; padding: 2.54cm 3.17cm 2.54cm 3.17cm;
+                  background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
     .page p { margin: 0; }
     .page table { border-collapse: collapse; }
     .page td { border: 1px solid #000; padding: 2pt 4pt; min-width: 1.5cm; }
