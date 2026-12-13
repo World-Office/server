@@ -312,6 +312,207 @@ mod tests {
         xml
     }
 
+    /// A one-paragraph DOCX with the given `word/document.xml` and `word/settings.xml`.
+    fn docx_with_document_and_settings(document: &str, settings: &str) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file("_rels/.rels", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+            )
+            .unwrap();
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(document.as_bytes()).unwrap();
+            zip.start_file("word/settings.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(settings.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf
+    }
+
+    fn part_xml(bytes: &[u8], name: &str) -> String {
+        use std::io::Read;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+        let mut xml = String::new();
+        archive.by_name(name).expect(name).read_to_string(&mut xml).unwrap();
+        xml
+    }
+
+    #[test]
+    fn test_roundtrip_tracked_changes_and_the_switch_survive_save_and_reopen() {
+        use crate::model::{DocxBlock, RevisionMarker};
+        // Word's own shape: an insertion is a `<w:ins>` around its runs (text in `w:t`), a
+        // deletion a `<w:del>` around runs whose text is `w:delText`; both carry id/author/
+        // date. Review › Track Changes on is the bare `<w:trackRevisions/>` Word writes.
+        let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Keep </w:t></w:r><w:ins w:id="1" w:author="Ada" w:date="2024-01-01T10:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:id="2" w:author="Ada" w:date="2024-01-02T10:00:00Z"><w:r><w:delText>old</w:delText></w:r></w:del><w:r><w:t> end</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+        let settings = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="708"/><w:trackRevisions/><w:characterSpacingControl w:val="doNotCompress"/></w:settings>"#;
+        let original = docx_with_document_and_settings(document, settings);
+        let read = |bytes: &[u8]| {
+            let doc = crate::OoxmlParser::new().parse(bytes).expect("parses");
+            let body = doc.docx_body.expect("a body");
+            let DocxBlock::Paragraph(p) = &body.blocks[0] else {
+                panic!("expected a paragraph")
+            };
+            (p.runs.clone(), body.settings.clone())
+        };
+        let (runs, parsed_settings) = read(&original);
+        let shape = |runs: &[crate::model::DocxRun]| {
+            runs.iter()
+                .map(|r| match &r.revision {
+                    Some(RevisionMarker::Start(rev)) => format!(
+                        "Start({:?} {} {})",
+                        rev.kind,
+                        rev.id.as_deref().unwrap_or("-"),
+                        rev.author.as_deref().unwrap_or("-")
+                    ),
+                    Some(RevisionMarker::End(kind)) => format!("End({kind:?})"),
+                    None => r.text.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shape(&runs),
+            [
+                "Keep ".to_string(),
+                "Start(Insertion 1 Ada)".to_string(),
+                "new".to_string(),
+                "End(Insertion)".to_string(),
+                "Start(Deletion 2 Ada)".to_string(),
+                "old".to_string(),
+                "End(Deletion)".to_string(),
+                " end".to_string(),
+            ]
+        );
+        assert_eq!(
+            runs[1].revision.as_ref().and_then(|m| match m {
+                RevisionMarker::Start(rev) => rev.date.clone(),
+                _ => None,
+            }),
+            Some("2024-01-01T10:00:00Z".into())
+        );
+        let switch = parsed_settings.as_ref().and_then(|s| s.track_changes);
+        assert_eq!(switch, Some(true), "a bare w:trackRevisions is on");
+
+        // Save: the wrappers are written again around exactly their runs — `w:t` inside the
+        // insertion, `w:delText` inside the deletion — with their metadata; the switch stays.
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&original).expect("parse should succeed");
+        let saved = rt.serialize().expect("serialize should succeed");
+        let xml = document_xml(&saved);
+        assert!(
+            xml.contains(
+                r#"<w:ins w:id="1" w:author="Ada" w:date="2024-01-01T10:00:00Z"><w:r><w:t xml:space="preserve">new</w:t></w:r></w:ins>"#
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                r#"<w:del w:id="2" w:author="Ada" w:date="2024-01-02T10:00:00Z"><w:r><w:delText xml:space="preserve">old</w:delText></w:r></w:del>"#
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1""#), "{xml}");
+        let settings_xml = part_xml(&saved, "word/settings.xml");
+        assert!(settings_xml.contains("<w:trackRevisions/>"), "{settings_xml}");
+        assert!(settings_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{settings_xml}");
+        assert_eq!(read(&saved), (runs.clone(), parsed_settings.clone()));
+
+        // A second open → save leaves everything as it was.
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&saved).expect("re-parse should succeed");
+        let twice = rt.serialize().expect("serialize should succeed");
+        assert_eq!(document_xml(&twice), xml, "second save changed the revisions");
+        assert_eq!(part_xml(&twice, "word/settings.xml"), settings_xml);
+
+        // The switch, written the way an editor's Review › Track Changes does: off takes the
+        // element away and keeps every other setting; on puts the bare element back.
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&saved).expect("parse should succeed");
+        rt.doc
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .docx_body
+            .as_mut()
+            .unwrap()
+            .settings
+            .as_mut()
+            .unwrap()
+            .set_track_changes(false);
+        let off = rt.serialize().expect("serialize should succeed");
+        let off_xml = part_xml(&off, "word/settings.xml");
+        assert!(!off_xml.contains("trackRevisions"), "{off_xml}");
+        assert!(off_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{off_xml}");
+        assert!(off_xml.contains(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#), "{off_xml}");
+        // Off is Word's default: nothing in the file says so, and the model reads it as off.
+        assert_ne!(read(&off).1.and_then(|s| s.track_changes), Some(true));
+
+        // A document that never had the switch (and one that never had a settings part).
+        let plain = docx_with_document_and_settings(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Plain</w:t></w:r></w:p></w:body></w:document>"#,
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:defaultTabStop w:val="708"/></w:settings>"#,
+        );
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&plain).expect("parse should succeed");
+        assert_eq!(read(&plain).1.and_then(|s| s.track_changes), None);
+        rt.doc
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .docx_body
+            .as_mut()
+            .unwrap()
+            .settings
+            .as_mut()
+            .unwrap()
+            .set_track_changes(true);
+        let on = rt.serialize().expect("serialize should succeed");
+        let on_xml = part_xml(&on, "word/settings.xml");
+        assert!(
+            on_xml.contains(r#"<w:trackRevisions/><w:defaultTabStop w:val="708"/>"#),
+            "{on_xml}"
+        );
+        assert_eq!(read(&on).1.and_then(|s| s.track_changes), Some(true));
+        let none = create_minimal_docx();
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&none).expect("parse should succeed");
+        let mut doc = rt.doc.borrow_mut();
+        let body = doc.as_mut().unwrap().docx_body.as_mut().unwrap();
+        assert!(body.settings.is_none());
+        body.settings.get_or_insert_with(Default::default).set_track_changes(true);
+        drop(doc);
+        let made = rt.serialize().expect("serialize should succeed");
+        assert!(part_xml(&made, "word/settings.xml").contains("<w:trackRevisions/>"));
+        assert_eq!(read(&made).1.and_then(|s| s.track_changes), Some(true));
+    }
+
     #[test]
     fn test_roundtrip_keeps_alternate_content_shapes() {
         // Word 2010+ wraps a group / text box in mc:AlternateContent (DrawingML choice, VML

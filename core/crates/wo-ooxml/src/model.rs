@@ -1202,6 +1202,41 @@ impl DocxSettings {
             &format!("{auto_el}{caps_el}"),
         ));
     }
+
+    /// Write the document's Track Changes switch (`w:trackRevisions`, Word's Review › Track
+    /// Changes): on is the bare element Word writes, off takes the element away (Word's
+    /// default, so Word writes nothing for off). The typed field carries the truth for the
+    /// engine AND the verbatim `raw_xml` capture is rewritten to the same element — the
+    /// serializer emits `raw_xml` when present, so a typed write alone never reaches the
+    /// saved file (the hyphenation lesson above). A document without a settings part gets
+    /// one that holds just the switch.
+    pub fn set_track_changes(&mut self, on: bool) {
+        self.track_changes = Some(on);
+        let raw = self.raw_xml.clone().unwrap_or_else(|| {
+            "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"></w:settings>"
+                .to_string()
+        });
+        let stripped = remove_sect_element(&raw, "trackRevisions");
+        self.raw_xml = Some(if on {
+            // CT_Settings orders trackRevisions before documentProtection and defaultTabStop
+            // (the elements most settings parts carry); none present, before the closing tag.
+            insert_settings_before(
+                &stripped,
+                &[
+                    "<w:doNotTrackMoves",
+                    "<w:doNotTrackFormatting",
+                    "<w:documentProtection",
+                    "<w:autoFormatOverride",
+                    "<w:styleLockTheme",
+                    "<w:styleLockQFSet",
+                    "<w:defaultTabStop",
+                ],
+                "<w:trackRevisions/>",
+            )
+        } else {
+            stripped
+        });
+    }
 }
 
 /// Document protection mode (CT_DocProtect, ECMA-376 §17.15.1.30).
@@ -1741,13 +1776,23 @@ fn insert_sect_element(stripped: &str, el: &str) -> String {
 /// block get first pick when present, so the pair lands in the schema's order;
 /// without one, the opening tag is the anchor.
 fn insert_settings_element(raw: &str, els: &str) -> String {
-    for tail in [
-        "<w:consecutiveHyphenLimit",
-        "<w:hyphenationZone",
-        "<w:showEnvelope",
-        "<w:summaryLength",
-        "<w:clickAndTypeStyle",
-    ] {
+    insert_settings_before(
+        raw,
+        &[
+            "<w:consecutiveHyphenLimit",
+            "<w:hyphenationZone",
+            "<w:showEnvelope",
+            "<w:summaryLength",
+            "<w:clickAndTypeStyle",
+        ],
+        els,
+    )
+}
+
+/// The generic half of [`insert_settings_element`]: `els` lands before the first of `tails`
+/// that the fragment carries, else right after the `<w:settings …>` opening tag.
+fn insert_settings_before(raw: &str, tails: &[&str], els: &str) -> String {
+    for tail in tails {
         if let Some(at) = raw.find(tail) {
             return format!("{}{}{}", &raw[..at], els, &raw[at..]);
         }
