@@ -8,12 +8,17 @@
 //! - MergeCells
 //! - SplitCell
 //!
-//! Plus SetCellShading for completeness.
+//! Plus InsertTable / DeleteTable for a whole table, and SetCellShading for completeness.
 
 use super::ops::{DocModel, DocOp, DocOpError};
 use wo_ooxml::model::{
-    DocxBlock, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTableCell, DocxTableRow,
+    DocxBlock, DocxBorder, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
+    DocxTableBorders, DocxTableCell, DocxTableProperties, DocxTableRow,
 };
+
+/// The width a new table's columns share: A4 (11906 twips) less the OOXML default side
+/// margins (1800 twips each) — the text width Word's Insert › Table fills.
+const NEW_TABLE_WIDTH_TWIPS: i32 = 8306;
 
 /// Create a default paragraph
 fn default_paragraph() -> DocxParagraph {
@@ -575,6 +580,114 @@ impl<'a> DocModel<'a> {
             row,
             col,
             hex: old_shading.unwrap_or_default(),
+        })
+    }
+
+    /// Apply InsertTable operation: a `rows` × `cols` grid of empty cells after block
+    /// `after_para`, built the way Word builds one — one empty paragraph per cell, the
+    /// columns sharing the text width (`w:tcW` and a `w:tblGrid` of `w:gridCol`s), single
+    /// borders on every edge (`w:tblBorders`, the "Table Grid" look). The typed properties
+    /// are what the serializer writes for a table it did not capture verbatim.
+    pub fn table_apply_insert_table(
+        &mut self,
+        after_para: usize,
+        rows: u32,
+        cols: u32,
+    ) -> Result<DocOp, DocOpError> {
+        let len = self.body.blocks.len();
+        if after_para >= len {
+            return Err(DocOpError::OutOfRange(format!(
+                "after_para {} (body has {len} blocks)",
+                after_para
+            )));
+        }
+        if rows == 0 || cols == 0 {
+            return Err(DocOpError::Invalid(
+                "a table needs at least one row and one column".to_string(),
+            ));
+        }
+        let (rows, cols) = (rows as usize, cols as usize);
+        // The last column takes the remainder, so the grid adds up to the text width.
+        let col_width = NEW_TABLE_WIDTH_TWIPS / cols as i32;
+        let last_width = NEW_TABLE_WIDTH_TWIPS - col_width * (cols as i32 - 1);
+        let cell = |width: i32| DocxTableCell {
+            paragraphs: vec![default_paragraph()],
+            column_span: 1,
+            row_span: 1,
+            width: Some(width),
+            shading: None,
+            raw_tc_pr: None,
+        };
+        let grid_cols: String = (0..cols)
+            .map(|c| {
+                let w = if c + 1 == cols { last_width } else { col_width };
+                format!("<w:gridCol w:w=\"{w}\"/>")
+            })
+            .collect();
+        let border = || DocxBorder {
+            style: "single".to_string(),
+            size: Some(4),
+            color: Some("auto".to_string()),
+            space: Some(0),
+        };
+        let table = DocxTable {
+            rows: (0..rows)
+                .map(|_| DocxTableRow {
+                    cells: (0..cols)
+                        .map(|c| cell(if c + 1 == cols { last_width } else { col_width }))
+                        .collect(),
+                    height: None,
+                    is_header: false,
+                })
+                .collect(),
+            properties: DocxTableProperties {
+                width: Some(NEW_TABLE_WIDTH_TWIPS),
+                indent: None,
+                alignment: None,
+                borders: Some(DocxTableBorders {
+                    top: Some(border()),
+                    left: Some(border()),
+                    bottom: Some(border()),
+                    right: Some(border()),
+                    inside_h: Some(border()),
+                    inside_v: Some(border()),
+                }),
+            },
+            raw_tbl_pr: None,
+            raw_tbl_grid: Some(format!("<w:tblGrid>{grid_cols}</w:tblGrid>")),
+        };
+        let at = after_para + 1;
+        self.body.blocks.insert(at, DocxBlock::Table(table));
+        Ok(DocOp::DeleteTable { table: at })
+    }
+
+    /// Apply DeleteTable operation: remove the table at block `table`. The inverse is an
+    /// InsertTable of the same size after the block before it — for a table that is the first
+    /// block, after block 0, as `DeleteTableRow` places a deleted first row.
+    pub fn table_apply_delete_table(&mut self, table_idx: usize) -> Result<DocOp, DocOpError> {
+        match self.body.blocks.get(table_idx) {
+            Some(DocxBlock::Table(t)) if t.rows.is_empty() || t.rows[0].cells.is_empty() => {
+                return Err(DocOpError::Invalid(
+                    "cannot take the size of a table without cells".to_string(),
+                ))
+            }
+            Some(DocxBlock::Table(_)) => {}
+            Some(_) | None => return Err(DocOpError::TableIndexOutOfRange(table_idx, 0, 0)),
+        }
+        if self.body.blocks.len() == 1 {
+            return Err(DocOpError::EmptyBody);
+        }
+        let DocxBlock::Table(removed) = self.body.blocks.remove(table_idx) else {
+            unreachable!("checked above")
+        };
+        let (rows, cols) = (
+            removed.rows.len() as u32,
+            removed.rows[0].cells.len() as u32,
+        );
+        Ok(DocOp::InsertTable {
+            after_para: table_idx.saturating_sub(1),
+            rows,
+            cols,
         })
     }
 }
@@ -1206,5 +1319,260 @@ mod tests {
         } else {
             panic!("Expected InsertTableColumn inverse");
         }
+    }
+
+    // ── InsertTable / DeleteTable ───────────────────────────────────────────────────────────
+
+    fn text_body() -> DocxBody {
+        let para = |t: &str| DocxParagraph {
+            runs: vec![DocxRun {
+                text: t.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut body = DocxBody::new();
+        body.blocks = vec![
+            DocxBlock::Paragraph(para("first")),
+            DocxBlock::Paragraph(para("second")),
+            DocxBlock::Paragraph(para("third")),
+        ];
+        body
+    }
+
+    /// `(rows, cells per row, cells that hold exactly one empty paragraph and span one cell)`.
+    fn grid_of(body: &DocxBody, table: usize) -> (usize, usize, usize) {
+        let DocxBlock::Table(t) = &body.blocks[table] else {
+            panic!("expected a table at block {table}");
+        };
+        let cols = t.rows.first().map_or(0, |r| r.cells.len());
+        let empty = t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .filter(|c| {
+                c.column_span == 1
+                    && c.row_span == 1
+                    && c.paragraphs.len() == 1
+                    && c.paragraphs[0].runs.iter().all(|r| r.text.is_empty())
+            })
+            .count();
+        (t.rows.len(), cols, empty)
+    }
+
+    #[test]
+    fn insert_table_puts_an_empty_grid_after_the_block() {
+        let mut body = text_body();
+        let before = body.clone();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertTable {
+                after_para: 1,
+                rows: 3,
+                cols: 3,
+            })
+            .unwrap();
+
+        assert_eq!(inverse, DocOp::DeleteTable { table: 2 });
+        assert_eq!(body.blocks.len(), 4);
+        assert_eq!(
+            grid_of(&body, 2),
+            (3, 3, 9),
+            "3 × 3 empty cells, each one grid cell"
+        );
+        assert!(
+            body.blocks.iter().all(|b| match b {
+                DocxBlock::Table(t) => t
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.cells)
+                    .all(|c| c.width.is_some()),
+                _ => true,
+            }),
+            "every new cell carries its width"
+        );
+        // The paragraphs around the table are untouched, in order.
+        let texts: Vec<String> = body
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p.runs[0].text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["first", "second", "third"]);
+
+        // Word's grid: the text width shared by the columns, single borders everywhere.
+        let DocxBlock::Table(t) = &body.blocks[2] else {
+            panic!("expected table");
+        };
+        assert_eq!(t.properties.width, Some(8306));
+        let widths: Vec<i32> = t.rows[0].cells.iter().map(|c| c.width.unwrap()).collect();
+        assert!(widths.iter().all(|w| *w > 0) && widths.iter().sum::<i32>() == 8306);
+        assert_eq!(
+            t.raw_tbl_grid
+                .as_deref()
+                .map(|g| g.matches("<w:gridCol").count()),
+            Some(3)
+        );
+        let borders = t.properties.borders.as_ref().expect("borders");
+        assert!(borders.top.is_some() && borders.left.is_some() && borders.bottom.is_some());
+        assert!(
+            borders.right.is_some() && borders.inside_h.is_some() && borders.inside_v.is_some()
+        );
+        assert!(
+            t.raw_tbl_pr.is_none(),
+            "typed properties, no verbatim capture"
+        );
+
+        // Undo: the body is exactly what it was.
+        DocModel { body: &mut body }.apply(&inverse).unwrap();
+        assert_eq!(body.blocks, before.blocks);
+    }
+
+    #[test]
+    fn insert_table_undo_redo_round_trip() {
+        let mut body = text_body();
+        let undo_insert = DocModel { body: &mut body }
+            .apply(&DocOp::InsertTable {
+                after_para: 2,
+                rows: 2,
+                cols: 4,
+            })
+            .unwrap();
+        assert_eq!(undo_insert, DocOp::DeleteTable { table: 3 });
+        assert_eq!(grid_of(&body, 3), (2, 4, 8));
+
+        // Undo removes the table; the inverse of THAT puts a grid of the same size back.
+        let redo_insert = DocModel { body: &mut body }.apply(&undo_insert).unwrap();
+        assert_eq!(
+            redo_insert,
+            DocOp::InsertTable {
+                after_para: 2,
+                rows: 2,
+                cols: 4
+            }
+        );
+        assert_eq!(body.blocks.len(), 3);
+        DocModel { body: &mut body }.apply(&redo_insert).unwrap();
+        assert_eq!(body.blocks.len(), 4);
+        assert_eq!(grid_of(&body, 3), (2, 4, 8));
+    }
+
+    #[test]
+    fn insert_table_at_the_end_and_its_errors() {
+        // After the last block: the table closes the document.
+        let mut body = text_body();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertTable {
+                after_para: 2,
+                rows: 1,
+                cols: 1,
+            })
+            .unwrap();
+        assert_eq!(inverse, DocOp::DeleteTable { table: 3 });
+        assert_eq!(grid_of(&body, 3), (1, 1, 1));
+
+        // Past the end, or with no rows / columns: refused, nothing changes.
+        let before = body.clone();
+        for bad in [
+            DocOp::InsertTable {
+                after_para: 4,
+                rows: 2,
+                cols: 2,
+            },
+            DocOp::InsertTable {
+                after_para: 0,
+                rows: 0,
+                cols: 2,
+            },
+            DocOp::InsertTable {
+                after_para: 0,
+                rows: 2,
+                cols: 0,
+            },
+        ] {
+            assert!(DocModel { body: &mut body }.apply(&bad).is_err(), "{bad:?}");
+        }
+        // A paragraph is not a table; the only block cannot go.
+        assert!(DocModel { body: &mut body }
+            .apply(&DocOp::DeleteTable { table: 0 })
+            .is_err());
+        assert_eq!(body.blocks, before.blocks);
+        let mut only = DocxBody::new();
+        only.blocks.push(DocxBlock::Table(create_test_table(2, 2)));
+        assert_eq!(
+            DocModel { body: &mut only }.apply(&DocOp::DeleteTable { table: 0 }),
+            Err(DocOpError::EmptyBody)
+        );
+    }
+
+    #[test]
+    fn insert_table_survives_save_and_reopen() {
+        let mut body = text_body();
+        DocModel { body: &mut body }
+            .apply(&DocOp::InsertTable {
+                after_para: 0,
+                rows: 3,
+                cols: 3,
+            })
+            .unwrap();
+        // Type into the first cell the way the editor does (InCell).
+        DocModel { body: &mut body }
+            .apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::InsertText {
+                    para: 0,
+                    char: 0,
+                    text: "Cell one".into(),
+                }),
+            })
+            .unwrap();
+        let doc = wo_ooxml::model::OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Docx,
+            version: "1.0".into(),
+            content_types: vec![],
+            main_part: Some("word/document.xml".into()),
+            shared_strings: vec![],
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: vec![],
+            docx_body: Some(body.clone()),
+            xlsx_workbook: None,
+        };
+        let bytes = wo_ooxml::OoxmlSerializer::new()
+            .serialize(&doc)
+            .expect("serializes");
+        let reopened = wo_ooxml::OoxmlParser::new()
+            .parse(&bytes)
+            .expect("re-parses")
+            .docx_body
+            .expect("body");
+        assert_eq!(reopened.blocks.len(), 4);
+        assert_eq!(grid_of(&reopened, 1), (3, 3, 8));
+        let DocxBlock::Table(t) = &reopened.blocks[1] else {
+            panic!("expected table");
+        };
+        let text: String = t.rows[0].cells[0].paragraphs[0]
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(text, "Cell one");
+        // The grid, the borders and the cell widths come back verbatim (the parser keeps the
+        // authored tcPr / tblPr / tblGrid), so a second Save writes them again.
+        assert_eq!(
+            t.raw_tbl_grid
+                .as_deref()
+                .map(|g| g.matches("<w:gridCol").count()),
+            Some(3)
+        );
+        assert!(t.raw_tbl_pr.as_deref().unwrap().contains("<w:tblBorders>"));
+        assert_eq!(t.properties.width, Some(8306));
+        assert!(t.rows[0].cells[0]
+            .raw_tc_pr
+            .as_ref()
+            .is_some_and(|tc| tc.raw.contains("<w:tcW w:w=\"2768\"")));
     }
 }

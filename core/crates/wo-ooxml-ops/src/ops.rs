@@ -100,6 +100,21 @@ pub enum DocOp {
     },
 
     // Table operations
+    /// A new table of `rows` × `cols` empty cells after block `after_para` — Word's Insert ›
+    /// Table. The cells are one empty paragraph each, the columns share the text width, and
+    /// the table carries single borders (Word's "Table Grid" look) so it shows as a grid
+    /// where it is laid out. The inverse removes it again.
+    InsertTable {
+        after_para: usize,
+        rows: u32,
+        cols: u32,
+    },
+    /// Remove the table at block `table`. The inverse is an [`DocOp::InsertTable`] of the
+    /// same size at the same place — an empty grid, as `DeleteTableRow`'s inverse is an empty
+    /// row — so the text that was in the table is not carried back.
+    DeleteTable {
+        table: usize,
+    },
     InsertTableRow {
         table: usize,
         after_row: usize,
@@ -229,6 +244,12 @@ impl<'a> DocModel<'a> {
                 end_char,
                 attrs,
             } => self.apply_format_run(*para, *start_char, *end_char, attrs.clone()),
+            DocOp::InsertTable {
+                after_para,
+                rows,
+                cols,
+            } => self.table_apply_insert_table(*after_para, *rows, *cols),
+            DocOp::DeleteTable { table } => self.table_apply_delete_table(*table),
             DocOp::InsertTableRow { table, after_row } => {
                 self.table_apply_insert_row(*table, *after_row)
             }

@@ -279,3 +279,151 @@ fn table_cell_edit_bold_split_undo_and_round_trip() {
     assert_eq!(t.rows[0].cells[1].paragraphs.len(), 1);
     assert!(!t.rows[0].cells[1].paragraphs[0].runs.iter().any(|r| r.bold));
 }
+
+/// Insert › Table: the engine's `InsertTable` lands a Word grid after the caret's paragraph,
+/// typing lands in its first cell through the same `InCell` path the editor drives, the file
+/// Save writes carries the grid (tblGrid, three rows, nine cells, borders), and Undo removes it.
+#[test]
+fn insert_table_types_in_first_cell_and_round_trips() {
+    use std::io::{Cursor, Read};
+
+    let doc = OoxmlParser::new()
+        .parse(FIXTURE_DOCX)
+        .expect("fixture parses");
+    let mut body = doc.docx_body.clone().expect("fixture has a body");
+    let blocks_before = body.blocks.len();
+
+    // 1. Insert a 3 × 3 table after paragraph 0 — what the ribbon's Table picker does.
+    let undo_insert = DocModel { body: &mut body }
+        .apply(&DocOp::InsertTable {
+            after_para: 0,
+            rows: 3,
+            cols: 3,
+        })
+        .unwrap();
+    assert_eq!(undo_insert, DocOp::DeleteTable { table: 1 });
+    assert_eq!(body.blocks.len(), blocks_before + 1);
+    let DocxBlock::Table(t) = &body.blocks[1] else {
+        panic!("expected the new table at block 1");
+    };
+    assert_eq!(t.rows.len(), 3);
+    assert!(t.rows.iter().all(|r| r.cells.len() == 3));
+    assert!(
+        t.rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .all(|c| c.paragraphs.len() == 1
+                && c.paragraphs[0].runs.iter().all(|r| r.text.is_empty())),
+        "every cell is one empty paragraph"
+    );
+    assert_eq!(
+        text_of(&body, 0),
+        text_of(doc.docx_body.as_ref().unwrap(), 0)
+    );
+
+    // 2. Type into the first cell, the way a keystroke there does.
+    DocModel { body: &mut body }
+        .apply(&DocOp::InCell {
+            table: 1,
+            row: 0,
+            cell: 0,
+            op: Box::new(DocOp::InsertText {
+                para: 0,
+                char: 0,
+                text: "Cell one".into(),
+            }),
+        })
+        .unwrap();
+
+    // 3. The file: Word's table — a grid of three columns sharing the text width, single
+    //    borders, three rows of three cells, the typed text in the first one.
+    let out = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".into(),
+        content_types: vec![],
+        main_part: Some("word/document.xml".into()),
+        shared_strings: vec![],
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: vec![],
+        docx_body: Some(body.clone()),
+        xlsx_workbook: None,
+    };
+    let bytes = OoxmlSerializer::new().serialize(&out).expect("serializes");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).expect("a zip package");
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .expect("document.xml")
+        .read_to_string(&mut xml)
+        .unwrap();
+    let typed_at = xml.find("Cell one").expect("the typed cell is in the file");
+    let tbl = xml[..typed_at]
+        .rfind("<w:tbl>")
+        .expect("the table around the typed cell");
+    let ours = &xml[tbl..xml[tbl..].find("</w:tbl>").unwrap() + tbl + "</w:tbl>".len()];
+    assert!(
+        ours.contains(
+            "<w:tblPr><w:tblW w:w=\"8306\" w:type=\"dxa\"/><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:color=\"auto\" w:space=\"0\"/>"
+        ),
+        "the table is as wide as the text and bordered: {ours}"
+    );
+    assert!(ours.contains("<w:insideV w:val=\"single\""), "{ours}");
+    assert!(
+        ours.contains("<w:tblGrid><w:gridCol w:w=\"2768\"/><w:gridCol w:w=\"2768\"/><w:gridCol w:w=\"2770\"/></w:tblGrid>"),
+        "three grid columns share the width: {ours}"
+    );
+    assert_eq!(ours.matches("<w:tr>").count(), 3);
+    assert_eq!(ours.matches("<w:tc>").count(), 9);
+    // Each row: two cells a grid column wide, the last one the remainder.
+    assert_eq!(
+        ours.matches("<w:tcPr><w:tcW w:w=\"2768\" w:type=\"dxa\"/></w:tcPr>")
+            .count(),
+        6,
+        "{ours}"
+    );
+    assert_eq!(
+        ours.matches("<w:tcPr><w:tcW w:w=\"2770\" w:type=\"dxa\"/></w:tcPr>")
+            .count(),
+        3,
+        "{ours}"
+    );
+    assert!(ours.contains("<w:t xml:space=\"preserve\">Cell one</w:t>"));
+    assert_eq!(
+        ours.matches("<w:r></w:r>").count(),
+        8,
+        "the other cells stay empty"
+    );
+
+    // 4. Re-open: the grid, its borders and the typed cell come back.
+    let reopened = OoxmlParser::new().parse(&bytes).expect("re-parses");
+    let body2 = reopened.docx_body.unwrap();
+    assert_eq!(body2.blocks.len(), blocks_before + 1);
+    let DocxBlock::Table(t2) = &body2.blocks[1] else {
+        panic!("expected the table at block 1 after re-parse");
+    };
+    assert_eq!(t2.rows.len(), 3);
+    assert_eq!(
+        t2.rows[0].cells[0].paragraphs[0]
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<String>(),
+        "Cell one"
+    );
+    assert_eq!(
+        t2.raw_tbl_grid
+            .as_deref()
+            .map(|g| g.matches("<w:gridCol").count()),
+        Some(3)
+    );
+    assert!(t2.raw_tbl_pr.as_deref().unwrap().contains("<w:tblBorders>"));
+
+    // 5. Undo: the document is exactly what it was.
+    DocModel { body: &mut body }.apply(&undo_insert).unwrap();
+    assert_eq!(body.blocks.len(), blocks_before);
+    assert_eq!(
+        text_of(&body, 0),
+        text_of(doc.docx_body.as_ref().unwrap(), 0)
+    );
+}
