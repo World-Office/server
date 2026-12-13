@@ -13,13 +13,14 @@ use web_sys::{Element, HtmlElement};
 
 use dom::{
     Caret, DomCtx, ModelRange, Target, caret_dom, caret_range, caret_to_model, count_paras,
-    get_para, page_layout, reconcile_para, sel_dom, selection_to_model,
+    get_para, layout_comments, page_layout, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, SectPrGeometry, TextAlignment,
+    Comment, DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, SectPrGeometry, TextAlignment,
 };
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
+use wo_ooxml_ops::next_comment_id;
 use wo_ooxml_ops::{
     DocModel, DocOp, ListKind, MarginPreset, Orientation, PageSetup, PaperSize, RunAttrs, WrapMode,
 };
@@ -103,6 +104,19 @@ thread_local! {
     /// the found item (so does this dialog). Re-checked against the model before use: the
     /// document may have moved since.
     static FIND_SEL: RefCell<Option<FindHit>> = const { RefCell::new(None) };
+    /// Review › Comments: the comment margin beside the page is shown (Word's default).
+    static COMMENTS_SHOWN: RwSignal<bool> = RwSignal::new(true);
+    /// Review › Spell check: the browser marks misspelt words in the document area (on by
+    /// default — the `spellcheck` attribute of the page).
+    static SPELL_CHECK: RwSignal<bool> = RwSignal::new(true);
+    /// The New comment box is open: a small window beside the selection where the comment is
+    /// typed; Post (or Enter) adds it, Discard (or Escape) drops it.
+    static COMMENT_EDITOR: RwSignal<bool> = RwSignal::new(false);
+    /// The selection the New comment is about — remembered when the box opens, so it
+    /// survives the box taking the focus.
+    static COMMENT_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
+    /// Where the New comment box sits: the top of the selection it is about (viewport px).
+    static COMMENT_POS: RwSignal<f64> = RwSignal::new(150.0);
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -186,8 +200,12 @@ enum Tab {
     Home,
     Insert,
     Layout,
+    Review,
     View,
 }
+
+/// Who a new comment is by — the editor has no signed-in user; Word writes the user's name.
+const COMMENT_AUTHOR: &str = "Anonymous";
 
 fn target_para(target: Target) -> usize {
     match target {
@@ -272,6 +290,10 @@ fn init_signals() {
     let _ = find_open();
     let _ = find_count();
     let _ = layout();
+    let _ = comments_shown();
+    let _ = spell_check();
+    let _ = comment_editor_open();
+    let _ = comment_pos();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
@@ -304,6 +326,9 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
                 dom.apply_page_geometry(&body);
             }
         }
+        // The comment cards sit beside their paragraphs: a paragraph that moved, grew a
+        // comment or lost one moves its card.
+        layout_comments(&dom, &body);
     });
     refresh_words();
     refresh_caret_format();
@@ -1131,6 +1156,15 @@ fn attach_editing_listeners(page: &Element) {
     doc.add_event_listener_with_callback("selectionchange", sc.as_ref().unchecked_ref())
         .ok();
     sc.forget();
+    // A resized window reflows the page: the comment cards follow their paragraphs.
+    let rz = Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(|_: web_sys::Event| {
+        relayout_comments();
+    }));
+    web_sys::window()
+        .unwrap()
+        .add_event_listener_with_callback("resize", rz.as_ref().unchecked_ref())
+        .ok();
+    rz.forget();
 }
 
 // ── the application window chrome ───────────────────────────────────────────────────────────────
@@ -1222,6 +1256,22 @@ fn find_open() -> bool {
 
 fn find_count() -> String {
     FIND_COUNT.with(|c| c.get())
+}
+
+fn comments_shown() -> bool {
+    COMMENTS_SHOWN.with(|c| c.get())
+}
+
+fn spell_check() -> bool {
+    SPELL_CHECK.with(|c| c.get())
+}
+
+fn comment_editor_open() -> bool {
+    COMMENT_EDITOR.with(|c| c.get())
+}
+
+fn comment_pos() -> f64 {
+    COMMENT_POS.with(|c| c.get())
 }
 
 /// The formatting at the caret, as a `CaretFmt` for the ribbon's live state: the run at the
@@ -1355,6 +1405,7 @@ fn set_tab(t: Tab) {
     // A popup belongs to the tab it opened on; its button is gone with the tab.
     PALETTE.with(|p| p.set(false));
     PICKER.with(|p| p.set(false));
+    COMMENT_EDITOR.with(|c| c.set(false));
 }
 
 /// Zoom by a step; 50–250 % like Word's status-bar control.
@@ -2362,6 +2413,16 @@ fn on_window_keydown(ev: web_sys::KeyboardEvent) {
         open_find_dialog();
         return;
     }
+    if ctrl && ev.alt_key() && key == "m" {
+        ev.prevent_default();
+        new_comment();
+        return;
+    }
+    if comment_editor_open() && key == "escape" {
+        ev.prevent_default();
+        discard_comment();
+        return;
+    }
     if !find_open() {
         return;
     }
@@ -2463,6 +2524,264 @@ fn find_dialog() -> AnyView {
                     on:click=move |_| close_find_dialog()
                 >
                     Close
+                </button>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+// ── Review: comments in the margin, New comment, Spell check ─────────────────────────────────
+
+/// Review › Comments: show / hide the comment margin. Showing it lays the cards out again
+/// (a hidden margin measures no card, so the stacking waited for this).
+fn toggle_comments() {
+    let shown = !comments_shown();
+    COMMENTS_SHOWN.with(|c| c.set(shown));
+    set_status(if shown {
+        "comments shown"
+    } else {
+        "comments hidden"
+    });
+    if shown {
+        relayout_comments();
+    }
+}
+
+/// Review › Spell check: the page's `spellcheck` attribute on or off — the browser marks
+/// misspelt words in the document area while it is on.
+fn toggle_spell_check() {
+    let on = !spell_check();
+    SPELL_CHECK.with(|c| c.set(on));
+    set_status(if on {
+        "spell check on"
+    } else {
+        "spell check off"
+    });
+}
+
+/// Lay the comment cards out beside the page as it is now (after a resize, or when the
+/// margin is shown again).
+fn relayout_comments() {
+    let body = BODY.with(|b| b.borrow().clone());
+    DOM.with(|dom| {
+        let dom = dom.borrow();
+        if dom.page.is_some() {
+            layout_comments(&dom, &body);
+        }
+    });
+}
+
+/// The New comment box's text box (always mounted, hidden while closed).
+fn comment_input() -> Option<web_sys::HtmlInputElement> {
+    web_sys::window()?
+        .document()?
+        .get_element_by_id("comment-text")?
+        .dyn_into()
+        .ok()
+}
+
+/// The top of the live selection in the viewport — where the New comment box opens; the
+/// top of the page's first line when there is nothing to measure.
+fn selection_top() -> Option<f64> {
+    let sel = web_sys::window()?.get_selection().ok().flatten()?;
+    if sel.range_count() == 0 {
+        return None;
+    }
+    let r = sel.get_range_at(0).ok()?;
+    let rect = r.get_bounding_client_rect();
+    match rect.height() > 0.0 {
+        true => Some(rect.top()),
+        false => None,
+    }
+}
+
+/// Review › New comment (Ctrl+Alt+M): the comment is about the selection — the live one,
+/// else the one the button remembered when it was pressed. Without a selected range there
+/// is nothing to anchor the comment to. The box opens beside the selection, ready to type.
+fn new_comment() {
+    let mut rng = selection_before();
+    let live = matches!(&rng, Some(dom::ModelRange::Within { start, end, .. }) if end > start);
+    if !live {
+        rng = COMMENT_SEL.with(|c| c.borrow().clone());
+    }
+    let Some(dom::ModelRange::Within { target, start, end }) = rng else {
+        set_status("select the text to comment on first");
+        return;
+    };
+    let (s, e) = (start.min(end), start.max(end));
+    if s >= e {
+        set_status("select the text to comment on first");
+        return;
+    }
+    COMMENT_SEL.with(|c| {
+        *c.borrow_mut() = Some(dom::ModelRange::Within {
+            target,
+            start: s,
+            end: e,
+        })
+    });
+    let viewport = web_sys::window()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(900.0);
+    let top = selection_top()
+        .unwrap_or(150.0)
+        .clamp(120.0, (viewport - 170.0).max(120.0));
+    COMMENT_POS.with(|p| p.set(top));
+    COMMENT_EDITOR.with(|c| c.set(true));
+    if let Some(input) = comment_input() {
+        input.set_value("");
+        input.focus().ok();
+    }
+}
+
+/// ISO-8601 now, as `w:date` of a comment carries it.
+fn now_iso() -> String {
+    String::from(js_sys::Date::new_0().to_iso_string())
+}
+
+/// Post the typed comment: one `DocOp::AddComment` fences the remembered selection with the
+/// comment's range markers and lists the entry for `word/comments.xml` — one history step,
+/// so Undo takes the whole comment back. The selection comes back, the margin shows the new
+/// card (shown again if it was hidden), and the document has the focus.
+fn post_comment() {
+    let text = comment_input()
+        .map(|i| i.value().trim().to_string())
+        .unwrap_or_default();
+    if text.is_empty() {
+        set_status("type the comment first");
+        return;
+    }
+    let before = COMMENT_SEL.with(|c| c.borrow().clone());
+    let Some(dom::ModelRange::Within { target, start, end }) = before.clone() else {
+        set_status("select the text to comment on first");
+        close_comment_editor();
+        return;
+    };
+    let (s, e) = (start.min(end), start.max(end));
+    let comment = Comment {
+        id: next_comment_id(&BODY.with(|b| b.borrow().clone())),
+        author: COMMENT_AUTHOR.to_string(),
+        date: now_iso(),
+        text,
+        resolved: false,
+        parent_id: None,
+    };
+    let id = comment.id.clone();
+    match apply(wrap_op(
+        target,
+        DocOp::AddComment {
+            para: target_para(target),
+            start_char: s,
+            end_char: e,
+            comment,
+        },
+    )) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            set_status(format!("comment {id} added"));
+        }
+        Err(e) => set_status(e),
+    }
+    close_comment_editor();
+    // The user just wrote it: the margin shows it, even if it was hidden.
+    COMMENTS_SHOWN.with(|c| c.set(true));
+    relayout_comments();
+    focus_page();
+}
+
+/// Drop the comment being typed: the box closes, the selection comes back.
+fn discard_comment() {
+    close_comment_editor();
+    restore_selection(COMMENT_SEL.with(|c| c.borrow().clone()));
+    focus_page();
+    set_status("comment discarded");
+}
+
+fn close_comment_editor() {
+    COMMENT_EDITOR.with(|c| c.set(false));
+    if let Some(input) = comment_input() {
+        input.set_value("");
+    }
+}
+
+/// The New comment box's keys: Enter posts, Escape discards.
+fn comment_keydown(ev: web_sys::KeyboardEvent) {
+    match ev.key().as_str() {
+        "Enter" => {
+            ev.prevent_default();
+            post_comment();
+        }
+        "Escape" => {
+            ev.prevent_default();
+            discard_comment();
+        }
+        _ => {}
+    }
+}
+
+/// Mousedown on the New comment box must not take the document's selection away, except on
+/// its text box, which takes the focus to be typed into.
+fn comment_editor_mousedown(ev: web_sys::MouseEvent) {
+    let is_input = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .is_some();
+    if !is_input {
+        ev.prevent_default();
+    }
+}
+
+/// The New comment box: Word's small window beside the selection — the text, Post, Discard.
+/// Plain DOM like the Find dialog; always mounted so it focuses synchronously when it opens.
+fn comment_editor() -> AnyView {
+    // The box takes the keyboard the moment it shows: the class that opens it is a reactive
+    // update that lands after the click, so the focus follows it (an effect runs after the
+    // render effects — a hidden input cannot take the focus).
+    Effect::new(move |_| {
+        if comment_editor_open()
+            && let Some(input) = comment_input()
+        {
+            input.focus().ok();
+        }
+    });
+    view! {
+        <div
+            class="comment-editor"
+            role="dialog"
+            aria-label="New comment"
+            class:closed=move || !comment_editor_open()
+            style=move || format!("top: {:.0}px;", comment_pos())
+            on:mousedown=comment_editor_mousedown
+        >
+            <div class="ce-title">"New comment"</div>
+            <input
+                id="comment-text"
+                class="ce-box"
+                type="text"
+                placeholder="Type your comment"
+                aria-label="Comment text"
+                autocomplete="off"
+                on:keydown=comment_keydown
+            />
+            <div class="ce-actions">
+                <button
+                    id="comment-post"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| post_comment()
+                >
+                    "Post"
+                </button>
+                <button
+                    id="comment-discard"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| discard_comment()
+                >
+                    "Discard"
                 </button>
             </div>
         </div>
@@ -2600,6 +2919,9 @@ const ICON_PORTRAIT: &[&str] = &["M4.5 1.5h7v13h-7z"];
 const ICON_LANDSCAPE: &[&str] = &["M1.5 4.5h13v7h-13z"];
 const ICON_A4: &[&str] = &["M4.5 1.5h7v13h-7z", "M6 5h4", "M6 7.5h4", "M6 10h2.5"];
 const ICON_LETTER: &[&str] = &["M4.5 1.5h7v13h-7z", "M8.5 4h2v2h-2z", "M6 9h4", "M6 11.5h3"];
+const ICON_COMMENTS: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z"];
+const ICON_NEW_COMMENT: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z", "M8 5.5v3", "M6.5 7h3"];
+const ICON_SPELL_CHECK: &[&str] = &["M2 4h7", "M2 8h5", "M2 12h6", "M9.5 11.5l2 2 3.5-4"];
 const ICON_PAGE_BREAK: &[&str] = &[
     "M3.5 1.5h9v3.5h-9z",
     "M1 8h2.2",
@@ -2702,6 +3024,31 @@ fn rbtn_toggle_icon(
             on:click=on_click
         >
             {svg_icon(icon)}
+        </button>
+    }
+    .into_any()
+}
+
+/// A ribbon switch (Review › Comments, Spell check): a command that is on or off — `role="switch"`
+/// with `aria-checked`, the pressed face while it is on, like Word's show/hide toggles.
+fn rbtn_switch(
+    name: &'static str,
+    icon: &'static [&'static str],
+    on: impl Fn() -> bool + Send + Copy + 'static,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> AnyView {
+    view! {
+        <button
+            class="rbtn switch"
+            class:pressed=move || on()
+            role="switch"
+            aria-checked=move || on().to_string()
+            aria-label=name
+            title=name
+            on:click=on_click
+        >
+            {svg_icon(icon)}
+            <span class="lbl">{name}</span>
         </button>
     }
     .into_any()
@@ -3115,9 +3462,38 @@ fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
     .into_any()
 }
 
+/// The Review tab: the comment margin (Comments), New comment, and the spell check of the
+/// document area.
+fn review_panel() -> AnyView {
+    view! {
+        <div class="panel" id="panel-review" role="tabpanel" aria-label="Review">
+            {group(
+                "Show",
+                view! {
+                    {rbtn_switch("Comments", ICON_COMMENTS, comments_shown, move |_| toggle_comments())}
+                },
+            )}
+            {group(
+                "New",
+                view! {
+                    {rbtn("New comment", ICON_NEW_COMMENT, move |_| new_comment())}
+                },
+            )}
+            {group(
+                "Proofing",
+                view! {
+                    {rbtn_switch("Spell check", ICON_SPELL_CHECK, spell_check, move |_| toggle_spell_check())}
+                },
+            )}
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 fn PageDom() -> impl IntoView {
     let page = NodeRef::<leptos::html::Div>::new();
+    let margin = NodeRef::<leptos::html::Div>::new();
     let open_input = NodeRef::<leptos::html::Input>::new();
     let open_pick = move |_| {
         if let Some(input) = open_input.get() {
@@ -3141,6 +3517,13 @@ fn PageDom() -> impl IntoView {
                     dom.render_all(&body);
                 }
             });
+            // The comment margin is the page's sibling: laid out once the page is rendered.
+            if let Some(m) = margin.get()
+                && let Ok(m) = m.dyn_into::<Element>()
+            {
+                DOM.with(|dom| dom.borrow_mut().margin = Some(m));
+            }
+            relayout_comments();
             // Opening the editor puts the user into the document, ready to type.
             focus_target.unchecked_ref::<HtmlElement>().focus().ok();
             caret_dom(
@@ -3169,6 +3552,7 @@ fn PageDom() -> impl IntoView {
                     {ribbon_tab(Tab::Home, "Home")}
                     {ribbon_tab(Tab::Insert, "Insert")}
                     {ribbon_tab(Tab::Layout, "Layout")}
+                    {ribbon_tab(Tab::Review, "Review")}
                     {ribbon_tab(Tab::View, "View")}
                 </div>
                 <div class="quick">
@@ -3364,6 +3748,7 @@ fn PageDom() -> impl IntoView {
                         }
                         .into_any()
                     }
+                    Tab::Review => review_panel(),
                     Tab::View => {
                         view! {
                             <div class="panel" id="panel-view" role="tabpanel" aria-label="View">
@@ -3385,13 +3770,23 @@ fn PageDom() -> impl IntoView {
         <div id="pages">
             // THE page: a contenteditable div. `on:beforeinput` is the editing path; the
             // browser's own mutation is always cancelled (`prevent_default` in the handler).
-            // The zoom control scales it (style: zoom), as in every office window.
+            // The zoom control scales it (style: zoom), as in every office window. The
+            // browser's spell marking follows Review › Spell check.
             <div
                 class="page"
                 contenteditable="true"
-                spellcheck="false"
+                spellcheck=move || spell_check().to_string()
                 style:zoom=move || format!("{}%", zoom_pct())
                 node_ref=page
+            ></div>
+            // The comment margin beside the page (outside the editable page, so its text is
+            // never document text): one card per comment, built by Rust from the model.
+            <div
+                class="comments-margin"
+                id="comments-margin"
+                aria-label="Comments"
+                class:hidden=move || !comments_shown()
+                node_ref=margin
             ></div>
         </div>
         // The status bar: what the document is now — its word count — and the zoom control.
@@ -3413,6 +3808,8 @@ fn PageDom() -> impl IntoView {
         // The Find and Replace dialog (Ctrl+H): a floating window over the page, closed by
         // default (`.closed` = display:none).
         {find_dialog()}
+        // The New comment box (Review › New comment), closed by default.
+        {comment_editor()}
     }
 }
 
