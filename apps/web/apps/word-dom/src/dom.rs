@@ -84,6 +84,9 @@ pub struct DomCtx {
     /// Every rendered `<p>` (body and table-cell) keyed by its model target.
     pub paras: HashMap<Target, Element>,
     pub rendered_paras: usize,
+    /// The block count the page was rendered from — a block that comes or goes without a
+    /// paragraph (a picture) still needs the full render that renumbers `data-block`.
+    pub rendered_blocks: usize,
     pub revision: u64,
 }
 
@@ -143,6 +146,7 @@ impl DomCtx {
             page.append_child(&el).ok();
         }
         self.rendered_paras = self.paras.len();
+        self.rendered_blocks = body.blocks.len();
         self.revision += 1;
     }
 

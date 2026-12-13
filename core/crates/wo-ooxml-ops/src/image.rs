@@ -20,22 +20,11 @@ impl<'a> DocModel<'a> {
             )));
         }
 
-        let wrap_mode_str = match wrap {
-            WrapMode::Inline => "inline",
-            WrapMode::Square => "square",
-            WrapMode::Tight => "tight",
-            WrapMode::Through => "through",
-            WrapMode::TopBottom => "topBottom",
-            WrapMode::Behind => "behind",
-            WrapMode::InFront => "inFront",
-        }
-        .to_string();
-
         let image = DocxImage {
             bytes,
             width_emu,
             height_emu,
-            wrap_mode: wrap_mode_str,
+            wrap_mode: wrap.as_name().to_string(),
             float: None,
         };
 
@@ -153,6 +142,114 @@ mod tests {
             }
             _ => panic!("Expected Paragraph block at position 3"),
         }
+    }
+
+    fn text_of(body: &DocxBody, i: usize) -> &str {
+        match &body.blocks[i] {
+            DocxBlock::Paragraph(p) => p.runs[0].text.as_str(),
+            other => panic!("expected a paragraph at {i}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_insert_image_inverse_takes_the_picture_out_and_redo_brings_it_back() {
+        let mut body = DocxBody::new();
+        body.push_paragraph(create_test_paragraph("First"));
+        body.push_paragraph(create_test_paragraph("Second"));
+        body.push_paragraph(create_test_paragraph("Third"));
+
+        let image_bytes = vec![0x89, b'P', b'N', b'G', 7, 8, 9];
+        let inverse = DocModel { body: &mut body }
+            .image_apply_insert(
+                1,
+                image_bytes.clone(),
+                120 * 9525,
+                80 * 9525,
+                WrapMode::Square,
+            )
+            .unwrap();
+
+        // Undo: the inverse is a DeleteParagraph of the image block — it must be appliable,
+        // and its own inverse carries the picture back.
+        let redo = match (DocModel { body: &mut body }).apply(&inverse) {
+            Ok(op @ DocOp::InsertImage { .. }) => {
+                let summary = match &op {
+                    DocOp::InsertImage {
+                        after_para,
+                        bytes,
+                        width_emu,
+                        height_emu,
+                        wrap,
+                    } => (*after_para, bytes.clone(), *width_emu, *height_emu, *wrap),
+                    other => panic!("expected an InsertImage inverse, got {other:?}"),
+                };
+                assert_eq!(
+                    summary,
+                    (
+                        1,
+                        image_bytes.clone(),
+                        120 * 9525,
+                        80 * 9525,
+                        WrapMode::Square
+                    )
+                );
+                op
+            }
+            other => panic!("expected an InsertImage inverse, got {other:?}"),
+        };
+        assert!(matches!(inverse, DocOp::DeleteParagraph { para: 2 }));
+        assert_eq!(body.blocks.len(), 3);
+        assert_eq!(text_of(&body, 0), "First");
+        assert_eq!(text_of(&body, 1), "Second");
+        assert_eq!(text_of(&body, 2), "Third");
+
+        // Redo: the picture is back where it was, byte for byte, at its size, with its wrap.
+        let redo_inverse = DocModel { body: &mut body }.apply(&redo).unwrap();
+        assert!(matches!(redo_inverse, DocOp::DeleteParagraph { para: 2 }));
+        assert_eq!(body.blocks.len(), 4);
+        match &body.blocks[2] {
+            DocxBlock::Image(img) => {
+                assert_eq!(img.bytes, image_bytes);
+                assert_eq!(img.width_emu, 120 * 9525);
+                assert_eq!(img.height_emu, 80 * 9525);
+                assert_eq!(img.wrap_mode, "square");
+            }
+            _ => panic!("Expected Image block at position 2"),
+        }
+    }
+
+    #[test]
+    fn test_insert_image_at_the_end_undo_redo() {
+        let mut body = DocxBody::new();
+        body.push_paragraph(create_test_paragraph("Only"));
+
+        let inverse = DocModel { body: &mut body }
+            .image_apply_insert(0, vec![1, 2, 3], 9525, 9525, WrapMode::Inline)
+            .unwrap();
+        assert_eq!(body.blocks.len(), 2);
+        let redo = DocModel { body: &mut body }.apply(&inverse).unwrap();
+        assert_eq!(body.blocks.len(), 1);
+        assert!(matches!(&body.blocks[0], DocxBlock::Paragraph(_)));
+        DocModel { body: &mut body }.apply(&redo).unwrap();
+        assert_eq!(body.blocks.len(), 2);
+        assert!(matches!(&body.blocks[1], DocxBlock::Image(_)));
+    }
+
+    #[test]
+    fn test_wrap_mode_round_trips_through_its_name() {
+        for (mode, name) in [
+            (WrapMode::Inline, "inline"),
+            (WrapMode::Square, "square"),
+            (WrapMode::Tight, "tight"),
+            (WrapMode::Through, "through"),
+            (WrapMode::TopBottom, "topBottom"),
+            (WrapMode::Behind, "behind"),
+            (WrapMode::InFront, "inFront"),
+        ] {
+            assert_eq!(mode.as_name(), name);
+            assert_eq!(WrapMode::from_name(name), mode);
+        }
+        assert_eq!(WrapMode::from_name("something else"), WrapMode::Inline);
     }
 
     #[test]

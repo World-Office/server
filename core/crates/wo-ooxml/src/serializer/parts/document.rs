@@ -26,6 +26,80 @@ pub(crate) fn strip_hf_refs(sect_pr: &str) -> String {
     out
 }
 
+/// An image block's picture as the package carries it: the part its bytes go into
+/// (`word/media/imageN.<ext>`), the relationship id its `<a:blip r:embed>` names, and the bytes.
+pub(super) struct ImagePart<'a> {
+    pub name: String,
+    pub rid: String,
+    pub bytes: &'a [u8],
+}
+
+/// The relationship ids `build_document_rels` writes itself — an image part's id must not
+/// collide with one of them.
+const FIXED_REL_IDS: [&str; 7] = [
+    "rId1", "rIdHdr", "rIdFtr", "rIdFtn", "rIdCmt", "rIdCmtEx", "rIdNum",
+];
+
+/// Every image block of the body, in order, with the part name and relationship id the
+/// package gives it — the same names wherever the package writes them (document.xml, its
+/// relationships, the content types, the zip). `word/media/imageN` numbers continue after the
+/// document's own media parts; an id never collides with a relationship the document has.
+pub(super) fn image_parts(body: &DocxBody) -> Vec<ImagePart<'_>> {
+    let media_number = |name: &str| {
+        name.rsplit('/')
+            .next()
+            .and_then(|f| f.strip_prefix("image"))
+            .and_then(|f| f.split('.').next())
+            .and_then(|n| n.parse::<u32>().ok())
+    };
+    let mut numbers: Vec<u32> = body
+        .media
+        .iter()
+        .filter_map(|m| media_number(&m.name))
+        .collect();
+    let mut ids: Vec<String> = body
+        .image_rels
+        .iter()
+        .chain(&body.hyperlink_rels)
+        .map(|r| r.id.clone())
+        .collect();
+    ids.extend(FIXED_REL_IDS.iter().map(|s| s.to_string()));
+    let mut out = Vec::new();
+    for block in &body.blocks {
+        if let DocxBlock::Image(img) = block {
+            let mut n = 1;
+            while numbers.contains(&n) {
+                n += 1;
+            }
+            numbers.push(n);
+            let mut k = 1;
+            while ids.contains(&format!("rIdImg{k}")) {
+                k += 1;
+            }
+            let rid = format!("rIdImg{k}");
+            ids.push(rid.clone());
+            out.push(ImagePart {
+                name: format!("word/media/image{n}.{}", image_extension(&img.bytes)),
+                rid,
+                bytes: &img.bytes,
+            });
+        }
+    }
+    out
+}
+
+/// The file extension (and so the content type) of a picture's bytes, by its signature;
+/// `bin` for bytes that are no picture the package knows.
+pub(super) fn image_extension(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xFF, 0xD8, ..] => "jpeg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'B', b'M', ..] => "bmp",
+        _ => "bin",
+    }
+}
+
 impl OoxmlSerializer {
     pub(crate) fn build_document_xml(&self, doc: &OoxmlDocument) -> String {
         let mut xml = String::new();
@@ -51,6 +125,7 @@ impl OoxmlSerializer {
                 .iter()
                 .filter(|w| w.start <= w.end && w.end < body.blocks.len())
                 .collect();
+            let mut images = image_parts(body).into_iter();
             for (i, block) in body.blocks.iter().enumerate() {
                 for w in valid_wraps.iter().filter(|w| w.start == i) {
                     xml.push_str("<w:sdt>");
@@ -67,61 +142,12 @@ impl OoxmlSerializer {
                         xml.push_str(&self.serialize_table(table));
                     }
                     DocxBlock::Image(image) => {
-                        // Serialize image as a w:drawing block with wp:inline or wp:anchor
-                        const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-
-                        let emu_to_twips = |emu: u32| -> u32 {
-                            // Convert EMUs to twips: EMU / 360000 = inches, inches * 1440 = twips
-                            // But for simplicity in serialization, we can use the EMU values directly
-                            // in the extent attributes, as they're typically stored as EMUs.
-                            emu
-                        };
-
-                        if let Some(ref float) = image.float {
-                            // Floating image: use wp:anchor
-                            xml.push_str(&format!(
-                                r#"<w:drawing><wp:anchor xmlns:wp="{}" distT="0" distB="0" distL="0" distR="0" simplePos="false" relativeHeight="0" behindDoc="false" locked="false" layoutInCell="true" allowOverlap="false">"#,
-                                WP_NS
-                            ));
-                            xml.push_str(r#"<wp:simplePos x="0" y="0"/>"#);
-                            xml.push_str(&format!(
-                                r#"<wp:positionH relativeFrom="page">{}</wp:positionH>"#,
-                                if float.align == "left" {
-                                    "<wp:posOffset>0</wp:posOffset>"
-                                } else {
-                                    "<wp:align>right</wp:align>"
-                                }
-                            ));
-                            xml.push_str(r#"<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>"#);
-                            xml.push_str(&format!(
-                                r#"<wp:extent cx="{}" cy="{}"/>"#,
-                                emu_to_twips(image.width_emu),
-                                emu_to_twips(image.height_emu)
-                            ));
-                            xml.push_str(
-                                r#"<wp:effectExtent l="0" t="0" r="0" b="0"/></wp:anchor>"#,
-                            );
-                            // Add a simple graphic element (minimal)
-                            // In a real implementation, this would include the full graphic with blip
-                            xml.push_str(r#"<w:graphic xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"></w:graphicData></w:graphic>"#);
-                            xml.push_str("</w:drawing>");
-                        } else {
-                            // Inline image: use wp:inline
-                            xml.push_str(&format!(
-                                r#"<w:drawing><wp:inline xmlns:wp="{}" distT="0" distB="0" distL="0" distR="0">"#,
-                                WP_NS
-                            ));
-                            xml.push_str(&format!(
-                                r#"<wp:extent cx="{}" cy="{}"/>"#,
-                                emu_to_twips(image.width_emu),
-                                emu_to_twips(image.height_emu)
-                            ));
-                            xml.push_str(
-                                r#"<wp:effectExtent l="0" t="0" r="0" b="0"/></wp:inline>"#,
-                            );
-                            xml.push_str(r#"<w:graphic xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"></w:graphicData></w:graphic>"#);
-                            xml.push_str("</w:drawing>");
-                        }
+                        // A picture is a paragraph with one run carrying the drawing — the
+                        // `w:drawing` of a `w:body` child is not schema-valid. The parts
+                        // (media, relationship) come from `image_parts`, in step with the
+                        // blocks; a package without the part still writes the picture.
+                        let part = images.next();
+                        xml.push_str(&Self::image_paragraph_xml(image, part.as_ref()));
                     }
                 }
                 for _ in valid_wraps.iter().filter(|w| w.end == i) {
@@ -180,6 +206,61 @@ impl OoxmlSerializer {
 
         xml.push_str("  </w:body>\n</w:document>");
         xml
+    }
+
+    /// An image block's picture as a paragraph with one run: a `w:drawing` whose
+    /// `wp:extent` is the picture's size (EMU), a `pic:pic` whose `a:blip` embeds the part's
+    /// relationship id — the shape Word writes (demo.docx's banner reads the same). A floating
+    /// image (`float`) anchors instead of inlining, with its wrap mode and position.
+    pub(super) fn image_paragraph_xml(image: &DocxImage, part: Option<&ImagePart<'_>>) -> String {
+        let (cx, cy) = (image.width_emu, image.height_emu);
+        let rid = part.map(|p| p.rid.as_str()).unwrap_or("");
+        let picture = format!(
+            "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"1\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr>             <pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>             <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>             <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>"
+        );
+        let graphic = format!(
+            "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">{picture}</a:graphicData></a:graphic>"
+        );
+        let (open, position, wrap, doc_pr, close) = match &image.float {
+            None => (
+                "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">".to_string(),
+                String::new(),
+                String::new(),
+                "<wp:docPr id=\"1\" name=\"Picture\"/>",
+                "</wp:inline>",
+            ),
+            Some(float) => {
+                let pos_h = if float.align == "right" {
+                    "<wp:align>right</wp:align>".to_string()
+                } else {
+                    format!("<wp:posOffset>{}</wp:posOffset>", float.offset_x)
+                };
+                let (wrap_element, behind) = match image.wrap_mode.as_str() {
+                    "tight" => ("<wp:wrapTight wrapText=\"bothSides\"/>", "0"),
+                    "through" => ("<wp:wrapThrough wrapText=\"bothSides\"/>", "0"),
+                    "topBottom" => ("<wp:wrapTopAndBottom/>", "0"),
+                    "behind" => ("<wp:wrapNone/>", "1"),
+                    "inFront" => ("<wp:wrapNone/>", "0"),
+                    _ => ("<wp:wrapSquare wrapText=\"bothSides\"/>", "0"),
+                };
+                (
+                    format!(
+                        "<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"0\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">"
+                    ),
+                    format!(
+                        "<wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\">{pos_h}</wp:positionH>                         <wp:positionV relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionV>",
+                        float.offset_y
+                    ),
+                    wrap_element.to_string(),
+                    "<wp:docPr id=\"1\" name=\"Picture\"/>",
+                    "</wp:anchor>",
+                )
+            }
+        };
+        format!(
+            "    <w:p><w:r><w:drawing>{open}{position}<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+             <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{graphic}{close}</w:drawing></w:r></w:p>\n"
+        )
     }
 
     pub(crate) fn serialize_paragraph(&self, para: &DocxParagraph) -> String {

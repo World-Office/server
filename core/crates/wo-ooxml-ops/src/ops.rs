@@ -16,6 +16,35 @@ pub enum WrapMode {
     InFront,
 }
 
+impl WrapMode {
+    /// The `w:drawing` wrap mode by the name `DocxImage::wrap_mode` carries (`"topBottom"`,
+    /// `"inFront"`, …); anything unknown reads as inline.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "square" => Self::Square,
+            "tight" => Self::Tight,
+            "through" => Self::Through,
+            "topBottom" => Self::TopBottom,
+            "behind" => Self::Behind,
+            "inFront" => Self::InFront,
+            _ => Self::Inline,
+        }
+    }
+
+    /// The name `DocxImage::wrap_mode` carries for this mode.
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Square => "square",
+            Self::Tight => "tight",
+            Self::Through => "through",
+            Self::TopBottom => "topBottom",
+            Self::Behind => "behind",
+            Self::InFront => "inFront",
+        }
+    }
+}
+
 /// The two list kinds the ribbon's Paragraph group offers. `SetList` resolves the kind to a
 /// numbering definition — an existing one of that kind, or one the engine creates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

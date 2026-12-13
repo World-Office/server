@@ -225,3 +225,23 @@ module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domB
 // Added for the para flow (helpers are only ever added here — never a changed line).
 module.exports.zipEntryNames = zipEntryNames;
 module.exports.zipEntry = zipEntry;
+// Added for the ipic flow: the RAW bytes of one zip entry, inflated — `zipEntry` above decodes
+// as UTF-8, which only suits XML parts; a picture's media part must come back byte for byte.
+function zipEntryBuffer(buf, name) {
+  for (let i = 0; i + 30 <= buf.length; i++) {
+    if (buf[i] !== 0x50 || buf[i + 1] !== 0x4b || buf[i + 2] !== 0x03 || buf[i + 3] !== 0x04) continue;
+    const method = buf.readUInt16LE(i + 8);
+    const size = buf.readUInt32LE(i + 18);
+    const nameLen = buf.readUInt16LE(i + 26);
+    const extraLen = buf.readUInt16LE(i + 28);
+    const entryName = buf.subarray(i + 30, i + 30 + nameLen).toString('utf8');
+    const start = i + 30 + nameLen + extraLen;
+    if (entryName === name) {
+      const data = buf.subarray(start, start + size);
+      return method === 8 ? zlib.inflateRawSync(data) : Buffer.from(data);
+    }
+    i = start + size - 1;
+  }
+  return null;
+}
+module.exports.zipEntryBuffer = zipEntryBuffer;

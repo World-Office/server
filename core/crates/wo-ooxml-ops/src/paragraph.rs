@@ -1,7 +1,15 @@
 //! Paragraph operations for DOCX document mutation
 
-use super::ops::{DocModel, DocOp, DocOpError};
+use super::ops::{DocModel, DocOp, DocOpError, WrapMode};
 use wo_ooxml::model::{DocxBlock, DocxParagraph, DocxParagraphProperties};
+
+/// What `DeleteParagraph` took out: the block as it was, for the inverse.
+// allow: the two block kinds differ in size by nature (a paragraph carries its runs).
+#[allow(clippy::large_enum_variant)]
+enum Deleted {
+    Paragraph(DocxParagraph),
+    Image(wo_ooxml::model::DocxImage),
+}
 
 impl<'a> DocModel<'a> {
     /// Apply InsertParagraph operation.
@@ -27,6 +35,12 @@ impl<'a> DocModel<'a> {
 
     /// Apply DeleteParagraph operation.
     /// Deletes the paragraph at the specified index.
+    ///
+    /// An image block goes the same way — it is what `InsertImage`'s inverse names, so Undo of
+    /// an inserted picture must be able to take it back out — and comes back through
+    /// `InsertImage` with the same bytes, extents and wrap (a float position is not an
+    /// `InsertImage` parameter and is not restored). A table stays undeletable here:
+    /// `DeleteTable` is its op.
     pub fn apply_delete_paragraph(&mut self, para: usize) -> Result<DocOp, DocOpError> {
         if para >= self.body.blocks.len() {
             return Err(DocOpError::OutOfRange(format!(
@@ -42,28 +56,31 @@ impl<'a> DocModel<'a> {
         }
 
         let block = &self.body.blocks[para];
-        let deleted_para = match block {
-            DocxBlock::Paragraph(p) => p.clone(),
+        let deleted = match block {
+            DocxBlock::Paragraph(p) => Deleted::Paragraph(p.clone()),
             DocxBlock::Table(_) => {
                 return Err(DocOpError::Invalid(
                     "Cannot delete a table as a paragraph".to_string(),
                 ))
             }
-            DocxBlock::Image(_) => {
-                return Err(DocOpError::Invalid(
-                    "Cannot operate on an image block".to_string(),
-                ))
-            }
+            DocxBlock::Image(img) => Deleted::Image(img.clone()),
         };
 
         // Remove the paragraph
         self.body.blocks.remove(para);
 
-        // Return inverse: InsertParagraph
-        let after = if para > 0 { para - 1 } else { 0 };
-        Ok(DocOp::InsertParagraph {
-            after,
-            para: deleted_para,
+        // Return the inverse: the block as it was, after the block that preceded it
+        // (`InsertImage` lands after `after_para`; before the first block there is no place).
+        let after = para.saturating_sub(1);
+        Ok(match deleted {
+            Deleted::Paragraph(para) => DocOp::InsertParagraph { after, para },
+            Deleted::Image(img) => DocOp::InsertImage {
+                after_para: after,
+                bytes: img.bytes,
+                width_emu: img.width_emu,
+                height_emu: img.height_emu,
+                wrap: WrapMode::from_name(&img.wrap_mode),
+            },
         })
     }
 

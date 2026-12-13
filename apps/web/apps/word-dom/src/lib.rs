@@ -18,7 +18,7 @@ use dom::{
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, TextAlignment};
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
-use wo_ooxml_ops::{DocModel, DocOp, ListKind, RunAttrs};
+use wo_ooxml_ops::{DocModel, DocOp, ListKind, RunAttrs, WrapMode};
 
 /// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
 const INDENT_STEP_TWIPS: i32 = 720;
@@ -78,6 +78,10 @@ thread_local! {
     /// The picker cell the pointer is over, as `(rows, cols)` from the corner — the cells up to
     /// it light up and the caption names the size; `(0, 0)` when nothing is hovered.
     static PICK: RwSignal<(u32, u32)> = RwSignal::new((0, 0));
+    /// Where the caret was when Insert › Picture opened the file chooser: the browser's
+    /// dialog takes the window's focus, and the picture must land where the user left the
+    /// caret even if the live selection does not survive it.
+    static PICTURE_CARET: Cell<Option<Caret>> = const { Cell::new(None) };
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -256,11 +260,13 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
     DOM.with(|dom| {
         let mut dom = dom.borrow_mut();
         dom.revision += 1;
-        // Paragraph count changed (Enter / merge, in body or cell): re-render the page — rare,
-        // so a caret restore through the model offset is acceptable here.
+        // Paragraph count changed (Enter / merge, in body or cell), or a block came or went
+        // (a table, a picture): re-render the page — rare, so a caret restore through the
+        // model offset is acceptable here.
         let rendered = dom.rendered_paras;
+        let blocks = dom.rendered_blocks;
         let body = BODY.with(|b| b.borrow().clone());
-        if rendered != count_paras(&body) {
+        if rendered != count_paras(&body) || blocks != body.blocks.len() {
             dom.render_all(&body);
         } else {
             reconcile_para(&mut dom, &body);
@@ -1661,6 +1667,200 @@ fn open_file_chosen(ev: web_sys::Event) {
     });
 }
 
+// ── Insert › Picture ────────────────────────────────────────────────────────────────────────────
+
+/// EMU per CSS pixel (96 dpi): the size a picture's own header carries, in the units the
+/// engine stores extents in.
+const EMU_PER_PX: u32 = 9525;
+
+/// The pixel size a picture's own header carries — what the page shows it at (9525 EMU to
+/// the pixel): a PNG's IHDR, a JPEG's SOF marker, a GIF's logical screen, a BMP's DIB header.
+/// `None` for bytes that are no picture of these kinds.
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |b: &[u8]| u32::from(b[0]) << 8 | u32::from(b[1]);
+    let be32 = |b: &[u8]| {
+        u32::from(b[0]) << 24 | u32::from(b[1]) << 16 | u32::from(b[2]) << 8 | u32::from(b[3])
+    };
+    let le16 = |b: &[u8]| u32::from(b[1]) << 8 | u32::from(b[0]);
+    match bytes {
+        // PNG: the signature, then the IHDR chunk — its data is width and height, big-endian.
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..]
+            if bytes.get(12..16) == Some(b"IHDR") && bytes.len() >= 24 =>
+        {
+            Some((be32(&bytes[16..20]), be32(&bytes[20..24])))
+        }
+        // JPEG: the markers after SOI; a SOF marker's segment carries height then width.
+        [0xff, 0xd8, ..] => jpeg_size(bytes, be16),
+        // GIF: the logical screen descriptor, little-endian.
+        [b'G', b'I', b'F', ..] if bytes.len() >= 10 => {
+            Some((le16(&bytes[6..8]), le16(&bytes[8..10])))
+        }
+        // BMP: the DIB header's width and height (the height may be negative: top-down).
+        [b'B', b'M', ..] if bytes.len() >= 26 => Some((
+            i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs(),
+            i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs(),
+        )),
+        _ => None,
+    }
+}
+
+/// A JPEG's pixel size from its SOF marker (`C0`–`CF` except `C4`, `C8`, `CC`, which are not
+/// SOF): after the marker and its 2-byte length come precision, height, width.
+fn jpeg_size(bytes: &[u8], be16: impl Fn(&[u8]) -> u32) -> Option<(u32, u32)> {
+    let sof = |m: u8| (0xc0..=0xcf).contains(&m) && !matches!(m, 0xc4 | 0xc8 | 0xcc);
+    let mut i = 2;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xff {
+            return None;
+        }
+        // Fill bytes and standalone markers (RSTn, SOI, EOI, TEM) carry no length.
+        let m = bytes[i + 1];
+        if m == 0xff {
+            i += 1;
+            continue;
+        }
+        if m == 0x00 || m == 0x01 || m == 0xd8 || (0xd0..=0xd7).contains(&m) {
+            i += 2;
+            continue;
+        }
+        let seg = bytes.get(i + 2..i + 4)?;
+        let len = be16(seg) as usize;
+        if sof(m) {
+            // precision, then HEIGHT, then WIDTH — the picture is reported (width, height).
+            let seg = bytes.get(i + 5..i + 9)?;
+            return Some((be16(&seg[2..4]), be16(&seg[0..2])));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// The Picture button: open the file chooser (the hidden `<input type=file>`), remembering
+/// where the caret is so the picture lands there even if the dialog takes the focus.
+fn picture_pick(input: NodeRef<leptos::html::Input>) {
+    PICTURE_CARET.with(|p| p.set(model_caret()));
+    if let Some(input) = input.get() {
+        input.click();
+    }
+}
+
+/// The Picture input's `change`: read the chosen file's bytes and insert it at the caret.
+fn picture_chosen(ev: web_sys::Event) {
+    let input: web_sys::HtmlInputElement = event_target(&ev);
+    let Some(file) = input.files().and_then(|f| f.get(0)) else {
+        return;
+    };
+    // The same picture may be chosen again later: an input keeps its value otherwise and
+    // would fire no change.
+    input.set_value("");
+    let name = file.name();
+    wasm_bindgen_futures::spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+            Ok(buf) => insert_picture(js_sys::Uint8Array::new(&buf).to_vec(), &name),
+            Err(e) => set_status(e.as_string().unwrap_or_else(|| "picture: failed".into())),
+        }
+    });
+}
+
+/// Insert › Picture: the chosen picture lands where the caret is, through `InsertImage`, at
+/// the size its own header carries — one op, so Undo takes the whole picture away. The engine
+/// inserts a picture as a block after a paragraph, so a caret inside a line splits the line
+/// first (its own step, like Enter) and the picture sits between the halves; at the start of
+/// a line it goes before the line (after the block before — before the document's first block
+/// there is no place, so there it goes after); inside a table cell, after that table (a
+/// picture cannot nest in the model). A paragraph follows the picture — the one already
+/// there, or an empty one appended (Word always leaves a paragraph to type in) — and the
+/// caret lands in it, right after the picture.
+fn insert_picture(bytes: Vec<u8>, name: &str) {
+    let Some(c) = model_caret().or_else(|| PICTURE_CARET.with(|p| p.get())) else {
+        set_status("caret not in the document");
+        return;
+    };
+    let Some((w_px, h_px)) = image_size(&bytes) else {
+        set_status(format!("{name}: not a picture the editor reads"));
+        return;
+    };
+    let (Some(width_emu), Some(height_emu)) =
+        (w_px.checked_mul(EMU_PER_PX), h_px.checked_mul(EMU_PER_PX))
+    else {
+        set_status(format!("{name}: too large"));
+        return;
+    };
+    if width_emu == 0 || height_emu == 0 {
+        set_status(format!("{name}: a picture of no size"));
+        return;
+    }
+    let (after, before) = match c.target {
+        Target::Body(block) if c.offset > 0 && c.offset < para_len(c.target) => {
+            // Inside the line: it splits, the picture between the halves.
+            match apply(wrap_op(
+                c.target,
+                DocOp::SplitParagraph {
+                    para: block,
+                    char: c.offset,
+                },
+            )) {
+                Ok(inv) => record(inv, Some(caret_range(c))),
+                Err(e) => {
+                    set_status(e);
+                    return;
+                }
+            }
+            (
+                block,
+                Some(caret_range(Caret {
+                    target: Target::Body(block),
+                    offset: c.offset,
+                })),
+            )
+        }
+        Target::Body(block) if c.offset == 0 && block > 0 => {
+            // At the start of a line: before it.
+            (block - 1, Some(caret_range(c)))
+        }
+        Target::Body(block) => (block, Some(caret_range(c))),
+        Target::Cell { table, .. } => (table, Some(caret_range(c))),
+    };
+    let picture = after + 1;
+    let op = DocOp::InsertImage {
+        after_para: after,
+        bytes,
+        width_emu,
+        height_emu,
+        wrap: WrapMode::Inline,
+    };
+    match apply(op) {
+        Ok(inv) => {
+            record(inv, before);
+            let caret_block = picture + 1;
+            // A paragraph after the picture to type in: the next block when it is one, else
+            // an empty one appended (the picture closed the document, or a table follows).
+            let needs_para = BODY.with(|b| {
+                !matches!(
+                    b.borrow().blocks.get(caret_block),
+                    Some(DocxBlock::Paragraph(_))
+                )
+            });
+            if needs_para {
+                match apply(DocOp::InsertParagraph {
+                    after: picture,
+                    para: DocxParagraph::default(),
+                }) {
+                    Ok(inv) => record(inv, None),
+                    Err(e) => set_status(e),
+                }
+            }
+            restore_caret(Caret {
+                target: Target::Body(caret_block),
+                offset: 0,
+            });
+            focus_page();
+            set_status(format!("{name}: {w_px} × {h_px} px"));
+        }
+        Err(e) => set_status(e),
+    }
+}
+
 // ── inline-SVG icons: 16×16 paths, stroke currentColor, rendered 18 px ──────────────────────────
 
 const ICON_DOC: &[&str] = &["M3.5 1.5h6l3 3v10h-9z", "M9.5 1.5v3h3"];
@@ -1776,6 +1976,11 @@ const ICON_TABLE: &[&str] = &[
     "M2.5 10.5h11",
     "M6.5 2.5v11",
     "M10.5 2.5v11",
+];
+const ICON_PICTURE: &[&str] = &[
+    "M2.5 3.5h11v9h-11z",
+    "M2.5 10.5 6 7l3 3 2-2 2.5 2.5",
+    "M11 5.75v.01",
 ];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
@@ -2248,13 +2453,15 @@ fn zoom_slider() -> AnyView {
     .into_any()
 }
 
-/// The hidden file input the Open button picks a .docx with.
+/// A hidden file input behind a ribbon button: what the Open button picks a .docx with, and
+/// what the Picture button picks a picture with (`accept` says what the chooser offers).
 fn hidden_file_input(
     input: NodeRef<leptos::html::Input>,
+    accept: &'static str,
     on_change: impl Fn(web_sys::Event) + 'static,
 ) -> AnyView {
     view! {
-        <input type="file" accept=".docx" style="display:none" node_ref=input on:change=on_change />
+        <input type="file" accept=accept style="display:none" node_ref=input on:change=on_change />
     }
     .into_any()
 }
@@ -2352,7 +2559,7 @@ fn PageDom() -> impl IntoView {
                             <div class="panel file" id="panel-file" role="tabpanel" aria-label="File">
                                 {rbtn("Save", ICON_SAVE, move |_| { save_async(); })}
                                 {rbtn("Open", ICON_OPEN, open_pick)}
-                                {hidden_file_input(open_input, open_file_chosen)}
+                                {hidden_file_input(open_input, ".docx", open_file_chosen)}
                             </div>
                         }
                             .into_any()
@@ -2445,6 +2652,7 @@ fn PageDom() -> impl IntoView {
                     }
                     Tab::Insert => {
                         let table_btn = NodeRef::<leptos::html::Button>::new();
+                        let picture_input = NodeRef::<leptos::html::Input>::new();
                         view! {
                             <div class="panel" id="panel-insert" role="tabpanel" aria-label="Insert">
                                 {group(
@@ -2452,6 +2660,13 @@ fn PageDom() -> impl IntoView {
                                     view! {
                                         {table_button(table_btn)}
                                         {table_picker()}
+                                    },
+                                )}
+                                {group(
+                                    "Illustrations",
+                                    view! {
+                                        {rbtn("Picture", ICON_PICTURE, move |_| picture_pick(picture_input))}
+                                        {hidden_file_input(picture_input, "image/*", picture_chosen)}
                                     },
                                 )}
                             </div>
@@ -2669,4 +2884,66 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
     let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer()?).await?;
     let _ = &buf;
     Ok(js_sys::Uint8Array::new(&buf).to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_size;
+
+    #[test]
+    fn a_png_reports_its_ihdr_size() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&120u32.to_be_bytes());
+        png.extend_from_slice(&80u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0]);
+        assert_eq!(image_size(&png), Some((120, 80)));
+        // Truncated before the height: no size.
+        assert_eq!(image_size(&png[..20]), None);
+        // Not an IHDR where it must be.
+        let mut other = png.clone();
+        other[12] = b'X';
+        assert_eq!(image_size(&other), None);
+    }
+
+    #[test]
+    fn a_jpeg_reports_its_sof_size() {
+        // SOI, an APP0 segment (length 6), then SOF0: length 15, precision 8, height 60, width 40.
+        let jpeg = [
+            0xff, 0xd8, // SOI
+            0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', // APP0 "JFIF"
+            0xff, 0xc0, 0x00, 0x0f, 0x08, 0x00, 0x3c, 0x00, 0x28, // SOF0: 60 high, 40 wide
+            0x01, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
+        ];
+        assert_eq!(image_size(&jpeg), Some((40, 60)));
+        // A DHT (C4) is not a SOF marker: the scan goes on to the SOF2 (C2) after it.
+        let with_table = [
+            0xff, 0xd8, // SOI
+            0xff, 0xc4, 0x00, 0x04, 0x00, 0x00, // DHT (not a SOF), length 4
+            0xff, 0xc2, 0x00, 0x0f, 0x08, 0x00, 0x64, 0x00, 0xc8, // SOF2: 100 high, 200 wide
+        ];
+        assert_eq!(image_size(&with_table), Some((200, 100)));
+        // Truncated inside the table segment: no size.
+        assert_eq!(
+            image_size(&[0xff, 0xd8, 0xff, 0xc4, 0x00, 0x04, 0x00, 0x00]),
+            None
+        );
+    }
+
+    #[test]
+    fn gif_and_bmp_report_their_size_and_other_bytes_none() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&30u16.to_le_bytes());
+        gif.extend_from_slice(&20u16.to_le_bytes());
+        gif.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(image_size(&gif), Some((30, 20)));
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 16]);
+        bmp.extend_from_slice(&50i32.to_le_bytes());
+        bmp.extend_from_slice(&(-40i32).to_le_bytes()); // top-down
+        bmp.extend_from_slice(&[0; 4]);
+        assert_eq!(image_size(&bmp), Some((50, 40)));
+        assert_eq!(image_size(b"not a picture at all, really not one"), None);
+        assert_eq!(image_size(&[]), None);
+    }
 }
