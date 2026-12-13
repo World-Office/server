@@ -252,6 +252,7 @@ impl DomCtx {
         page.set_inner_html("");
         self.paras.clear();
         index_images(body);
+        index_links(body);
         let lists = list_visuals(body);
         self.layout = page_layout(body);
         for (n, sheet) in self.layout.clone().iter().enumerate() {
@@ -642,7 +643,10 @@ fn run_anchor_id(run: &DocxRun) -> Option<&str> {
 /// A run as a DOM node. Marker runs (no text, a `comment_anchor`/`field`/`bookmark`/`sdt`) are
 /// hidden spans; text runs are `<span>`s carrying their formatting as a `style`. A text run
 /// inside a comment's range (`comment`, the open comment's id) is highlighted as Word marks
-/// commented text, with the id in `data-comment`.
+/// commented text, with the id in `data-comment`. A linked run (`hyperlink_rid`, an address
+/// the document's relationships know) shows its content inside an `<a href>` — a link a
+/// person can copy or Ctrl+click — in Word's hyperlink look, underlined and blue, where the
+/// run sets neither itself (its own formatting wins, as in Word).
 fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
     let is_marker = run.text.is_empty()
         && (run.comment_anchor.is_some()
@@ -685,19 +689,36 @@ fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
         if let Some(c) = &run.color {
             css.push_str(&format!("color:#{c};"));
         }
-        if run.hyperlink_rid.is_some() {
+        let link = run.hyperlink_rid.as_deref().and_then(link_url);
+        if link.is_some() {
             el.set_attribute("data-link", "1").ok();
+            if run.underline.is_none() {
+                css.push_str("text-decoration:underline;");
+            }
+            if run.color.is_none() {
+                css.push_str("color:#0563C1;");
+            }
         }
         if !css.is_empty() {
             el.set_attribute("style", &css).ok();
         }
+        // What the run shows — its text, its picture — goes inside the link when it is one,
+        // else straight into the span.
+        let anchor = link.map(|url| {
+            let a = doc.create_element("a").unwrap();
+            a.set_attribute("href", &url).ok();
+            a.set_attribute("rel", "noopener").ok();
+            el.append_child(&a).ok();
+            a
+        });
+        let host = anchor.as_ref().unwrap_or(&el);
         if !run.text.is_empty() {
-            el.append_child(&doc.create_text_node(&run.text)).ok();
+            host.append_child(&doc.create_text_node(&run.text)).ok();
         }
         if run.image_rid.is_some()
             && let Some(img) = image_for_run(run)
         {
-            el.append_child(&img).ok();
+            host.append_child(&img).ok();
         }
         el.dyn_into::<Node>().unwrap()
     }
@@ -706,9 +727,28 @@ fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
 thread_local! {
     /// rId → data URI, built at open from `DocxBody::image_rels` + `media`.
     static IMAGES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// rId → address, from `DocxBody::hyperlink_rels`: refreshed on every render and
+    /// reconcile, since Insert › Link adds a relationship between them.
+    static LINKS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
 use std::cell::RefCell;
+
+/// Register the body's hyperlink relationships so a linked run can render its `<a href>`.
+pub fn index_links(body: &DocxBody) {
+    LINKS.with(|l| {
+        *l.borrow_mut() = body
+            .hyperlink_rels
+            .iter()
+            .map(|r| (r.id.clone(), r.target.clone()))
+            .collect();
+    });
+}
+
+/// The address relationship `rid` targets, as far as the page knows it.
+fn link_url(rid: &str) -> Option<String> {
+    LINKS.with(|l| l.borrow().get(rid).cloned())
+}
 
 /// Register the body's images so runs with `image_rid` can render `<img>`.
 pub fn index_images(body: &DocxBody) {
@@ -863,6 +903,7 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
     // now, so each part shows its own characters.
     dom.layout = page_layout(body);
     let lists = list_visuals(body);
+    index_links(body);
     // A paragraph a page break splits across sheets is more than one element: its own `<p>`
     // shows part 0, each further part is a `<p data-off>` on a later sheet. Every part shows
     // the characters of its piece.
@@ -1196,7 +1237,7 @@ fn format_number(num_fmt: &str, value: u32) -> String {
 /// Everything the DOM projection of a run depends on.
 fn run_signature(r: &DocxRun) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         r.text,
         r.bold,
         r.italic,
@@ -1205,7 +1246,8 @@ fn run_signature(r: &DocxRun) -> String {
         r.font,
         r.font_size,
         r.color,
-        r.comment_anchor
+        r.comment_anchor,
+        r.hyperlink_rid
     )
 }
 

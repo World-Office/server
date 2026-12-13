@@ -384,6 +384,23 @@ pub enum DocOp {
         para: usize,
         id: String,
     },
+    /// Word's Insert › Link on `[start_char, end_char)` of paragraph `para`: the text runs
+    /// of the range join one `<w:hyperlink r:id="…">` — the relationship `rid`, listed in
+    /// `DocxBody::hyperlink_rels` as the external target `url` (listed when it is not yet;
+    /// one that targets another address is an error) — and show `underline` and `color`,
+    /// Word's hyperlink look. `rid: None` takes the link off: the runs point nowhere again
+    /// and show `underline`/`color` (`None`: none of their own); an internal (`w:anchor`)
+    /// link in the range goes with it. The inverse is the `SetLink` that gives the range
+    /// back the link, underline and colour its first text run had.
+    SetLink {
+        para: usize,
+        start_char: usize,
+        end_char: usize,
+        rid: Option<String>,
+        url: String,
+        underline: Option<wo_ooxml::model::UnderlineType>,
+        color: Option<String>,
+    },
 
     /// Apply a paragraph/text/format op inside a table cell's `paragraphs` list.
     /// The inner op's `para` indexes `cell.paragraphs`; its inverse is wrapped in `InCell`.
@@ -449,6 +466,23 @@ impl<'a> DocModel<'a> {
                 end_char,
                 attrs,
             } => self.apply_format_run(*para, *start_char, *end_char, attrs.clone()),
+            DocOp::SetLink {
+                para,
+                start_char,
+                end_char,
+                rid,
+                url,
+                underline,
+                color,
+            } => self.link_apply_set_link(
+                *para,
+                *start_char,
+                *end_char,
+                rid.as_deref(),
+                url,
+                *underline,
+                color.as_deref(),
+            ),
             DocOp::InsertPageBreak { para, char } => self.apply_insert_page_break(*para, *char),
             DocOp::RemovePageBreak { para, split } => self.apply_remove_page_break(*para, *split),
             DocOp::InsertTable {
@@ -541,6 +575,7 @@ impl<'a> DocModel<'a> {
                 | DocOp::SetList { .. }
                 | DocOp::AddComment { .. }
                 | DocOp::DeleteComment { .. }
+                | DocOp::SetLink { .. }
         );
         if !allowed {
             return Err(DocOpError::Invalid(
@@ -563,6 +598,9 @@ impl<'a> DocModel<'a> {
         // The document's comment entries ride along the same way: a comment on text inside
         // a cell is anchored here and listed in word/comments.xml with all the others.
         tmp.comments = self.body.comments.clone();
+        // A link on text inside a cell names a relationship of the document, listed in
+        // word/_rels/document.xml.rels with all the others.
+        tmp.hyperlink_rels = std::mem::take(&mut self.body.hyperlink_rels);
         tmp.blocks = std::mem::take(&mut tc.paragraphs)
             .into_iter()
             .map(DocxBlock::Paragraph)
@@ -578,6 +616,7 @@ impl<'a> DocModel<'a> {
             .collect();
         self.body.numbering = tmp.numbering;
         self.body.comments = tmp.comments;
+        self.body.hyperlink_rels = tmp.hyperlink_rels;
         let inverse = res?;
         Ok(DocOp::InCell {
             table,
