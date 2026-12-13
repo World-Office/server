@@ -5,7 +5,7 @@ gui: the document area scrolls on its own
 gui: scrolling the document leaves the toolbar where it is
 gui: the toolbar is on top at 1920x1080 too
 gui: the document's file name is shown in a tab above the ribbon
-gui: the ribbon shows the tabs File, Home and View and no empty tab
+gui: the ribbon shows File, Home and View among its tabs, and no tab is empty
 gui: the Home tab shows the Clipboard, Font and Paragraph groups
 gui: the View tab shows the Zoom group and switches back to Home
 gui: every ribbon button carries an icon and a name a person understands

@@ -110,17 +110,20 @@ L.run('gui', '?doc=demo.docx', async (ctx, check) => {
     page
       .$eval(`#${panelId}`, (p) => [...p.querySelectorAll('button')].filter((b) => b.offsetParent || b.getClientRects().length).length)
       .catch(() => -1);
-  await page.getByRole('tab', { name: 'File' }).click();
-  const fileButtons = await panelButtons('panel-file');
-  await page.getByRole('tab', { name: 'Home' }).click();
-  const homeButtons = await panelButtons('panel-home');
-  await page.getByRole('tab', { name: 'View' }).click();
-  const viewButtons = await panelButtons('panel-view');
   const tabNames = await page.$$eval('[role="tablist"] [role="tab"]', (ts) => ts.map((t) => t.textContent.trim()));
+  // The strip may grow (Insert came with campaign p2): every tab must open a panel with
+  // something to click, and the three this check was written for must still lead it.
+  const panelButtonsByTab = {};
+  for (const name of tabNames) {
+    await page.getByRole('tab', { name, exact: true }).click();
+    panelButtonsByTab[name] = await panelButtons(`panel-${name.toLowerCase()}`);
+  }
+  const lead = ['File', 'Home', 'View'].map((n) => tabNames.indexOf(n));
   check(
-    'the ribbon shows the tabs File, Home and View and no empty tab',
-    JSON.stringify(tabNames) === JSON.stringify(['File', 'Home', 'View']) && fileButtons > 0 && homeButtons > 0 && viewButtons > 0,
-    JSON.stringify({ tabNames, fileButtons, homeButtons, viewButtons }),
+    'the ribbon shows File, Home and View among its tabs, and no tab is empty',
+    lead.every((i) => i >= 0) && lead[0] < lead[1] && lead[1] < lead[2]
+      && Object.values(panelButtonsByTab).every((n) => n > 0),
+    JSON.stringify({ tabNames, ...panelButtonsByTab }),
   );
 
   // ── Home: Clipboard, Font, Paragraph — captions UNDER their buttons ─────────────────────────
