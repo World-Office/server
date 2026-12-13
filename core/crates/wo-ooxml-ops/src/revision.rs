@@ -181,6 +181,23 @@ pub fn span_at(runs: &[DocxRun], offset: usize) -> Option<(DocxRevision, usize, 
         .map(|s| (s.revision, s.start, s.end))
 }
 
+/// The spans overlapping `[start, end)` of a paragraph, innermost first (their revision and
+/// range) — the ones a delete over already-tracked text resolves, inner before outer so the
+/// outer finds what is left of the nested one.
+pub fn spans_overlapping(
+    runs: &[DocxRun],
+    start: usize,
+    end: usize,
+) -> Vec<(DocxRevision, usize, usize)> {
+    let mut found: Vec<(DocxRevision, usize, usize)> = spans_in(runs)
+        .into_iter()
+        .filter(|s| s.start < end && start < s.end)
+        .map(|s| (s.revision, s.start, s.end))
+        .collect();
+    found.sort_by_key(|(_, s, e)| e - s);
+    found
+}
+
 /// How many characters of `[start, end)` are plain text — outside every revision span. A
 /// tracked delete needs at least one (text already tracked is Accept's and Reject's to
 /// resolve, not a delete's).
@@ -1105,6 +1122,43 @@ mod tests {
             ["a", "bc", "d", ">ins 1", "e", "<ins"]
         );
         assert_eq!(text(&runs_of(model.body, 0)), "abcde");
+    }
+
+    #[test]
+    fn the_helpers_locate_spans_for_an_editor() {
+        let mut body = body_of(&["abcd"]);
+        tracked(&mut body, &[ins(0, 0, "X"), del(0, 2, 3)]);
+        let runs = runs_of(&body, 0);
+        assert_eq!(
+            shape(&runs),
+            [">ins 1", "X", "<ins", "a", ">del 2", "c", "<del", "b", "d"]
+        );
+        assert_eq!(
+            span_at(&runs, 0).map(|(r, s, e)| (r.kind, s, e)),
+            Some((RevisionKind::Insertion, 0, 1))
+        );
+        assert_eq!(span_at(&runs, 1), None, "'a' is plain");
+        assert_eq!(span_at(&runs, 3), None, "'c' is plain");
+        assert_eq!(
+            span_at(&runs, 2).map(|(r, s, e)| (r.kind, s, e)),
+            Some((RevisionKind::Deletion, 2, 3))
+        );
+        let overlapping: Vec<_> = spans_overlapping(&runs, 0, 3)
+            .into_iter()
+            .map(|(r, s, e)| (r.kind, s, e))
+            .collect();
+        assert_eq!(
+            overlapping,
+            [
+                (RevisionKind::Insertion, 0, 1),
+                (RevisionKind::Deletion, 2, 3)
+            ]
+        );
+        assert_eq!(spans_overlapping(&runs, 1, 2), vec![]);
+        // Plain characters of a range: the struck-through "b" is not plain.
+        assert_eq!(untracked_chars(&runs, 0, 4), 3);
+        assert_eq!(untracked_chars(&runs, 2, 3), 0);
+        assert_eq!(untracked_chars(&runs, 1, 4), 2);
     }
 
     #[test]

@@ -159,6 +159,11 @@
     .page .marker { display: none; }   /* comment/field/bookmark marker runs: kept in the model, invisible in the DOM */
     /* Text inside a comment's range, as Word marks commented text. */
     .page .comment-hl { background: #fff8c4; border-radius: 2px; }
+    /* Track changes, as Word marks them: an insertion underlined, a deletion struck through,
+       both in the author's colour (Rust writes the same look into the run's style, so a run
+       that carries formatting of its own shows the markup too). */
+    .page .rev-ins { text-decoration: underline; color: #c00000; }
+    .page .rev-del { text-decoration: line-through; color: #c00000; }
     /* ── the comment margin: Word's markup area beside the page ─────────────────────────────── */
     /* One card per comment, laid out by Rust at the top of the paragraph it anchors (the
        card carries data-comment = the id, data-block = the paragraph's block). The column

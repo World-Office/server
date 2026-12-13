@@ -12,7 +12,8 @@ use web_sys::{CssStyleDeclaration, Document as DomDocument, Element, HtmlElement
 
 use wo_ooxml::model::{
     CommentAnchor, DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties,
-    DocxRun, DocxRunProperties, DocxStyleChain, DocxStyles, SectPrGeometry,
+    DocxRun, DocxRunProperties, DocxStyleChain, DocxStyles, RevisionKind, RevisionMarker,
+    SectPrGeometry,
 };
 use wo_ooxml_ops::PAGE_BREAK;
 
@@ -502,7 +503,7 @@ fn fill_para_el(
     // margin to find the paragraph a comment hangs beside; and the range that is open at
     // each run — the text between a Start and its End is highlighted as Word does.
     let mut ids: Vec<&str> = Vec::new();
-    for run in &runs {
+    for (run, _) in &runs {
         if let Some(id) = run_anchor_id(run)
             && !ids.contains(&id)
         {
@@ -514,17 +515,17 @@ fn fill_para_el(
         false => el.set_attribute("data-comments", &ids.join(" ")).ok(),
     };
     let mut open: Option<String> = None;
-    for run in &runs {
+    for (run, rev) in &runs {
         let inside = open.clone();
         if let Some(CommentAnchor::Start(id)) = &run.comment_anchor {
             open = Some(id.clone());
         }
-        el.append_child(&run_node(doc, run, inside.as_deref())).ok();
+        el.append_child(&run_node(doc, run, inside.as_deref(), *rev)).ok();
         if let Some(CommentAnchor::End(_)) = &run.comment_anchor {
             open = None;
         }
     }
-    if runs.iter().all(|r| r.text.is_empty()) {
+    if runs.iter().all(|(r, _)| r.text.is_empty()) {
         // A paragraph without characters has no text node to put a caret in — the blank
         // template's paragraph has one empty run. Keep it caret-able.
         el.append_child(&doc.create_text_node("\u{200B}")).ok();
@@ -532,15 +533,29 @@ fn fill_para_el(
 }
 
 /// The runs of paragraph `p` as the part `[start, end)` shows them — the whole paragraph for
-/// `None`. A run that straddles the part's edge is cut, each half keeping the run's
-/// formatting. A page break is never text in the DOM (it is a place where the page ends): it
-/// is dropped here, and counts as the one model character it is.
-fn cut_runs(p: &DocxParagraph, range: Option<(usize, usize)>) -> Vec<DocxRun> {
+/// `None` — each with the revision span it sits in (`rev-ins` / `rev-del` markup comes from
+/// it). A run that straddles the part's edge is cut, each half keeping the run's formatting.
+/// A page break is never text in the DOM (it is a place where the page ends): it is dropped
+/// here, and counts as the one model character it is.
+fn cut_runs(p: &DocxParagraph, range: Option<(usize, usize)>) -> Vec<(DocxRun, Option<RevisionKind>)> {
     let (start, end) = range.unwrap_or((0, usize::MAX));
     let mut out = Vec::new();
     // The model offset of the character the walk is at.
     let mut pos = 0usize;
+    // The revision spans open over the run being walked (innermost last). A part that starts
+    // inside a span never sees its Start marker, so the state comes from the whole paragraph.
+    let mut open: Vec<RevisionKind> = Vec::new();
     for run in &p.runs {
+        match &run.revision {
+            Some(RevisionMarker::Start(rev)) => open.push(rev.kind),
+            Some(RevisionMarker::End(kind)) => {
+                if let Some(k) = open.iter().rposition(|k| *k == *kind) {
+                    open.truncate(k);
+                }
+            }
+            None => {}
+        }
+        let rev = open.last().copied();
         // The run's text between its page breaks, so a cut never joins text across one.
         for (k, piece) in run.text.split(PAGE_BREAK).enumerate() {
             if k > 0 {
@@ -550,14 +565,17 @@ fn cut_runs(p: &DocxParagraph, range: Option<(usize, usize)>) -> Vec<DocxRun> {
             let from = start.saturating_sub(pos).min(len);
             let to = end.saturating_sub(pos).min(len);
             if from < to {
-                out.push(DocxRun {
-                    text: piece.chars().skip(from).take(to - from).collect(),
-                    ..run.clone()
-                });
+                out.push((
+                    DocxRun {
+                        text: piece.chars().skip(from).take(to - from).collect(),
+                        ..run.clone()
+                    },
+                    rev,
+                ));
             } else if len == 0 && run.text.is_empty() && start <= pos && pos <= end {
-                // A run without text (a comment anchor, a field char, a bookmark, a picture)
-                // is shown where it sits; it takes no character.
-                out.push(run.clone());
+                // A run without text (a comment anchor, a field char, a bookmark, a revision
+                // marker, a picture) is shown where it sits; it takes no character.
+                out.push((run.clone(), rev));
             }
             pos += len;
         }
@@ -640,19 +658,27 @@ fn run_anchor_id(run: &DocxRun) -> Option<&str> {
     }
 }
 
-/// A run as a DOM node. Marker runs (no text, a `comment_anchor`/`field`/`bookmark`/`sdt`) are
-/// hidden spans; text runs are `<span>`s carrying their formatting as a `style`. A text run
-/// inside a comment's range (`comment`, the open comment's id) is highlighted as Word marks
-/// commented text, with the id in `data-comment`. A linked run (`hyperlink_rid`, an address
-/// the document's relationships know) shows its content inside an `<a href>` — a link a
-/// person can copy or Ctrl+click — in Word's hyperlink look, underlined and blue, where the
-/// run sets neither itself (its own formatting wins, as in Word).
-fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
+/// Word's markup colour for a tracked change: the one colour the first author's insertions
+/// and deletions show in (index.html's `.rev-ins` / `.rev-del` carry the same).
+pub const REVISION_COLOR: &str = "C00000";
+
+/// A run as a DOM node. Marker runs (no text, a `comment_anchor`/`field`/`bookmark`/`sdt`/
+/// `revision`) are hidden spans; text runs are `<span>`s carrying their formatting as a
+/// `style`. A text run inside a comment's range (`comment`, the open comment's id) is
+/// highlighted as Word marks commented text, with the id in `data-comment`. A run inside a
+/// revision span (`rev`) shows Word's markup: an insertion (`rev-ins`) underlined and
+/// coloured, a deletion (`rev-del`) struck through and coloured. A linked run
+/// (`hyperlink_rid`, an address the document's relationships know) shows its content inside
+/// an `<a href>` — a link a person can copy or Ctrl+click — in Word's hyperlink look,
+/// underlined and blue, where the run sets neither itself (its own formatting wins, as in
+/// Word).
+fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>, rev: Option<RevisionKind>) -> Node {
     let is_marker = run.text.is_empty()
         && (run.comment_anchor.is_some()
             || run.field.is_some()
             || run.bookmark.is_some()
-            || run.sdt.is_some());
+            || run.sdt.is_some()
+            || run.revision.is_some());
     let el = doc.create_element("span").unwrap();
     if is_marker {
         el.set_attribute("class", "marker").ok();
@@ -661,8 +687,18 @@ fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
         }
         el.dyn_into::<Node>().unwrap()
     } else {
+        // The classes the CSS and the gate read: a commented run, a tracked one.
+        let mut classes: Vec<&str> = Vec::new();
         if comment.is_some() || run.comment_anchor.is_some() {
-            el.set_attribute("class", "comment-hl").ok();
+            classes.push("comment-hl");
+        }
+        match rev {
+            Some(RevisionKind::Insertion) | Some(RevisionKind::MoveTo) => classes.push("rev-ins"),
+            Some(RevisionKind::Deletion) | Some(RevisionKind::MoveFrom) => classes.push("rev-del"),
+            None => {}
+        }
+        if !classes.is_empty() {
+            el.set_attribute("class", &classes.join(" ")).ok();
         }
         if let Some(id) = comment.or_else(|| run_anchor_id(run)) {
             el.set_attribute("data-comment", id).ok();
@@ -688,6 +724,36 @@ fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
         }
         if let Some(c) = &run.color {
             css.push_str(&format!("color:#{c};"));
+        }
+        // A tracked run in Word's markup: the insertion underlined, the deletion struck
+        // through (both lines when the run carries the other), the author's colour where the
+        // run sets none of its own.
+        let tracked = rev.is_some();
+        if tracked {
+            match rev {
+                Some(RevisionKind::Insertion) | Some(RevisionKind::MoveTo)
+                    if run.underline.is_none() =>
+                {
+                    if run.strikethrough {
+                        css.push_str("text-decoration:line-through underline;");
+                    } else {
+                        css.push_str("text-decoration:underline;");
+                    }
+                }
+                Some(RevisionKind::Deletion) | Some(RevisionKind::MoveFrom)
+                    if !run.strikethrough =>
+                {
+                    if run.underline.is_some() {
+                        css.push_str("text-decoration:underline line-through;");
+                    } else {
+                        css.push_str("text-decoration:line-through;");
+                    }
+                }
+                _ => {}
+            }
+            if run.color.is_none() {
+                css.push_str(&format!("color:#{REVISION_COLOR};"));
+            }
         }
         let link = run.hyperlink_rid.as_deref().and_then(link_url);
         if link.is_some() {
@@ -1242,10 +1308,11 @@ fn format_number(num_fmt: &str, value: u32) -> String {
     }
 }
 
-/// Everything the DOM projection of a run depends on.
+/// Everything the DOM projection of a run depends on — its revision marker too, so an
+/// Accept or Reject that only moves markers repaints the paragraph.
 fn run_signature(r: &DocxRun) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         r.text,
         r.bold,
         r.italic,
@@ -1255,7 +1322,8 @@ fn run_signature(r: &DocxRun) -> String {
         r.font_size,
         r.color,
         r.comment_anchor,
-        r.hyperlink_rid
+        r.hyperlink_rid,
+        r.revision
     )
 }
 
