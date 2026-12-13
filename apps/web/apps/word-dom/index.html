@@ -103,6 +103,33 @@
     .tpick .tcell.lit { background: #d3e3fd; border-color: #1a73e8; }
     .tpick .tcap { font: 12px system-ui, sans-serif; color: #202124; text-align: center; min-height: 14px; white-space: nowrap; }
     .swatch:hover { outline: 2px solid #1a73e8; }
+    /* ── Find and Replace (Ctrl+H): Word's small floating window over the page ─────────────── */
+    .find-window {
+      position: fixed; top: 118px; right: 28px; z-index: 60;
+      display: flex; flex-direction: column; gap: 7px;
+      width: 330px; padding: 12px 14px 10px;
+      background: #fff; border: 1px solid #d0d3d8; border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0,0,0,.28);
+      font: 13px / 1.3 system-ui, sans-serif; color: #202124; user-select: none;
+    }
+    .find-window.closed { display: none; }
+    .find-title { font-weight: 600; }
+    .find-row { display: flex; align-items: center; gap: 8px; }
+    .find-lbl { width: 88px; white-space: nowrap; }
+    .find-box {
+      flex: 1; height: 24px; padding: 0 6px;
+      border: 1px solid #c5c9d0; border-radius: 4px;
+      font: 13px system-ui, sans-serif; color: #202124; background: #fff; user-select: text;
+    }
+    #find-count { min-height: 15px; font-size: 12px; color: #5f6368; }
+    .find-actions { display: flex; justify-content: flex-end; gap: 6px; }
+    button.find-btn {
+      height: 25px; padding: 0 10px;
+      background: #fff; border: 1px solid #c5c9d0; border-radius: 4px;
+      font: 12px system-ui, sans-serif; color: #202124; cursor: pointer; user-select: none;
+    }
+    button.find-btn:hover { border-color: #1a73e8; background: #f6fafe; }
+    button.find-btn:active { background: #d3e3fd; border-color: #a8c7fa; }
     /* ── the document ──────────────────────────────────────────────────────────────────────── */
     #pages { flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
     /* The document host: the contenteditable, centred like a sheet of paper. It holds the
