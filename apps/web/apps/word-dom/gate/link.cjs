@@ -84,7 +84,7 @@ L.run('link', '?doc=letter.docx', async (ctx, check) => {
   check('the text to link is selected with the keyboard', picked === WORD, JSON.stringify({ picked }));
 
   // ── the Insert tab's Link button and its dialog ─────────────────────────────────────────────
-  await page.getByRole('button', { name: 'Insert', exact: true }).click();
+  await page.getByRole('tab', { name: 'Insert', exact: true }).click();
   const linkGroup = page.locator('#panel-insert [role="group"][aria-label="Links"]');
   const linkBtn = linkGroup.getByRole('button', { name: 'Link', exact: true });
   const buttonThere = (await linkGroup.count()) === 1 && (await linkBtn.count()) === 1 && (await linkBtn.isVisible());
