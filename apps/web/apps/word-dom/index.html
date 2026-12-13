@@ -8,12 +8,14 @@
   <style>
     /* Page furniture is real CSS: the browser does the layout, HiDPI, scrolling, IME. */
     html, body { margin: 0; height: 100%; background: #e8eaed; font: 11pt / 1.35 "Liberation Serif", "Times New Roman", serif; }
-    #app { display: flex; flex-direction: column; height: 100%; }
+    /* The app mounts straight onto <body> (mount_to_body): the body is the flex column that keeps the
+       toolbar on top and lets #pages scroll underneath it. */
+    body { display: flex; flex-direction: column; }
     header { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: #f5f5f5; border-bottom: 1px solid #d0d3d8; font: 13px system-ui, sans-serif; }
     header button { font: 13px system-ui, sans-serif; padding: 3px 10px; }
     header .sep { width: 1px; height: 18px; background: #c5c9d0; margin: 0 4px; }
     #status { margin-left: auto; color: #5f6368; font-size: 12px; }
-    #pages { flex: 1; overflow: auto; padding: 24px 0; }
+    #pages { flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
     /* A4 at SectPr margins (set inline by Rust from w:pgSz / w:pgMar; these are the OO defaults). */
     .page { box-sizing: border-box; width: 21cm; min-height: 29.7cm; margin: 0 auto 18px; padding: 2.54cm 3.17cm 2.54cm 3.17cm;
             background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); outline: none; caret-color: #000; }
@@ -30,5 +32,5 @@
     .page .comment-hl { background: #fff8c4; }
   </style>
 </head>
-<body><div id="app"></div></body>
+<body></body>
 </html>
