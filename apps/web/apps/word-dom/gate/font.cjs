@@ -10,9 +10,12 @@ const SENTENCE = 'Alpha beta gamma delta echo';
 
 // Word offsets in SENTENCE: each word's midpoint, for double-click selection.
 const WORD = { Alpha: 2, beta: 8, gamma: 13, delta: 19, echo: 25 };
-const SPAN = (word) => {
-  const start = SENTENCE.indexOf(word);
-  return [start, start + word.length];
+
+// A double-click selects the word — with its trailing space on some Chromium builds (seen on
+// Windows), without on others. The format must cover exactly what was picked, and nothing else.
+const pickedSpan = (picked) => {
+  const start = SENTENCE.indexOf(picked);
+  return [start, start + picked.length];
 };
 
 // One attribute per CHARACTER of paragraph 0, from the model — the exact footprint of a
@@ -41,7 +44,7 @@ const domSpans = (page) =>
     }),
   );
 
-const spanOf = (spans, word) => spans.find((s) => s.text === word);
+const spanOf = (spans, word) => spans.find((s) => s.text.trim() === word.trim());
 const pxOf = (size) => parseFloat(size);
 
 // The Font group's furniture, measured where a person sees it.
@@ -93,15 +96,15 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   await page.selectOption('select.font-family', 'Georgia');
   await page.waitForTimeout(120);
   let m = await L.model(ctx);
-  const fam = only(footprint(m, (r) => r.font), ...SPAN('beta'), 'Georgia');
+  const fam = only(footprint(m, (r) => r.font), ...pickedSpan(pickedBeta), 'Georgia');
   const spans = await domSpans(page);
   const betaSpan = spanOf(spans, 'beta');
-  const others = spans.filter((s) => s.text !== 'beta');
+  const others = spans.filter((s) => s.text.trim() !== 'beta');
   const famDom =
     !!betaSpan && /georgia/i.test(betaSpan.family) && others.every((s) => !/georgia/i.test(s.family));
   check(
     'choosing a font family in the box changes the font of the selected text, and of nothing else',
-    pickedBeta === 'beta' && fam.inRange && fam.elsewhere && famDom,
+    pickedBeta.trim() === 'beta' && fam.inRange && fam.elsewhere && famDom,
     JSON.stringify({ pickedBeta, fam, famDom, famModel: footprint(m, (r) => r.font) }),
   );
 
@@ -111,13 +114,13 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   await page.selectOption('select.font-size', '20');
   await page.waitForTimeout(120);
   m = await L.model(ctx);
-  const size = only(footprint(m, (r) => r.font_size), ...SPAN('gamma'), 40); // half-points
+  const size = only(footprint(m, (r) => r.font_size), ...pickedSpan(pickedGamma), 40); // half-points
   const gammaSpan = spanOf(await domSpans(page), 'gamma');
   const gammaPx = gammaSpan ? pxOf(gammaSpan.size) : 0;
   const sizeDom = Math.abs(gammaPx - (20 * 96) / 72) < 0.6; // 20 pt on a 96 dpi screen
   check(
     'choosing a size in the box changes the size of the selected text',
-    pickedGamma === 'gamma' && size.inRange && size.elsewhere && sizeDom,
+    pickedGamma.trim() === 'gamma' && size.inRange && size.elsewhere && sizeDom,
     JSON.stringify({ pickedGamma, size, gammaSpan, sizeDom }),
   );
 
@@ -127,14 +130,14 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   await page.getByRole('button', { name: 'Font colour', exact: true }).click();
   await page.waitForTimeout(120);
   m = await L.model(ctx);
-  const color = only(footprint(m, (r) => r.color), ...SPAN('delta'), 'E00000');
+  const color = only(footprint(m, (r) => r.color), ...pickedSpan(pickedDelta), 'E00000');
   const deltaSpan = spanOf(await domSpans(page), 'delta');
   const colorDom =
     !!deltaSpan && deltaSpan.color === 'rgb(224, 0, 0)'
-      && (await domSpans(page)).every((s) => s.text === 'delta' || s.color !== 'rgb(224, 0, 0)');
+      && (await domSpans(page)).every((s) => s.text.trim() === 'delta' || s.color !== 'rgb(224, 0, 0)');
   check(
     'the colour button changes the colour of the selected text',
-    pickedDelta === 'delta' && color.inRange && color.elsewhere && colorDom,
+    pickedDelta.trim() === 'delta' && color.inRange && color.elsewhere && colorDom,
     JSON.stringify({ pickedDelta, color, deltaSpan, colorDom }),
   );
 
@@ -144,14 +147,14 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   await page.getByRole('button', { name: 'Strikethrough' }).click();
   await page.waitForTimeout(120);
   m = await L.model(ctx);
-  const strike = only(footprint(m, (r) => r.strikethrough === true), ...SPAN('echo'), true);
+  const strike = only(footprint(m, (r) => r.strikethrough === true), ...pickedSpan(pickedEcho), true);
   const echoSpan = spanOf(await domSpans(page), 'echo');
   const strikeDom =
     !!echoSpan && echoSpan.deco === 'line-through'
-      && (await domSpans(page)).every((s) => s.text === 'echo' || s.deco !== 'line-through');
+      && (await domSpans(page)).every((s) => s.text.trim() === 'echo' || s.deco !== 'line-through');
   check(
     'Strikethrough strikes exactly the selected text',
-    pickedEcho === 'echo' && strike.inRange && strike.elsewhere && strikeDom,
+    pickedEcho.trim() === 'echo' && strike.inRange && strike.elsewhere && strikeDom,
     JSON.stringify({ pickedEcho, strike, echoSpan, strikeDom }),
   );
 
@@ -161,7 +164,7 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   await page.getByRole('button', { name: 'Bold' }).click();
   await page.waitForTimeout(120);
   m = await L.model(ctx);
-  const bold = only(footprint(m, (r) => r.bold === true), ...SPAN('Alpha'), true);
+  const bold = only(footprint(m, (r) => r.bold === true), ...pickedSpan(pickedAlpha), true);
   await L.placeCaret(page, 0, SENTENCE.indexOf('p')); // inside the bold "Alpha"
   await page.waitForTimeout(120);
   const pressedIn = await pressedState(page, 'Bold');
@@ -170,7 +173,7 @@ L.run('font', '?doc=letter.docx', async (ctx, check) => {
   const pressedBeside = await pressedState(page, 'Bold');
   check(
     'the Bold button shows as pressed with the caret inside bold text, and not pressed beside it',
-    pickedAlpha === 'Alpha' && bold.inRange && bold.elsewhere && pressedIn === 'true' && pressedBeside === 'false',
+    pickedAlpha.trim() === 'Alpha' && bold.inRange && bold.elsewhere && pressedIn === 'true' && pressedBeside === 'false',
     JSON.stringify({ pickedAlpha, bold, pressedIn, pressedBeside }),
   );
 });
