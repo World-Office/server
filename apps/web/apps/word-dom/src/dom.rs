@@ -59,20 +59,27 @@ fn twips_px(twips: i32) -> f64 {
     f64::from(twips) / 15.0
 }
 
-/// The inline style of a sheet laid out as the section's page says (the Layout tab, and
-/// every page Word wrote): its width and its min-height from `w:pgSz`, its padding — the
-/// margins the text flows in — from `w:pgMar`. The `.page.sheet` rule in index.html is
-/// the same shape with the defaults, so either source lays the page out the same way.
-pub fn sheet_style(g: &SectPrGeometry) -> String {
-    format!(
-        "width:{:.2}px;min-height:{:.2}px;padding:{:.2}px {:.2}px {:.2}px {:.2}px;",
+/// The inline style of a sheet laid out as the section's page says: its width and its
+/// min-height from `w:pgSz`, and — when the section states its setup
+/// ([`DocxBody::page_setup_stated`]) — its padding, the margins the text flows in, from
+/// `w:pgMar`. Without the padding the `.page.sheet` rule in index.html keeps its own
+/// margins (Word's classic 2.54 cm × 3.17 cm), the look such a page always had.
+pub fn sheet_style(g: &SectPrGeometry, margins: bool) -> String {
+    let mut css = format!(
+        "width:{:.2}px;min-height:{:.2}px;",
         twips_px(g.w),
-        twips_px(g.h),
-        twips_px(g.top),
-        twips_px(g.right),
-        twips_px(g.bottom),
-        twips_px(g.left)
-    )
+        twips_px(g.h)
+    );
+    if margins {
+        css.push_str(&format!(
+            "padding:{:.2}px {:.2}px {:.2}px {:.2}px;",
+            twips_px(g.top),
+            twips_px(g.right),
+            twips_px(g.bottom),
+            twips_px(g.left)
+        ));
+    }
+    css
 }
 
 /// One block as a sheet shows it: whole, or — when a page break splits a paragraph across
@@ -260,23 +267,21 @@ impl DomCtx {
         self.apply_page_geometry(body);
     }
 
-    /// Lay the sheets out as the body's section says: width, min-height and padding from
-    /// `w:pgSz` / `w:pgMar` ([`sheet_style`]), and the host as wide as the page so a Letter
-    /// or a sideways page stays centred. A section that does not state its page setup the
-    /// way Word writes it ([`DocxBody::page_setup_complete`]) leaves the page its own
-    /// defaults (the `.page.sheet` rule in index.html) — the look it had before the Layout
-    /// tab, which it keeps until a complete setup is written. Runs on a full render and
-    /// after every page-layout op; the caret is untouched (a sheet's padding and size move
-    /// the text, not the model).
+    /// Lay the sheets out as the body's section says ([`sheet_style`]): paper and turn
+    /// from `w:pgSz`, the margins from `w:pgMar` once the section states its setup, and
+    /// the host as wide as the page so a Letter or a sideways page stays centred. A
+    /// section without a stated setup keeps the page's own margins — the look it had
+    /// before the Layout tab — until the Layout tab writes it; a body without any
+    /// `w:pgSz` keeps the page's own defaults whole. Runs on a full render and after
+    /// every page-layout op; the caret is untouched (a sheet's padding and size move the
+    /// text, not the model).
     pub fn apply_page_geometry(&mut self, body: &DocxBody) {
         let Some(page) = self.page.clone() else {
             return;
         };
-        let geometry = body
-            .page_setup_complete()
-            .then(|| body.page_geometry_tw())
-            .flatten();
-        let style = geometry.as_ref().map(sheet_style);
+        let stated = body.page_setup_stated();
+        let geometry = body.page_geometry_tw();
+        let style = geometry.as_ref().map(|g| sheet_style(g, stated));
         if let Ok(sheets) = page.query_selector_all(".page.sheet") {
             for i in 0..sheets.length() {
                 let Some(sheet) = sheets.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {

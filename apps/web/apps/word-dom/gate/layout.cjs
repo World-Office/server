@@ -134,18 +134,19 @@ L.run('layout', '?doc=letter.docx', async (ctx, check) => {
   await page.waitForTimeout(200);
   let m = await L.model(ctx);
   const g0 = geometry(m);
-  // The blank template is a Letter page at Normal margins, stated the way Word writes it:
-  // the page shows it, with the text one margin in.
-  const s0 = await sheet(page);
-  check(
-    'the page shows the opened document as Word lays it out (extra, not in the manifest)',
-    sameGeometry(g0, expected('Letter', 'Portrait', 'Normal')) && g0.orient === null && g0.header === 720 && follows(s0, expected('Letter', 'Portrait', 'Normal')),
-    JSON.stringify({ g0, s0 }),
-  );
-
   // A sentence to see the margins move.
   await L.placeCaret(page, 0, 0);
   await L.type(page, 'The page follows the Layout tab.');
+  // The blank template is a Letter page at Normal margins in Word's portrait spelling (no
+  // w:orient): the page shows its paper — 816 × 1056 px — and, until the Layout tab writes
+  // the setup, the page's own default margins (the look the template always had).
+  const s0 = await sheet(page);
+  check(
+    'the page shows the opened document as Word lays it out (extra, not in the manifest)',
+    sameGeometry(g0, expected('Letter', 'Portrait', 'Normal')) && g0.orient === null && g0.header === 720
+      && near(s0.w, 816) && near(s0.h, 1056) && near(s0.hostW, 816) && near(s0.textLeft, 120, 1) && near(s0.padT, 96, 1),
+    JSON.stringify({ g0, s0 }),
+  );
   await layoutTab(page).click();
   await page.waitForTimeout(120);
 

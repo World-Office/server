@@ -1514,23 +1514,20 @@ impl DocxBody {
         self.raw_sect_pr = Some(next);
     }
 
-    /// Whether the body's `sectPr` carries a page setup the way Word writes it: a
-    /// `w:pgSz` and a `w:pgMar` that names the header and footer distances besides
-    /// the four margins. Word, LibreOffice and python-docx always write all seven;
-    /// a generator that cares about the margins only (the repository's own
-    /// demo.docx) leaves the two out. Such a section still reads through
-    /// [`Self::page_geometry_tw`], but a page that shows it keeps its own default
-    /// look — as it did before any Layout tab — until a complete setup is written
-    /// ([`Self::set_page_geometry_tw`] always writes one).
-    pub fn page_setup_complete(&self) -> bool {
+    /// Whether the body's `sectPr` states its page setup the way a complete one does: a
+    /// `w:pgSz` that names its orientation (`w:orient`). The editor always writes it
+    /// ([`Self::set_page_geometry_tw`]), and so does every sideways page; Word leaves it
+    /// out for a portrait page. A page that shows a stated setup follows it whole —
+    /// paper, turn and margins; a portrait section in Word's spelling shows its paper
+    /// and keeps the page's own default margins (the look it had before the Layout
+    /// tab) until the Layout tab writes the setup.
+    pub fn page_setup_stated(&self) -> bool {
         let raw = self.raw_sect_pr.as_deref().unwrap_or("");
-        let Some(mar_at) = raw.find("<w:pgMar") else {
-            return false;
-        };
-        let mar = &raw[mar_at..];
-        let end = mar.find('/').unwrap_or(mar.len());
-        let mar = &mar[..end];
-        mar.contains("w:header=") && mar.contains("w:footer=")
+        raw.match_indices("<w:pgSz").any(|(at, _)| {
+            let tag = &raw[at..];
+            let end = tag.find('/').unwrap_or(tag.len());
+            tag[..end].contains("w:orient=")
+        })
     }
 
     /// The column setup the body's `sectPr` carries (`w:cols` — DD-COLUMNS), Word's
@@ -5517,26 +5514,27 @@ mod sect_geometry_tests {
     }
 
     #[test]
-    fn a_page_setup_is_complete_the_way_word_writes_it() {
+    fn a_page_setup_is_stated_by_its_orientation() {
         let mut body = DocxBody::new();
-        // No sectPr at all, or one without a pgMar.
-        assert!(!body.page_setup_complete());
+        // No sectPr at all, or a portrait page in Word's spelling (new.docx, demo.docx):
+        // the numbers read, the setup is not stated.
+        assert!(!body.page_setup_stated());
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
+        assert_eq!(body.page_geometry_tw().map(|g| g.w), Some(12240));
+        assert!(!body.page_setup_stated());
+        // A sideways page, behind header furniture.
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:headerReference w:type="default" r:id="rId7"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#.to_string());
+        assert!(body.page_setup_stated());
+        // Whatever the section said before, the editor's own write states it.
         body.raw_sect_pr =
             Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#.to_string());
-        assert!(!body.page_setup_complete());
-        // A generator's margins-only pgMar (demo.docx): the numbers read, the setup is partial.
-        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#.to_string());
-        assert_eq!(body.page_geometry_tw().map(|g| g.w), Some(11906));
-        assert!(!body.page_setup_complete());
-        // Word's spelling (new.docx) carries the header/footer distances.
-        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
-        assert!(body.page_setup_complete());
-        // A headerReference is not a header distance.
-        body.raw_sect_pr = Some(r#"<w:sectPr><w:headerReference w:type="default" r:id="rId7"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/></w:sectPr>"#.to_string());
-        assert!(!body.page_setup_complete());
-        // Whatever the section said before, the editor's own write is complete.
         body.set_page_geometry_tw(&SectPrGeometry::default());
-        assert!(body.page_setup_complete());
+        assert!(body.page_setup_stated());
+        assert!(body
+            .raw_sect_pr
+            .as_deref()
+            .unwrap()
+            .contains(r#"w:orient="portrait""#));
     }
 
     #[test]

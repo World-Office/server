@@ -198,7 +198,7 @@ mod tests {
             raw.contains(r#" w:header="720" w:footer="720" w:gutter="0"/>"#),
             "{raw}"
         );
-        assert!(model.body.page_setup_complete());
+        assert!(model.body.page_setup_stated());
 
         // Undo writes the geometry that was, and is itself undone by the same op.
         let again = apply(&mut model, wide);
