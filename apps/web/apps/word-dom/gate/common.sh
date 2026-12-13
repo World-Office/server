@@ -27,6 +27,7 @@ printf 'gate: wasm %s B (%s B gzip)  js %s B\n' \
 # They ride along in dist/, which is the served root, so a flow opens them by name.
 cp "$ROOT/assets/templates/new/en-US/new.docx" dist/letter.docx
 cp "$ROOT/assets/demo.docx" dist/demo.docx
+cp "$ROOT/apps/web/apps/ribbon-leptos/tests/fixture/rich-fixture.docx" dist/rich-fixture.docx
 
 # A port nobody listens on (parallel gates must never share a server — that serves another
 # gate's dist). bash's /dev/tcp connect fails fast on a closed port.

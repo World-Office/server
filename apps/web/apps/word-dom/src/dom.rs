@@ -42,6 +42,15 @@ pub enum ModelRange {
     AcrossBlocks,
 }
 
+/// A collapsed range at `c` — "the caret was here before the edit".
+pub fn caret_range(c: Caret) -> ModelRange {
+    ModelRange::Within {
+        target: c.target,
+        start: c.offset,
+        end: c.offset,
+    }
+}
+
 #[derive(Default)]
 pub struct DomCtx {
     pub page: Option<Element>,

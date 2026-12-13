@@ -95,6 +95,20 @@ async function placeCaret(page, block, offset) {
 const type = (page, text) => page.keyboard.type(text);
 const press = (page, key) => page.keyboard.press(key);
 
+// A real mouse click where `placeCaret` would put the caret — the way a user does it.
+// `double` selects the word under the point.
+async function clickAt(page, block, offset, { double = false } = {}) {
+  await placeCaret(page, block, offset);
+  const b = await page.evaluate(() => {
+    const r = getSelection().getRangeAt(0).cloneRange();
+    r.collapse(true);
+    const b = r.getBoundingClientRect();
+    return { x: b.left + 1, y: b.top + b.height / 2 };
+  });
+  if (double) await page.mouse.dblclick(b.x, b.y);
+  else await page.mouse.click(b.x, b.y);
+}
+
 // Click the real Save button, keep the downloaded file in the served root under `name`, and
 // re-open it the way a user would (the ?doc= boot path).
 async function saveAndReopen(ctx, name) {
@@ -151,4 +165,4 @@ async function run(label, query, flow) {
   }
 }
 
-module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domSel, placeCaret, type, press, saveAndReopen, run };
+module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domSel, placeCaret, clickAt, type, press, saveAndReopen, run };

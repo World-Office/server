@@ -12,8 +12,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{Element, HtmlElement};
 
 use dom::{
-    Caret, DomCtx, ModelRange, Target, caret_dom, caret_to_model, count_paras, get_para,
-    reconcile_para, sel_dom, selection_to_model,
+    Caret, DomCtx, ModelRange, Target, caret_dom, caret_range, caret_to_model, count_paras,
+    get_para, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{DocxBody, OoxmlDocument};
@@ -197,6 +197,31 @@ fn history(redo: bool) {
     restore_selection(step.before);
 }
 
+/// Typing, pasting or deleting over a selection acts on the selection, as in every editor: the
+/// selection is deleted first and `Some(where the replacement starts)` is returned. Undone, the
+/// letters go back one by one and the selection comes back last (Word undoes a replacement in
+/// one step — not yet).
+fn replace_selection(before: &Option<ModelRange>, c: &Caret) -> Result<Option<usize>, String> {
+    let Some(ModelRange::Within { target, start, end }) = before else {
+        return Ok(None);
+    };
+    if *target != c.target || *end <= *start {
+        return Ok(None);
+    }
+    apply(wrap_op(
+        *target,
+        DocOp::DeleteText {
+            para: target_para(*target),
+            start_char: *start,
+            end_char: *end,
+        },
+    ))
+    .map(|inv| {
+        record(inv, before.clone());
+        Some(*start)
+    })
+}
+
 /// `beforeinput` — THE editing path. Every edit is intercepted, turned into a `DocOp`, and
 /// the browser's own DOM mutation is cancelled (`prevent_default`), so the DOM can never
 /// drift from the model. Exception: during an active IME composition (`compositionstart` ..
@@ -215,7 +240,41 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
         set_status("caret not in a block");
         return;
     };
-    let before = selection_before();
+    let mut c = c;
+    let mut before = selection_before();
+    let mut replaced = false;
+    if matches!(
+        input_type.as_str(),
+        "insertText"
+            | "insertReplacementText"
+            | "insertParagraph"
+            | "deleteContentBackward"
+            | "deleteContentForward"
+    ) {
+        match replace_selection(&before, &c) {
+            Ok(Some(at)) => {
+                c.offset = at;
+                before = Some(caret_range(c));
+                replaced = true;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                set_status(e);
+                return;
+            }
+        }
+    }
+    // Backspace or Delete over a selection: the deletion is the whole edit.
+    if replaced
+        && matches!(
+            input_type.as_str(),
+            "deleteContentBackward" | "deleteContentForward"
+        )
+    {
+        restore_caret(c);
+        set_status(input_type);
+        return;
+    }
     let para = target_para(c.target);
     let mut merge_caret: Option<(Target, usize)> = None;
     let result = (|| -> Result<DocOp, String> {
@@ -378,14 +437,7 @@ fn on_compositionend(ev: web_sys::CompositionEvent) {
     );
     match apply(op) {
         Ok(inv) => {
-            record(
-                inv,
-                Some(ModelRange::Within {
-                    target: start.target,
-                    start: start.offset,
-                    end: start.offset,
-                }),
-            );
+            record(inv, Some(caret_range(start)));
             restore_caret(Caret {
                 target: start.target,
                 offset: start.offset + text.chars().count(),
@@ -410,6 +462,19 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
         return;
     };
     let text = dt.get_data("text/plain").unwrap_or_default();
+    let mut c = c;
+    let mut before = selection_before();
+    match replace_selection(&before, &c) {
+        Ok(Some(at)) => {
+            c.offset = at;
+            before = Some(caret_range(c));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            set_status(e);
+            return;
+        }
+    }
     let para = target_para(c.target);
     let mut offset = c.offset;
     for ch in text.chars() {
@@ -424,11 +489,10 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
             // One history entry per character, like typing.
             Ok(inv) => record(
                 inv,
-                Some(ModelRange::Within {
+                Some(caret_range(Caret {
                     target: c.target,
-                    start: offset,
-                    end: offset,
-                }),
+                    offset,
+                })),
             ),
             Err(e) => {
                 set_status(e);
