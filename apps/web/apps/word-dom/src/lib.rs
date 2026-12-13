@@ -16,7 +16,7 @@ use dom::{
     get_para, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
-use wo_ooxml::model::{DocxBody, OoxmlDocument};
+use wo_ooxml::model::{DocxBlock, DocxBody, OoxmlDocument};
 use wo_ooxml_ops::{DocModel, DocOp, RunAttrs};
 
 /// The parity fixture — a running footer, a field TOC and an anchored comment; see
@@ -43,6 +43,22 @@ thread_local! {
     static STATUS: RwSignal<String> = RwSignal::new(String::new());
     /// Active IME composition start caret; `Some` while the browser owns preedit rendering.
     static COMPOSING: Cell<Option<Caret>> = const { Cell::new(None) };
+    /// The word count the status bar shows; refreshed after every op that lands.
+    static WORDS: RwSignal<usize> = RwSignal::new(0);
+    /// Zoom percentage — the `.page` scales with `style: zoom`.
+    static ZOOM: RwSignal<u32> = RwSignal::new(100);
+    /// The open file's name: the document tab, and what Save downloads as.
+    static DOC_NAME: RwSignal<String> = RwSignal::new(String::new());
+    /// The active ribbon tab.
+    static TAB: RwSignal<Tab> = RwSignal::new(Tab::Home);
+}
+
+/// A ribbon tab: what the content row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    File,
+    Home,
+    View,
 }
 
 fn target_para(target: Target) -> usize {
@@ -109,6 +125,17 @@ fn status() -> String {
     STATUS.with(|st| st.get())
 }
 
+/// Touch every UI signal BEFORE the view mounts: a thread_local signal created lazily inside a
+/// reactive owner dies with that owner (the ribbon tab switch panicked with "reactive value
+/// already disposed"). Created here — outside any owner — they live for the page's lifetime.
+fn init_signals() {
+    let _ = status();
+    let _ = words();
+    let _ = zoom_pct();
+    let _ = doc_name();
+    let _ = active_tab();
+}
+
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
 fn apply(op: DocOp) -> Result<DocOp, String> {
     let inverse = BODY.with(|b| {
@@ -130,7 +157,39 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
             reconcile_para(&mut dom, &body);
         }
     });
+    refresh_words();
     Ok(inverse)
+}
+
+/// The word count the status bar shows: whitespace-separated words over every paragraph of the
+/// document — top-level and in table cells, exactly what a person would count.
+fn word_count() -> usize {
+    let words_in = |p: &wo_ooxml::model::DocxParagraph| {
+        p.runs
+            .iter()
+            .map(|r| r.text.split_whitespace().count())
+            .sum::<usize>()
+    };
+    BODY.with(|b| {
+        b.borrow()
+            .blocks
+            .iter()
+            .map(|blk| match blk {
+                DocxBlock::Paragraph(p) => words_in(p),
+                DocxBlock::Table(t) => t
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.cells)
+                    .map(|c| c.paragraphs.iter().map(&words_in).sum::<usize>())
+                    .sum::<usize>(),
+                DocxBlock::Image(_) => 0,
+            })
+            .sum()
+    })
+}
+
+fn refresh_words() {
+    WORDS.with(|w| w.set(word_count()));
 }
 
 /// Where the caret is, in model coordinates; `None` when it is outside the page.
@@ -463,6 +522,13 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
         .get_data("text/plain")
         .unwrap_or_default()
         .replace('\r', "");
+    paste_plain(c, text);
+}
+
+/// Insert pasted text at `c` over the model: one op per character (one history entry, like
+/// typing), a new paragraph per `\n`. Shared by the browser's `paste` event and the ribbon's
+/// Paste button — one path, one behaviour.
+fn paste_plain(c: Caret, text: String) {
     let mut c = c;
     match replace_selection(&selection_before(), &c) {
         Ok(Some(at)) => c.offset = at,
@@ -669,6 +735,7 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     REDO.with(|r| r.borrow_mut().clear());
     let body = BODY.with(|b| b.borrow().clone());
     DOM.with(|dom| dom.borrow_mut().render_all(&body));
+    refresh_words();
     set_status(format!(
         "opened {} blocks",
         BODY.with(|b| b.borrow().blocks.len())
@@ -712,10 +779,24 @@ pub async fn save() -> Result<(), JsValue> {
         set_status("saved");
         Ok(())
     } else {
-        download("document.docx", &bytes);
+        download(&doc_download_name(), &bytes);
         set_status("downloaded");
         Ok(())
     }
+}
+
+/// What Save downloads as: the open file's name, `.docx` ensured.
+fn doc_download_name() -> String {
+    DOC_NAME.with(|d| {
+        let n = d.get();
+        if n.is_empty() {
+            "document.docx".to_string()
+        } else if n.ends_with(".docx") {
+            n
+        } else {
+            format!("{n}.docx")
+        }
+    })
 }
 
 fn doc_id() -> Option<String> {
@@ -796,9 +877,339 @@ fn attach_editing_listeners(page: &Element) {
     kd.forget();
 }
 
+// ── the application window chrome ───────────────────────────────────────────────────────────────
+
+/// Mousedown anywhere in the chrome (ribbon, tabs, status bar) must not take the document's
+/// selection away — the standard editor trick, kept on every chrome element. Exception: the
+/// zoom slider, where the browser needs the mouse to do its job.
+fn chrome_mousedown(ev: web_sys::MouseEvent) {
+    let is_input = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .is_some();
+    if !is_input {
+        ev.prevent_default();
+    }
+}
+
+fn words() -> usize {
+    WORDS.with(|w| w.get())
+}
+
+fn zoom_pct() -> u32 {
+    ZOOM.with(|z| z.get())
+}
+
+fn doc_name() -> String {
+    DOC_NAME.with(|d| d.get())
+}
+
+fn active_tab() -> Tab {
+    TAB.with(|t| t.get())
+}
+
+fn set_tab(t: Tab) {
+    TAB.with(|a| a.set(t));
+}
+
+/// Zoom by a step; 50–250 % like Word's status-bar control.
+fn zoom_step(delta: i32) {
+    ZOOM.with(|z| z.set((z.get() as i32 + delta).clamp(50, 250) as u32));
+}
+
+/// The slider's `input` event: read the percent the user picked.
+fn zoom_input(ev: web_sys::Event) {
+    let input: web_sys::HtmlInputElement = event_target(&ev);
+    if let Ok(v) = input.value().parse::<u32>() {
+        ZOOM.with(|z| z.set(v.clamp(50, 250)));
+    }
+}
+
+/// Paragraph alignment through `SetParagraphProps` — a real paragraph property that the
+/// reconcile re-renders (`text-align`).
+fn set_alignment(a: wo_ooxml::model::TextAlignment) {
+    let Some(c) = model_caret() else { return };
+    let mut props = BODY
+        .with(|b| get_para(&b.borrow(), c.target).map(|p| p.properties.clone()))
+        .unwrap_or_default();
+    props.alignment = Some(a);
+    let before = selection_before();
+    match apply(wrap_op(
+        c.target,
+        DocOp::SetParagraphProps {
+            para: target_para(c.target),
+            props,
+        },
+    )) {
+        Ok(inv) => {
+            record(inv, before);
+            set_status("align");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+/// Copy the selected text to the clipboard; `cut` also deletes it from the document (one op,
+/// undoable like any edit). The copied text is the model's text — what the selection spans.
+fn copy_selection(cut: bool) {
+    let before = selection_before();
+    let text = match &before {
+        Some(dom::ModelRange::Within { target, start, end }) if end > start => {
+            let chars: Vec<char> = paragraph_text(*target).chars().collect();
+            let (s, e) = ((*start).min(chars.len()), (*end).min(chars.len()));
+            chars[s..e].iter().collect::<String>()
+        }
+        _ => String::new(),
+    };
+    if text.is_empty() {
+        return;
+    }
+    if cut
+        && let Some(dom::ModelRange::Within { target, start, end }) = &before
+        && let Ok(inv) = apply(wrap_op(
+            *target,
+            DocOp::DeleteText {
+                para: target_para(*target),
+                start_char: *start,
+                end_char: *end,
+            },
+        ))
+    {
+        record(inv, before.clone());
+        restore_caret(Caret {
+            target: *target,
+            offset: *start,
+        });
+    }
+    let Some(cb) = web_sys::window().map(|w| w.navigator().clipboard()) else {
+        set_status("clipboard unavailable");
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = wasm_bindgen_futures::JsFuture::from(cb.write_text(&text)).await;
+    });
+}
+
+/// Paste from the clipboard through the same op path as the browser's paste event.
+fn paste_clipboard() {
+    let Some(cb) = web_sys::window().map(|w| w.navigator().clipboard()) else {
+        set_status("clipboard unavailable");
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let text = match wasm_bindgen_futures::JsFuture::from(cb.read_text()).await {
+            Ok(v) => v.as_string().unwrap_or_default(),
+            Err(e) => {
+                set_status(e.as_string().unwrap_or_else(|| "paste: failed".into()));
+                return;
+            }
+        };
+        if let Some(c) = model_caret() {
+            paste_plain(c, text.replace('\r', ""));
+        }
+    });
+}
+
+/// The hidden `<input type=file>`'s change: open the picked .docx the same way a `?doc=` boot
+/// does, and show its name in the document tab.
+fn open_file_chosen(ev: web_sys::Event) {
+    let input: web_sys::HtmlInputElement = event_target(&ev);
+    let Some(file) = input.files().and_then(|f| f.get(0)) else {
+        return;
+    };
+    let name = file.name();
+    wasm_bindgen_futures::spawn_local(async move {
+        let buf = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+        match buf {
+            Ok(buf) => {
+                let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                if open_docx(&bytes).is_ok() {
+                    DOC_NAME.with(|d| d.set(name));
+                }
+            }
+            Err(e) => set_status(e.as_string().unwrap_or_else(|| "open: failed".into())),
+        }
+    });
+}
+
+// ── inline-SVG icons: 16×16 paths, stroke currentColor, rendered 18 px ──────────────────────────
+
+const ICON_DOC: &[&str] = &["M3.5 1.5h6l3 3v10h-9z", "M9.5 1.5v3h3"];
+const ICON_UNDO: &[&str] = &[
+    "M2.5 6.5h7a3.7 3.7 0 0 1 0 7.4H7",
+    "M5.6 3.4 2.5 6.5l3.1 3.1",
+];
+const ICON_REDO: &[&str] = &[
+    "M13.5 6.5h-7a3.7 3.7 0 0 0 0 7.4H9",
+    "M10.4 3.4l3.1 3.1-3.1 3.1",
+];
+const ICON_SAVE: &[&str] = &[
+    "M2.5 2.5h9.2l1.8 1.8v9.2h-11z",
+    "M5 2.5V6h6V2.5",
+    "M5 13.5V9.5h6v4",
+];
+const ICON_OPEN: &[&str] = &["M2 13.5V4a.5.5 0 0 1 .5-.5h3.6l1.6 2h6.4a.5.5 0 0 1 .5.5v7.5z"];
+const ICON_CUT: &[&str] = &[
+    "M5.8 9.2 11.5 2",
+    "M10.2 9.2 4.5 2",
+    "M4.5 13.5a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8z",
+    "M11.5 13.5a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8z",
+];
+const ICON_COPY: &[&str] = &[
+    "M10.5 6.5v-3a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h3",
+    "M5.5 5.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z",
+];
+const ICON_PASTE: &[&str] = &[
+    "M4 4h-.5A1.5 1.5 0 0 0 2 5.5v8A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 12.5 4H12",
+    "M6 2h4a1 1 0 0 1 1 1v1.5H5V3a1 1 0 0 1 1-1z",
+];
+const ICON_BOLD: &[&str] = &[
+    "M5 2.5h4a3 3 0 0 1 0 6H5z",
+    "M5 8.5h4.7a3.1 3.1 0 0 1 0 6.2H5z",
+];
+const ICON_ITALIC: &[&str] = &["M6.5 2.5h5.5", "M9.8 2.5 6.3 13.5", "M3.5 13.5h5.5"];
+const ICON_UNDERLINE: &[&str] = &["M4.5 2v5.5a3.5 3.5 0 0 0 7 0V2", "M3.2 14h9.6"];
+const ICON_STRIKE: &[&str] = &[
+    "M10.8 4.6A2.8 2.8 0 0 0 8 2.8c-1.6 0-2.9 1-2.9 2.3 0 3.2 5.9 1.5 5.9 4.9 0 1.4-1.3 2.4-3 2.4a3 3 0 0 1-3-1.9",
+    "M2 8h12",
+];
+const ICON_ALIGN_LEFT: &[&str] = &["M2 4.5h12", "M2 8h8", "M2 11.5h12"];
+const ICON_ALIGN_CENTER: &[&str] = &["M2 4.5h12", "M4 8h8", "M2 11.5h12"];
+const ICON_ALIGN_RIGHT: &[&str] = &["M2 4.5h12", "M6 8h8", "M2 11.5h12"];
+const ICON_ZOOM_OUT: &[&str] = &[
+    "M7 11.5A4.5 4.5 0 1 0 7 2.5a4.5 4.5 0 0 0 0 9z",
+    "M10.5 10.5 14 14",
+    "M4.8 7h4.4",
+];
+const ICON_ZOOM_IN: &[&str] = &[
+    "M7 11.5A4.5 4.5 0 1 0 7 2.5a4.5 4.5 0 0 0 0 9z",
+    "M10.5 10.5 14 14",
+    "M4.8 7h4.4",
+    "M7 4.8v4.4",
+];
+
+fn svg_icon(paths: &[&str]) -> AnyView {
+    view! {
+        <svg
+            class="icon"
+            viewBox="0 0 16 16"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+        >
+            {paths.iter().map(|d| view! { <path d=*d /> }).collect::<Vec<_>>()}
+        </svg>
+    }
+    .into_any()
+}
+
+/// A ribbon command: an icon over a label a person understands (also the accessible name).
+fn rbtn(
+    name: &'static str,
+    icon: &[&'static str],
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> AnyView {
+    view! {
+        <button class="rbtn" aria-label=name title=name on:click=on_click>
+            {svg_icon(icon)}
+            <span class="lbl">{name}</span>
+        </button>
+    }
+    .into_any()
+}
+
+/// An icon-only ribbon command (the icon IS the meaning); the accessible name and the tooltip
+/// say it in words.
+fn rbtn_icon(
+    name: &'static str,
+    icon: &[&'static str],
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> AnyView {
+    view! {
+        <button class="rbtn icon-only" aria-label=name title=name on:click=on_click>
+            {svg_icon(icon)}
+        </button>
+    }
+    .into_any()
+}
+
+/// A ribbon group: commands, with the caption underneath — the model users know.
+fn group(name: &'static str, buttons: impl IntoView) -> AnyView {
+    view! {
+        <div class="group" role="group" aria-label=name>
+            <div class="btns">{buttons}</div>
+            <div class="caption">{name}</div>
+        </div>
+    }
+    .into_any()
+}
+
+/// The zoom slider — the one input the zoom control is built around.
+fn zoom_slider() -> AnyView {
+    view! {
+        <input
+            type="range"
+            min="50"
+            max="250"
+            step="10"
+            class="zoom-slider"
+            aria-label="Zoom level"
+            title="Zoom level"
+            value=move || zoom_pct().to_string()
+            on:input=zoom_input
+        />
+    }
+    .into_any()
+}
+
+/// The hidden file input the Open button picks a .docx with.
+fn hidden_file_input(
+    input: NodeRef<leptos::html::Input>,
+    on_change: impl Fn(web_sys::Event) + 'static,
+) -> AnyView {
+    view! {
+        <input type="file" accept=".docx" style="display:none" node_ref=input on:change=on_change />
+    }
+    .into_any()
+}
+
+/// A ribbon tab.
+fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
+    let selected = move || active_tab() == this;
+    view! {
+        <div
+            class="tab"
+            class:selected=selected
+            role="tab"
+            tabindex="0"
+            aria-selected=move || selected().to_string()
+            on:click=move |_| set_tab(this)
+            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                if ev.key() == "Enter" || ev.key() == " " {
+                    set_tab(this);
+                }
+            }
+        >
+            {label}
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 fn PageDom() -> impl IntoView {
     let page = NodeRef::<leptos::html::Div>::new();
+    let open_input = NodeRef::<leptos::html::Input>::new();
+    let open_pick = move |_| {
+        if let Some(input) = open_input.get() {
+            input.click();
+        }
+    };
     Effect::new(move |_| {
         page.with(|p| {
             let el: Element = p
@@ -828,21 +1239,154 @@ fn PageDom() -> impl IntoView {
         });
     });
     view! {
-        // The toolbar must not take the selection away from the page (standard editor trick).
-        <header on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()>
-            <button on:click=move |_| { save_async(); }>"Save"</button>
-            <button on:click=move |_| history(false)>"Undo"</button>
-            <button on:click=move |_| history(true)>"Redo"</button>
-            <span class="sep"></span>
-            <button on:click=move |_| toggle_format(|r| r.bold, |b| RunAttrs { bold: Some(b), ..Default::default() })>"B"</button>
-            <button on:click=move |_| toggle_format(|r| r.italic, |i| RunAttrs { italic: Some(i), ..Default::default() })>"I"</button>
-            <button on:click=move |_| toggle_format(|r| r.underline.is_some(), |u| RunAttrs { underline: u.then_some(wo_ooxml::model::UnderlineType::Single), ..Default::default() })>"U"</button>
-            <span id="status">{move || status()}</span>
+        // The chrome must not take the selection away from the page (standard editor trick).
+        <header on:mousedown=chrome_mousedown>
+            // Row 1 — the document tab: the open file's name, above the ribbon.
+            <div class="doctabs">
+                <div class="doc-tab" title=doc_name>
+                    {svg_icon(ICON_DOC)}
+                    <span>{move || doc_name()}</span>
+                </div>
+            </div>
+            // Row 2 — ribbon tabs, with the document-level quick commands at the right end.
+            <div class="tabstrip">
+                <div class="tabs" role="tablist">
+                    {ribbon_tab(Tab::File, "File")}
+                    {ribbon_tab(Tab::Home, "Home")}
+                    {ribbon_tab(Tab::View, "View")}
+                </div>
+                <div class="quick">
+                    {rbtn("Undo", ICON_UNDO, move |_| history(false))}
+                    {rbtn("Redo", ICON_REDO, move |_| history(true))}
+                    {rbtn("Save", ICON_SAVE, move |_| { save_async(); })}
+                </div>
+            </div>
+            // Row 3 — the ribbon content: the active tab's groups. A tab that showed nothing
+            // would not exist.
+            <div class="ribbon">
+                {move || match active_tab() {
+                    Tab::File => {
+                        view! {
+                            <div class="panel file" id="panel-file" role="tabpanel" aria-label="File">
+                                {rbtn("Save", ICON_SAVE, move |_| { save_async(); })}
+                                {rbtn("Open", ICON_OPEN, open_pick)}
+                                {hidden_file_input(open_input, open_file_chosen)}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    Tab::Home => {
+                        view! {
+                            <div class="panel" id="panel-home" role="tabpanel" aria-label="Home">
+                                {group(
+                                    "Clipboard",
+                                    view! {
+                                        {rbtn("Cut", ICON_CUT, move |_| copy_selection(true))}
+                                        {rbtn("Copy", ICON_COPY, move |_| copy_selection(false))}
+                                        {rbtn("Paste", ICON_PASTE, move |_| paste_clipboard())}
+                                    },
+                                )}
+                                {group(
+                                    "Font",
+                                    view! {
+                                        {rbtn(
+                                            "Bold",
+                                            ICON_BOLD,
+                                            move |_| {
+                                                toggle_format(|r| r.bold, |b| RunAttrs { bold: Some(b), ..Default::default() })
+                                            },
+                                        )}
+                                        {rbtn(
+                                            "Italic",
+                                            ICON_ITALIC,
+                                            move |_| {
+                                                toggle_format(|r| r.italic, |i| RunAttrs { italic: Some(i), ..Default::default() })
+                                            },
+                                        )}
+                                        {rbtn(
+                                            "Underline",
+                                            ICON_UNDERLINE,
+                                            move |_| {
+                                                toggle_format(
+                                                    |r| r.underline.is_some(),
+                                                    |u| {
+                                                        RunAttrs {
+                                                            underline: u.then_some(wo_ooxml::model::UnderlineType::Single),
+                                                            ..Default::default()
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                        )}
+                                        {rbtn(
+                                            "Strikethrough",
+                                            ICON_STRIKE,
+                                            move |_| {
+                                                toggle_format(
+                                                    |r| r.strikethrough,
+                                                    |s| RunAttrs { strikethrough: Some(s), ..Default::default() },
+                                                )
+                                            },
+                                        )}
+                                    },
+                                )}
+                                {group(
+                                    "Paragraph",
+                                    view! {
+                                        {rbtn_icon("Align left", ICON_ALIGN_LEFT, move |_| set_alignment(wo_ooxml::model::TextAlignment::Left))}
+                                        {rbtn_icon("Align centre", ICON_ALIGN_CENTER, move |_| set_alignment(wo_ooxml::model::TextAlignment::Center))}
+                                        {rbtn_icon("Align right", ICON_ALIGN_RIGHT, move |_| set_alignment(wo_ooxml::model::TextAlignment::Right))}
+                                    },
+                                )}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    Tab::View => {
+                        view! {
+                            <div class="panel" id="panel-view" role="tabpanel" aria-label="View">
+                                {group(
+                                    "Zoom",
+                                    view! {
+                                        {rbtn_icon("Zoom out", ICON_ZOOM_OUT, move |_| zoom_step(-10))}
+                                        {zoom_slider()}
+                                        {rbtn_icon("Zoom in", ICON_ZOOM_IN, move |_| zoom_step(10))}
+                                    },
+                                )}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                }}
+            </div>
         </header>
         <div id="pages">
             // THE page: a contenteditable div. `on:beforeinput` is the editing path; the
             // browser's own mutation is always cancelled (`prevent_default` in the handler).
-            <div class="page" contenteditable="true" spellcheck="false" node_ref=page></div>
+            // The zoom control scales it (style: zoom), as in every office window.
+            <div
+                class="page"
+                contenteditable="true"
+                spellcheck="false"
+                style:zoom=move || format!("{}%", zoom_pct())
+                node_ref=page
+            ></div>
+        </div>
+        // The status bar: what the document is now — its word count — and the zoom control.
+        <div id="statusbar" on:mousedown=chrome_mousedown>
+            <span id="status">{move || status()}</span>
+            <span class="spacer"></span>
+            <span id="word-count">{move || format!("{} words", words())}</span>
+            <span class="vsep"></span>
+            <div class="zoomctl">
+                <button aria-label="Zoom out" title="Zoom out" on:click=move |_| zoom_step(-10)>
+                    {svg_icon(ICON_ZOOM_OUT)}
+                </button>
+                <span id="zoom-value">{move || format!("{} %", zoom_pct())}</span>
+                <button aria-label="Zoom in" title="Zoom in" on:click=move |_| zoom_step(10)>
+                    {svg_icon(ICON_ZOOM_IN)}
+                </button>
+            </div>
         </div>
     }
 }
@@ -959,6 +1503,7 @@ fn App() -> impl IntoView {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn mount() {
     console_error_panic_hook::set_once();
+    init_signals();
     // `?doc=<url>` loads a document by URL; otherwise the embedded fixture.
     let query = web_sys::window()
         .and_then(|w| w.location().search().ok())
@@ -968,6 +1513,13 @@ pub fn mount() {
         .split('&')
         .find_map(|kv| kv.strip_prefix("doc="))
         .map(str::to_string);
+    // The document tab shows what actually opened: the ?doc= file's name, or the embedded
+    // fixture's name when the editor boots without a document.
+    let name = doc_url
+        .as_ref()
+        .map(|u| u.rsplit('/').next().unwrap_or(u).to_string())
+        .unwrap_or_else(|| "rich-fixture.docx".to_string());
+    DOC_NAME.with(|d| d.set(name));
     match doc_url {
         Some(url) => {
             let url = url.to_string();
