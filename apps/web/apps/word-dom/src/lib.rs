@@ -51,7 +51,56 @@ thread_local! {
     static DOC_NAME: RwSignal<String> = RwSignal::new(String::new());
     /// The active ribbon tab.
     static TAB: RwSignal<Tab> = RwSignal::new(Tab::Home);
+    /// The formatting AT the caret: what the Font boxes show and what Bold/Italic/Underline/
+    /// Strikethrough show as pressed — the Word ribbon's live state. Refreshed on every
+    /// selection change (the same way the word count is refreshed after every op).
+    static CARET_FMT: RwSignal<CaretFmt> = RwSignal::new(CaretFmt::default());
+    /// The colour the Font-colour button applies — Word's split-button "current" colour; the
+    /// palette arrow picks another one, the button itself re-applies the current one.
+    static FONT_COLOR: RwSignal<&'static str> = RwSignal::new("E00000");
+    /// The Font-colour palette is open (a fixed-position strip of swatches).
+    static PALETTE: RwSignal<bool> = RwSignal::new(false);
+    /// Where the palette sits: the arrow button's box, measured when it opened the palette.
+    static PALETTE_POS: RwSignal<(f64, f64)> = RwSignal::new((220.0, 130.0));
+    /// The selection the Font boxes remembered when they took the focus: a `<select>` steals
+    /// the focus from the document, so its `change` must act on what WAS selected, then hand
+    /// the focus back.
+    static BOX_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
 }
+
+/// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
+/// when the run carries no explicit value ("(default)" in the boxes).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CaretFmt {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    font: Option<String>,
+    size_pt: Option<f32>,
+    color: Option<String>,
+}
+
+/// The font families the family box offers, in the order Word's gallery lists the common ones.
+const FONT_CHOICES: &[&str] = &[
+    "Calibri",
+    "Times New Roman",
+    "Liberation Serif",
+    "Arial",
+    "Liberation Sans",
+    "Georgia",
+    "Verdana",
+    "Courier New",
+];
+
+/// Font sizes in points — Word's own size list.
+const SIZE_CHOICES: &[u32] = &[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+
+/// The Font-colour palette: Word's standard colours.
+const COLOR_CHOICES: &[&str] = &[
+    "000000", "404040", "C00000", "E00000", "ED7D31", "FFC000", "70AD47", "00B050", "0070C0",
+    "7030A0",
+];
 
 /// A ribbon tab: what the content row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +183,10 @@ fn init_signals() {
     let _ = zoom_pct();
     let _ = doc_name();
     let _ = active_tab();
+    let _ = caret_fmt();
+    let _ = font_color();
+    let _ = palette_open();
+    let _ = palette_pos();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
@@ -158,6 +211,7 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
         }
     });
     refresh_words();
+    refresh_caret_format();
     Ok(inverse)
 }
 
@@ -709,18 +763,27 @@ fn run_attr_at(
     at: usize,
     f: impl Fn(&wo_ooxml::model::DocxRun) -> bool,
 ) -> bool {
-    let Some(p) = get_para(body, target) else {
-        return false;
-    };
+    run_attr_map(body, target, at, f).unwrap_or(false)
+}
+
+/// The run at model offset `at` of `target`, mapped through `f` — the run that carries the
+/// caret decides what the ribbon shows (`None` when the paragraph has no runs at all).
+fn run_attr_map<T>(
+    body: &DocxBody,
+    target: Target,
+    at: usize,
+    f: impl Fn(&wo_ooxml::model::DocxRun) -> T,
+) -> Option<T> {
+    let p = get_para(body, target)?;
     let mut off = 0usize;
     for r in &p.runs {
         let len = r.text.chars().count();
         if at < off + len || (len == 0 && at == off) {
-            return f(r);
+            return Some(f(r));
         }
         off += len;
     }
-    p.runs.last().map(f).unwrap_or(false)
+    p.runs.last().map(f)
 }
 
 /// Open DOCX bytes: parse → model → DOM.
@@ -875,20 +938,45 @@ fn attach_editing_listeners(page: &Element) {
     page.add_event_listener_with_callback("keydown", kd.as_ref().unchecked_ref())
         .ok();
     kd.forget();
+    // The ribbon's live formatting state: Bold shows pressed with the caret inside bold text,
+    // the Font boxes show the run's family/size — the document `selectionchange` decides.
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let sc = Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(|_: web_sys::Event| {
+        refresh_caret_format();
+    }));
+    doc.add_event_listener_with_callback("selectionchange", sc.as_ref().unchecked_ref())
+        .ok();
+    sc.forget();
 }
 
 // ── the application window chrome ───────────────────────────────────────────────────────────────
 
 /// Mousedown anywhere in the chrome (ribbon, tabs, status bar) must not take the document's
-/// selection away — the standard editor trick, kept on every chrome element. Exception: the
-/// zoom slider, where the browser needs the mouse to do its job.
+/// selection away — the standard editor trick, kept on every chrome element. Exceptions: the
+/// zoom slider and the Font boxes, where the browser needs the mouse (and the boxes remember
+/// the selection they are about to take the focus from); a click outside the colour palette
+/// closes it.
 fn chrome_mousedown(ev: web_sys::MouseEvent) {
-    let is_input = ev
-        .target()
+    let target = ev.target();
+    let is_input = target
+        .clone()
         .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
         .is_some();
-    if !is_input {
+    let is_select = target
+        .clone()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
+        .is_some();
+    if is_select {
+        remember_selection();
+    } else if !is_input {
         ev.prevent_default();
+    }
+    let in_palette = target
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|e| e.closest(".palette").ok())
+        .is_some();
+    if !in_palette {
+        PALETTE.with(|p| p.set(false));
     }
 }
 
@@ -908,6 +996,110 @@ fn active_tab() -> Tab {
     TAB.with(|t| t.get())
 }
 
+fn caret_fmt() -> CaretFmt {
+    CARET_FMT.with(|c| c.get())
+}
+
+fn font_color() -> &'static str {
+    FONT_COLOR.with(|c| c.get())
+}
+
+fn palette_open() -> bool {
+    PALETTE.with(|p| p.get())
+}
+
+fn palette_pos() -> (f64, f64) {
+    PALETTE_POS.with(|p| p.get())
+}
+
+/// The formatting at the caret, as a `CaretFmt` for the ribbon's live state: the run at the
+/// caret (a collapsed caret) or at the selection's start decides what the boxes show.
+fn caret_fmt_now() -> Option<CaretFmt> {
+    let c = model_caret()?;
+    let at = selection_range(&c).map(|(s, _)| s).unwrap_or(c.offset);
+    Some(BODY.with(|b| {
+        let body = b.borrow();
+        CaretFmt {
+            bold: run_attr_at(&body, c.target, at, |r| r.bold),
+            italic: run_attr_at(&body, c.target, at, |r| r.italic),
+            underline: run_attr_at(&body, c.target, at, |r| r.underline.is_some()),
+            strike: run_attr_at(&body, c.target, at, |r| r.strikethrough),
+            font: run_attr_map(&body, c.target, at, |r| r.font.clone()).flatten(),
+            size_pt: run_attr_map(&body, c.target, at, |r| r.font_size)
+                .flatten()
+                .map(|half| half as f32 / 2.0),
+            color: run_attr_map(&body, c.target, at, |r| r.color.clone()).flatten(),
+        }
+    }))
+}
+
+/// Re-read the caret's formatting into the ribbon's signals. Runs on every selection change
+/// (a real `selectionchange` listener) and after every applied op.
+fn refresh_caret_format() {
+    let fmt = caret_fmt_now().unwrap_or_default();
+    CARET_FMT.with(|c| c.set(fmt));
+}
+
+/// Remember the live selection for a Font box: the box takes the focus and the caret with it,
+/// but its `change` must still act on what the user had selected.
+fn remember_selection() {
+    let sel = selection_before();
+    BOX_SEL.with(|b| *b.borrow_mut() = sel);
+}
+
+/// Give the focus back to the document after a Font box acted on its remembered selection.
+fn focus_page() {
+    DOM.with(|dom| {
+        if let Some(p) = dom.borrow().page.clone()
+            && let Some(h) = p.dyn_ref::<HtmlElement>()
+        {
+            h.focus().ok();
+        }
+    });
+}
+
+/// Apply run attributes over the selection — the shared path of the family box, the size box
+/// and the colour button. The live selection wins; what a box remembered when it took the
+/// focus is the fallback. After the op the selection comes back and the document the focus.
+fn format_selection(attrs: RunAttrs, label: &'static str) {
+    let mut rng = selection_before();
+    let live = matches!(&rng, Some(dom::ModelRange::Within { start, end, .. }) if end > start);
+    if !live {
+        rng = BOX_SEL.with(|b| b.borrow().clone());
+    }
+    let Some(dom::ModelRange::Within { target, start, end }) = rng else {
+        set_status("select the text to format first");
+        return;
+    };
+    let (s, e) = (start.min(end), start.max(end));
+    if s >= e {
+        set_status("select the text to format first");
+        return;
+    }
+    let before = Some(dom::ModelRange::Within {
+        target,
+        start: s,
+        end: e,
+    });
+    match apply(wrap_op(
+        target,
+        DocOp::FormatRun {
+            para: target_para(target),
+            start_char: s,
+            end_char: e,
+            attrs,
+        },
+    )) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            focus_page();
+            set_status(label);
+        }
+        Err(err) => set_status(err),
+    }
+}
+
 fn set_tab(t: Tab) {
     TAB.with(|a| a.set(t));
 }
@@ -923,6 +1115,78 @@ fn zoom_input(ev: web_sys::Event) {
     if let Ok(v) = input.value().parse::<u32>() {
         ZOOM.with(|z| z.set(v.clamp(50, 250)));
     }
+}
+
+/// The family box's `change`: apply the picked family to what was selected.
+fn family_change(ev: web_sys::Event) {
+    let sel: web_sys::HtmlSelectElement = event_target(&ev);
+    let family = sel.value();
+    if family.is_empty() {
+        return;
+    }
+    format_selection(
+        RunAttrs {
+            font: Some(family),
+            ..Default::default()
+        },
+        "font family",
+    );
+}
+
+/// The size box's `change`: points on the box, half-points in the model.
+fn size_change(ev: web_sys::Event) {
+    let sel: web_sys::HtmlSelectElement = event_target(&ev);
+    let Ok(pt) = sel.value().parse::<f32>() else {
+        return;
+    };
+    format_selection(
+        RunAttrs {
+            font_size: Some((pt * 2.0).round() as u32),
+            ..Default::default()
+        },
+        "font size",
+    );
+}
+
+/// The colour button: apply the current palette colour to what was selected.
+fn apply_font_color() {
+    let hex = font_color();
+    format_selection(
+        RunAttrs {
+            color: Some(hex.to_string()),
+            ..Default::default()
+        },
+        "font colour",
+    );
+}
+
+/// A palette swatch picked: it becomes the current colour (the button's bar shows it), and it
+/// is applied to what was selected right away.
+fn pick_color(hex: &'static str) {
+    FONT_COLOR.with(|c| c.set(hex));
+    PALETTE.with(|p| p.set(false));
+    apply_font_color();
+}
+
+/// The palette arrow's mousedown: keep the document selection AND the palette open-state to
+/// the click (chrome_mousedown would close it before the click toggles it).
+fn palette_arrow_mousedown(ev: web_sys::MouseEvent) {
+    ev.prevent_default();
+    ev.stop_propagation();
+    remember_selection();
+}
+
+/// Open/close the palette under the arrow button that was clicked.
+fn toggle_palette(btn: NodeRef<leptos::html::Button>) {
+    let (left, top) = btn
+        .get()
+        .map(|b| {
+            let r = b.get_bounding_client_rect();
+            (r.left(), r.bottom())
+        })
+        .unwrap_or((220.0, 130.0));
+    PALETTE_POS.with(|p| p.set((left, top)));
+    PALETTE.with(|p| p.set(!p.get()));
 }
 
 /// Paragraph alignment through `SetParagraphProps` — a real paragraph property that the
@@ -1087,6 +1351,7 @@ const ICON_ZOOM_IN: &[&str] = &[
     "M4.8 7h4.4",
     "M7 4.8v4.4",
 ];
+const ICON_PALETTE_ARROW: &[&str] = &["M4.5 6.5 8 10l3.5-3.5"];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
     view! {
@@ -1134,6 +1399,196 @@ fn rbtn_icon(
         <button class="rbtn icon-only" aria-label=name title=name on:click=on_click>
             {svg_icon(icon)}
         </button>
+    }
+    .into_any()
+}
+
+/// A ribbon command with live state (Bold, Italic, Underline, Strikethrough): the icon over
+/// the label, plus `aria-pressed` and a pressed face fed from the formatting AT the caret —
+/// the way the Word ribbon shows what the selection already carries.
+fn rbtn_toggle(
+    name: &'static str,
+    icon: &'static [&'static str],
+    pressed: impl Fn() -> bool + Send + Copy + 'static,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> AnyView {
+    view! {
+        <button
+            class="rbtn"
+            class:pressed=move || pressed()
+            aria-pressed=move || pressed().to_string()
+            aria-label=name
+            title=name
+            on:click=on_click
+        >
+            {svg_icon(icon)}
+            <span class="lbl">{name}</span>
+        </button>
+    }
+    .into_any()
+}
+
+/// The font family box: a real `<select>` whose value IS the family at the caret. Takes the
+/// focus when used (so the browser can open the list), remembers the selection, and hands
+/// the focus back to the document after the change lands.
+fn family_box() -> AnyView {
+    let mut choices: Vec<&str> = vec![""];
+    choices.extend(FONT_CHOICES.iter().copied());
+    view! {
+        <select
+            class="font-family"
+            aria-label="Font family"
+            title="Font family"
+            prop:value=move || caret_fmt().font.unwrap_or_default()
+            on:mousedown=|_| remember_selection()
+            on:focus=|_| remember_selection()
+            on:change=family_change
+        >
+            {choices
+                .iter()
+                .map(|f| {
+                    view! {
+                        <option value=*f>{if f.is_empty() { "(default)" } else { *f }}</option>
+                    }
+                })
+                .collect::<Vec<_>>()}
+        </select>
+    }
+    .into_any()
+}
+
+/// The font size box: a real `<select>` of Word's size list, showing the size at the caret.
+fn size_box() -> AnyView {
+    let size_value = move || {
+        caret_fmt()
+            .size_pt
+            .map(|pt| {
+                if pt.fract() == 0.0 {
+                    format!("{}", pt as u32)
+                } else {
+                    format!("{pt}")
+                }
+            })
+            .unwrap_or_default()
+    };
+    view! {
+        <select
+            class="font-size"
+            aria-label="Font size"
+            title="Font size"
+            prop:value=size_value
+            on:mousedown=|_| remember_selection()
+            on:focus=|_| remember_selection()
+            on:change=size_change
+        >
+            <option value="">"(default)"</option>
+            {SIZE_CHOICES
+                .iter()
+                .map(|s| view! { <option value=s.to_string()>{s.to_string()}</option> })
+                .collect::<Vec<_>>()}
+        </select>
+    }
+    .into_any()
+}
+
+/// The family and size boxes stacked, as OnlyOffice stacks them in one ribbon row.
+fn font_boxes() -> AnyView {
+    view! {
+        <div class="font-boxes">
+            {family_box()}
+            {size_box()}
+        </div>
+    }
+    .into_any()
+}
+
+/// The Font-colour button: an "A" over a bar that shows the colour it applies — the current
+/// palette colour, like Word's split button (the palette arrow picks another one).
+fn color_button() -> AnyView {
+    view! {
+        <button
+            class="rbtn icon-only"
+            aria-label="Font colour"
+            title="Font colour"
+            on:click=|_| apply_font_color()
+        >
+            <svg
+                class="icon"
+                viewBox="0 0 16 16"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <path d="M4.5 10.5 8 3l3.5 7.5" />
+                <path d="M5.7 8h4.6" />
+                <path
+                    d="M3 13.5h10"
+                    stroke-width="2.5"
+                    stroke=move || format!("#{}", font_color())
+                />
+            </svg>
+        </button>
+    }
+    .into_any()
+}
+
+/// The palette arrow beside the colour button: opens the strip of standard colours.
+fn palette_arrow(btn: NodeRef<leptos::html::Button>) -> AnyView {
+    view! {
+        <button
+            class="rbtn icon-only"
+            aria-label="More font colours"
+            title="More font colours"
+            node_ref=btn
+            on:mousedown=palette_arrow_mousedown
+            on:click=move |_| toggle_palette(btn)
+        >
+            {svg_icon(ICON_PALETTE_ARROW)}
+        </button>
+    }
+    .into_any()
+}
+
+/// The strip of standard colours, fixed under the arrow that opened it. Swatches are plain
+/// divs (role=option in a listbox): they are choices in a popup, not ribbon buttons.
+fn color_palette() -> AnyView {
+    let pos = move || palette_pos();
+    view! {
+        {move || {
+            palette_open().then(|| {
+                view! {
+                    <div
+                        class="palette"
+                        role="listbox"
+                        aria-label="Font colour palette"
+                        style:left=move || format!("{}px", pos().0 - 30.0)
+                        style:top=move || format!("{}px", pos().1 + 2.0)
+                    >
+                        {COLOR_CHOICES
+                            .iter()
+                            .map(|h| {
+                                view! {
+                                    <div
+                                        class="swatch"
+                                        role="option"
+                                        aria-label=*h
+                                        title=*h
+                                        style:background-color=format!("#{h}")
+                                        on:click=move |_| pick_color(h)
+                                    ></div>
+                                }
+                            })
+                            .collect::<Vec<_>>()}
+                    </div>
+                }
+                    .into_any()
+            })
+        }}
     }
     .into_any()
 }
@@ -1276,6 +1731,7 @@ fn PageDom() -> impl IntoView {
                             .into_any()
                     }
                     Tab::Home => {
+                        let palette_btn = NodeRef::<leptos::html::Button>::new();
                         view! {
                             <div class="panel" id="panel-home" role="tabpanel" aria-label="Home">
                                 {group(
@@ -1289,23 +1745,29 @@ fn PageDom() -> impl IntoView {
                                 {group(
                                     "Font",
                                     view! {
-                                        {rbtn(
+                                        {font_boxes()}
+                                        {color_button()}
+                                        {palette_arrow(palette_btn)}
+                                        {rbtn_toggle(
                                             "Bold",
                                             ICON_BOLD,
+                                            || caret_fmt().bold,
                                             move |_| {
                                                 toggle_format(|r| r.bold, |b| RunAttrs { bold: Some(b), ..Default::default() })
                                             },
                                         )}
-                                        {rbtn(
+                                        {rbtn_toggle(
                                             "Italic",
                                             ICON_ITALIC,
+                                            || caret_fmt().italic,
                                             move |_| {
                                                 toggle_format(|r| r.italic, |i| RunAttrs { italic: Some(i), ..Default::default() })
                                             },
                                         )}
-                                        {rbtn(
+                                        {rbtn_toggle(
                                             "Underline",
                                             ICON_UNDERLINE,
+                                            || caret_fmt().underline,
                                             move |_| {
                                                 toggle_format(
                                                     |r| r.underline.is_some(),
@@ -1318,9 +1780,10 @@ fn PageDom() -> impl IntoView {
                                                 )
                                             },
                                         )}
-                                        {rbtn(
+                                        {rbtn_toggle(
                                             "Strikethrough",
                                             ICON_STRIKE,
+                                            || caret_fmt().strike,
                                             move |_| {
                                                 toggle_format(
                                                     |r| r.strikethrough,
@@ -1328,6 +1791,7 @@ fn PageDom() -> impl IntoView {
                                                 )
                                             },
                                         )}
+                                        {color_palette()}
                                     },
                                 )}
                                 {group(
