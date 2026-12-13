@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, SectPrGeometry,
+    Comment, DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, SectPrGeometry,
 };
 
 /// The page break as the model carries it: the character the parser maps `<w:br w:type="page"/>`
@@ -364,6 +364,27 @@ pub enum DocOp {
         geometry: SectPrGeometry,
     },
 
+    // Comment operations
+    /// Word's Review › New comment on `[start_char, end_char)` of paragraph `para`: a
+    /// `w:commentRangeStart` before the text, a `w:commentRangeEnd` and its
+    /// `w:commentReference` run after it — empty marker runs, as the parser reads them — and
+    /// `comment`, the whole `word/comments.xml` entry (id included), in `DocxBody::comments`.
+    /// The id must be free ([`crate::next_comment_id`] mints one); the engine never
+    /// renumbers. The inverse is [`DocOp::DeleteComment`].
+    AddComment {
+        para: usize,
+        start_char: usize,
+        end_char: usize,
+        comment: Comment,
+    },
+    /// [`DocOp::AddComment`]'s inverse: the anchor runs of comment `id` leave paragraph
+    /// `para`, and its entry leaves `DocxBody::comments`. The inverse is the `AddComment`
+    /// again, with the entry as it was and the range its anchors spanned.
+    DeleteComment {
+        para: usize,
+        id: String,
+    },
+
     /// Apply a paragraph/text/format op inside a table cell's `paragraphs` list.
     /// The inner op's `para` indexes `cell.paragraphs`; its inverse is wrapped in `InCell`.
     InCell {
@@ -482,6 +503,13 @@ impl<'a> DocModel<'a> {
                 self.section_apply_insert_break(*after_para, *cols)
             }
             DocOp::SetPageLayout { geometry } => self.section_apply_set_page_layout(*geometry),
+            DocOp::AddComment {
+                para,
+                start_char,
+                end_char,
+                comment,
+            } => self.comment_apply_add(*para, *start_char, *end_char, comment.clone()),
+            DocOp::DeleteComment { para, id } => self.comment_apply_delete(*para, id),
             DocOp::InCell {
                 table,
                 row,
@@ -511,6 +539,8 @@ impl<'a> DocModel<'a> {
                 | DocOp::FormatRun { .. }
                 | DocOp::SetListLevel { .. }
                 | DocOp::SetList { .. }
+                | DocOp::AddComment { .. }
+                | DocOp::DeleteComment { .. }
         );
         if !allowed {
             return Err(DocOpError::Invalid(
@@ -530,6 +560,9 @@ impl<'a> DocModel<'a> {
         let mut numbering = self.body.numbering.clone();
         let mut tmp = DocxBody::new();
         tmp.numbering = numbering.take();
+        // The document's comment entries ride along the same way: a comment on text inside
+        // a cell is anchored here and listed in word/comments.xml with all the others.
+        tmp.comments = self.body.comments.clone();
         tmp.blocks = std::mem::take(&mut tc.paragraphs)
             .into_iter()
             .map(DocxBlock::Paragraph)
@@ -544,6 +577,7 @@ impl<'a> DocModel<'a> {
             })
             .collect();
         self.body.numbering = tmp.numbering;
+        self.body.comments = tmp.comments;
         let inverse = res?;
         Ok(DocOp::InCell {
             table,

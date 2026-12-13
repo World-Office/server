@@ -3,6 +3,7 @@
 //! This crate provides operation types and a DocModel for mutating DOCX documents
 //! via path-addressed operations.
 
+pub mod comment;
 pub mod image;
 pub mod list;
 pub mod model;
@@ -13,6 +14,7 @@ pub mod table;
 pub mod text;
 
 // Re-export main types for convenience
+pub use comment::next_comment_id;
 pub use model::{EditableDocxBody, EditableModelError, UnderlineTypeFromStr};
 pub use ops::{
     DocModel, DocOp, DocOpError, ListKind, MarginPreset, Orientation, PageSetup, PaperSize,
