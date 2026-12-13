@@ -1,0 +1,6 @@
+# layout — required checks (gate owner) for the task layout-page: Layout tab.
+layout: the Layout tab has Margins, Orientation and Size
+layout: Landscape turns the page sideways and Portrait turns it back
+layout: Wide margins move the text inward and Normal margins put it back
+layout: Letter makes the page 11 inches tall (1056 px at 96 dpi) and A4 puts it back
+layout: the layout survives Save and reopening the downloaded document

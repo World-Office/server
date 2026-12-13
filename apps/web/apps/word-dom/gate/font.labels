@@ -1,0 +1,7 @@
+# font — required checks (gate owner) for the task fmt-font: Home › Font.
+font: the Home tab has a Font group with a font family box, a size box, a colour button and Strikethrough
+font: choosing a font family in the box changes the font of the selected text, and of nothing else
+font: choosing a size in the box changes the size of the selected text
+font: the colour button changes the colour of the selected text
+font: Strikethrough strikes exactly the selected text
+font: the Bold button shows as pressed with the caret inside bold text, and not pressed beside it

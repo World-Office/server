@@ -1,0 +1,7 @@
+# para — required checks (gate owner) for the task fmt-paragraph: Home › Paragraph.
+para: the Home tab has a Paragraph group with Left, Center, Right and Justify, Bullets, Numbering, Increase indent and Decrease indent
+para: Center centres the paragraph and Left puts it back
+para: Bullets turns the paragraph into a bulleted list and the page shows the bullet
+para: Numbering turns the paragraph into a numbered list and the page shows its number
+para: Increase indent moves the paragraph right and Decrease indent puts it back
+para: switching the list off returns the paragraph to a plain paragraph without a marker

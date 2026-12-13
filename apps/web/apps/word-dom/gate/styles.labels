@@ -1,0 +1,7 @@
+# styles — required checks (gate owner) for the task fmt-styles: Home › Styles gallery.
+styles: the Home tab has a Styles gallery showing Normal, Heading 1, Heading 2, Title and Quote
+styles: applying Heading 1 changes the paragraph's style in the document and its look in the page
+styles: applying Normal returns the paragraph to body text
+styles: with the caret in a Heading 1 paragraph the gallery marks Heading 1 as current, and in body text Normal
+styles: the headings of demo.docx are marked Heading 1 in the gallery when the caret is in one
+styles: an applied style survives Save and reopening the downloaded document

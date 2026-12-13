@@ -1,0 +1,7 @@
+# fileio — required checks (gate owner) for the task file-store: open and save on a document store.
+# The store contract is the repository's own: GET and PUT /api/documents/<id>/contents (see
+# core/crates/wo-docserver and services/storage-service). The flow serves that contract itself.
+fileio: a document opened from a document store URL (?doc=<store>/api/documents/<id>/contents) loads and shows its name in the document tab
+fileio: Save sends the changed document back to that same URL and reports success
+fileio: reopening the document from the store shows the edit
+fileio: a document opened from a plain file URL still downloads on Save, as before

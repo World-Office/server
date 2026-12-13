@@ -1,0 +1,5 @@
+# ipic — required checks (gate owner) for the task insert-picture: Insert › Picture.
+ipic: the Insert tab has a Picture button that opens a file chooser
+ipic: choosing a PNG puts the picture into the document at the caret
+ipic: the page shows the picture at the size it was given
+ipic: the picture survives Save and reopening the downloaded document

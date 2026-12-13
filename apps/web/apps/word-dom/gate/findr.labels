@@ -1,0 +1,7 @@
+# findr — required checks (gate owner) for the task find-replace: Find and Replace (Ctrl+H).
+findr: Ctrl+H opens a Find and Replace dialog with Find what, Replace with, Find next, Replace and Replace all
+findr: Find next selects the next occurrence of the text in the document
+findr: Replace replaces the selected occurrence with the new text
+findr: Replace all replaces every occurrence, in body paragraphs and in table cells, and reports how many
+findr: Undo restores what Replace all changed
+findr: Escape closes the dialog and leaves the document as it was

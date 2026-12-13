@@ -1,0 +1,6 @@
+# comments — required checks (gate owner) for the task review-comments: Review tab.
+comments: a paragraph that carries a comment shows the comment's text in the margin beside it (rich-fixture.docx)
+comments: the Review tab has a Comments switch that shows and hides the comment margin
+comments: New comment on a selection adds a comment with the typed text beside that selection
+comments: the new comment survives Save and reopening the downloaded document
+comments: the Review tab has a Spell check switch, on by default, that turns the browser's spell marking of the document area on and off

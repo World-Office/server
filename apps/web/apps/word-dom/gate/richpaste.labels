@@ -1,0 +1,7 @@
+# richpaste — required checks (gate owner) for the task paste-rich: HTML paste keeps formatting.
+# When this task is merged the gate owner drops the "~" from the two tolerated lines in paste.labels.
+richpaste: pasting bold text from a web page keeps it bold
+richpaste: pasting a link from a web page keeps it as a link
+richpaste: pasting a heading and a list from a web page keeps the heading and the list items
+richpaste: pasting from Word (HTML with Office classes) keeps bold, italic and the paragraphs
+richpaste: an HTML paste is one Undo step

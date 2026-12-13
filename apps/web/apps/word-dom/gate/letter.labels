@@ -1,0 +1,27 @@
+# letter — required checks (gate owner). Written from the measured PASS lines of gate/letter.cjs at leptos-port d54f2c4e7.
+# A line starting with ~ is a known failure: tolerated, never required.
+letter: a new document from the template opens as one empty paragraph
+letter: the DOM shows that paragraph
+letter: heading and sentence are two paragraphs in the document
+letter: the DOM shows the same two paragraphs
+letter: Shift+End selects the heading line
+letter: Ctrl+B bolds the heading in the document
+letter: Ctrl+B bolds the heading in the DOM
+letter: the selection stays on the heading after Ctrl+B
+letter: the next sentence lands after the first one
+letter: Backspace drops the full stop
+letter: undo brings the full stop back
+letter: redo drops it again
+letter: after undo the next keystroke lands after the restored text
+letter: the DOM shows that keystroke too
+letter: Delete removes the character under the caret
+letter: after undo (keyboard) the next keystroke lands where the edit was undone
+letter: after redo (keyboard) the next keystroke lands where the edit was redone
+letter: after undo (toolbar) the next keystroke lands where the edit was undone
+letter: after redo (toolbar) the next keystroke lands where the edit was redone
+letter: the saved file is a Word document
+letter: the saved file re-opens with the whole letter
+letter: the heading is still bold in the saved file
+letter: the DOM shows the re-opened letter
+letter: undo right after re-opening leaves the document untouched
+letter: no page errors

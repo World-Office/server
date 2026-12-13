@@ -1,0 +1,15 @@
+# paste — required checks (gate owner). Written from the measured PASS lines of gate/paste.cjs at leptos-port d54f2c4e7.
+# A line starting with ~ is a known failure: tolerated, never required.
+paste: the letter starts with a line
+paste: a multi-line paste lands at the caret as paragraphs
+paste: the DOM shows the pasted paragraphs
+paste: double-click selects the word “third”
+paste: a paste over a selection replaces it
+paste: undo takes the pasted text back completely
+paste: the text of a web snippet arrives
+paste: the DOM shows it
+paste: a paste inside a table cell lands in the cell, as paragraphs
+paste: and nowhere else
+paste: no page errors
+~paste: bold from the web page is kept
+~paste: the link from the web page is kept

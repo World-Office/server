@@ -1,0 +1,21 @@
+# table — required checks (gate owner). Written from the measured PASS lines of gate/table.cjs at leptos-port d54f2c4e7.
+# A line starting with ~ is a known failure: tolerated, never required.
+table: the demo document opens with its table
+table: the DOM shows every cell
+table: a click puts the caret in the cell and typing lands there
+table: the DOM shows the typed cell
+table: double-click selects "Export" in the cell
+table: typing over the selected word replaces it
+table: undo brings "Export" and its selection back
+table: Ctrl+B bolds inside the cell
+table: the DOM shows the bold cell
+table: Enter inside a cell splits the cell paragraph, not the document
+table: the DOM shows both cell paragraphs
+table: after undo the caret is back at the split point inside the cell
+table: Backspace at the start of the second cell paragraph joins them
+table: the other cells are untouched
+table: and the paragraphs outside the table too
+table: the saved document re-opens with the cell edits
+table: bold survives the save
+table: and the rest of the document is still there
+table: no page errors

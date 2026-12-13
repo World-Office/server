@@ -1,0 +1,5 @@
+# breaks — required checks (gate owner) for the task insert-break: Insert › Page break.
+breaks: the Insert tab has a Page break button, and Ctrl+Enter does the same
+breaks: a page break at the caret starts the text after it on a new page
+breaks: Undo removes the page break and the text moves back
+breaks: the page break survives Save and reopening the downloaded document

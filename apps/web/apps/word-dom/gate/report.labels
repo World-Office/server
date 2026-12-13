@@ -1,0 +1,28 @@
+# report — required checks (gate owner). Written from the measured PASS lines of gate/report.cjs at leptos-port d54f2c4e7.
+# A line starting with ~ is a known failure: tolerated, never required.
+report: the report opens with its eight paragraphs
+report: the DOM shows the report
+report: a click puts the caret where the user clicked and typing lands there
+report: the DOM shows the typed text
+report: double-click selects the word "gamma"
+report: typing over the selected word replaces it
+report: the DOM shows the replaced word
+report: undo brings "gamma" back
+report: undo brings the selection back and stops there
+report: double-click selects "Second"
+report: Backspace deletes exactly what was selected
+report: undo brings the word back and selects it
+report: Ctrl+B bolds the line
+report: the DOM shows the bold line
+report: the toolbar Italic button italicises the selected line
+report: the DOM shows the italic line
+report: the selection survives the toolbar click
+report: Enter splits the line where the caret is
+report: undo joins the line again
+report: after undoing the split the caret is back at the split point
+report: editing leaves the other paragraphs untouched
+report: the saved report re-opens with the edits
+report: bold and italic survive the save
+report: and the untouched paragraphs are still there
+report: the saved file still carries its footer, comments and styles
+report: no page errors

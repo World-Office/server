@@ -1,0 +1,6 @@
+# itable — required checks (gate owner) for the task insert-table: Insert › Table.
+itable: the Insert tab has a Table button with a size picker
+itable: inserting a 3x3 table at the caret puts an empty table with three rows and three columns into the document
+itable: typing right after the insert lands in the first cell of the new table
+itable: the page lays the new table out as three columns beside each other and three rows below each other
+itable: the inserted table survives Save and reopening the downloaded document

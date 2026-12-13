@@ -1,0 +1,5 @@
+# link — required checks (gate owner) for the task insert-link: Insert › Link.
+link: the Insert tab has a Link button that opens a dialog with an Address field
+link: Insert › Link turns the selected text into a link to the address entered
+link: the page shows the link underlined and coloured
+link: the link survives Save and reopening the downloaded document as a hyperlink to the address

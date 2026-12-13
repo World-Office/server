@@ -1,0 +1,6 @@
+# track — required checks (gate owner) for the task track-changes: Review › Track changes.
+track: the Review tab has Track changes, off by default
+track: with tracking on, typed text is recorded as an insertion and deleted text as a deletion
+track: the page shows an insertion underlined and coloured, and a deletion struck through
+track: Accept keeps the tracked changes as plain text and Reject restores the original text
+track: the tracked changes survive Save and reopening the downloaded document
