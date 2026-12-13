@@ -90,6 +90,9 @@ struct CaretFmt {
     /// The paragraph is a bulleted / a numbered list item — Bullets and Numbering pressed.
     bullet: bool,
     number: bool,
+    /// The paragraph's style (`w:pStyle`) at the caret; `None` is body text — the document's
+    /// default style, which the gallery calls Normal. Which style tile shows pressed.
+    style_id: Option<String>,
 }
 
 impl Default for CaretFmt {
@@ -105,9 +108,23 @@ impl Default for CaretFmt {
             align: TextAlignment::Left,
             bullet: false,
             number: false,
+            style_id: None,
         }
     }
 }
+
+/// Word's quick-style gallery, the first row: the five styles everybody reaches for, with
+/// OOXML's own style ids. Normal is the document's default style, which a paragraph carries
+/// as no `w:pStyle` at all — so its tile sets `None`. A style the document does not define
+/// still gets set (Word adds the definition when a built-in is used); the page shows it as
+/// body text until the document defines it.
+const GALLERY: &[(&str, Option<&str>)] = &[
+    ("Normal", None),
+    ("Heading 1", Some("Heading1")),
+    ("Heading 2", Some("Heading2")),
+    ("Title", Some("Title")),
+    ("Quote", Some("Quote")),
+];
 
 /// The font families the family box offers, in the order Word's gallery lists the common ones.
 const FONT_CHOICES: &[&str] = &[
@@ -850,6 +867,9 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     let doc = OoxmlParser::new()
         .parse(bytes)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    // The document's own styles give a styled paragraph its look (and the gallery tiles
+    // theirs); a package without a styles part shows every style as body text.
+    dom::index_styles(OoxmlParser::new().parse_docx_styles(bytes).unwrap_or(None));
     let body = doc.docx_body.clone().unwrap_or_default();
     BODY.with(|b| *b.borrow_mut() = body);
     UNDO.with(|u| u.borrow_mut().clear());
@@ -1096,8 +1116,21 @@ fn caret_fmt_now() -> Option<CaretFmt> {
                 .unwrap_or(TextAlignment::Left),
             bullet,
             number,
+            style_id: get_para(&body, c.target).and_then(|p| p.style_id.clone()),
         }
     }))
+}
+
+/// The style the gallery shows as current: the caret paragraph's style, where body text —
+/// no `w:pStyle`, or one that names the default style "Normal" — reads as the Normal tile.
+fn gallery_current() -> Option<&'static str> {
+    match caret_fmt().style_id.as_deref() {
+        None | Some("Normal") => None,
+        Some(other) => GALLERY
+            .iter()
+            .find(|(_, id)| *id == Some(other))
+            .and_then(|(_, id)| *id),
+    }
 }
 
 /// The list kind of the paragraph at `target` through the document's numbering definitions
@@ -1362,6 +1395,34 @@ fn list_off() {
     }
 }
 
+/// The Styles gallery: the paragraph at the caret takes the picked style through
+/// `SetParagraphStyle` — one op, so Undo gives the previous style back. `None` is Normal, the
+/// document's default style. The paragraph keeps its own alignment, indents and list; what
+/// changes is the style it names, and with it the look the document's styles give it.
+fn set_style(style_id: Option<&str>) {
+    let Some(c) = model_caret() else { return };
+    let before = selection_before();
+    let name = GALLERY
+        .iter()
+        .find(|(_, id)| *id == style_id)
+        .map(|(name, _)| *name)
+        .unwrap_or("style");
+    match apply(wrap_op(
+        c.target,
+        DocOp::SetParagraphStyle {
+            para: target_para(c.target),
+            style_id: style_id.map(str::to_string),
+        },
+    )) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            set_status(name);
+        }
+        Err(e) => set_status(e),
+    }
+}
+
 /// Word's Increase / Decrease indent: on a list item one level deeper or shallower (the
 /// marker's look and the indent follow the level; level 0 is as shallow as a list goes), on a
 /// plain paragraph half an inch of left indent more or less (never below zero).
@@ -1589,6 +1650,20 @@ const ICON_ZOOM_IN: &[&str] = &[
     "M7 4.8v4.4",
 ];
 const ICON_PALETTE_ARROW: &[&str] = &["M4.5 6.5 8 10l3.5-3.5"];
+const ICON_STYLE_NORMAL: &[&str] = &["M2.5 4h11", "M2.5 8h11", "M2.5 12h7"];
+const ICON_STYLE_H1: &[&str] = &["M3 12.5v-9", "M8 12.5v-9", "M3 8h5", "M10.5 5.5 12 4.5v8"];
+const ICON_STYLE_H2: &[&str] = &[
+    "M3 12.5v-9",
+    "M8 12.5v-9",
+    "M3 8h5",
+    "M10.3 5.3c.3-1 2.7-1.2 2.7.2 0 1.2-2.7 2.3-2.7 4.5h2.9",
+];
+const ICON_STYLE_TITLE: &[&str] = &["M4 4.5h8", "M2.5 8.5h11", "M5 12.5h6"];
+const ICON_STYLE_QUOTE: &[&str] = &[
+    "M7 11V8.5C7 6.5 6 5 4 4.5",
+    "M13 11V8.5c0-2-1-3.5-3-4",
+    "M3 13.5h10",
+];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
     view! {
@@ -1864,6 +1939,79 @@ fn group(name: &'static str, buttons: impl IntoView) -> AnyView {
     .into_any()
 }
 
+/// One tile of the Styles gallery: a small icon and the style's name, in the look the
+/// document's own styles give it (weight, slant, colour); the pressed face marks the style at
+/// the caret, like Word's gallery.
+fn style_tile(
+    name: &'static str,
+    style_id: Option<&'static str>,
+    icon: &'static [&'static str],
+) -> AnyView {
+    let current = move || gallery_current() == style_id;
+    let look = move || {
+        style_id
+            .and_then(dom::style_look)
+            .map(|chain| tile_css(&chain.run_properties))
+            .unwrap_or_default()
+    };
+    view! {
+        <button
+            class="stile"
+            class:pressed=current
+            aria-pressed=move || current().to_string()
+            aria-label=name
+            title=name
+            on:click=move |_| set_style(style_id)
+        >
+            {svg_icon(icon)}
+            <span class="lbl" style=look>{name}</span>
+        </button>
+    }
+    .into_any()
+}
+
+/// A tile shows the style's weight, slant and colour, not its size (a tile is a label, not
+/// the paragraph): 18 pt on a 20 px tile would only hide the name.
+fn tile_css(run: &wo_ooxml::model::DocxRunProperties) -> String {
+    let mut css = String::new();
+    match run.bold {
+        Some(true) => css.push_str("font-weight:bold;"),
+        Some(false) => css.push_str("font-weight:normal;"),
+        None => {}
+    }
+    match run.italic {
+        Some(true) => css.push_str("font-style:italic;"),
+        Some(false) => css.push_str("font-style:normal;"),
+        None => {}
+    }
+    if let Some(c) = &run.color {
+        css.push_str(&format!("color:#{c};"));
+    }
+    css
+}
+
+/// The Styles gallery: Normal, Heading 1, Heading 2, Title, Quote — a 3 × 2 grid of tiles
+/// so the row of five fits beside the Paragraph group at 1280 px.
+fn styles_gallery() -> AnyView {
+    const ICONS: [&[&str]; 5] = [
+        ICON_STYLE_NORMAL,
+        ICON_STYLE_H1,
+        ICON_STYLE_H2,
+        ICON_STYLE_TITLE,
+        ICON_STYLE_QUOTE,
+    ];
+    view! {
+        <div class="stiles">
+            {GALLERY
+                .iter()
+                .zip(ICONS)
+                .map(|((name, id), icon)| style_tile(name, *id, icon))
+                .collect::<Vec<_>>()}
+        </div>
+    }
+    .into_any()
+}
+
 /// The zoom slider — the one input the zoom control is built around.
 fn zoom_slider() -> AnyView {
     view! {
@@ -2068,6 +2216,7 @@ fn PageDom() -> impl IntoView {
                                         {rbtn("Decrease indent", ICON_INDENT_DECREASE, move |_| indent(-1))}
                                     },
                                 )}
+                                {group("Styles", styles_gallery())}
                             </div>
                         }
                             .into_any()
