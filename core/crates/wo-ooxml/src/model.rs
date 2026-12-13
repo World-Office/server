@@ -1514,6 +1514,22 @@ impl DocxBody {
         self.raw_sect_pr = Some(next);
     }
 
+    /// Whether the body's `sectPr` states its page setup the way a complete one does: a
+    /// `w:pgSz` that names its orientation (`w:orient`). The editor always writes it
+    /// ([`Self::set_page_geometry_tw`]), and so does every sideways page; Word leaves it
+    /// out for a portrait page. A page that shows a stated setup follows it whole —
+    /// paper, turn and margins; a portrait section in Word's spelling shows its paper
+    /// and keeps the page's own default margins (the look it had before the Layout
+    /// tab) until the Layout tab writes the setup.
+    pub fn page_setup_stated(&self) -> bool {
+        let raw = self.raw_sect_pr.as_deref().unwrap_or("");
+        raw.match_indices("<w:pgSz").any(|(at, _)| {
+            let tag = &raw[at..];
+            let end = tag.find('/').unwrap_or(tag.len());
+            tag[..end].contains("w:orient=")
+        })
+    }
+
     /// The column setup the body's `sectPr` carries (`w:cols` — DD-COLUMNS), Word's
     /// defaults when absent: one column, a 720-twip (0.5") gap, no divider. The read
     /// half of [`Self::set_cols_tw`] — a re-opened file reports what it persists, so
@@ -1559,8 +1575,9 @@ impl DocxBody {
 }
 
 /// Page geometry as the body `sectPr`'s `w:pgSz` / `w:pgMar` carry it — twips
-/// (twentieths of a point), the unit the OOXML attributes use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// (twentieths of a point), the unit the OOXML attributes use. Serialized as-is: a
+/// `SetPageLayout` op carries one, so history and collaboration read its numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectPrGeometry {
     /// `w:pgSz/@w:w` — page width.
     pub w: i32,
@@ -5494,6 +5511,30 @@ mod sect_geometry_tests {
         assert_eq!((g.top, g.bottom, g.left, g.right), (1440, 1440, 1440, 1440));
         assert_eq!((g.header, g.footer, g.gutter), (720, 720, 0));
         assert!(!g.is_landscape());
+    }
+
+    #[test]
+    fn a_page_setup_is_stated_by_its_orientation() {
+        let mut body = DocxBody::new();
+        // No sectPr at all, or a portrait page in Word's spelling (new.docx, demo.docx):
+        // the numbers read, the setup is not stated.
+        assert!(!body.page_setup_stated());
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
+        assert_eq!(body.page_geometry_tw().map(|g| g.w), Some(12240));
+        assert!(!body.page_setup_stated());
+        // A sideways page, behind header furniture.
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:headerReference w:type="default" r:id="rId7"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#.to_string());
+        assert!(body.page_setup_stated());
+        // Whatever the section said before, the editor's own write states it.
+        body.raw_sect_pr =
+            Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#.to_string());
+        body.set_page_geometry_tw(&SectPrGeometry::default());
+        assert!(body.page_setup_stated());
+        assert!(body
+            .raw_sect_pr
+            .as_deref()
+            .unwrap()
+            .contains(r#"w:orient="portrait""#));
     }
 
     #[test]

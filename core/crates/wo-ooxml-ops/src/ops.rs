@@ -1,7 +1,9 @@
 //! Document operations and model for OOXML mutation
 
 use serde::{Deserialize, Serialize};
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties};
+use wo_ooxml::model::{
+    DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, SectPrGeometry,
+};
 
 /// The page break as the model carries it: the character the parser maps `<w:br w:type="page"/>`
 /// to and the serializer writes back as one. A run's text may hold it anywhere; a page break
@@ -57,6 +59,131 @@ impl WrapMode {
 pub enum ListKind {
     Bullet,
     Number,
+}
+
+/// The papers the Layout tab's Size offers, as `w:pgSz` carries them in portrait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSize {
+    /// 21 × 29.7 cm.
+    A4,
+    /// 8.5 × 11 in.
+    Letter,
+}
+
+impl PaperSize {
+    /// The page's width and height in portrait, in twips (`w:pgSz/@w:w`, `@w:h`).
+    pub const fn twips(self) -> (i32, i32) {
+        match self {
+            Self::A4 => (11906, 16838),
+            Self::Letter => (12240, 15840),
+        }
+    }
+
+    /// The paper a geometry's page is: `None` for any other size. Orientation does not
+    /// matter — the sides are compared small-to-large.
+    pub fn of(geometry: &SectPrGeometry) -> Option<Self> {
+        let sides = (geometry.w.min(geometry.h), geometry.w.max(geometry.h));
+        [Self::A4, Self::Letter]
+            .into_iter()
+            .find(|s| s.twips() == sides)
+    }
+}
+
+/// Which way the page reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    /// The orientation of a geometry (`w:pgSz/@w:orient` is a hint; width > height is
+    /// the truth, as [`SectPrGeometry::is_landscape`] reads it).
+    pub fn of(geometry: &SectPrGeometry) -> Self {
+        if geometry.is_landscape() {
+            Self::Landscape
+        } else {
+            Self::Portrait
+        }
+    }
+}
+
+/// Word's Margin presets (Layout › Margins): the same margin on every side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarginPreset {
+    /// 2.54 cm (1") all round.
+    Normal,
+    /// 5.08 cm (2") all round.
+    Wide,
+}
+
+impl MarginPreset {
+    /// The margin on every side, in twips.
+    pub const fn twips(self) -> i32 {
+        match self {
+            Self::Normal => 1440,
+            Self::Wide => 2880,
+        }
+    }
+
+    /// The preset a geometry's margins are: `None` when its four margins are not all
+    /// one of the presets (another value, or different sides).
+    pub fn of(geometry: &SectPrGeometry) -> Option<Self> {
+        match (geometry.top, geometry.bottom, geometry.left, geometry.right) {
+            (1440, 1440, 1440, 1440) => Some(Self::Normal),
+            (2880, 2880, 2880, 2880) => Some(Self::Wide),
+            _ => None,
+        }
+    }
+}
+
+/// One choice of the Layout tab — Margins, Orientation or Size — with the geometry it
+/// makes of the current one: its own aspect is set, the other two stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageSetup {
+    Margins(MarginPreset),
+    Orientation(Orientation),
+    Size(PaperSize),
+}
+
+impl PageSetup {
+    /// The geometry this choice makes of `geometry`: a paper keeps the orientation it
+    /// had, a turn keeps its paper, a margin preset keeps both.
+    pub fn apply(self, geometry: SectPrGeometry) -> SectPrGeometry {
+        match self {
+            Self::Size(paper) => {
+                let (w, h) = paper.twips();
+                let (w, h) = if geometry.is_landscape() {
+                    (h, w)
+                } else {
+                    (w, h)
+                };
+                SectPrGeometry { w, h, ..geometry }
+            }
+            Self::Orientation(orientation) => {
+                let (short, long) = (geometry.w.min(geometry.h), geometry.w.max(geometry.h));
+                let (w, h) = match orientation {
+                    Orientation::Portrait => (short, long),
+                    Orientation::Landscape => (long, short),
+                };
+                SectPrGeometry { w, h, ..geometry }
+            }
+            Self::Margins(preset) => {
+                let tw = preset.twips();
+                SectPrGeometry {
+                    top: tw,
+                    bottom: tw,
+                    left: tw,
+                    right: tw,
+                    ..geometry
+                }
+            }
+        }
+    }
 }
 
 /// Run formatting attributes
@@ -229,6 +356,13 @@ pub enum DocOp {
         after_para: usize,
         cols: u8,
     },
+    /// Word's Layout tab: the page setup of the body's section — `w:pgSz` + `w:pgMar` —
+    /// written as one geometry (twips), the complete setup [`PageSetup::apply`] makes of
+    /// the current one. The inverse is [`DocOp::SetPageLayout`] with the geometry that
+    /// was, so Undo and Redo turn the page back and forth like any edit.
+    SetPageLayout {
+        geometry: SectPrGeometry,
+    },
 
     /// Apply a paragraph/text/format op inside a table cell's `paragraphs` list.
     /// The inner op's `para` indexes `cell.paragraphs`; its inverse is wrapped in `InCell`.
@@ -347,6 +481,7 @@ impl<'a> DocModel<'a> {
             DocOp::InsertSectionBreak { after_para, cols } => {
                 self.section_apply_insert_break(*after_para, *cols)
             }
+            DocOp::SetPageLayout { geometry } => self.section_apply_set_page_layout(*geometry),
             DocOp::InCell {
                 table,
                 row,
