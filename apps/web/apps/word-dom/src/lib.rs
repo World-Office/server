@@ -35,6 +35,9 @@ use wo_ooxml_ops::paste::paste_ops;
 /// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
 const INDENT_STEP_TWIPS: i32 = 720;
 
+/// The MIME type of a .docx package — what Save sends the document store.
+const DOCX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 /// The parity fixture — a running footer, a field TOC and an anchored comment; see
 /// `ribbon-leptos/tests/fixture/make-fixture.py`. Embedded so the spike boots offline.
 const FIXTURE_DOCX: &[u8] = include_bytes!("../../ribbon-leptos/tests/fixture/rich-fixture.docx");
@@ -134,6 +137,13 @@ thread_local! {
     /// box taking the focus: a range (that text becomes the link), a caret (the address is
     /// inserted as the linked text — Word's rule), or nothing (no caret in the document).
     static LINK_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
+    /// The document-store document that is open: the contents URL it was loaded from
+    /// (`?doc=<store>/api/documents/<id>/contents`), which Save PUTs the edited bytes back to.
+    /// `None` for a plain file URL, a picked file or the fixture — those download on Save.
+    static DOC_STORE_URL: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The document store's bearer token (`?token=`): sent as `Authorization: Bearer` on the
+    /// open and on every save; `None` when the store trusts the network.
+    static AUTH_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -1066,51 +1076,89 @@ pub fn current_docx() -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Save to the docserver (`PUT /api/documents/{id}`) when a session doc is open; otherwise
-/// download. Kept honest: no session → an honest error, never a fake success.
+/// Save. A document opened from the document store is PUT back to the contents URL it came
+/// from — the store's contract (`PUT /api/documents/{id}/contents`, the bearer token on the
+/// page when there is one); a `?doc_id=` session goes to the same contract on the page's own
+/// origin; anything else downloads a .docx, as before. Kept honest: no store, or a store that
+/// refuses, is an honest error — never a fake success.
 #[wasm_bindgen]
 pub async fn save() -> Result<(), JsValue> {
     let bytes = current_docx().map_err(|e| JsValue::from_str(&e))?;
-    let id = crate::doc_id();
-    let base = crate::docserver_base();
-    if let Some(id) = id {
-        let url = format!("{base}/api/documents/{id}");
-        let resp = fetch(&url, "PUT", &bytes).await?;
-        if !resp.ok() {
-            return Err(JsValue::from_str(&format!("save: HTTP {}", resp.status())));
-        }
-        set_status("saved");
-        Ok(())
-    } else {
+    let url = DOC_STORE_URL
+        .with(|s| s.borrow().clone())
+        .or_else(|| doc_id().map(|id| format!("{}/api/documents/{id}/contents", docserver_base())));
+    let Some(url) = url else {
         download(&doc_download_name(), &bytes);
         set_status("downloaded");
-        Ok(())
+        return Ok(());
+    };
+    let token = AUTH_TOKEN.with(|t| t.borrow().clone());
+    let resp = fetch(&url, "PUT", Some(&bytes), token.as_deref()).await?;
+    if !resp.ok() {
+        return Err(JsValue::from_str(&format!(
+            "save failed: the document store answered HTTP {}",
+            resp.status()
+        )));
     }
+    set_status(format!(
+        "saved to the document store ({} bytes)",
+        bytes.len()
+    ));
+    Ok(())
 }
 
 /// What Save downloads as: the open file's name, `.docx` ensured.
 fn doc_download_name() -> String {
-    DOC_NAME.with(|d| {
-        let n = d.get();
-        if n.is_empty() {
-            "document.docx".to_string()
-        } else if n.ends_with(".docx") {
-            n
-        } else {
-            format!("{n}.docx")
-        }
-    })
+    let n = DOC_NAME.with(|d| d.get());
+    if n.is_empty() {
+        "document.docx".to_string()
+    } else {
+        with_docx(&n)
+    }
+}
+
+/// `name` with the `.docx` extension ensured.
+fn with_docx(name: &str) -> String {
+    if name.ends_with(".docx") {
+        name.to_string()
+    } else {
+        format!("{name}.docx")
+    }
+}
+
+/// The document id of a document-store contents URL — `…/api/documents/<id>/contents`, the
+/// store's contract — or `None` for any other URL (a plain file). Only the path counts: a
+/// query string or a fragment does not make or break a store URL.
+fn store_doc_id(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let head = path.trim_end_matches('/').strip_suffix("/contents")?;
+    let (head, id) = head.rsplit_once('/')?;
+    (!id.is_empty() && head.ends_with("/api/documents")).then_some(id)
+}
+
+/// What the document tab shows for a `?doc=` URL: the file's name — for a store contents URL
+/// the document's id before `/contents`, `.docx` ensured (the tab never reads "contents").
+fn doc_url_name(url: &str) -> String {
+    match store_doc_id(url) {
+        Some(id) => with_docx(id),
+        None => url.rsplit('/').next().unwrap_or(url).to_string(),
+    }
+}
+
+/// One value of the page's query string (`?a=b&c=d`), undecoded — file names, store URLs and
+/// tokens are written plain.
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+        .filter(|v| !v.is_empty())
 }
 
 fn doc_id() -> Option<String> {
     web_sys::window()
         .and_then(|w| w.location().search().ok())
-        .and_then(|q| {
-            q.trim_start_matches('?')
-                .split('&')
-                .find_map(|kv| kv.strip_prefix("doc_id="))
-                .map(str::to_string)
-        })
+        .and_then(|q| query_param(&q, "doc_id").map(str::to_string))
 }
 
 fn docserver_base() -> String {
@@ -1119,11 +1167,27 @@ fn docserver_base() -> String {
         .unwrap_or_default()
 }
 
-async fn fetch(url: &str, method: &str, body: &[u8]) -> Result<web_sys::Response, JsValue> {
+/// One request to the document store: `method` on `url`, the raw `body` bytes when there are
+/// any, the bearer `token` when the page has one. The bytes go as the document's mime type.
+async fn fetch(
+    url: &str,
+    method: &str,
+    body: Option<&[u8]>,
+    token: Option<&str>,
+) -> Result<web_sys::Response, JsValue> {
     let opts = web_sys::RequestInit::new();
     opts.set_method(method);
-    opts.set_body(&js_sys::Uint8Array::from(body));
+    if let Some(body) = body {
+        opts.set_body(&js_sys::Uint8Array::from(body));
+    }
     let req = web_sys::Request::new_with_str_and_init(url, &opts)?;
+    let headers = req.headers();
+    if body.is_some() {
+        headers.set("Content-Type", DOCX_MIME)?;
+    }
+    if let Some(token) = token {
+        headers.set("Authorization", &format!("Bearer {token}"))?;
+    }
     web_sys::window()
         .unwrap()
         .fetch_with_request(&req)
@@ -2177,7 +2241,8 @@ async fn read_html_item(items: JsValue) -> Option<String> {
 }
 
 /// The hidden `<input type=file>`'s change: open the picked .docx the same way a `?doc=` boot
-/// does, and show its name in the document tab.
+/// does, and show its name in the document tab. The picked file is not in the document store,
+/// so Save downloads it again.
 fn open_file_chosen(ev: web_sys::Event) {
     let input: web_sys::HtmlInputElement = event_target(&ev);
     let Some(file) = input.files().and_then(|f| f.get(0)) else {
@@ -2191,6 +2256,7 @@ fn open_file_chosen(ev: web_sys::Event) {
                 let bytes = js_sys::Uint8Array::new(&buf).to_vec();
                 if open_docx(&bytes).is_ok() {
                     DOC_NAME.with(|d| d.set(name));
+                    DOC_STORE_URL.with(|s| *s.borrow_mut() = None);
                 }
             }
             Err(e) => set_status(e.as_string().unwrap_or_else(|| "open: failed".into())),
@@ -4447,29 +4513,40 @@ fn App() -> impl IntoView {
 pub fn mount() {
     console_error_panic_hook::set_once();
     init_signals();
-    // `?doc=<url>` loads a document by URL; otherwise the embedded fixture.
+    // `?doc=<url>` loads a document by URL — a plain file, or a document in the document store
+    // (`…/api/documents/<id>/contents`, which Save writes back to); otherwise the embedded
+    // fixture. `?token=` is the store's bearer token.
     let query = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    let doc_url = query
-        .trim_start_matches('?')
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("doc="))
-        .map(str::to_string);
-    // The document tab shows what actually opened: the ?doc= file's name, or the embedded
+    let doc_url = query_param(&query, "doc").map(str::to_string);
+    AUTH_TOKEN.with(|t| *t.borrow_mut() = query_param(&query, "token").map(str::to_string));
+    DOC_STORE_URL.with(|s| {
+        *s.borrow_mut() = doc_url
+            .as_deref()
+            .filter(|u| store_doc_id(u).is_some())
+            .map(str::to_string)
+    });
+    // The document tab shows what actually opened: the ?doc= document's name, or the embedded
     // fixture's name when the editor boots without a document.
     let name = doc_url
-        .as_ref()
-        .map(|u| u.rsplit('/').next().unwrap_or(u).to_string())
+        .as_deref()
+        .map(doc_url_name)
         .unwrap_or_else(|| "rich-fixture.docx".to_string());
     DOC_NAME.with(|d| d.set(name));
+    let token = AUTH_TOKEN.with(|t| t.borrow().clone());
     match doc_url {
         Some(url) => {
             let url = url.to_string();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_bytes(&url).await {
+                match fetch_bytes(&url, token.as_deref()).await {
                     Ok(bytes) => {
-                        let _ = open_docx(&bytes);
+                        if let Err(e) = open_docx(&bytes) {
+                            set_status(format!(
+                                "load failed: {}",
+                                e.as_string().unwrap_or_default()
+                            ));
+                        }
                     }
                     Err(e) => set_status(e.as_string().unwrap_or_else(|| "load failed".into())),
                 }
@@ -4487,20 +4564,81 @@ fn mount_at() {
     leptos::mount::mount_to_body(move || view! { <App /> });
 }
 
-async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
-    let resp: web_sys::Response = web_sys::window()
-        .unwrap()
-        .fetch_with_str(url)
-        .await?
-        .unchecked_into();
+/// The bytes behind `url` — a document the store serves, with the page's bearer token when it
+/// has one. A store that answers with an error is reported, not opened as garbage.
+async fn fetch_bytes(url: &str, token: Option<&str>) -> Result<Vec<u8>, JsValue> {
+    let resp = fetch(url, "GET", None, token).await?;
+    if !resp.ok() {
+        return Err(JsValue::from_str(&format!(
+            "load failed: the document store answered HTTP {}",
+            resp.status()
+        )));
+    }
     let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer()?).await?;
-    let _ = &buf;
     Ok(js_sys::Uint8Array::new(&buf).to_vec())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::image_size;
+    use super::{doc_url_name, image_size, query_param, store_doc_id, with_docx};
+
+    #[test]
+    fn a_store_contents_url_names_its_document() {
+        let store = "http://127.0.0.1:8086/api/documents/letter.docx/contents";
+        assert_eq!(store_doc_id(store), Some("letter.docx"));
+        assert_eq!(doc_url_name(store), "letter.docx");
+        // The query string and a fragment are not part of the path; a trailing slash is tolerated.
+        assert_eq!(
+            store_doc_id(&format!("{store}?token=abc")),
+            Some("letter.docx")
+        );
+        assert_eq!(store_doc_id(&format!("{store}/#x")), Some("letter.docx"));
+        // An id without the extension still names a .docx.
+        let bare = "https://docs.example.com/api/documents/3f9c/contents";
+        assert_eq!(store_doc_id(bare), Some("3f9c"));
+        assert_eq!(doc_url_name(bare), "3f9c.docx");
+    }
+
+    #[test]
+    fn a_plain_file_url_is_not_a_store_document() {
+        for url in [
+            "letter.docx",
+            "http://127.0.0.1:8086/letter.docx",
+            // The document's metadata, not its contents.
+            "http://127.0.0.1:8086/api/documents/letter.docx",
+            // Another contract: the WOPI host's files.
+            "http://127.0.0.1:8086/wopi/files/f/contents",
+            "http://127.0.0.1:8086/files/letter.docx/contents",
+            // No document id.
+            "http://127.0.0.1:8086/api/documents//contents",
+            "http://127.0.0.1:8086/api/documents/letter.docx/contents.xml",
+        ] {
+            assert_eq!(store_doc_id(url), None, "{url}");
+        }
+        assert_eq!(
+            doc_url_name("http://127.0.0.1:8086/docs/letter.docx"),
+            "letter.docx"
+        );
+        assert_eq!(with_docx("notes"), "notes.docx");
+        assert_eq!(with_docx("letter.docx"), "letter.docx");
+    }
+
+    #[test]
+    fn query_values_are_read_by_key() {
+        let q = "?doc=http://h/api/documents/a.docx/contents&token=t0k&empty";
+        assert_eq!(
+            query_param(q, "doc"),
+            Some("http://h/api/documents/a.docx/contents")
+        );
+        assert_eq!(query_param(q, "token"), Some("t0k"));
+        // A key without a value, an empty value and a missing key read as absent; `doc` never
+        // matches `doc_id`.
+        assert_eq!(query_param(q, "empty"), None);
+        assert_eq!(query_param(q, "missing"), None);
+        assert_eq!(query_param("?doc_id=x&token=", "doc"), None);
+        assert_eq!(query_param("?token=", "token"), None);
+        assert_eq!(query_param("doc=a.docx", "doc"), Some("a.docx"));
+    }
 
     #[test]
     fn a_png_reports_its_ihdr_size() {
