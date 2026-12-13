@@ -45,6 +45,21 @@ impl<'a> DocModel<'a> {
             )));
         }
 
+        if paragraph.runs.is_empty() {
+            // No run to insert into (`<w:p/>`, or the paragraph Enter just created): the text
+            // becomes its first run.
+            let inserted = text.chars().count();
+            paragraph.runs.push(DocxRun {
+                text,
+                ..Default::default()
+            });
+            return Ok(DocOp::DeleteText {
+                para,
+                start_char: char,
+                end_char: char + inserted,
+            });
+        }
+
         // Find which run the char index falls into
         // We want the first run where char < char_offset + run_len  (for existing chars)
         // or char == char_offset + run_len (for insertion at end of this run)
@@ -250,16 +265,28 @@ impl<'a> DocModel<'a> {
         // Count total characters in the paragraph
         let total_chars: usize = paragraph.runs.iter().map(|r| r.text.chars().count()).sum();
 
-        if char >= total_chars && char > 0 {
-            // Splitting at the end: just return identity merge
-            return Err(DocOpError::Invalid(
-                "Cannot split at end of paragraph".to_string(),
-            ));
+        if char > total_chars {
+            return Err(DocOpError::OutOfRange(format!(
+                "char index {} in paragraph {} (total: {})",
+                char, para, total_chars
+            )));
         }
 
         if char == total_chars {
-            // Edge case: split at end, create empty paragraph after
-            // This is allowed but creates an empty paragraph
+            // Enter at the end of the paragraph, or in an empty one: an empty paragraph after
+            // it that keeps the style. Undo is the merge of that empty paragraph.
+            let new_paragraph = DocxParagraph {
+                style_id: paragraph.style_id.clone(),
+                properties: paragraph.properties.clone(),
+                runs: Vec::new(),
+                section_properties: None,
+                raw_ppr: paragraph.raw_ppr.clone(),
+                ..Default::default()
+            };
+            self.body
+                .blocks
+                .insert(para + 1, DocxBlock::Paragraph(new_paragraph));
+            return Ok(DocOp::MergeWithPrevious { para: para + 1 });
         }
 
         // Find which run contains the split point
@@ -901,6 +928,80 @@ mod tests {
                 assert_eq!(p2.runs[0].text, "ABCD");
             }
             _ => panic!("Expected two paragraphs"),
+        }
+    }
+
+    /// A paragraph without any run — `<w:p/>` in a real document, and what Enter at the end of a
+    /// paragraph creates — takes text like any other paragraph.
+    #[test]
+    fn test_insert_text_into_run_less_paragraph() {
+        let mut body = wo_ooxml::model::DocxBody::new();
+        body.push_paragraph(DocxParagraph::default());
+
+        let op = DocOp::InsertText {
+            para: 0,
+            char: 0,
+            text: "Hi".to_string(),
+        };
+        let inverse = DocModel { body: &mut body }.apply(&op).unwrap();
+
+        match &body.blocks[0] {
+            DocxBlock::Paragraph(p) => assert_eq!(p.runs.len(), 1, "the text is the first run"),
+            _ => panic!("Expected a paragraph"),
+        }
+        assert_eq!(
+            inverse,
+            DocOp::DeleteText {
+                para: 0,
+                start_char: 0,
+                end_char: 2
+            }
+        );
+        DocModel { body: &mut body }.apply(&inverse).unwrap();
+        match &body.blocks[0] {
+            DocxBlock::Paragraph(p) => {
+                let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+                assert_eq!(text, "", "undo removes it again");
+            }
+            _ => panic!("Expected a paragraph"),
+        }
+    }
+
+    /// Enter at the end of a paragraph — what every letter writer does after the greeting —
+    /// makes a new, empty paragraph after it that keeps the paragraph's style; undo merges it
+    /// back. Also covers Enter in an empty paragraph (char 0 of 0).
+    #[test]
+    fn test_split_paragraph_at_end() {
+        for text in ["Dear Ms. Smith,", ""] {
+            let mut body = create_test_body_with_paragraph(text);
+            if let DocxBlock::Paragraph(p) = &mut body.blocks[0] {
+                p.style_id = Some("Heading1".to_string());
+            }
+
+            let op = DocOp::SplitParagraph {
+                para: 0,
+                char: text.chars().count(),
+            };
+            let inverse = DocModel { body: &mut body }.apply(&op).unwrap();
+
+            assert_eq!(body.blocks.len(), 2, "Enter after {text:?}");
+            match (&body.blocks[0], &body.blocks[1]) {
+                (DocxBlock::Paragraph(p1), DocxBlock::Paragraph(p2)) => {
+                    assert_eq!(p1.runs[0].text, text);
+                    let tail: String = p2.runs.iter().map(|r| r.text.as_str()).collect();
+                    assert_eq!(tail, "", "the new paragraph is empty");
+                    assert_eq!(
+                        p2.style_id.as_deref(),
+                        Some("Heading1"),
+                        "the new paragraph keeps the style"
+                    );
+                }
+                _ => panic!("Expected two paragraphs"),
+            }
+
+            assert_eq!(inverse, DocOp::MergeWithPrevious { para: 1 });
+            DocModel { body: &mut body }.apply(&inverse).unwrap();
+            assert_eq!(body.blocks.len(), 1);
         }
     }
 
