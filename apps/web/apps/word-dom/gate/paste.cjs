@@ -23,7 +23,9 @@ async function flow(ctx, check) {
   await L.clickAt(page, 2, 3, { double: true });
   const sel = (await L.domSel(page)).text;
   // The expectation is pinned to the exact selection: Word's double-click selects the word.
-  check('double-click selects the word “third” (and its trailing space)', sel === 'third ', JSON.stringify(sel));
+  // The browser owns the word boundary: Windows Chrome 147 also takes the trailing space, legion's
+  // Linux Chromium (Playwright 1.65) does not — both mean "the word third is selected".
+  check('double-click selects the word “third”', sel === 'third' || sel === 'third ', JSON.stringify(sel));
   await L.paste(ctx, { text: 'replaced' });
   m = await L.model(ctx);
   const afterReplace = [...pasted];
