@@ -12,6 +12,7 @@ use web_sys::{Document as DomDocument, Element, Node, Text};
 
 use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties, DocxRun,
+    DocxRunProperties, DocxStyleChain, DocxStyles,
 };
 
 /// Which paragraph in the model a caret or op addresses: top-level body or inside a table cell.
@@ -166,7 +167,12 @@ pub fn render_block(
     let doc = web_sys::window().unwrap().document().unwrap();
     match block {
         DocxBlock::Paragraph(p) => {
-            let el = render_para_el(&doc, p, lists.get(&Target::Body(i)));
+            let el = render_para_el(
+                &doc,
+                p,
+                lists.get(&Target::Body(i)),
+                resolve_style(p).as_ref(),
+            );
             el.set_attribute("data-block", &i.to_string()).ok();
             paras.insert(Target::Body(i), el.clone());
             el
@@ -186,7 +192,8 @@ pub fn render_block(
                             cell: c,
                             para: pi,
                         };
-                        let pe = render_para_el(&doc, p, lists.get(&target));
+                        let pe =
+                            render_para_el(&doc, p, lists.get(&target), resolve_style(p).as_ref());
                         pe.set_attribute("data-cell-para", &pi.to_string()).ok();
                         paras.insert(target, pe.clone());
                         td.append_child(&pe).ok();
@@ -218,13 +225,16 @@ pub fn render_block(
     }
 }
 
-fn render_para_el(doc: &DomDocument, p: &DocxParagraph, list: Option<&ListVisual>) -> Element {
+fn render_para_el(
+    doc: &DomDocument,
+    p: &DocxParagraph,
+    list: Option<&ListVisual>,
+    style: Option<&DocxStyleChain>,
+) -> Element {
     let el = doc.create_element("p").unwrap();
-    if let Some(style) = &p.style_id {
-        el.set_attribute("data-style", style).ok();
-    }
+    apply_style_attr(&el, p);
     el.set_attribute("data-sig", &para_signature(p, list)).ok();
-    apply_para_css(&el, &p.properties, list);
+    apply_para_css(&el, &p.properties, list, style);
     apply_list_attrs(&el, list);
     for run in &p.runs {
         el.append_child(&run_node(doc, run)).ok();
@@ -237,12 +247,29 @@ fn render_para_el(doc: &DomDocument, p: &DocxParagraph, list: Option<&ListVisual
     el
 }
 
-/// The paragraph's inline style: alignment, indents (a list paragraph's text sits at the list
-/// indent with its marker in the hanging gutter), spacing. twips → pt (÷20).
-fn apply_para_css(el: &Element, props: &DocxParagraphProperties, list: Option<&ListVisual>) {
+/// The paragraph's inline style: the look its style resolves to in the document (font, size,
+/// weight, colour, alignment, indents, spacing before / after — the paragraph's own
+/// properties win over the style's layers), a list paragraph's text sitting at the list
+/// indent with its marker in the hanging gutter. twips → pt (÷20).
+fn apply_para_css(
+    el: &Element,
+    props: &DocxParagraphProperties,
+    list: Option<&ListVisual>,
+    style: Option<&DocxStyleChain>,
+) {
     let mut css = String::new();
     let pt = |tw: i32| format!("{}pt", tw as f32 / 20.0);
-    if let Some(a) = props.alignment {
+    // The paragraph properties to paint: the resolved chain's when the paragraph has a style
+    // the document defines (it already carries the direct layer on top), else the direct ones.
+    let props = match style {
+        Some(chain) => &chain.paragraph_properties,
+        None => props,
+    };
+    let (align, before, after) = (props.alignment, props.spacing_before, props.spacing_after);
+    if let Some(chain) = style {
+        css.push_str(&style_run_css(&chain.run_properties));
+    }
+    if let Some(a) = align {
         css.push_str(match a {
             wo_ooxml::model::TextAlignment::Left => "text-align:left;",
             wo_ooxml::model::TextAlignment::Center => "text-align:center;",
@@ -272,10 +299,10 @@ fn apply_para_css(el: &Element, props: &DocxParagraphProperties, list: Option<&L
     {
         css.push_str(&format!("text-indent:{};", pt(v)));
     }
-    if let Some(v) = props.spacing_before {
+    if let Some(v) = before {
         css.push_str(&format!("margin-top:{}pt;", v as f32 / 20.0));
     }
-    if let Some(v) = props.spacing_after {
+    if let Some(v) = after {
         css.push_str(&format!("margin-bottom:{}pt;", v as f32 / 20.0));
     }
     // Always written: a paragraph that lost its last property must not keep the old style.
@@ -422,6 +449,79 @@ fn b64(bytes: &[u8]) -> String {
     out
 }
 
+// ── styles: the look of a styled paragraph comes from the document's own styles.xml ──────────
+
+thread_local! {
+    /// The document's style definitions (`word/styles.xml`), indexed at open — the same
+    /// way the images are. What a paragraph's style looks like is read from here, never
+    /// from a hard-coded rule: a document without a definition for a style shows it as body
+    /// text, which is what OOXML says an unknown style is.
+    static STYLES: RefCell<Option<DocxStyles>> = const { RefCell::new(None) };
+}
+
+/// Keep the document's styles for [`resolve_style`]; `None` when the package has none.
+pub fn index_styles(styles: Option<DocxStyles>) {
+    STYLES.with(|s| *s.borrow_mut() = styles);
+}
+
+/// The look a paragraph's style gives it: the document's resolved chain (`w:docDefaults` →
+/// the `w:basedOn` ancestors → the style, with the paragraph's own properties on top, so
+/// direct alignment or spacing still wins). `None` for a paragraph without a style, or one
+/// whose style the document does not define.
+pub fn resolve_style(p: &DocxParagraph) -> Option<DocxStyleChain> {
+    let id = p.style_id.as_deref()?;
+    STYLES.with(|s| {
+        let styles = s.borrow();
+        let styles = styles.as_ref()?;
+        styles.paragraph_style(id)?;
+        Some(styles.resolve_paragraph_chain(Some(id), Some(&p.properties)))
+    })
+}
+
+/// A style's look on its own (no paragraph under it) — what a gallery tile previews.
+pub fn style_look(style_id: &str) -> Option<DocxStyleChain> {
+    STYLES.with(|s| {
+        let styles = s.borrow();
+        let styles = styles.as_ref()?;
+        styles.paragraph_style(style_id)?;
+        Some(styles.resolve_paragraph_chain(Some(style_id), None))
+    })
+}
+
+/// The run properties of a resolved style as CSS for the paragraph element: font, size,
+/// weight, slant, colour. A run's own formatting still wins — the spans carry theirs inline.
+pub fn style_run_css(run: &DocxRunProperties) -> String {
+    let mut css = String::new();
+    match run.bold {
+        Some(true) => css.push_str("font-weight:bold;"),
+        Some(false) => css.push_str("font-weight:normal;"),
+        None => {}
+    }
+    match run.italic {
+        Some(true) => css.push_str("font-style:italic;"),
+        Some(false) => css.push_str("font-style:normal;"),
+        None => {}
+    }
+    if let Some(f) = &run.font {
+        css.push_str(&format!("font-family:'{f}';"));
+    }
+    if let Some(sz) = run.font_size {
+        css.push_str(&format!("font-size:{}pt;", sz as f32 / 2.0));
+    }
+    if let Some(c) = &run.color {
+        css.push_str(&format!("color:#{c};"));
+    }
+    css
+}
+
+/// `data-style`: the paragraph's style id, for the CSS — absent for a paragraph without one.
+fn apply_style_attr(el: &Element, p: &DocxParagraph) {
+    match &p.style_id {
+        Some(id) => el.set_attribute("data-style", id).ok(),
+        None => el.remove_attribute("data-style").ok(),
+    };
+}
+
 // ── reconcile: the paragraph's <p> element is kept, its children are rewritten ──────────────
 
 /// After a `DocOp`, sync every rendered paragraph (body or table cell) whose text/formatting
@@ -434,6 +534,7 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
             continue;
         };
         let list = lists.get(&target);
+        apply_style_attr(&el, p);
         // Compare the run SIGNATURE (text AND formatting), not just the text: a FormatRun
         // changes no text, and a text-only comparison left the DOM showing the old style
         // (the spike's 6th finding). Paragraph properties (alignment, indents, spacing) and
@@ -445,7 +546,7 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         }
         el.set_attribute("data-sig", &want).ok();
         el.set_inner_html("");
-        apply_para_css(&el, &p.properties, list);
+        apply_para_css(&el, &p.properties, list, resolve_style(p).as_ref());
         apply_list_attrs(&el, list);
         let doc = web_sys::window().unwrap().document().unwrap();
         for run in &p.runs {
@@ -458,11 +559,12 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
     dom.revision += 1;
 }
 
-/// Everything the DOM projection of a paragraph depends on: its properties, its list marker
-/// and its runs.
+/// Everything the DOM projection of a paragraph depends on: its style, its properties, its
+/// list marker and its runs.
 fn para_signature(p: &DocxParagraph, list: Option<&ListVisual>) -> String {
     format!(
-        "{:?}|{:?}|{}",
+        "{:?}|{:?}|{:?}|{}",
+        p.style_id,
         p.properties,
         list,
         p.runs
