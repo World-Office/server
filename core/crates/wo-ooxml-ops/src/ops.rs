@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use wo_ooxml::model::{
-    Comment, DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, SectPrGeometry,
+    Comment, DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties, DocxRevision, DocxRun,
+    RevisionMarker, SectPrGeometry,
 };
 
 /// The page break as the model carries it: the character the parser maps `<w:br w:type="page"/>`
@@ -402,6 +403,47 @@ pub enum DocOp {
         color: Option<String>,
     },
 
+    // Track changes (Review › Track changes, Accept, Reject). While `DocModel::track_changes`
+    // is on, `InsertText` lands as an insertion span and `DeleteText` as a deletion span —
+    // marker runs around the text, as the parser reads `w:ins` / `w:del` — and both return a
+    // `RejectRevision` as their inverse, so Undo is exact whatever the switch is later.
+    /// Word's Review › Accept on the revision `id` of paragraph `para`: an insertion loses
+    /// its markers (its text stays, plain), a deletion goes with its text. The inverse is
+    /// the op that brings the span back exactly: [`DocOp::WrapRevision`] for an insertion,
+    /// [`DocOp::InsertRevision`] for a deletion.
+    AcceptRevision {
+        para: usize,
+        id: String,
+    },
+    /// Word's Review › Reject on the revision `id` of paragraph `para`: an insertion goes
+    /// with its text, a deletion loses its markers (its text comes back, plain). The inverse
+    /// mirrors Accept's.
+    RejectRevision {
+        para: usize,
+        id: String,
+    },
+    /// The text at `[start_char, end_char)` of paragraph `para` is the span `revision`
+    /// again — what an insertion kept through Accept, a deletion through Reject. An id the
+    /// document already uses takes a free one. The inverse is the op that unwraps it:
+    /// [`DocOp::AcceptRevision`] for an insertion, [`DocOp::RejectRevision`] for a deletion.
+    WrapRevision {
+        para: usize,
+        start_char: usize,
+        end_char: usize,
+        revision: DocxRevision,
+    },
+    /// `runs` land at `char` of paragraph `para` inside the span `revision` — the runs an
+    /// Accept took away with their deletion, a Reject with their insertion. The id rule is
+    /// [`DocOp::WrapRevision`]'s. The inverse is the op that takes the span away with its
+    /// text: [`DocOp::RejectRevision`] for an insertion, [`DocOp::AcceptRevision`] for a
+    /// deletion.
+    InsertRevision {
+        para: usize,
+        char: usize,
+        revision: DocxRevision,
+        runs: Vec<DocxRun>,
+    },
+
     /// Apply a paragraph/text/format op inside a table cell's `paragraphs` list.
     /// The inner op's `para` indexes `cell.paragraphs`; its inverse is wrapped in `InCell`.
     InCell {
@@ -434,6 +476,87 @@ pub enum DocOpError {
 /// Document model for applying operations
 pub struct DocModel<'a> {
     pub body: &'a mut DocxBody,
+}
+
+/// Every numeric revision id the document uses, outside the cell `skip` (whose paragraphs
+/// were away while the inner op ran).
+fn revision_ids_in_use(body: &DocxBody, skip: (usize, usize, usize)) -> Vec<u32> {
+    let mut used: Vec<u32> = Vec::new();
+    for (i, block) in body.blocks.iter().enumerate() {
+        match block {
+            DocxBlock::Paragraph(p) => collect_ids(p, &mut used),
+            DocxBlock::Table(t) => {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        if (i, r, c) == skip {
+                            continue;
+                        }
+                        for p in &cell.paragraphs {
+                            collect_ids(p, &mut used);
+                        }
+                    }
+                }
+            }
+            DocxBlock::Image(_) => {}
+        }
+    }
+    used
+}
+
+fn collect_ids(p: &DocxParagraph, used: &mut Vec<u32>) {
+    for run in &p.runs {
+        if let Some(RevisionMarker::Start(rev)) = &run.revision {
+            if let Ok(n) = rev.id.as_deref().unwrap_or_default().parse::<u32>() {
+                used.push(n);
+            }
+        }
+    }
+}
+
+/// Revision ids the cell's paragraphs share with the rest of the document take the next
+/// free one, in place: the `(old, new)` pairs.
+fn rename_taken_ids(used: &mut Vec<u32>, paras: &mut [DocxParagraph]) -> Vec<(String, String)> {
+    let mut renamed = Vec::new();
+    for p in paras {
+        for run in &mut p.runs {
+            let Some(RevisionMarker::Start(rev)) = &mut run.revision else {
+                continue;
+            };
+            let Some(n) = rev.id.as_deref().and_then(|id| id.parse::<u32>().ok()) else {
+                continue;
+            };
+            if used.contains(&n) {
+                let free = used.iter().copied().max().unwrap_or(0) + 1;
+                used.push(free);
+                let old = rev.id.clone().unwrap_or_default();
+                rev.id = Some(free.to_string());
+                renamed.push((old, free.to_string()));
+            } else {
+                used.push(n);
+            }
+        }
+    }
+    renamed
+}
+
+/// A revision op's id, renamed (`old` → `new`) in place — the inverse of a cell op whose
+/// span was renumbered after the inner apply returned.
+fn retag_revision(op: &mut DocOp, old: &str, new: &str) {
+    let retag = |id: &mut String| {
+        if id == old {
+            *id = new.to_string();
+        }
+    };
+    match op {
+        DocOp::AcceptRevision { id, .. } | DocOp::RejectRevision { id, .. } => retag(id),
+        DocOp::WrapRevision { revision, .. } | DocOp::InsertRevision { revision, .. } => {
+            if revision.id.as_deref() == Some(old) {
+                revision.id = Some(new.to_string());
+            }
+        }
+        DocOp::InCell { op, .. } => retag_revision(op, old, new),
+        _ => {}
+    }
 }
 
 impl<'a> DocModel<'a> {
@@ -544,6 +667,20 @@ impl<'a> DocModel<'a> {
                 comment,
             } => self.comment_apply_add(*para, *start_char, *end_char, comment.clone()),
             DocOp::DeleteComment { para, id } => self.comment_apply_delete(*para, id),
+            DocOp::AcceptRevision { para, id } => self.revision_apply_accept(*para, id),
+            DocOp::RejectRevision { para, id } => self.revision_apply_reject(*para, id),
+            DocOp::WrapRevision {
+                para,
+                start_char,
+                end_char,
+                revision,
+            } => self.revision_apply_wrap(*para, *start_char, *end_char, revision.clone()),
+            DocOp::InsertRevision {
+                para,
+                char,
+                revision,
+                runs,
+            } => self.revision_apply_insert(*para, *char, revision.clone(), runs.clone()),
             DocOp::InCell {
                 table,
                 row,
@@ -576,6 +713,10 @@ impl<'a> DocModel<'a> {
                 | DocOp::AddComment { .. }
                 | DocOp::DeleteComment { .. }
                 | DocOp::SetLink { .. }
+                | DocOp::AcceptRevision { .. }
+                | DocOp::RejectRevision { .. }
+                | DocOp::WrapRevision { .. }
+                | DocOp::InsertRevision { .. }
         );
         if !allowed {
             return Err(DocOpError::Invalid(
@@ -601,6 +742,9 @@ impl<'a> DocModel<'a> {
         // A link on text inside a cell names a relationship of the document, listed in
         // word/_rels/document.xml.rels with all the others.
         tmp.hyperlink_rels = std::mem::take(&mut self.body.hyperlink_rels);
+        // The Track changes switch lives in the settings: a typed letter inside a cell is
+        // tracked exactly like one in the body.
+        tmp.settings = self.body.settings.clone();
         tmp.blocks = std::mem::take(&mut tc.paragraphs)
             .into_iter()
             .map(DocxBlock::Paragraph)
@@ -617,7 +761,23 @@ impl<'a> DocModel<'a> {
         self.body.numbering = tmp.numbering;
         self.body.comments = tmp.comments;
         self.body.hyperlink_rels = tmp.hyperlink_rels;
-        let inverse = res?;
+        let mut inverse = res?;
+        // A revision the inner op minted took the next id free in the CELL alone — the rest
+        // of the document was not in view. An id the document already uses elsewhere gets
+        // the next free one, in the span and in the inverse that names it.
+        let mut used = revision_ids_in_use(self.body, (table, row, cell));
+        if let Some(DocxBlock::Table(t)) = self.body.blocks.get_mut(table) {
+            let paras = t
+                .rows
+                .get_mut(row)
+                .and_then(|r| r.cells.get_mut(cell))
+                .map(|c| &mut c.paragraphs);
+            if let Some(paras) = paras {
+                for (old, new) in rename_taken_ids(&mut used, paras) {
+                    retag_revision(&mut inverse, &old, &new);
+                }
+            }
+        }
         Ok(DocOp::InCell {
             table,
             row,

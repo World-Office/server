@@ -1,13 +1,33 @@
 //! Text operations for DOCX document mutation
 
 use super::ops::{DocModel, DocOp, DocOpError};
-use wo_ooxml::model::{DocxBlock, DocxParagraph, DocxRun};
+use crate::revision::{open_revisions, splice_reopened};
+use wo_ooxml::model::{DocxBlock, DocxParagraph, DocxRun, RevisionMarker};
 
 impl<'a> DocModel<'a> {
     /// Apply InsertText operation.
     /// Inserts text at the specified character position within a paragraph.
     /// Unicode-safe: char indices count Unicode scalar values.
+    ///
+    /// With Track changes on ([`DocModel::track_changes`]) the text lands as an insertion
+    /// span ([`DocModel::revision_apply_insert_text`]) — every caller, paste included, is
+    /// tracked the same way. The page break's own insert goes through
+    /// [`DocModel::apply_insert_text_plain`]: a break is a place the page ends, not text a
+    /// person typed.
     pub fn apply_insert_text(
+        &mut self,
+        para: usize,
+        char: usize,
+        text: String,
+    ) -> Result<DocOp, DocOpError> {
+        if !text.is_empty() && self.track_changes() {
+            return self.revision_apply_insert_text(para, char, text);
+        }
+        self.apply_insert_text_plain(para, char, text)
+    }
+
+    /// InsertText as a plain edit, whatever the Track changes switch says.
+    pub fn apply_insert_text_plain(
         &mut self,
         para: usize,
         char: usize,
@@ -123,7 +143,24 @@ impl<'a> DocModel<'a> {
     /// Apply DeleteText operation.
     /// Deletes text from start_char to end_char (half-open range).
     /// Unicode-safe: char indices count Unicode scalar values.
+    ///
+    /// With Track changes on the plain text of the range becomes a deletion span — it stays
+    /// in the model ([`DocModel::revision_apply_delete_text`]). The page break's removal
+    /// goes through [`DocModel::apply_delete_text_plain`]: Undo takes a break away for real.
     pub fn apply_delete_text(
+        &mut self,
+        para: usize,
+        start_char: usize,
+        end_char: usize,
+    ) -> Result<DocOp, DocOpError> {
+        if self.track_changes() {
+            return self.revision_apply_delete_text(para, start_char, end_char);
+        }
+        self.apply_delete_text_plain(para, start_char, end_char)
+    }
+
+    /// DeleteText as a plain edit, whatever the Track changes switch says.
+    pub fn apply_delete_text_plain(
         &mut self,
         para: usize,
         start_char: usize,
@@ -358,6 +395,45 @@ impl<'a> DocModel<'a> {
             }
         }
 
+        // Track changes: a revision span open over the cut would be cut in two, each half
+        // holding one of its markers — an unterminated `w:ins` / `w:del` in both. The spans
+        // opening right at the cut move with the text that follows; those open over the text
+        // before it close at the first half's end and open again at the second half's start,
+        // so every paragraph keeps balanced wrappers, as Word writes them.
+        let empty_tail = matches!(runs_before_split.last(), Some(r) if r.text.is_empty() && r.revision.is_none())
+            .then(|| runs_before_split.pop().unwrap());
+        let cut = runs_before_split
+            .iter()
+            .rposition(|r| !matches!(&r.revision, Some(RevisionMarker::Start(_))))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let moved: Vec<DocxRun> = runs_before_split.drain(cut..).collect();
+        let open = open_revisions(&runs_before_split);
+        for rev in open.iter().rev() {
+            runs_before_split.push(DocxRun {
+                text: String::new(),
+                revision: Some(RevisionMarker::End(rev.kind)),
+                ..Default::default()
+            });
+        }
+        if let Some(empty) = empty_tail {
+            let at = runs_before_split.len() - open.len();
+            runs_before_split.insert(at, empty);
+        }
+        // Outermost first, then the spans that moved with the text after the cut (they were
+        // nested in the ones reopened), then that text.
+        let mut reopened: Vec<DocxRun> = open
+            .iter()
+            .map(|rev| DocxRun {
+                text: String::new(),
+                revision: Some(RevisionMarker::Start(rev.clone())),
+                ..Default::default()
+            })
+            .collect();
+        reopened.extend(moved);
+        reopened.extend(new_runs);
+        let new_runs = reopened;
+
         // Reconstruct the original paragraph with content before split
         *paragraph = DocxParagraph {
             style_id: old_paragraph.style_id.clone(),
@@ -458,6 +534,8 @@ impl<'a> DocModel<'a> {
 
         // Append runs to previous paragraph
         prev_para.runs.extend(curr_runs);
+        // Track changes: a span the split had closed here and reopened is one again.
+        splice_reopened(&mut prev_para.runs);
 
         // Remove the current paragraph
         self.body.blocks.remove(para);

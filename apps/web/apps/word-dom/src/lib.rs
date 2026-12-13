@@ -23,6 +23,7 @@ use wo_ooxml::model::{
     UnderlineType,
 };
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
+use wo_ooxml_ops::revision::{revision_spans, tracking};
 use wo_ooxml_ops::{
     DocModel, DocOp, ListKind, MarginPreset, Orientation, PageSetup, PaperSize, RunAttrs, WrapMode,
 };
@@ -115,6 +116,10 @@ thread_local! {
     /// Review › Spell check: the browser marks misspelt words in the document area (on by
     /// default — the `spellcheck` attribute of the page).
     static SPELL_CHECK: RwSignal<bool> = RwSignal::new(true);
+    /// Review › Track changes: the switch is the document's `w:trackRevisions` — the saved
+    /// file keeps it. Re-read from the body when a document opens; `toggle_track_changes`
+    /// writes it into the body (a mode, not an op — Word does not undo it).
+    static TRACK_ON: RwSignal<bool> = RwSignal::new(false);
     /// The New comment box is open: a small window beside the selection where the comment is
     /// typed; Post (or Enter) adds it, Discard (or Escape) drops it.
     static COMMENT_EDITOR: RwSignal<bool> = RwSignal::new(false);
@@ -323,6 +328,7 @@ fn init_signals() {
     let _ = layout();
     let _ = comments_shown();
     let _ = spell_check();
+    let _ = track_changes_on();
     let _ = comment_editor_open();
     let _ = comment_pos();
     let _ = link_open();
@@ -1032,6 +1038,7 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     DOM.with(|dom| dom.borrow_mut().render_all(&body));
     refresh_words();
     refresh_layout();
+    refresh_track_changes();
     set_status(format!(
         "opened {} blocks",
         BODY.with(|b| b.borrow().blocks.len())
@@ -2950,6 +2957,89 @@ fn toggle_spell_check() {
     });
 }
 
+/// The Track changes switch as it is now (the document's `w:trackRevisions`).
+fn track_changes_on() -> bool {
+    TRACK_ON.with(|c| c.get())
+}
+
+/// The switch follows the document: an opened file that carries `w:trackRevisions` shows it on.
+fn refresh_track_changes() {
+    let on = BODY.with(|b| tracking(&b.borrow()));
+    TRACK_ON.with(|c| c.set(on));
+}
+
+/// Review › Track changes: the switch writes the document's `w:trackRevisions` (typed and
+/// verbatim, so the saved file keeps it). It is a mode, not an op — Word does not undo it;
+/// while it is on, every `InsertText` lands as an insertion and every `DeleteText` as a
+/// deletion, each undoable on its own.
+fn toggle_track_changes() {
+    let on = !track_changes_on();
+    BODY.with(|b| {
+        let mut b = b.borrow_mut();
+        DocModel { body: &mut b }.set_track_changes(on);
+    });
+    TRACK_ON.with(|c| c.set(on));
+    set_status(if on { "tracking on" } else { "tracking off" });
+}
+
+/// Review › Accept / Reject: resolve EVERY tracked change of the document — Accept keeps an
+/// insertion's text plain and takes a deletion away with its text, Reject the opposite. Both
+/// are ordinary undoable ops: the inverses go into ONE history step, so Undo takes the whole
+/// resolution back.
+fn resolve_all_changes(reject: bool) {
+    let before = selection_before();
+    let mut inverses: Vec<DocOp> = Vec::new();
+    loop {
+        // Re-scan after every op: resolving a span frees it, so the ids the rest of the
+        // document carries never go stale.
+        let span = BODY
+            .with(|b| revision_spans(&b.borrow()))
+            .into_iter()
+            .next();
+        let Some(span) = span else {
+            break;
+        };
+        let inner = if reject {
+            DocOp::RejectRevision {
+                para: span.para,
+                id: span.revision.id.clone().unwrap_or_default(),
+            }
+        } else {
+            DocOp::AcceptRevision {
+                para: span.para,
+                id: span.revision.id.clone().unwrap_or_default(),
+            }
+        };
+        let op = match span.cell {
+            Some((table, row, cell)) => DocOp::InCell {
+                table,
+                row,
+                cell,
+                op: Box::new(inner),
+            },
+            None => inner,
+        };
+        match apply(op) {
+            Ok(inverse) => inverses.push(inverse),
+            Err(e) => {
+                set_status(e);
+                break;
+            }
+        }
+    }
+    if inverses.is_empty() {
+        set_status("no tracked changes");
+        return;
+    }
+    record_many(inverses, before);
+    focus_page();
+    set_status(if reject {
+        "changes rejected"
+    } else {
+        "changes accepted"
+    });
+}
+
 /// Lay the comment cards out beside the page as it is now (after a resize, or when the
 /// margin is shown again).
 fn relayout_comments() {
@@ -3312,6 +3402,16 @@ const ICON_LETTER: &[&str] = &["M4.5 1.5h7v13h-7z", "M8.5 4h2v2h-2z", "M6 9h4", 
 const ICON_COMMENTS: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z"];
 const ICON_NEW_COMMENT: &[&str] = &["M2.5 3.5h11v7h-6l-3 3v-3h-2z", "M8 5.5v3", "M6.5 7h3"];
 const ICON_SPELL_CHECK: &[&str] = &["M2 4h7", "M2 8h5", "M2 12h6", "M9.5 11.5l2 2 3.5-4"];
+// Track changes: a page whose lines are struck through (marked-up text); Accept a tick,
+// Reject a cross.
+const ICON_TRACK_CHANGES: &[&str] = &[
+    "M3.5 1.5h6l3 3v10h-9z",
+    "M5 6.5h4",
+    "M5 9h6",
+    "M10.2 5.2 6.5 9l-1.5 1.5",
+];
+const ICON_ACCEPT: &[&str] = &["M2.5 8.5l3.5 3.5L13.5 4.5"];
+const ICON_REJECT: &[&str] = &["M3.5 3.5l9 9", "M12.5 3.5l-9 9"];
 const ICON_LINK: &[&str] = &[
     "M6.5 9.5l3-3",
     "M7.5 4.5l1-1a2.6 2.6 0 0 1 3.7 3.7l-1 1",
@@ -3862,6 +3962,24 @@ fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
 fn review_panel() -> AnyView {
     view! {
         <div class="panel" id="panel-review" role="tabpanel" aria-label="Review">
+            {group(
+                "Tracking",
+                view! {
+                    {rbtn_switch(
+                        "Track changes",
+                        ICON_TRACK_CHANGES,
+                        track_changes_on,
+                        move |_| toggle_track_changes(),
+                    )}
+                },
+            )}
+            {group(
+                "Changes",
+                view! {
+                    {rbtn("Accept", ICON_ACCEPT, move |_| resolve_all_changes(false))}
+                    {rbtn("Reject", ICON_REJECT, move |_| resolve_all_changes(true))}
+                },
+            )}
             {group(
                 "Show",
                 view! {

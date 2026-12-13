@@ -11,6 +11,7 @@ pub mod model;
 pub mod ops;
 pub mod paragraph;
 pub mod paste;
+pub mod revision;
 pub mod section;
 pub mod table;
 pub mod text;
@@ -24,3 +25,4 @@ pub use ops::{
     RunAttrs, WrapMode, PAGE_BREAK,
 };
 pub use paste::{PasteParagraph, PastePlan, PasteRun, RichPaste};
+pub use revision::{next_revision_id, revision_spans, REVISION_AUTHOR};

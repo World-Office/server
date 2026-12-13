@@ -32,16 +32,14 @@ impl OoxmlParser {
                     ..Default::default()
                 };
 
-                // Parse w:trackRevisions
+                // Parse w:trackRevisions — Word's Review › Track Changes switch. A bare
+                // element is how Word writes "on"; `w:val` spells it out ("true"/"1"/"on",
+                // "false"/"0"/"off"), all read the same way as the hyphenation pair below.
                 for child in root.children() {
                     if child.has_tag_name("trackRevisions")
                         && child.tag_name().namespace() == Some(w_ns)
                     {
-                        if let Some(val) = child.attribute((w_ns, "val")) {
-                            settings.track_changes = Some(val.parse::<bool>().unwrap_or_default());
-                        } else if let Some(val) = child.attribute("val") {
-                            settings.track_changes = Some(val.parse::<bool>().unwrap_or_default());
-                        }
+                        settings.track_changes = Some(on_off(&child));
                     }
 
                     // Parse w:documentProtection
