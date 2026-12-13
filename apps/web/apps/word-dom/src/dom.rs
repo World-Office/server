@@ -520,7 +520,8 @@ fn fill_para_el(
         if let Some(CommentAnchor::Start(id)) = &run.comment_anchor {
             open = Some(id.clone());
         }
-        el.append_child(&run_node(doc, run, inside.as_deref(), *rev)).ok();
+        el.append_child(&run_node(doc, run, inside.as_deref(), *rev))
+            .ok();
         if let Some(CommentAnchor::End(_)) = &run.comment_anchor {
             open = None;
         }
@@ -537,7 +538,10 @@ fn fill_para_el(
 /// it). A run that straddles the part's edge is cut, each half keeping the run's formatting.
 /// A page break is never text in the DOM (it is a place where the page ends): it is dropped
 /// here, and counts as the one model character it is.
-fn cut_runs(p: &DocxParagraph, range: Option<(usize, usize)>) -> Vec<(DocxRun, Option<RevisionKind>)> {
+fn cut_runs(
+    p: &DocxParagraph,
+    range: Option<(usize, usize)>,
+) -> Vec<(DocxRun, Option<RevisionKind>)> {
     let (start, end) = range.unwrap_or((0, usize::MAX));
     let mut out = Vec::new();
     // The model offset of the character the walk is at.
@@ -672,7 +676,12 @@ pub const REVISION_COLOR: &str = "C00000";
 /// an `<a href>` — a link a person can copy or Ctrl+click — in Word's hyperlink look,
 /// underlined and blue, where the run sets neither itself (its own formatting wins, as in
 /// Word).
-fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>, rev: Option<RevisionKind>) -> Node {
+fn run_node(
+    doc: &DomDocument,
+    run: &DocxRun,
+    comment: Option<&str>,
+    rev: Option<RevisionKind>,
+) -> Node {
     let is_marker = run.text.is_empty()
         && (run.comment_anchor.is_some()
             || run.field.is_some()
