@@ -818,8 +818,9 @@ fn paste_rich(c: Caret, html: Option<&str>, text: &str) {
             return;
         }
     }
-    // The paragraph at the caret, as the engine sees it: a cell's paragraphs through the
-    // document's relationships (a link to an address it knows reuses that relationship).
+    // The paragraph at the caret and the document's link relationships: a link to an address
+    // the document knows reuses that relationship (a cell's paragraphs paste the same way —
+    // `InCell` carries the relationships along).
     let body = BODY.with(|b| b.borrow().clone());
     let dest = get_para(&body, c.target).cloned();
     let rels = body.hyperlink_rels.clone();

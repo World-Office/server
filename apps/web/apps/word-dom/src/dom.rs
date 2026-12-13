@@ -1036,8 +1036,15 @@ pub fn list_visuals(body: &DocxBody) -> HashMap<Target, ListVisual> {
     let flush = |run: &mut Vec<&DocxParagraph>,
                  targets: &mut Vec<Target>,
                  out: &mut HashMap<Target, ListVisual>| {
+        // One visual per paragraph, the `None`s included: flattening them would shift every
+        // marker onto an earlier paragraph whenever a plain one precedes a list item.
         let visuals = visuals_in(run, numbering);
-        out.extend(targets.drain(..).zip(visuals.into_iter().flatten()));
+        out.extend(
+            targets
+                .drain(..)
+                .zip(visuals)
+                .filter_map(|(t, v)| v.map(|v| (t, v))),
+        );
         run.clear();
     };
     for (i, block) in body.blocks.iter().enumerate() {
@@ -1060,7 +1067,8 @@ pub fn list_visuals(body: &DocxBody) -> HashMap<Target, ListVisual> {
                                     cell: c,
                                     para: pi,
                                 })
-                                .zip(visuals.into_iter().flatten()),
+                                .zip(visuals)
+                                .filter_map(|(t, v)| v.map(|v| (t, v))),
                         );
                     }
                 }
