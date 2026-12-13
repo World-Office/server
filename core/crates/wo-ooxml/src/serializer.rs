@@ -1810,4 +1810,148 @@ mod tests {
         let reparsed = crate::parser::OoxmlParser::new().parse(&docx).unwrap();
         assert_eq!(reparsed.format, OoxmlFormat::Docx);
     }
+
+    fn read_zip_entry_bytes(data: &[u8], name: &str) -> Vec<u8> {
+        let cursor = std::io::Cursor::new(data);
+        let mut archive = zip::ZipArchive::new(cursor).unwrap();
+        let mut file = archive.by_name(name).unwrap();
+        let mut contents = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut contents).unwrap();
+        contents
+    }
+
+    fn text_paragraph(text: &str) -> DocxBlock {
+        DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: text.to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    const PNG_SIGNATURE: [u8; 11] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+
+    /// An image block (`InsertImage`'s) is written the way Word writes a picture: a paragraph
+    /// whose one run carries the `w:drawing`, the bytes as a `word/media` part, a relationship
+    /// the `a:blip` embeds, and the content type — numbered after the parts the document
+    /// already has, so nothing collides. Parsing the file back gives the picture as a paragraph
+    /// whose run embeds the part at the same size.
+    #[test]
+    fn test_serialize_image_block_as_a_picture_round_trips() {
+        let mut doc = make_minimal_doc();
+        {
+            let body = doc.docx_body.as_mut().unwrap();
+            body.media.push(MediaPart {
+                name: "word/media/image1.png".to_string(),
+                bytes: vec![9, 9, 9],
+            });
+            body.image_rels.push(Relationship {
+                id: "rIdImg1".to_string(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image".to_string(),
+                target: "media/image1.png".to_string(),
+                target_mode: None,
+            });
+            body.blocks.insert(1, text_paragraph("Before"));
+            body.blocks.insert(
+                2,
+                DocxBlock::Image(DocxImage {
+                    bytes: PNG_SIGNATURE.to_vec(),
+                    width_emu: 120 * 9525,
+                    height_emu: 80 * 9525,
+                    wrap_mode: "inline".to_string(),
+                    float: None,
+                }),
+            );
+            body.blocks.push(text_paragraph("After"));
+        }
+        let bytes = OoxmlSerializer::new().serialize(&doc).unwrap();
+
+        let names = zip_entry_names(&bytes);
+        assert!(names.iter().any(|n| n == "word/media/image1.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "word/media/image2.png"), "{names:?}");
+        assert_eq!(read_zip_entry_bytes(&bytes, "word/media/image2.png"), PNG_SIGNATURE);
+
+        let doc_xml = read_zip_entry(&bytes, "word/document.xml");
+        assert!(
+            doc_xml.contains(
+                "<w:p><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"1143000\" cy=\"762000\"/>"
+            ),
+            "{doc_xml}"
+        );
+        assert!(doc_xml.contains("<a:blip r:embed=\"rIdImg2\"/>"), "{doc_xml}");
+        assert!(doc_xml.contains("<a:ext cx=\"1143000\" cy=\"762000\"/>"), "{doc_xml}");
+        // The picture sits between its neighbours, as a paragraph of its own.
+        let before = doc_xml.find("Before").unwrap();
+        let blip = doc_xml.find("<a:blip").unwrap();
+        let after = doc_xml.find("After").unwrap();
+        assert!(before < blip && blip < after, "{doc_xml}");
+        assert_eq!(doc_xml.matches("<a:blip").count(), 1, "the parsed part's drawing is not re-written");
+
+        let rels = read_zip_entry(&bytes, "word/_rels/document.xml.rels");
+        assert!(
+            rels.contains(
+                "<Relationship Id=\"rIdImg2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image2.png\"/>"
+            ),
+            "{rels}"
+        );
+        assert!(rels.contains("<Relationship Id=\"rIdImg1\""), "{rels}");
+        let types = read_zip_entry(&bytes, "[Content_Types].xml");
+        assert!(
+            types.contains("<Default Extension=\"png\" ContentType=\"image/png\"/>"),
+            "{types}"
+        );
+
+        // The file reads back: the picture is a paragraph whose run embeds the part, at its size.
+        let parsed = crate::OoxmlParser::new().parse(&bytes).unwrap();
+        let body = parsed.docx_body.unwrap();
+        assert_eq!(body.blocks.len(), 4, "{:?}", body.blocks.len());
+        match &body.blocks[2] {
+            DocxBlock::Paragraph(p) => {
+                let run = p.runs.iter().find(|r| r.image_rid.is_some()).expect("an image run");
+                assert_eq!(run.image_rid.as_deref(), Some("rIdImg2"));
+                assert_eq!(run.image_width_emu, Some(120 * 9525));
+                assert_eq!(run.image_height_emu, Some(80 * 9525));
+                assert!(run.drawing.as_deref().unwrap().contains("<a:blip r:embed=\"rIdImg2\"/>"));
+            }
+            other => panic!("expected the picture paragraph, got {other:?}"),
+        }
+        let part = body.media.iter().find(|m| m.name == "word/media/image2.png").unwrap();
+        assert_eq!(part.bytes, PNG_SIGNATURE);
+        assert!(body.image_rels.iter().any(|r| r.id == "rIdImg2" && r.target == "media/image2.png"));
+    }
+
+    /// A floating image block anchors: its position, its wrap mode, and `behindDoc` for a
+    /// picture behind the text.
+    #[test]
+    fn test_serialize_floating_image_block_anchors_with_its_wrap() {
+        let mut doc = make_minimal_doc();
+        {
+            let body = doc.docx_body.as_mut().unwrap();
+            body.blocks.insert(
+                0,
+                DocxBlock::Image(DocxImage {
+                    bytes: PNG_SIGNATURE.to_vec(),
+                    width_emu: 9525,
+                    height_emu: 2 * 9525,
+                    wrap_mode: "behind".to_string(),
+                    float: Some(DocxImageFloat {
+                        align: "right".to_string(),
+                        offset_x: 0,
+                        offset_y: 1440,
+                    }),
+                }),
+            );
+        }
+        let bytes = OoxmlSerializer::new().serialize(&doc).unwrap();
+        let doc_xml = read_zip_entry(&bytes, "word/document.xml");
+        assert!(doc_xml.contains("<wp:anchor "), "{doc_xml}");
+        assert!(doc_xml.contains("behindDoc=\"1\""), "{doc_xml}");
+        assert!(doc_xml.contains("<wp:positionH relativeFrom=\"page\"><wp:align>right</wp:align></wp:positionH>"), "{doc_xml}");
+        assert!(doc_xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1440</wp:posOffset></wp:positionV>"), "{doc_xml}");
+        assert!(doc_xml.contains("<wp:wrapNone/>"), "{doc_xml}");
+        assert!(doc_xml.contains("<wp:extent cx=\"9525\" cy=\"19050\"/>"), "{doc_xml}");
+        assert!(doc_xml.contains("<a:blip r:embed=\"rIdImg1\"/>"), "{doc_xml}");
+        assert!(zip_entry_names(&bytes).iter().any(|n| n == "word/media/image1.png"));
+    }
 }
