@@ -928,6 +928,7 @@ impl OoxmlParser {
             sdt: None,
             revision: None,
             pict: None,
+            alternate_content: None,
             math: None,
         };
 
@@ -944,6 +945,12 @@ impl OoxmlParser {
                     if let Some(text) = child.text() {
                         run.text.push_str(text);
                     }
+                }
+                (Some(Self::W_NS), "commentReference") => {
+                    // Word wraps the reference in its own run; without this it parses as an
+                    // empty run and every save grows the paragraph by one.
+                    let id = self.attr_ns(child, "id").unwrap_or("").to_string();
+                    run.comment_anchor = Some(CommentAnchor::Reference(id));
                 }
                 (Some(Self::W_NS), "delText") => {
                     // P4-D01: deleted text (the run-content element inside a
@@ -986,6 +993,77 @@ impl OoxmlParser {
                     // let the serializer re-emit it unchanged.
                     let r = child.range();
                     run.pict = Some(xml[r.start..r.end].to_string());
+                }
+                (Some(Self::MC_NS), "AlternateContent") => {
+                    // Word 2010+ wraps a shape group / text box in it — verbatim, like w:pict.
+                    // Captured canonically: every namespace the subtree uses is declared on its
+                    // own root, so a re-save of the saved file captures the identical string.
+                    let r = child.range();
+                    // Prefix→uri of every element in the subtree, in document order.
+                    let mut used: Vec<(&str, &str)> = Vec::new();
+                    for n in std::iter::once(child).chain(child.descendants()) {
+                        if !n.is_element() {
+                            continue;
+                        }
+                        let tag = &xml[n.range().start..];
+                        let prefix = tag[1..tag.find([' ', '>']).unwrap_or(tag.len())]
+                            .split(':')
+                            .next()
+                            .unwrap_or("");
+                        if let Some(uri) = n.tag_name().namespace() {
+                            if !used.iter().any(|(p, _)| *p == prefix) {
+                                used.push((prefix, uri));
+                            }
+                        }
+                        // Prefixed attributes (o:…, r:…, w14:…) carry their namespace too; roxmltree
+                        // exposes the local name only, so the prefix comes from the source text.
+                        for a in n.attributes() {
+                            if let Some(uri) = a.namespace() {
+                                let qname = &xml[a.range_qname()];
+                                if let Some((prefix, _)) = qname.split_once(':') {
+                                    if !used.iter().any(|(p, _)| *p == prefix) {
+                                        used.push((prefix, uri));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let declarations: Vec<String> = used
+                        .iter()
+                        .map(|(prefix, uri)| {
+                            if prefix.is_empty() {
+                                format!("xmlns=\"{uri}\"")
+                            } else {
+                                format!("xmlns:{prefix}=\"{uri}\"")
+                            }
+                        })
+                        .collect();
+                    let text = &xml[r.start + "<mc:AlternateContent".len()..r.end];
+                    let mut rest = String::with_capacity(text.len());
+                    let mut chunks = text.splitn(2, '>');
+                    rest.push_str(chunks.next().unwrap_or_default());
+                    // The root's declarations are rewritten, so its old ones go — an attribute
+                    // name that starts with "xmlns" and its quoted value.
+                    let mut tag = String::new();
+                    let mut attrs = rest.split_whitespace();
+                    while let Some(attr) = attrs.next() {
+                        if attr.starts_with("xmlns") {
+                            if !attr.contains('=') {
+                                attrs.next();
+                            }
+                            continue;
+                        }
+                        tag.push_str(attr);
+                        tag.push(' ');
+                    }
+                    rest = tag.trim_end().to_string();
+                    rest.push('>');
+                    rest.push_str(chunks.next().unwrap_or_default());
+                    run.alternate_content = Some(format!(
+                        "<mc:AlternateContent {} {}",
+                        declarations.join(" "),
+                        rest
+                    ));
                 }
                 (Some(Self::M_NS), "oMath") => {
                     // P4-D02: OMML math nested inside a run (EG_RunInnerContent)

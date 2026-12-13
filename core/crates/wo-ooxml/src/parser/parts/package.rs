@@ -485,6 +485,7 @@ impl OoxmlParser {
         "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     pub(crate) const WPS_NS: &str =
         "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    pub(crate) const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
     // --- PPTX namespaces ---
 

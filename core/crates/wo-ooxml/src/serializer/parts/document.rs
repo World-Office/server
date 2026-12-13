@@ -366,10 +366,7 @@ impl OoxmlSerializer {
                 // emission the level never reached any package, so every
                 // save dropped it (applyHeading1-relevel fidelity).
                 if let Some(level) = para.properties.outline_level {
-                    xml.push_str(&format!(
-                        "<w:outlineLvl w:val=\"{}\"/>",
-                        level.min(8)
-                    ));
+                    xml.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", level.min(8)));
                 }
                 // P4-D01: paragraph-mark revision (w:rPr/w:ins|w:del|
                 // w:moveFrom|w:moveTo) — emitted last in w:pPr, the
@@ -492,10 +489,19 @@ impl OoxmlSerializer {
                                 "<w:commentRangeEnd w:id=\"{}\"/>",
                                 escape_xml(id)
                             ));
-                            xml.push_str(&format!(
-                                "<w:r><w:commentReference w:id=\"{}\"/></w:r>",
-                                escape_xml(id)
-                            ));
+                            // Word writes the reference run right after the range end, and
+                            // the parser keeps it as its own marker run: emit it here only
+                            // when the model has none, or every save adds one.
+                            let reference_follows = matches!(
+                                para.runs.get(i + 1).and_then(|r| r.comment_anchor.as_ref()),
+                                Some(CommentAnchor::Reference(next)) if next == id
+                            );
+                            if !reference_follows {
+                                xml.push_str(&format!(
+                                    "<w:r><w:commentReference w:id=\"{}\"/></w:r>",
+                                    escape_xml(id)
+                                ));
+                            }
                             i += 1;
                             continue;
                         }
@@ -637,6 +643,7 @@ impl OoxmlSerializer {
                     && run.raw_rpr.is_none()
                     && run.drawing.is_none()
                     && run.pict.is_none()
+                    && run.alternate_content.is_none()
                     && run.footnote_rid.is_none()
                     && run.image_rid.is_none()
                     && run.field.is_none()
@@ -800,6 +807,10 @@ impl OoxmlSerializer {
             xml.push_str(pict);
         }
 
+        if let Some(ref alternate) = run.alternate_content {
+            xml.push_str(alternate);
+        }
+
         if let Some(ref math) = run.math {
             // P4-D02: verbatim OMML math subtree nested inside the run —
             // re-emitted unchanged so math survives a round trip. The
@@ -920,11 +931,18 @@ impl OoxmlSerializer {
 
     pub(crate) fn serialize_table_row(&self, row: &DocxTableRow) -> String {
         let mut xml = String::from("      <w:tr>");
-        if let Some(height) = row.height {
-            xml.push_str(&format!(
-                "<w:trPr><w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/></w:trPr>",
-                height
-            ));
+        if row.height.is_some() || row.is_header {
+            xml.push_str("<w:trPr>");
+            if let Some(height) = row.height {
+                xml.push_str(&format!(
+                    "<w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
+                    height
+                ));
+            }
+            if row.is_header {
+                xml.push_str("<w:tblHeader/>");
+            }
+            xml.push_str("</w:trPr>");
         }
         for cell in &row.cells {
             xml.push_str(&self.serialize_table_cell(cell));

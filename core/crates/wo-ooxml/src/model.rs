@@ -2093,6 +2093,10 @@ pub struct DocxRun {
     /// pictures survive a parse-serialize cycle.
     #[serde(default)]
     pub pict: Option<String>,
+    /// Verbatim `mc:AlternateContent` subtree captured at parse time: Word 2010+ wraps a
+    /// shape group / text box in it (DrawingML choice, VML fallback). Re-emitted unchanged.
+    #[serde(default)]
+    pub alternate_content: Option<String>,
     /// OMML math object carried by this run (P4-D02): the verbatim
     /// `m:oMath` / `m:oMathPara` subtree plus its linear `m:t` text.
     /// Paragraph-level math becomes a marker run that serializes to the

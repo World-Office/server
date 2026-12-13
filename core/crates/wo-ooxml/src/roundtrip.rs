@@ -185,6 +185,191 @@ mod tests {
     }
 
     #[test]
+    fn test_roundtrip_keeps_table_header_row_flag() {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>Head</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&buf).expect("parse should succeed");
+        let output = rt.serialize().expect("serialize should succeed");
+        // The repeating header row is a property the user set: saving must not lose it.
+        let body = crate::OoxmlParser::new()
+            .parse(&output)
+            .expect("the saved document parses")
+            .docx_body
+            .expect("a body");
+        let crate::model::DocxBlock::Table(table) = &body.blocks[0] else {
+            panic!("expected the table, got {:?}", body.blocks);
+        };
+        assert!(
+            table.rows[0].is_header,
+            "header flag lost: {:?}",
+            table.rows
+        );
+        assert!(!table.rows[1].is_header);
+    }
+
+    #[test]
+    fn test_roundtrip_comment_anchor_does_not_grow() {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Anchored</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p>
+  </w:body>
+</w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+
+        // Every open → save must leave the anchor as it found it: one range start, the text,
+        // one range end, one reference run. (The serializer used to add a reference run per
+        // save — the flow-5 round-trip gate caught it on rich-fixture.docx.)
+        let run_count = |bytes: &[u8]| -> usize {
+            let body = crate::OoxmlParser::new()
+                .parse(bytes)
+                .expect("parses")
+                .docx_body
+                .expect("a body");
+            let crate::model::DocxBlock::Paragraph(p) = &body.blocks[0] else {
+                panic!("expected a paragraph");
+            };
+            p.runs.len()
+        };
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&buf).expect("parse should succeed");
+        let once = rt.serialize().expect("serialize should succeed");
+        assert_eq!(
+            run_count(&once),
+            run_count(&buf),
+            "first save changed the runs: {}",
+            document_xml(&once)
+        );
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&once).expect("re-parse should succeed");
+        let twice = rt.serialize().expect("serialize should succeed");
+        assert_eq!(
+            run_count(&twice),
+            run_count(&buf),
+            "second save changed the runs"
+        );
+    }
+
+    fn document_xml(bytes: &[u8]) -> String {
+        use std::io::Read;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    }
+
+    #[test]
+    fn test_roundtrip_keeps_alternate_content_shapes() {
+        // Word 2010+ wraps a group / text box in mc:AlternateContent (DrawingML choice, VML
+        // fallback). The typed model has no equivalent, so it must ride along verbatim.
+        let document = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+            xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+            xmlns:v="urn:schemas-microsoft-com:vml">
+  <w:body>
+    <w:p><w:r><w:t>Before</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wpg"><w:drawing><wp:inline><wp:extent cx="1000" cy="500"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Box text</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>Box text</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>After</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(document).unwrap();
+            zip.finish().unwrap();
+        }
+        let save = |bytes: &[u8]| -> Vec<u8> {
+            let rt = OoxmlRoundtrip::new();
+            rt.parse(bytes).expect("parse should succeed");
+            rt.serialize().expect("serialize should succeed")
+        };
+        let once = save(&buf);
+        let xml = document_xml(&once);
+        assert!(
+            xml.contains("<wpg:wgp>") && xml.matches("Box text").count() == 2,
+            "text box lost: {xml}"
+        );
+        assert!(
+            roxmltree::Document::parse(&xml).is_ok(),
+            "saved document.xml is not well-formed XML: {xml}"
+        );
+        assert_eq!(
+            document_xml(&save(&once)),
+            xml,
+            "second save changed the shapes"
+        );
+    }
+
+    #[test]
     fn test_roundtrip_with_formatting() {
         let mut buf = Vec::new();
         {
