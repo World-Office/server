@@ -16,7 +16,7 @@ use dom::{
     get_para, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
-use wo_ooxml::model::{DocxBlock, DocxBody, OoxmlDocument, TextAlignment};
+use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, TextAlignment};
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
 use wo_ooxml_ops::{DocModel, DocOp, ListKind, RunAttrs};
 
@@ -71,6 +71,13 @@ thread_local! {
     /// the focus from the document, so its `change` must act on what WAS selected, then hand
     /// the focus back.
     static BOX_SEL: RefCell<Option<ModelRange>> = const { RefCell::new(None) };
+    /// The Insert tab's Table size picker is open (a fixed grid of cells under the Table button).
+    static PICKER: RwSignal<bool> = RwSignal::new(false);
+    /// Where the picker sits: the Table button's box, measured when it opened the picker.
+    static PICKER_POS: RwSignal<(f64, f64)> = RwSignal::new((0.0, 0.0));
+    /// The picker cell the pointer is over, as `(rows, cols)` from the corner — the cells up to
+    /// it light up and the caption names the size; `(0, 0)` when nothing is hovered.
+    static PICK: RwSignal<(u32, u32)> = RwSignal::new((0, 0));
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -152,6 +159,7 @@ const COLOR_CHOICES: &[&str] = &[
 enum Tab {
     File,
     Home,
+    Insert,
     View,
 }
 
@@ -232,6 +240,9 @@ fn init_signals() {
     let _ = font_color();
     let _ = palette_open();
     let _ = palette_pos();
+    let _ = picker_open();
+    let _ = picker_pos();
+    let _ = pick();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
@@ -1049,12 +1060,20 @@ fn chrome_mousedown(ev: web_sys::MouseEvent) {
     } else if !is_input {
         ev.prevent_default();
     }
-    let in_palette = target
-        .and_then(|t| t.dyn_into::<Element>().ok())
+    let element = target.and_then(|t| t.dyn_into::<Element>().ok());
+    let in_palette = element
+        .as_ref()
         .and_then(|e| e.closest(".palette").ok())
         .is_some();
     if !in_palette {
         PALETTE.with(|p| p.set(false));
+    }
+    let in_picker = element
+        .as_ref()
+        .and_then(|e| e.closest(".tpick").ok())
+        .is_some();
+    if !in_picker {
+        PICKER.with(|p| p.set(false));
     }
 }
 
@@ -1088,6 +1107,18 @@ fn palette_open() -> bool {
 
 fn palette_pos() -> (f64, f64) {
     PALETTE_POS.with(|p| p.get())
+}
+
+fn picker_open() -> bool {
+    PICKER.with(|p| p.get())
+}
+
+fn picker_pos() -> (f64, f64) {
+    PICKER_POS.with(|p| p.get())
+}
+
+fn pick() -> (u32, u32) {
+    PICK.with(|p| p.get())
 }
 
 /// The formatting at the caret, as a `CaretFmt` for the ribbon's live state: the run at the
@@ -1218,6 +1249,9 @@ fn format_selection(attrs: RunAttrs, label: &'static str) {
 
 fn set_tab(t: Tab) {
     TAB.with(|a| a.set(t));
+    // A popup belongs to the tab it opened on; its button is gone with the tab.
+    PALETTE.with(|p| p.set(false));
+    PICKER.with(|p| p.set(false));
 }
 
 /// Zoom by a step; 50–250 % like Word's status-bar control.
@@ -1472,6 +1506,78 @@ fn indent(delta: i32) {
     }
 }
 
+/// Insert › Table: a `rows` × `cols` table at the caret through `InsertTable` — one op, so
+/// Undo takes the whole table away. Word puts the table where the caret is: after the
+/// paragraph, which splits at the caret when the caret is inside its text; inside a cell, after
+/// that cell's table (a table cannot nest in the model). The caret lands in the new table's
+/// first cell. A table that would close the document gets an empty paragraph after it — Word
+/// always keeps one, the way out of the table.
+fn insert_table(rows: u32, cols: u32) {
+    let Some(c) = model_caret() else {
+        return;
+    };
+    let (mut after, before) = match c.target {
+        Target::Body(block) => {
+            if c.offset > 0 && c.offset < para_len(c.target) {
+                match apply(wrap_op(
+                    c.target,
+                    DocOp::SplitParagraph {
+                        para: block,
+                        char: c.offset,
+                    },
+                )) {
+                    Ok(inv) => record(inv, Some(caret_range(c))),
+                    Err(e) => {
+                        set_status(e);
+                        return;
+                    }
+                }
+            }
+            (
+                block,
+                Some(caret_range(Caret {
+                    target: Target::Body(block),
+                    offset: c.offset,
+                })),
+            )
+        }
+        Target::Cell { table, .. } => (table, Some(caret_range(c))),
+    };
+    // Word's rule: a table is never the document's last block.
+    let closes_document = BODY.with(|b| b.borrow().blocks.len() == after + 1);
+    match apply(DocOp::InsertTable {
+        after_para: after,
+        rows,
+        cols,
+    }) {
+        Ok(inv) => {
+            record(inv, before);
+            after += 1;
+            if closes_document {
+                match apply(DocOp::InsertParagraph {
+                    after,
+                    para: DocxParagraph::default(),
+                }) {
+                    Ok(inv) => record(inv, None),
+                    Err(e) => set_status(e),
+                }
+            }
+            restore_caret(Caret {
+                target: Target::Cell {
+                    table: after,
+                    row: 0,
+                    cell: 0,
+                    para: 0,
+                },
+                offset: 0,
+            });
+            focus_page();
+            set_status(format!("table {rows} x {cols}"));
+        }
+        Err(e) => set_status(e),
+    }
+}
+
 /// Copy the selected text to the clipboard; `cut` also deletes it from the document (one op,
 /// undoable like any edit). The copied text is the model's text — what the selection spans.
 fn copy_selection(cut: bool) {
@@ -1663,6 +1769,13 @@ const ICON_STYLE_QUOTE: &[&str] = &[
     "M7 11V8.5C7 6.5 6 5 4 4.5",
     "M13 11V8.5c0-2-1-3.5-3-4",
     "M3 13.5h10",
+];
+const ICON_TABLE: &[&str] = &[
+    "M2.5 2.5h11v11h-11z",
+    "M2.5 6.5h11",
+    "M2.5 10.5h11",
+    "M6.5 2.5v11",
+    "M10.5 2.5v11",
 ];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
@@ -1928,6 +2041,111 @@ fn color_palette() -> AnyView {
     .into_any()
 }
 
+/// The Insert tab's Table button: opens the size picker under itself. Its mousedown keeps the
+/// document selection (like every ribbon element) and keeps the open-state to the click.
+fn table_button(btn: NodeRef<leptos::html::Button>) -> AnyView {
+    view! {
+        <button
+            class="rbtn"
+            aria-label="Table"
+            title="Table"
+            node_ref=btn
+            on:mousedown=table_button_mousedown
+            on:click=move |_| toggle_picker(btn)
+        >
+            {svg_icon(ICON_TABLE)}
+            <span class="lbl">Table</span>
+        </button>
+    }
+    .into_any()
+}
+
+fn table_button_mousedown(ev: web_sys::MouseEvent) {
+    ev.prevent_default();
+    ev.stop_propagation();
+}
+
+/// Open/close the size picker under the Table button that was clicked.
+fn toggle_picker(btn: NodeRef<leptos::html::Button>) {
+    let (left, top) = btn
+        .get()
+        .map(|b| {
+            let r = b.get_bounding_client_rect();
+            (r.left(), r.bottom())
+        })
+        .unwrap_or((0.0, 0.0));
+    PICKER_POS.with(|p| p.set((left, top)));
+    PICKER.with(|p| p.set(!p.get()));
+}
+
+/// The picker's grid size, each way: Word's 10 × 10.
+const PICK_MAX: u32 = 10;
+
+/// One cell of the size picker: `(r + 1) × (c + 1)` from the corner. Lit while the pointer is
+/// over it or a cell further from the corner; a click inserts that size.
+fn pick_cell(r: u32, c: u32) -> AnyView {
+    let label = format!("{} × {} table", r + 1, c + 1);
+    view! {
+        <div
+            class="tcell"
+            class:lit=move || {
+                let (pr, pc) = pick();
+                pr > r && pc > c
+            }
+            role="gridcell"
+            aria-rowindex=r + 1
+            aria-colindex=c + 1
+            aria-label=label
+            on:mouseover=move |_| PICK.with(|p| p.set((r + 1, c + 1)))
+            on:click=move |_| {
+                PICKER.with(|p| p.set(false));
+                insert_table(r + 1, c + 1);
+            }
+        ></div>
+    }
+    .into_any()
+}
+
+fn pick_row(r: u32) -> AnyView {
+    view! {
+        <div class="trow" role="row">
+            {(0..PICK_MAX).map(|c| pick_cell(r, c)).collect::<Vec<_>>()}
+        </div>
+    }
+    .into_any()
+}
+
+/// The Table size picker — Word's own: a grid of cells fixed under the Table button, the cells
+/// up to the pointer lit, the caption naming the size, a click inserting it.
+fn table_picker() -> AnyView {
+    let pos = move || picker_pos();
+    view! {
+        {move || {
+            picker_open().then(|| {
+                view! {
+                    <div
+                        class="tpick"
+                        role="grid"
+                        aria-label="Table size"
+                        style:left=move || format!("{}px", pos().0)
+                        style:top=move || format!("{}px", pos().1 + 2.0)
+                    >
+                        {(0..PICK_MAX).map(pick_row).collect::<Vec<_>>()}
+                        <div class="tcap">
+                            {move || {
+                                let (r, c) = pick();
+                                if r > 0 { format!("{r} × {c} Table") } else { "Table size".to_string() }
+                            }}
+                        </div>
+                    </div>
+                }
+                .into_any()
+            })
+        }}
+    }
+    .into_any()
+}
+
 /// A ribbon group: commands, with the caption underneath — the model users know.
 fn group(name: &'static str, buttons: impl IntoView) -> AnyView {
     view! {
@@ -2064,6 +2282,30 @@ fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
     .into_any()
 }
 
+/// A tab of the strip that is a button, not an ARIA tab: it shows its panel exactly as
+/// `ribbon_tab` does, and `aria-pressed` says which one is showing.
+fn ribbon_tab_button(this: Tab, label: &'static str) -> AnyView {
+    let selected = move || active_tab() == this;
+    view! {
+        <div
+            class="tab"
+            class:selected=selected
+            role="button"
+            tabindex="0"
+            aria-pressed=move || selected().to_string()
+            on:click=move |_| set_tab(this)
+            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                if ev.key() == "Enter" || ev.key() == " " {
+                    set_tab(this);
+                }
+            }
+        >
+            {label}
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 fn PageDom() -> impl IntoView {
     let page = NodeRef::<leptos::html::Div>::new();
@@ -2116,6 +2358,7 @@ fn PageDom() -> impl IntoView {
                 <div class="tabs" role="tablist">
                     {ribbon_tab(Tab::File, "File")}
                     {ribbon_tab(Tab::Home, "Home")}
+                    {ribbon_tab_button(Tab::Insert, "Insert")}
                     {ribbon_tab(Tab::View, "View")}
                 </div>
                 <div class="quick">
@@ -2223,6 +2466,21 @@ fn PageDom() -> impl IntoView {
                             </div>
                         }
                             .into_any()
+                    }
+                    Tab::Insert => {
+                        let table_btn = NodeRef::<leptos::html::Button>::new();
+                        view! {
+                            <div class="panel" id="panel-insert" role="tabpanel" aria-label="Insert">
+                                {group(
+                                    "Tables",
+                                    view! {
+                                        {table_button(table_btn)}
+                                        {table_picker()}
+                                    },
+                                )}
+                            </div>
+                        }
+                        .into_any()
                     }
                     Tab::View => {
                         view! {
