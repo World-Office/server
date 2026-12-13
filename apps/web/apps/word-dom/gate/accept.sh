@@ -17,6 +17,10 @@ fail() { echo "ACCEPT $FLOW: REJECTED — $*" >&2; exit 1; }
 
 [ -f "$G/$FLOW.cjs" ] || fail "no flow gate/$FLOW.cjs"
 [ -f "$G/$FLOW.labels" ] || fail "no check manifest gate/$FLOW.labels (the gate owner writes it)"
+# On the base branch itself (the campaign's done gate) there is no task diff to judge — only the
+# flows and the manifests are. A task runs in a worktree on its own branch.
+on_base=false; [ "$(git rev-parse --abbrev-ref HEAD)" = "$BASE" ] && on_base=true
+if ! $on_base; then
 mb=$(git merge-base HEAD "$BASE") || fail "no merge-base with $BASE"
 [ -n "$(git diff --name-only "$mb" HEAD)" ] || fail "empty diff against $BASE"
 
@@ -30,6 +34,7 @@ for f in $(git diff --name-only "$mb" HEAD -- "$G"); do
 done
 lost=$(git diff "$mb" HEAD -- "$G/lib.cjs" | grep -E '^-' | grep -vE '^--- ')
 [ -z "$lost" ] || fail "gate/lib.cjs lost lines — helpers may only be added: $(echo "$lost" | head -n 2 | tr '\n' ' ')"
+fi
 
 # 2. The task's own flow: exit 0, and every required check printed as PASS.
 out=$(bash "$G/common.sh" "$G/$FLOW.cjs" 2>&1); rc=$?
@@ -45,9 +50,9 @@ while IFS= read -r label; do
   $pass || fail "required check not passed: $label"
 done < "$G/$FLOW.labels"
 
-# 3. The other flows read as on $BASE: letter, report, table and gui pass; paste keeps at most its
-#    two known Phase-2 failures (rich HTML paste) and gains none.
-for f in gui letter report table paste; do
+# 3. The other flows read as on $BASE: letter, report, table, gui and mark pass; paste keeps at most
+#    its two known Phase-2 failures (rich HTML paste) and gains none.
+for f in gui letter report table paste mark; do
   [ "$f" = "$FLOW" ] && continue
   out=$(bash "$G/common.sh" "$G/$f.cjs" 2>&1); rc=$?
   echo "$out" | grep -E '^FAIL|^FLOW'
