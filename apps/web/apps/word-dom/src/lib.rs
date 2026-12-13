@@ -13,7 +13,7 @@ use web_sys::{Element, HtmlElement};
 
 use dom::{
     Caret, DomCtx, ModelRange, Target, caret_dom, caret_range, caret_to_model, count_paras,
-    get_para, reconcile_para, sel_dom, selection_to_model,
+    get_para, page_layout, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, TextAlignment};
@@ -27,11 +27,14 @@ const INDENT_STEP_TWIPS: i32 = 720;
 /// `ribbon-leptos/tests/fixture/make-fixture.py`. Embedded so the spike boots offline.
 const FIXTURE_DOCX: &[u8] = include_bytes!("../../ribbon-leptos/tests/fixture/rich-fixture.docx");
 
-/// One history entry: the op that inverts the edit, and the selection the edit replaced. Undo
-/// brings that selection back — the letter flow caught the caret landing at the paragraph end
-/// after an undo instead of where the undone edit happened.
+/// One history entry: the ops that invert the edit — in the order they were applied — and
+/// the selection the edit replaced. Undo applies them back to front, redo front to back;
+/// ONE entry is ONE Ctrl+Z even when it holds many ops (Replace all's replacements go into
+/// one entry, so Undo takes them all back in one step). Undo also brings the replaced
+/// selection back — the letter flow caught the caret landing at the paragraph end after an
+/// undo instead of where the undone edit happened.
 struct Step {
-    inverse: DocOp,
+    inverses: Vec<DocOp>,
     before: Option<ModelRange>,
 }
 
@@ -82,6 +85,16 @@ thread_local! {
     /// dialog takes the window's focus, and the picture must land where the user left the
     /// caret even if the live selection does not survive it.
     static PICTURE_CARET: Cell<Option<Caret>> = const { Cell::new(None) };
+    /// The Find and Replace dialog is open (Ctrl+H / Ctrl+F open it, Escape closes it).
+    static FIND_OPEN: RwSignal<bool> = RwSignal::new(false);
+    /// The dialog's result line — how many matches the search found, how many a Replace all
+    /// replaced: visible text, the way Word reports what it did.
+    static FIND_COUNT: RwSignal<String> = RwSignal::new(String::new());
+    /// The hit the last Find next selected. Replace acts on it when the live selection is
+    /// gone — typing into the dialog's boxes takes the browser's selection, and Word keeps
+    /// the found item (so does this dialog). Re-checked against the model before use: the
+    /// document may have moved since.
+    static FIND_SEL: RefCell<Option<FindHit>> = const { RefCell::new(None) };
 }
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
@@ -247,6 +260,8 @@ fn init_signals() {
     let _ = picker_open();
     let _ = picker_pos();
     let _ = pick();
+    let _ = find_open();
+    let _ = find_count();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
@@ -260,13 +275,15 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
     DOM.with(|dom| {
         let mut dom = dom.borrow_mut();
         dom.revision += 1;
-        // Paragraph count changed (Enter / merge, in body or cell), or a block came or went
-        // (a table, a picture): re-render the page — rare, so a caret restore through the
-        // model offset is acceptable here.
+        // Paragraph count changed (Enter / merge, in body or cell), a block came or went (a
+        // table, a picture), or the sheets changed (a page break came, went or moved: the
+        // text after it belongs on another page): re-render the page — rare, so a caret
+        // restore through the model offset is acceptable here.
         let rendered = dom.rendered_paras;
         let blocks = dom.rendered_blocks;
         let body = BODY.with(|b| b.borrow().clone());
-        if rendered != count_paras(&body) || blocks != body.blocks.len() {
+        let layout = page_layout(&body);
+        if rendered != count_paras(&body) || blocks != body.blocks.len() || !dom.lays_out(&layout) {
             dom.render_all(&body);
         } else {
             reconcile_para(&mut dom, &body);
@@ -341,13 +358,21 @@ fn restore_selection(sel: Option<ModelRange>) {
 
 /// An edit landed in the document: it can be undone, and redo starts anew.
 fn record(inverse: DocOp, before: Option<ModelRange>) {
-    UNDO.with(|u| u.borrow_mut().push(Step { inverse, before }));
+    record_many(vec![inverse], before);
+}
+
+/// One history entry over several ops (`Replace all`): every inverse goes into ONE Step, so
+/// Undo takes the whole edit back in one step. The inverses arrive in the order the ops were
+/// applied; `history` walks them backwards.
+fn record_many(inverses: Vec<DocOp>, before: Option<ModelRange>) {
+    UNDO.with(|u| u.borrow_mut().push(Step { inverses, before }));
     REDO.with(|r| r.borrow_mut().clear());
 }
 
 /// Undo (`Ctrl+Z`) / redo (`Ctrl+Shift+Z`) — the keyboard and the toolbar share this path. The
 /// selection the undone edit replaced comes back; the selection it displaces is remembered for
-/// the way back.
+/// the way back. A Step holds its inverses chronologically: undo applies them last first, redo
+/// first first — and the inverses `apply` hands back go into the counter-step the same way.
 fn history(redo: bool) {
     let displaced = selection_before();
     let step = if redo {
@@ -358,16 +383,31 @@ fn history(redo: bool) {
     let Some(step) = step else {
         return;
     };
-    if let Ok(inverse) = apply(step.inverse) {
-        let back = Step {
-            inverse,
-            before: displaced,
-        };
-        if redo {
-            UNDO.with(|u| u.borrow_mut().push(back));
-        } else {
-            REDO.with(|r| r.borrow_mut().push(back));
+    let mut back: Vec<DocOp> = Vec::new();
+    if redo {
+        for op in &step.inverses {
+            if let Ok(inverse) = apply(op.clone()) {
+                back.push(inverse);
+            }
         }
+        UNDO.with(|u| {
+            u.borrow_mut().push(Step {
+                inverses: back,
+                before: displaced,
+            })
+        });
+    } else {
+        for op in step.inverses.iter().rev() {
+            if let Ok(inverse) = apply(op.clone()) {
+                back.insert(0, inverse);
+            }
+        }
+        REDO.with(|r| {
+            r.borrow_mut().push(Step {
+                inverses: back,
+                before: displaced,
+            })
+        });
     }
     restore_selection(step.before);
 }
@@ -735,6 +775,13 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
     if !ctrl {
         return;
     }
+    if key == "enter" {
+        // Ctrl+Enter is Word's page break, not a paragraph split: the browser must not turn
+        // it into `insertParagraph`.
+        ev.prevent_default();
+        insert_page_break();
+        return;
+    }
     match key.as_str() {
         "b" | "i" | "u" => {
             let Some(c) = model_caret() else { return };
@@ -1033,6 +1080,14 @@ fn attach_editing_listeners(page: &Element) {
     page.add_event_listener_with_callback("keydown", kd.as_ref().unchecked_ref())
         .ok();
     kd.forget();
+    // Ctrl+H / Ctrl+F and the open dialog's Escape / Enter reach this window-level listener
+    // from anywhere — from the page (its own handler bubbles up) as from the dialog's boxes.
+    let wk = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::wrap(Box::new(on_window_keydown));
+    web_sys::window()
+        .unwrap()
+        .add_event_listener_with_callback("keydown", wk.as_ref().unchecked_ref())
+        .ok();
+    wk.forget();
     // The ribbon's live formatting state: Bold shows pressed with the caret inside bold text,
     // the Font boxes show the run's family/size — the document `selectionchange` decides.
     let doc = web_sys::window().unwrap().document().unwrap();
@@ -1125,6 +1180,14 @@ fn picker_pos() -> (f64, f64) {
 
 fn pick() -> (u32, u32) {
     PICK.with(|p| p.get())
+}
+
+fn find_open() -> bool {
+    FIND_OPEN.with(|f| f.get())
+}
+
+fn find_count() -> String {
+    FIND_COUNT.with(|c| c.get())
 }
 
 /// The formatting at the caret, as a `CaretFmt` for the ribbon's live state: the run at the
@@ -1861,6 +1924,494 @@ fn insert_picture(bytes: Vec<u8>, name: &str) {
     }
 }
 
+/// Insert › Page break, and Ctrl+Enter: Word's page break at the caret, through
+/// `InsertPageBreak` — one op, so Undo takes it back and the text that moved to the new page
+/// returns. The text after the caret — the rest of the paragraph, else the next block —
+/// starts on a new page; at the start of a paragraph an empty paragraph holding the break
+/// stays behind on the current page. The caret lands at the start of that text. A break at
+/// the very end of the document gets an empty paragraph after it (Word always leaves one to
+/// type in), where the caret lands — its own step in the history, like a picture's.
+fn insert_page_break() {
+    let Some(c) = model_caret() else {
+        return;
+    };
+    if matches!(c.target, Target::Cell { .. }) {
+        // A page is a body thing: no page break inside a table cell (Word's rule too).
+        set_status("a page break cannot go inside a table cell");
+        focus_page();
+        return;
+    }
+    let before = selection_before();
+    let para = target_para(c.target);
+    let at_end = c.offset == para_len(c.target);
+    let last = BODY.with(|b| b.borrow().blocks.len() == para + 1);
+    match apply(DocOp::InsertPageBreak {
+        para,
+        char: c.offset,
+    }) {
+        Ok(inv) => {
+            record(inv, before);
+            // Where the text after the break starts: the paragraph after the break when that
+            // is a paragraph, else the first paragraph block after it (past a table or a
+            // picture).
+            let next = BODY.with(|b| {
+                let blocks = &b.borrow().blocks;
+                (para + 1..blocks.len()).find(|i| matches!(blocks[*i], DocxBlock::Paragraph(_)))
+            });
+            let caret_block = next.unwrap_or(para + 1);
+            if at_end && last {
+                // The break ends the document: a paragraph to type in, on the new page.
+                let following = BODY.with(|b| {
+                    get_para(&b.borrow(), Target::Body(para)).map(|p| DocxParagraph {
+                        style_id: p.style_id.clone(),
+                        properties: p.properties.clone(),
+                        ..Default::default()
+                    })
+                });
+                if let Some(new_para) = following {
+                    match apply(DocOp::InsertParagraph {
+                        after: para,
+                        para: new_para,
+                    }) {
+                        Ok(inv) => record(
+                            inv,
+                            Some(caret_range(Caret {
+                                target: Target::Body(para),
+                                offset: c.offset,
+                            })),
+                        ),
+                        Err(e) => set_status(e),
+                    }
+                }
+            }
+            restore_caret(Caret {
+                target: Target::Body(caret_block),
+                offset: 0,
+            });
+            focus_page();
+            set_status("page break");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+// ── Find and Replace (Ctrl+H) ───────────────────────────────────────────────────────────────────
+// No engine change: the search walks the model exactly as `wo_model()` shows it — body blocks
+// in order, a table's cells' paragraphs through their `InCell` targets — and every replacement
+// is the existing selection path (`DeleteText` over the selected range, then `InsertText` for
+// the new text), recorded as ONE history entry so one Ctrl+Z takes Replace all back.
+
+/// One find hit: the paragraph it is in (a body block or a cell paragraph, as the ops address
+/// them) and its char range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FindHit {
+    target: Target,
+    start: usize,
+    end: usize,
+}
+
+/// Every paragraph a search walks, in document order: the body's blocks, and — for a table —
+/// each cell's paragraphs. `wo_model()` lists the same order.
+fn doc_paragraphs() -> Vec<Target> {
+    BODY.with(|b| {
+        let body = b.borrow();
+        let mut targets = Vec::new();
+        for (i, blk) in body.blocks.iter().enumerate() {
+            match blk {
+                DocxBlock::Paragraph(_) => targets.push(Target::Body(i)),
+                DocxBlock::Table(t) => {
+                    for (row, r) in t.rows.iter().enumerate() {
+                        for (cell, c) in r.cells.iter().enumerate() {
+                            for para in 0..c.paragraphs.len() {
+                                targets.push(Target::Cell {
+                                    table: i,
+                                    row,
+                                    cell,
+                                    para,
+                                });
+                            }
+                        }
+                    }
+                }
+                DocxBlock::Image(_) => {}
+            }
+        }
+        targets
+    })
+}
+
+/// Case-insensitive char equality — ASCII case folds, other letters compare as themselves.
+fn chars_eq_ci(a: char, b: char) -> bool {
+    a == b || a.eq_ignore_ascii_case(&b)
+}
+
+/// Every non-overlapping occurrence of `needle`, in document order, the way Word's search
+/// reports them (a hit consumes its chars — "aa" finds two in "aaa").
+fn find_hits(needle: &str) -> Vec<FindHit> {
+    let mut hits = Vec::new();
+    if needle.is_empty() {
+        return hits;
+    }
+    let nd: Vec<char> = needle.chars().collect();
+    for target in doc_paragraphs() {
+        let text: Vec<char> = paragraph_text(target).chars().collect();
+        let mut i = 0usize;
+        while i + nd.len() <= text.len() {
+            if (0..nd.len()).all(|k| chars_eq_ci(text[i + k], nd[k])) {
+                hits.push(FindHit {
+                    target,
+                    start: i,
+                    end: i + nd.len(),
+                });
+                i += nd.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    hits
+}
+
+/// The text between two model offsets of a paragraph.
+fn text_between(target: Target, start: usize, end: usize) -> String {
+    BODY.with(|b| match get_para(&b.borrow(), target) {
+        Some(p) => p
+            .runs
+            .iter()
+            .flat_map(|r| r.text.chars())
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect(),
+        None => String::new(),
+    })
+}
+
+/// Is the range `start..end` of `target` a hit of `needle`? Replace must not splice a
+/// selection the search did not pick.
+fn is_hit_text(target: Target, start: usize, end: usize, needle: &str) -> bool {
+    let text = text_between(target, start, end);
+    text.chars().count() == needle.chars().count()
+        && text
+            .chars()
+            .zip(needle.chars())
+            .all(|(a, b)| chars_eq_ci(a, b))
+}
+
+/// The hit Find next must select: the first one at or after the caret — which sits at the END
+/// of the hit a previous Find next selected — wrapping around at the document's end.
+fn next_hit(hits: &[FindHit]) -> Option<FindHit> {
+    let first = hits.first().copied()?;
+    let Some(c) = model_caret() else {
+        return Some(first);
+    };
+    let paras = doc_paragraphs();
+    let order = |t: Target| paras.iter().position(|p| *p == t).unwrap_or(usize::MAX);
+    let (caret_para, caret_off) = (order(c.target), c.offset);
+    hits.iter()
+        .copied()
+        .find(|h| {
+            let hit_para = order(h.target);
+            hit_para > caret_para || (hit_para == caret_para && h.start >= caret_off)
+        })
+        .or(Some(first))
+}
+
+/// What one of the dialog's boxes says — read straight from the DOM: the fields are the
+/// user's, not app state.
+fn find_input_element(id: &str) -> Option<web_sys::HtmlInputElement> {
+    web_sys::window()?
+        .document()?
+        .get_element_by_id(id)?
+        .dyn_into()
+        .ok()
+}
+
+fn find_what() -> String {
+    find_input_element("find-what")
+        .map(|i| i.value())
+        .unwrap_or_default()
+}
+
+fn replace_with() -> String {
+    find_input_element("replace-with")
+        .map(|i| i.value())
+        .unwrap_or_default()
+}
+
+/// Ctrl+H / Ctrl+F: the dialog opens and the Find what field takes the keyboard, like every
+/// dialog's first field.
+fn open_find_dialog() {
+    FIND_OPEN.with(|f| f.set(true));
+    if let Some(input) = find_input_element("find-what") {
+        input.focus().ok();
+    }
+}
+
+/// Escape: the dialog closes and the keyboard goes back to the document.
+fn close_find_dialog() {
+    FIND_OPEN.with(|f| f.set(false));
+    focus_page();
+}
+
+/// Find next: the next occurrence of the search text becomes the selection, and the count
+/// line says how many the document holds.
+fn find_next() {
+    let needle = find_what();
+    if needle.is_empty() {
+        FIND_COUNT.with(|c| c.set("Type what to find.".to_string()));
+        return;
+    }
+    let hits = find_hits(&needle);
+    let n = hits.len();
+    let Some(hit) = next_hit(&hits) else {
+        FIND_SEL.with(|s| *s.borrow_mut() = None);
+        FIND_COUNT.with(|c| c.set(format!("0 matches for \"{needle}\"")));
+        set_status("no matches");
+        return;
+    };
+    let page = DOM.with(|dom| dom.borrow().page.clone());
+    if let Some(page) = page {
+        sel_dom(&page, hit.target, hit.start, hit.end);
+    }
+    FIND_SEL.with(|s| *s.borrow_mut() = Some(hit));
+    FIND_COUNT.with(|c| c.set(format!("{n} {}", if n == 1 { "match" } else { "matches" })));
+    set_status("find next");
+}
+
+/// The selection-path replacement both Replace commands share: `DeleteText` over the range,
+/// then `InsertText` for the new text — the same two ops typing over a selection runs, with
+/// their inverses collected so ONE history entry can hold the whole edit.
+fn apply_replace_span(
+    target: Target,
+    start: usize,
+    end: usize,
+    repl: &str,
+    inverses: &mut Vec<DocOp>,
+) -> Result<(), String> {
+    if end > start {
+        let inverse = apply(wrap_op(
+            target,
+            DocOp::DeleteText {
+                para: target_para(target),
+                start_char: start,
+                end_char: end,
+            },
+        ))?;
+        inverses.push(inverse);
+    }
+    if !repl.is_empty() {
+        let inverse = apply(wrap_op(
+            target,
+            DocOp::InsertText {
+                para: target_para(target),
+                char: start,
+                text: repl.to_string(),
+            },
+        ))?;
+        inverses.push(inverse);
+    }
+    Ok(())
+}
+
+/// Replace: the found occurrence becomes the replacement text — delete + insert in one undo
+/// step — and the next occurrence is selected, as Word's Replace does. The occurrence it
+/// acts on is the live selection when that still reads as the search text, else the hit the
+/// last Find next selected (typing in the boxes takes the browser's selection), else Replace
+/// first finds one.
+fn replace_once() {
+    let needle = find_what();
+    let repl = replace_with();
+    if needle.is_empty() {
+        FIND_COUNT.with(|c| c.set("Type what to find.".to_string()));
+        return;
+    }
+    let before = selection_before();
+    let found = match before.clone() {
+        Some(ModelRange::Within { target, start, end })
+            if end > start && is_hit_text(target, start, end, &needle) =>
+        {
+            Some(FindHit { target, start, end })
+        }
+        _ => FIND_SEL.with(|s| *s.borrow()),
+    };
+    let Some(hit) = found.filter(|h| is_hit_text(h.target, h.start, h.end, &needle)) else {
+        find_next();
+        return;
+    };
+    let mut inverses = Vec::new();
+    match apply_replace_span(hit.target, hit.start, hit.end, &repl, &mut inverses) {
+        Ok(()) => {
+            record_many(inverses, before);
+            restore_caret(Caret {
+                target: hit.target,
+                offset: hit.start + repl.chars().count(),
+            });
+            find_next();
+            set_status("replaced");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+/// Replace all: every occurrence — in body paragraphs as in table cells — becomes the
+/// replacement text in ONE undo step, and the count line reports how many were replaced.
+fn replace_all() {
+    let needle = find_what();
+    let repl = replace_with();
+    if needle.is_empty() {
+        FIND_COUNT.with(|c| c.set("Type what to find.".to_string()));
+        return;
+    }
+    let hits = find_hits(&needle);
+    if hits.is_empty() {
+        FIND_COUNT.with(|c| c.set(format!("0 matches for \"{needle}\"")));
+        set_status("no matches");
+        return;
+    }
+    let before = selection_before();
+    let mut inverses: Vec<DocOp> = Vec::new();
+    // Last hit first: a replacement shifts only the offsets after it, so the ranges found on
+    // the original text stay put until their turn. The inverses come out in the order the
+    // ops were applied — which is what a Step stores, because undo walks them backwards.
+    for hit in hits.iter().rev() {
+        if let Err(e) = apply_replace_span(hit.target, hit.start, hit.end, &repl, &mut inverses) {
+            set_status(e);
+            return;
+        }
+    }
+    record_many(inverses, before);
+    let last = hits[hits.len() - 1];
+    restore_caret(Caret {
+        target: last.target,
+        offset: last.start + repl.chars().count(),
+    });
+    focus_page();
+    let n = hits.len();
+    FIND_COUNT.with(|c| c.set(format!("{n} replaced")));
+    set_status(format!("replaced {n}"));
+}
+
+/// Window-level keys: Ctrl+H / Ctrl+F open Find and Replace from anywhere (the document's own
+/// key handler only sees keys typed into the page, and the browser's Ctrl+F find bar must not
+/// open); with the dialog open, Escape closes it and Enter finds next.
+fn on_window_keydown(ev: web_sys::KeyboardEvent) {
+    let (ctrl, key) = (
+        ev.ctrl_key() || ev.meta_key(),
+        ev.key().to_ascii_lowercase(),
+    );
+    if ctrl && (key == "f" || key == "h") {
+        ev.prevent_default();
+        open_find_dialog();
+        return;
+    }
+    if !find_open() {
+        return;
+    }
+    // Enter on a focused dialog button is that button's click — do not find as well.
+    let on_button = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlButtonElement>().ok())
+        .is_some();
+    match key.as_str() {
+        "escape" => {
+            ev.prevent_default();
+            close_find_dialog();
+        }
+        "enter" if !on_button => {
+            ev.prevent_default();
+            find_next();
+        }
+        _ => {}
+    }
+}
+
+/// Mousedown on the dialog must not take the document's selection away — the ribbon trick —
+/// except on its text boxes, which take the focus to be typed into.
+fn find_dialog_mousedown(ev: web_sys::MouseEvent) {
+    let is_input = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .is_some();
+    if !is_input {
+        ev.prevent_default();
+    }
+}
+
+/// The Find and Replace dialog: Word's small floating window over the page — Find what,
+/// Replace with, the count line, and the three commands. Plain DOM, no library; the boxes are
+/// real inputs that take the focus, the buttons keep the document's selection with
+/// `prevent_default` on mousedown, exactly like the ribbon's.
+fn find_dialog() -> AnyView {
+    view! {
+        <div
+            class="find-window"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Find and Replace"
+            class:closed=move || !find_open()
+            on:mousedown=find_dialog_mousedown
+        >
+            <div class="find-title">Find and Replace</div>
+            <div class="find-row">
+                <span class="find-lbl">Find what:</span>
+                <input
+                    id="find-what"
+                    class="find-box"
+                    type="text"
+                    aria-label="Find what"
+                    autocomplete="off"
+                />
+            </div>
+            <div class="find-row">
+                <span class="find-lbl">Replace with:</span>
+                <input
+                    id="replace-with"
+                    class="find-box"
+                    type="text"
+                    aria-label="Replace with"
+                    autocomplete="off"
+                />
+            </div>
+            <div id="find-count">{move || find_count()}</div>
+            <div class="find-actions">
+                <button
+                    id="find-next"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| find_next()
+                >
+                    Find next
+                </button>
+                <button
+                    id="replace-once"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| replace_once()
+                >
+                    Replace
+                </button>
+                <button
+                    id="replace-all"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| replace_all()
+                >
+                    Replace all
+                </button>
+                <button
+                    id="find-close"
+                    class="find-btn"
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+                    on:click=move |_| close_find_dialog()
+                >
+                    Close
+                </button>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
 // ── inline-SVG icons: 16×16 paths, stroke currentColor, rendered 18 px ──────────────────────────
 
 const ICON_DOC: &[&str] = &["M3.5 1.5h6l3 3v10h-9z", "M9.5 1.5v3h3"];
@@ -1981,6 +2532,15 @@ const ICON_PICTURE: &[&str] = &[
     "M2.5 3.5h11v9h-11z",
     "M2.5 10.5 6 7l3 3 2-2 2.5 2.5",
     "M11 5.75v.01",
+];
+/// Two pages one above the other, the rule between them dashed: a page break.
+const ICON_PAGE_BREAK: &[&str] = &[
+    "M3.5 1.5h9v3.5h-9z",
+    "M1 8h2.2",
+    "M5.2 8h2.2",
+    "M9.4 8h2.2",
+    "M13.6 8H15",
+    "M3.5 11h9v3.5h-9z",
 ];
 
 fn svg_icon(paths: &[&str]) -> AnyView {
@@ -2669,6 +3229,12 @@ fn PageDom() -> impl IntoView {
                                         {hidden_file_input(picture_input, "image/*", picture_chosen)}
                                     },
                                 )}
+                                {group(
+                                    "Pages",
+                                    view! {
+                                        {rbtn("Page break", ICON_PAGE_BREAK, move |_| insert_page_break())}
+                                    },
+                                )}
                             </div>
                         }
                         .into_any()
@@ -2719,6 +3285,9 @@ fn PageDom() -> impl IntoView {
                 </button>
             </div>
         </div>
+        // The Find and Replace dialog (Ctrl+H): a floating window over the page, closed by
+        // default (`.closed` = display:none).
+        {find_dialog()}
     }
 }
 
@@ -2945,5 +3514,128 @@ mod tests {
         assert_eq!(image_size(&bmp), Some((50, 40)));
         assert_eq!(image_size(b"not a picture at all, really not one"), None);
         assert_eq!(image_size(&[]), None);
+    }
+}
+
+/// The Find and Replace machinery, driven natively on the model: the search's document walk
+/// (body blocks, then a table's cells' paragraphs) and the one-history-entry group a Replace
+/// all records — one Ctrl+Z takes every replacement back.
+#[cfg(test)]
+mod find_replace_tests {
+    use super::*;
+    use wo_ooxml::model::{DocxRun, DocxTable, DocxTableCell, DocxTableRow};
+
+    /// A body of `paras` plus one table whose single cell holds `cell` — the shape the
+    /// search walks (body blocks in order, then the cell's paragraphs through their
+    /// `InCell` target).
+    fn body(paras: &[&str], cell: &str) -> DocxBody {
+        let mut b = DocxBody::new();
+        for p in paras {
+            b.blocks.push(DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: p.to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }));
+        }
+        b.blocks.push(DocxBlock::Table(DocxTable {
+            rows: vec![DocxTableRow {
+                cells: vec![DocxTableCell {
+                    paragraphs: vec![DocxParagraph {
+                        runs: vec![DocxRun {
+                            text: cell.to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                height: None,
+                is_header: false,
+            }],
+            ..Default::default()
+        }));
+        b
+    }
+
+    #[test]
+    fn find_walks_body_and_table_cells_in_document_order() {
+        BODY.with(|b| *b.borrow_mut() = body(&["one DOCX two", "plain"], "cell DOCX"));
+        let hits = find_hits("docx"); // the search folds ASCII case
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].target, Target::Body(0));
+        assert_eq!((hits[0].start, hits[0].end), (4, 8));
+        assert_eq!(
+            hits[1].target,
+            Target::Cell {
+                table: 2,
+                row: 0,
+                cell: 0,
+                para: 0
+            }
+        );
+        assert_eq!((hits[1].start, hits[1].end), (5, 9));
+        assert_eq!(text_between(hits[1].target, 5, 9), "DOCX");
+        // A hit must look like one, and a lookalike range must not pass for another needle.
+        assert!(is_hit_text(hits[0].target, 4, 8, "docx"));
+        assert!(!is_hit_text(hits[0].target, 4, 8, "DOCS"));
+        assert!(!is_hit_text(hits[0].target, 4, 7, "docx"));
+        // Nothing to find → no hits, and an empty needle never searches.
+        assert!(find_hits("nowhere in this document").is_empty());
+        assert!(find_hits("").is_empty());
+    }
+
+    #[test]
+    fn a_replace_all_is_one_undo_step() {
+        BODY.with(|b| *b.borrow_mut() = body(&["DOCX one DOCX"], "DOCX cell"));
+        // The Replace-all path, exactly as `replace_all` runs it: last hit first, every
+        // replacement's delete + insert inverses collected — in application order — into
+        // ONE history entry.
+        let hits = find_hits("DOCX");
+        assert_eq!(hits.len(), 3);
+        let mut inverses = Vec::new();
+        for hit in hits.iter().rev() {
+            apply_replace_span(hit.target, hit.start, hit.end, "WDGX", &mut inverses)
+                .expect("every replacement lands");
+        }
+        record_many(inverses, None);
+        assert_eq!(find_hits("docx").len(), 0);
+        assert_eq!(find_hits("WDGX").len(), 3);
+        // ONE Ctrl+Z takes all of it back — in the body and in the table cell alike.
+        history(false);
+        assert!(find_hits("WDGX").is_empty());
+        assert_eq!(find_hits("docx").len(), 3);
+        UNDO.with(|u| assert!(u.borrow().is_empty()));
+        REDO.with(|r| assert_eq!(r.borrow().len(), 1));
+        // …and redo puts them all back, still as one step.
+        history(true);
+        assert_eq!(find_hits("WDGX").len(), 3);
+        // Two more undos were never recorded: the redo step undoes whole, the next is a no-op.
+        history(false);
+        history(false);
+        assert_eq!(find_hits("docx").len(), 3);
+    }
+
+    #[test]
+    fn a_single_replace_is_one_undo_step_of_delete_and_insert() {
+        BODY.with(|b| *b.borrow_mut() = body(&["alpha beta"], "untouched"));
+        // Delete the word, insert its replacement — the ops `replace_once` applies.
+        let mut inverses = Vec::new();
+        apply_replace_span(Target::Body(0), 6, 10, "gamma", &mut inverses).expect("lands");
+        assert_eq!(inverses.len(), 2); // the delete's inverse and the insert's
+        record_many(inverses, None);
+        assert_eq!(paragraph_text(Target::Body(0)), "alpha gamma");
+        assert_eq!(
+            paragraph_text(Target::Cell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                para: 0
+            }),
+            "untouched"
+        );
+        history(false);
+        assert_eq!(paragraph_text(Target::Body(0)), "alpha beta");
     }
 }

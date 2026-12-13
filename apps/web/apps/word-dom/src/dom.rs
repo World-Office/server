@@ -14,6 +14,7 @@ use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties, DocxRun,
     DocxRunProperties, DocxStyleChain, DocxStyles,
 };
+use wo_ooxml_ops::PAGE_BREAK;
 
 /// Which paragraph in the model a caret or op addresses: top-level body or inside a table cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,6 +52,74 @@ const LIST_INDENT_BASE: i32 = 720;
 const LIST_INDENT_STEP: i32 = 360;
 const LIST_HANGING: i32 = 360;
 
+/// One block as a sheet shows it: whole, or — when a page break splits a paragraph across
+/// two sheets — that paragraph's characters `[start, end)`. A whole block carries no range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub block: usize,
+    /// `None` for a whole block; `Some(k)` for part `k` (0-based) of a paragraph a page break
+    /// splits — part 0 is the paragraph's own `<p>`, each further part opens a new sheet.
+    pub part: Option<usize>,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The pages the body lays out on: for every sheet, the pieces of block on it, in order. A
+/// page break — [`PAGE_BREAK`] in a paragraph's text — ends the sheet there: the text after
+/// it in the same paragraph opens the next sheet, and so does the next block when the break
+/// ends the paragraph. A last part that holds no text is nothing to show (no empty line
+/// opens the next page), and a break that ends the document leaves no empty sheet.
+pub fn page_layout(body: &DocxBody) -> Vec<Vec<Piece>> {
+    let mut sheets: Vec<Vec<Piece>> = vec![Vec::new()];
+    let push = |sheets: &mut Vec<Vec<Piece>>, piece| {
+        sheets
+            .last_mut()
+            .expect("a sheet is always open")
+            .push(piece)
+    };
+    let whole = |block: usize| Piece {
+        block,
+        part: None,
+        start: 0,
+        end: 0,
+    };
+    for (i, block) in body.blocks.iter().enumerate() {
+        let DocxBlock::Paragraph(p) = block else {
+            push(&mut sheets, whole(i));
+            continue;
+        };
+        let text: Vec<char> = p.runs.iter().flat_map(|r| r.text.chars()).collect();
+        if !text.contains(&PAGE_BREAK) {
+            push(&mut sheets, whole(i));
+            continue;
+        }
+        let parts: Vec<&[char]> = text.split(|c| *c == PAGE_BREAK).collect();
+        let mut start = 0usize;
+        for (k, part) in parts.iter().enumerate() {
+            let end = start + part.len();
+            if k > 0 {
+                sheets.push(Vec::new());
+            }
+            if !(k + 1 == parts.len() && part.is_empty()) {
+                push(
+                    &mut sheets,
+                    Piece {
+                        block: i,
+                        part: Some(k),
+                        start,
+                        end,
+                    },
+                );
+            }
+            start = end + 1;
+        }
+    }
+    if sheets.len() > 1 && sheets.last().is_some_and(Vec::is_empty) {
+        sheets.pop();
+    }
+    sheets
+}
+
 /// A caret position in model coordinates: paragraph target + Unicode char offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caret {
@@ -87,6 +156,9 @@ pub struct DomCtx {
     /// The block count the page was rendered from — a block that comes or goes without a
     /// paragraph (a picture) still needs the full render that renumbers `data-block`.
     pub rendered_blocks: usize,
+    /// The sheets the page was rendered from ([`page_layout`]): a page break that comes or
+    /// goes, or moves, changes which sheet a block is on — a full render, not a reconcile.
+    pub layout: Vec<Vec<Piece>>,
     pub revision: u64,
 }
 
@@ -131,23 +203,52 @@ pub fn get_para(body: &DocxBody, target: Target) -> Option<&DocxParagraph> {
 }
 
 impl DomCtx {
-    /// Full render: the page's children are replaced. Only on open and when the paragraph COUNT
-    /// changes (Enter / merge), never on plain typing.
+    /// Full render: the page's children are replaced. Only on open, when the paragraph COUNT
+    /// changes (Enter / merge), when a block comes or goes, or when the sheets change (a
+    /// page break) — never on plain typing.
+    ///
+    /// The page is the contenteditable host; inside it, one `<div class="page sheet">` per
+    /// sheet of [`page_layout`], stacked: the text after a page break starts on the next.
     pub fn render_all(&mut self, body: &DocxBody) {
         let Some(page) = self.page.clone() else {
+            return;
+        };
+        let Some(doc) = page.owner_document() else {
             return;
         };
         page.set_inner_html("");
         self.paras.clear();
         index_images(body);
         let lists = list_visuals(body);
-        for (i, block) in body.blocks.iter().enumerate() {
-            let el = render_block(i, block, &lists, &mut self.paras);
+        self.layout = page_layout(body);
+        for (n, sheet) in self.layout.clone().iter().enumerate() {
+            let el = doc.create_element("div").unwrap();
+            el.set_class_name("page sheet");
+            el.set_attribute("data-page", &(n + 1).to_string()).ok();
+            for piece in sheet {
+                let node = render_piece(&doc, body, *piece, &lists, &mut self.paras);
+                el.append_child(&node).ok();
+            }
             page.append_child(&el).ok();
         }
         self.rendered_paras = self.paras.len();
         self.rendered_blocks = body.blocks.len();
         self.revision += 1;
+    }
+
+    /// Whether the sheets as rendered still lay out the body the way `layout` ([`page_layout`])
+    /// says: the same pieces on the same sheets. A piece's text may grow or shrink — a
+    /// reconcile rewrites it in place — but no piece may change sheet, come or go, or start
+    /// at another model offset (that is where the caret maps a part of a split paragraph).
+    pub fn lays_out(&self, layout: &[Vec<Piece>]) -> bool {
+        self.layout.len() == layout.len()
+            && self.layout.iter().zip(layout).all(|(was, is)| {
+                was.len() == is.len()
+                    && was
+                        .iter()
+                        .zip(is)
+                        .all(|(a, b)| a.block == b.block && a.part == b.part && a.start == b.start)
+            })
     }
 
     /// Force the next `reconcile_para` to rewrite `target` (used after native IME preedit).
@@ -156,6 +257,54 @@ impl DomCtx {
             let _ = el.remove_attribute("data-sig");
         }
     }
+}
+
+/// One piece of a block as a semantic element: a whole block through [`render_block`], or a
+/// part of a paragraph a page break splits across sheets through [`render_para_part`].
+fn render_piece(
+    doc: &DomDocument,
+    body: &DocxBody,
+    piece: Piece,
+    lists: &HashMap<Target, ListVisual>,
+    paras: &mut HashMap<Target, Element>,
+) -> Element {
+    match piece.part {
+        None => render_block(piece.block, &body.blocks[piece.block], lists, paras),
+        Some(_) => {
+            let DocxBlock::Paragraph(p) = &body.blocks[piece.block] else {
+                unreachable!("only a paragraph has parts")
+            };
+            render_para_part(doc, piece.block, p, piece, lists, paras)
+        }
+    }
+}
+
+/// One part of a paragraph a page break splits across sheets. Part 0 is the paragraph's own
+/// `<p data-block="i">` — the element the caret maps through. Each further part is a `<p>` of
+/// the same block on a later sheet; its `data-off` is the model offset the part starts at,
+/// which the caret mapping adds to a position inside it.
+fn render_para_part(
+    doc: &DomDocument,
+    i: usize,
+    p: &DocxParagraph,
+    piece: Piece,
+    lists: &HashMap<Target, ListVisual>,
+    paras: &mut HashMap<Target, Element>,
+) -> Element {
+    let el = render_para_el_in(
+        doc,
+        p,
+        Some((piece.start, piece.end)),
+        lists.get(&Target::Body(i)),
+        resolve_style(p).as_ref(),
+    );
+    el.set_attribute("data-block", &i.to_string()).ok();
+    if piece.part.unwrap_or(0) > 0 {
+        el.set_attribute("data-off", &piece.start.to_string()).ok();
+    } else {
+        paras.insert(Target::Body(i), el.clone());
+    }
+    el
 }
 
 /// One block as a semantic element. Paragraphs: `<p data-block="i">` with one `<span>` per
@@ -235,20 +384,80 @@ fn render_para_el(
     list: Option<&ListVisual>,
     style: Option<&DocxStyleChain>,
 ) -> Element {
+    render_para_el_in(doc, p, None, list, style)
+}
+
+/// A `<p>` for the whole of `p` (`range` `None`) or for its characters `[start, end)` — a
+/// part of a paragraph a page break splits across sheets.
+fn render_para_el_in(
+    doc: &DomDocument,
+    p: &DocxParagraph,
+    range: Option<(usize, usize)>,
+    list: Option<&ListVisual>,
+    style: Option<&DocxStyleChain>,
+) -> Element {
     let el = doc.create_element("p").unwrap();
     apply_style_attr(&el, p);
+    fill_para_el(&el, doc, p, range, list, style);
+    el
+}
+
+/// A paragraph element's content from the model: its look (properties, list marker) and one
+/// node per run of the part `range` shows. Also what a reconcile rewrites.
+fn fill_para_el(
+    el: &Element,
+    doc: &DomDocument,
+    p: &DocxParagraph,
+    range: Option<(usize, usize)>,
+    list: Option<&ListVisual>,
+    style: Option<&DocxStyleChain>,
+) {
     el.set_attribute("data-sig", &para_signature(p, list)).ok();
-    apply_para_css(&el, &p.properties, list, style);
-    apply_list_attrs(&el, list);
-    for run in &p.runs {
+    apply_para_css(el, &p.properties, list, style);
+    apply_list_attrs(el, list);
+    let runs = cut_runs(p, range);
+    for run in &runs {
         el.append_child(&run_node(doc, run)).ok();
     }
-    if p.runs.iter().all(|r| r.text.is_empty()) {
+    if runs.iter().all(|r| r.text.is_empty()) {
         // A paragraph without characters has no text node to put a caret in — the blank
         // template's paragraph has one empty run. Keep it caret-able.
         el.append_child(&doc.create_text_node("\u{200B}")).ok();
     }
-    el
+}
+
+/// The runs of paragraph `p` as the part `[start, end)` shows them — the whole paragraph for
+/// `None`. A run that straddles the part's edge is cut, each half keeping the run's
+/// formatting. A page break is never text in the DOM (it is a place where the page ends): it
+/// is dropped here, and counts as the one model character it is.
+fn cut_runs(p: &DocxParagraph, range: Option<(usize, usize)>) -> Vec<DocxRun> {
+    let (start, end) = range.unwrap_or((0, usize::MAX));
+    let mut out = Vec::new();
+    // The model offset of the character the walk is at.
+    let mut pos = 0usize;
+    for run in &p.runs {
+        // The run's text between its page breaks, so a cut never joins text across one.
+        for (k, piece) in run.text.split(PAGE_BREAK).enumerate() {
+            if k > 0 {
+                pos += 1;
+            }
+            let len = piece.chars().count();
+            let from = start.saturating_sub(pos).min(len);
+            let to = end.saturating_sub(pos).min(len);
+            if from < to {
+                out.push(DocxRun {
+                    text: piece.chars().skip(from).take(to - from).collect(),
+                    ..run.clone()
+                });
+            } else if len == 0 && run.text.is_empty() && start <= pos && pos <= end {
+                // A run without text (a comment anchor, a field char, a bookmark, a picture)
+                // is shown where it sits; it takes no character.
+                out.push(run.clone());
+            }
+            pos += len;
+        }
+    }
+    out
 }
 
 /// The paragraph's inline style: the look its style resolves to in the document (font, size,
@@ -532,8 +741,65 @@ fn apply_style_attr(el: &Element, p: &DocxParagraph) {
 /// changed with the model. Because the `<p>` node identity is preserved, the browser's Selection
 /// (which is anchored to text nodes inside it) is re-pointed by the caller's `caret_dom`.
 pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
+    // The sheets are the ones rendered (the caller checked); the pieces are as the body is
+    // now, so each part shows its own characters.
+    dom.layout = page_layout(body);
     let lists = list_visuals(body);
-    for (target, el) in dom.paras.clone() {
+    // A paragraph a page break splits across sheets is more than one element: its own `<p>`
+    // shows part 0, each further part is a `<p data-off>` on a later sheet. Every part shows
+    // the characters of its piece.
+    let mut first_parts: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut to_sync: Vec<ElementToSync> = dom
+        .paras
+        .clone()
+        .into_iter()
+        .map(|(target, el)| ElementToSync {
+            target,
+            el,
+            range: None,
+        })
+        .collect();
+    if let Some(page) = dom.page.clone() {
+        for piece in dom
+            .layout
+            .iter()
+            .flatten()
+            .filter(|piece| piece.part.is_some())
+        {
+            let range = (piece.start, piece.end);
+            if piece.part == Some(0) {
+                first_parts.insert(piece.block, range);
+                continue;
+            }
+            let found = page
+                .query_selector_all(&format!("[data-block=\"{}\"][data-off]", piece.block))
+                .ok();
+            if let Some(el) = found
+                .and_then(|f| f.item((piece.part.unwrap_or(0) - 1) as u32))
+                .and_then(|n| n.dyn_into::<Element>().ok())
+            {
+                // Text that came or went before the break moves where this part starts.
+                el.set_attribute("data-off", &piece.start.to_string()).ok();
+                to_sync.push(ElementToSync {
+                    target: Target::Body(piece.block),
+                    el,
+                    range: Some(range),
+                });
+            }
+        }
+    }
+    for item in &mut to_sync {
+        // The paragraph's own element shows its first part when the break splits it.
+        if let ElementToSync {
+            target: Target::Body(block),
+            range: range @ None,
+            ..
+        } = item
+        {
+            *range = first_parts.get(block).copied();
+        }
+    }
+    for ElementToSync { target, el, range } in to_sync {
         let Some(p) = get_para(body, target) else {
             continue;
         };
@@ -550,17 +816,21 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         }
         el.set_attribute("data-sig", &want).ok();
         el.set_inner_html("");
-        apply_para_css(&el, &p.properties, list, resolve_style(p).as_ref());
-        apply_list_attrs(&el, list);
-        let doc = web_sys::window().unwrap().document().unwrap();
-        for run in &p.runs {
-            el.append_child(&run_node(&doc, run)).ok();
-        }
-        if p.runs.iter().all(|r| r.text.is_empty()) {
-            el.append_child(&doc.create_text_node("\u{200B}")).ok();
-        }
+        let Some(doc) = el.owner_document() else {
+            continue;
+        };
+        fill_para_el(&el, &doc, p, range, list, resolve_style(p).as_ref());
     }
     dom.revision += 1;
+}
+
+/// One element a reconcile brings in step with the model: the paragraph it shows, and — for a
+/// part of a paragraph a page break splits across sheets — the characters it shows (`None`:
+/// the whole paragraph).
+struct ElementToSync {
+    target: Target,
+    el: Element,
+    range: Option<(usize, usize)>,
 }
 
 /// Everything the DOM projection of a paragraph depends on: its style, its properties, its
@@ -862,11 +1132,23 @@ pub fn sel_dom(page: &Element, target: Target, start: usize, end: usize) {
     let Some(doc) = page.owner_document() else {
         return;
     };
-    let Some(p) = find_p(page, target) else {
+    let parts = find_p(page, target);
+    if parts.is_empty() {
         return;
+    }
+    // The element that shows model offset `off`: the last part of the paragraph that starts
+    // at or before it — the text after a page break is a part of its own on the next sheet.
+    let point = |off: usize| -> Option<(Node, usize)> {
+        let mut part = None;
+        for p in &parts {
+            if off >= part_offset(p) {
+                part = Some(p);
+            }
+        }
+        let p = part.or(parts.last())?;
+        dom_point(p, off - part_offset(p))
     };
-    let (Some((a_node, a_off)), Some((b_node, b_off))) = (dom_point(&p, start), dom_point(&p, end))
-    else {
+    let (Some((a_node, a_off)), Some((b_node, b_off))) = (point(start), point(end)) else {
         return;
     };
     let Ok(range) = doc.create_range() else {
@@ -886,7 +1168,10 @@ pub fn caret_dom(page: &Element, c: Caret) {
     sel_dom(page, c.target, c.offset, c.offset);
 }
 
-fn find_p(page: &Element, target: Target) -> Option<Element> {
+/// Every element that shows `target`'s paragraph, in document order: its own `<p>`, then one
+/// more per page break that splits the paragraph across sheets. (A table or picture block is
+/// one element.)
+fn find_p(page: &Element, target: Target) -> Vec<Element> {
     let selector = match target {
         Target::Body(block) => format!("[data-block=\"{block}\"]"),
         Target::Cell {
@@ -898,7 +1183,20 @@ fn find_p(page: &Element, target: Target) -> Option<Element> {
             "[data-block=\"{table}\"] [data-cell=\"{row}:{cell}\"] [data-cell-para=\"{para}\"]"
         ),
     };
-    page.query_selector(&selector).ok().flatten()
+    let Ok(found) = page.query_selector_all(&selector) else {
+        return Vec::new();
+    };
+    (0..found.length())
+        .filter_map(|i| found.item(i)?.dyn_into::<Element>().ok())
+        .collect()
+}
+
+/// The model offset a paragraph part starts at: 0 for the paragraph's own element, the
+/// `data-off` of a part a page break put on a later sheet.
+fn part_offset(el: &Element) -> usize {
+    el.get_attribute("data-off")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Walk up from `node` to the enclosing `<p>` — either a cell `<p data-cell-para>` inside
@@ -947,9 +1245,10 @@ fn ancestor_target(mut node: Node, page: &Element) -> Option<(Target, Element)> 
 }
 
 /// Unicode char offset of `(node, dom_offset)` inside its block element — skipping hidden
-/// marker spans (they contribute 0 model chars) and the zero-width space of an empty `<p>`.
+/// marker spans (they contribute 0 model chars) and the zero-width space of an empty `<p>` —
+/// counted from where the element's part of the paragraph starts (`data-off`).
 fn offset_in_block(p: &Element, node: &Node, dom_off: usize) -> usize {
-    let mut off = 0usize;
+    let mut off = part_offset(p);
     let mut done = false;
     walk_text(p, &mut |t: &Text, is_marker: bool| {
         if done {
@@ -970,7 +1269,7 @@ fn offset_in_block(p: &Element, node: &Node, dom_off: usize) -> usize {
     });
     if !done {
         // Offset is on an element (e.g. the <p> itself): count all text before that child.
-        off = 0;
+        off = part_offset(p);
         let children = p.child_nodes();
         for i in 0..children.length() {
             let child = children.item(i).unwrap();
@@ -1021,7 +1320,14 @@ fn dom_point(p: &Element, model_off: usize) -> Option<(Node, usize)> {
             remaining -= chars.len();
         }
     });
-    result
+    // Past the part's last character — the caret after a page break that ends the paragraph,
+    // which shows nothing: the end of the element is where that is.
+    result.or_else(|| {
+        Some((
+            p.clone().dyn_into().ok()?,
+            p.child_nodes().length() as usize,
+        ))
+    })
 }
 
 /// Visit every text node under `root`, reporting whether it lives inside a hidden marker span.

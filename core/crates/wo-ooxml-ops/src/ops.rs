@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxParagraphProperties};
 
+/// The page break as the model carries it: the character the parser maps `<w:br w:type="page"/>`
+/// to and the serializer writes back as one. A run's text may hold it anywhere; a page break
+/// at the end of a paragraph ends the page there.
+pub const PAGE_BREAK: char = '\u{c}';
+
 /// Wrap mode for images
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +131,22 @@ pub enum DocOp {
         start_char: usize,
         end_char: usize,
         attrs: RunAttrs,
+    },
+    /// Word's Ctrl+Enter at `char` of paragraph `para`: a page break there. Inside the text
+    /// the paragraph splits at `char` (as [`DocOp::SplitParagraph`]) and the half before the
+    /// break ends with it; what follows — the rest of the paragraph, else the next block —
+    /// starts on a new page. The break is the model's [`PAGE_BREAK`] (a `<w:br w:type="page"/>`
+    /// in the file). The inverse is [`DocOp::RemovePageBreak`].
+    InsertPageBreak {
+        para: usize,
+        char: usize,
+    },
+    /// [`DocOp::InsertPageBreak`]'s inverse: the page break at the end of `para` goes, and
+    /// when that break had split the paragraph (`split`), the half after it rejoins. The
+    /// inverse is the page break again.
+    RemovePageBreak {
+        para: usize,
+        split: bool,
     },
 
     // Table operations
@@ -273,6 +294,8 @@ impl<'a> DocModel<'a> {
                 end_char,
                 attrs,
             } => self.apply_format_run(*para, *start_char, *end_char, attrs.clone()),
+            DocOp::InsertPageBreak { para, char } => self.apply_insert_page_break(*para, *char),
+            DocOp::RemovePageBreak { para, split } => self.apply_remove_page_break(*para, *split),
             DocOp::InsertTable {
                 after_para,
                 rows,

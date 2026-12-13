@@ -1,6 +1,6 @@
 //! Paragraph operations for DOCX document mutation
 
-use super::ops::{DocModel, DocOp, DocOpError, WrapMode};
+use super::ops::{DocModel, DocOp, DocOpError, WrapMode, PAGE_BREAK};
 use wo_ooxml::model::{DocxBlock, DocxParagraph, DocxParagraphProperties};
 
 /// What `DeleteParagraph` took out: the block as it was, for the inverse.
@@ -165,6 +165,137 @@ impl<'a> DocModel<'a> {
             para,
             style_id: old_style,
         })
+    }
+
+    /// Apply InsertPageBreak operation: Word's Ctrl+Enter at `char` of paragraph `para`.
+    ///
+    /// Inside the text the paragraph splits at `char` (as [`DocOp::SplitParagraph`]: the half
+    /// after the caret becomes the next paragraph and keeps the look), and the half before
+    /// the break ends with it — at the start of a paragraph that half is empty, at its end
+    /// the paragraph stays whole. What follows the break, the rest of the paragraph or the
+    /// next block, is what a page starts with. The break itself is the model's
+    /// [`PAGE_BREAK`] character, inserted as text: the serializer writes it as
+    /// `<w:br w:type="page"/>` and the parser reads that back.
+    ///
+    /// Returns the inverse: [`DocOp::RemovePageBreak`] naming whether the break split the
+    /// paragraph — the model alone cannot tell a split half from a paragraph that was
+    /// always there.
+    pub fn apply_insert_page_break(
+        &mut self,
+        para: usize,
+        char: usize,
+    ) -> Result<DocOp, DocOpError> {
+        // Everything that can be wrong is checked before anything changes.
+        let len = self.paragraph_char_count(para)?;
+        if char > len {
+            return Err(DocOpError::OutOfRange(format!(
+                "char index {} in paragraph {} (total: {})",
+                char, para, len
+            )));
+        }
+        let split = char < len;
+        if split {
+            self.apply_split_paragraph(para, char)?;
+        }
+        self.apply_insert_text(para, char, PAGE_BREAK.to_string())?;
+        Ok(DocOp::RemovePageBreak { para, split })
+    }
+
+    /// Apply RemovePageBreak operation: [`DocOp::apply_insert_page_break`]'s inverse.
+    ///
+    /// Paragraph `para` must end with a page break: it goes. When the break had split the
+    /// paragraph (`split`), the paragraph after it — the half the break cut off — rejoins.
+    /// Returns the page break again, at the offset the paragraph now ends.
+    pub fn apply_remove_page_break(
+        &mut self,
+        para: usize,
+        split: bool,
+    ) -> Result<DocOp, DocOpError> {
+        // Everything that can be wrong is checked before anything changes.
+        let len = self.paragraph_char_count(para)?;
+        // The paragraph's last character, over every run (an empty run may follow the break).
+        let ends_with_break = match &self.body.blocks[para] {
+            DocxBlock::Paragraph(p) => {
+                p.runs.iter().flat_map(|r| r.text.chars()).next_back() == Some(PAGE_BREAK)
+            }
+            _ => false,
+        };
+        if !ends_with_break {
+            return Err(DocOpError::Invalid(format!(
+                "paragraph {} does not end with a page break",
+                para
+            )));
+        }
+        if split {
+            let next = para + 1;
+            if next >= self.body.blocks.len()
+                || !matches!(self.body.blocks[next], DocxBlock::Paragraph(_))
+            {
+                return Err(DocOpError::OutOfRange(format!(
+                    "paragraph {} after the page break (body has {} blocks)",
+                    next,
+                    self.body.blocks.len()
+                )));
+            }
+        }
+        self.apply_delete_text(para, len - 1, len)?;
+        if split {
+            self.rejoin_after_page_break(para);
+        }
+        Ok(DocOp::InsertPageBreak {
+            para,
+            char: len - 1,
+        })
+    }
+
+    /// The paragraph a removed page break had cut off rejoins `para`: its runs follow
+    /// `para`'s — the run the split had cut in two is one run again when both halves still
+    /// format alike, so Undo gives the paragraph back as it was (a plain merge would leave
+    /// the cut visible as two runs). `para` keeps its own style and properties; the cut-off
+    /// half only carried copies of them.
+    fn rejoin_after_page_break(&mut self, para: usize) {
+        let (before, after) = self.body.blocks.split_at_mut(para + 1);
+        let (Some(head), Some(tail)) = (before.last_mut(), after.first_mut()) else {
+            return;
+        };
+        let (DocxBlock::Paragraph(head), DocxBlock::Paragraph(tail)) = (head, tail) else {
+            return;
+        };
+        let same_format = |a: &wo_ooxml::model::DocxRun, b: &wo_ooxml::model::DocxRun| {
+            let without_text = |r: &wo_ooxml::model::DocxRun| {
+                let mut key = r.clone();
+                key.text.clear();
+                key
+            };
+            without_text(a) == without_text(b)
+        };
+        let mut tail_runs = std::mem::take(&mut tail.runs);
+        if let (Some(last), Some(first)) = (head.runs.last_mut(), tail_runs.first()) {
+            if same_format(last, first) {
+                last.text.push_str(&first.text);
+                tail_runs.remove(0);
+            }
+        }
+        head.runs.extend(tail_runs);
+        self.body.blocks.remove(para + 1);
+    }
+
+    /// The length in Unicode scalar values of paragraph `para` — and the checks every
+    /// paragraph op starts with: `para` is a block, and a paragraph.
+    fn paragraph_char_count(&self, para: usize) -> Result<usize, DocOpError> {
+        match self.body.blocks.get(para) {
+            Some(DocxBlock::Paragraph(p)) => {
+                Ok(p.runs.iter().map(|r| r.text.chars().count()).sum())
+            }
+            Some(DocxBlock::Table(_)) => Err(DocOpError::OutOfRange(format!(
+                "block {} is a table, not a paragraph",
+                para
+            ))),
+            Some(DocxBlock::Image(_)) => Err(DocOpError::Invalid(
+                "Cannot operate on an image block".to_string(),
+            )),
+            None => Err(DocOpError::OutOfRange(format!("paragraph {}", para))),
+        }
     }
 }
 
@@ -856,5 +987,322 @@ mod tests {
             }
             _ => panic!("Expected paragraph with default props"),
         }
+    }
+
+    // ========================================================================
+    // Page break tests
+    // ========================================================================
+
+    fn block_texts(body: &wo_ooxml::model::DocxBody) -> Vec<String> {
+        body.blocks
+            .iter()
+            .map(|b| match b {
+                DocxBlock::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+                _ => "table or image".to_string(),
+            })
+            .collect()
+    }
+
+    /// Two bodies compared as the JSON the model serializes to (`DocxBody` has no `PartialEq`).
+    fn same_body(a: &wo_ooxml::model::DocxBody, b: &wo_ooxml::model::DocxBody) -> bool {
+        serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
+    }
+
+    fn three_paragraphs() -> wo_ooxml::model::DocxBody {
+        let mut body = wo_ooxml::model::DocxBody::new();
+        let mut first = create_test_paragraph("Hello world");
+        first.properties.alignment = Some(wo_ooxml::model::TextAlignment::Center);
+        first.style_id = Some("Heading1".into());
+        body.push_paragraph(first);
+        body.push_paragraph(create_test_paragraph("Second"));
+        body.push_paragraph(create_test_paragraph("Third"));
+        body
+    }
+
+    #[test]
+    fn page_break_inside_a_paragraph_splits_it_and_ends_the_first_half_with_the_break() {
+        let mut body = three_paragraphs();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 0, char: 5 })
+            .unwrap();
+        assert_eq!(
+            block_texts(&body),
+            ["Hello\u{c}", " world", "Second", "Third"]
+        );
+        // The half after the break is a paragraph of its own that keeps the first one's
+        // look, as Enter's split does.
+        match &body.blocks[1] {
+            DocxBlock::Paragraph(p) => {
+                assert_eq!(
+                    p.properties.alignment,
+                    Some(wo_ooxml::model::TextAlignment::Center)
+                );
+                assert_eq!(p.style_id.as_deref(), Some("Heading1"));
+            }
+            _ => panic!("Expected paragraph"),
+        }
+        assert_eq!(
+            inverse,
+            DocOp::RemovePageBreak {
+                para: 0,
+                split: true
+            }
+        );
+    }
+
+    #[test]
+    fn page_break_at_the_start_leaves_an_empty_break_paragraph_before_the_text() {
+        let mut body = three_paragraphs();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 1, char: 0 })
+            .unwrap();
+        assert_eq!(
+            block_texts(&body),
+            ["Hello world", "\u{c}", "Second", "Third"]
+        );
+        assert_eq!(
+            inverse,
+            DocOp::RemovePageBreak {
+                para: 1,
+                split: true
+            }
+        );
+    }
+
+    #[test]
+    fn page_break_at_the_end_adds_no_paragraph() {
+        let mut body = three_paragraphs();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 0, char: 11 })
+            .unwrap();
+        assert_eq!(block_texts(&body), ["Hello world\u{c}", "Second", "Third"]);
+        assert_eq!(
+            inverse,
+            DocOp::RemovePageBreak {
+                para: 0,
+                split: false
+            }
+        );
+    }
+
+    #[test]
+    fn page_break_at_the_end_of_an_empty_paragraph() {
+        let mut body = three_paragraphs();
+        body.blocks
+            .insert(1, DocxBlock::Paragraph(DocxParagraph::default()));
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 1, char: 0 })
+            .unwrap();
+        assert_eq!(
+            block_texts(&body),
+            ["Hello world", "\u{c}", "Second", "Third"]
+        );
+        assert_eq!(
+            inverse,
+            DocOp::RemovePageBreak {
+                para: 1,
+                split: false
+            }
+        );
+    }
+
+    #[test]
+    fn page_break_at_the_end_of_the_document() {
+        let mut body = wo_ooxml::model::DocxBody::new();
+        body.push_paragraph(create_test_paragraph("Only"));
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 0, char: 4 })
+            .unwrap();
+        assert_eq!(block_texts(&body), ["Only\u{c}"]);
+        assert_eq!(
+            inverse,
+            DocOp::RemovePageBreak {
+                para: 0,
+                split: false
+            }
+        );
+    }
+
+    #[test]
+    fn page_break_undo_and_redo_round_trip() {
+        // Every caret position of every paragraph: the break lands, its inverse restores the
+        // document exactly, and the inverse of THAT is the page break again.
+        let original = three_paragraphs();
+        for para in 0..3 {
+            let len = match &original.blocks[para] {
+                DocxBlock::Paragraph(p) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
+                _ => unreachable!(),
+            };
+            for char in 0..=len {
+                let mut body = original.clone();
+                let inverse = DocModel { body: &mut body }
+                    .apply(&DocOp::InsertPageBreak { para, char })
+                    .unwrap_or_else(|e| panic!("para {para} char {char}: {e}"));
+                let broken = body.clone();
+                let redo = DocModel { body: &mut body }
+                    .apply(&inverse)
+                    .unwrap_or_else(|e| panic!("undo para {para} char {char}: {e}"));
+                assert!(
+                    same_body(&body, &original),
+                    "undo of a break at para {para} char {char}"
+                );
+                assert_eq!(
+                    redo,
+                    DocOp::InsertPageBreak { para, char },
+                    "redo of a break at para {para} char {char}"
+                );
+                DocModel { body: &mut body }.apply(&redo).unwrap();
+                assert!(
+                    same_body(&body, &broken),
+                    "redo of a break at para {para} char {char}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn page_break_errors_leave_the_document_unchanged() {
+        let mut body = body_with_table_block();
+        let before = body.clone();
+        // Past the end of the paragraph.
+        assert_eq!(
+            DocModel { body: &mut body }.apply(&DocOp::InsertPageBreak { para: 0, char: 5 }),
+            Err(DocOpError::OutOfRange(
+                "char index 5 in paragraph 0 (total: 4)".into()
+            ))
+        );
+        // No such paragraph.
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::InsertPageBreak { para: 9, char: 0 }),
+            Err(DocOpError::OutOfRange(_))
+        ));
+        // A table is not a paragraph.
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::InsertPageBreak { para: 1, char: 0 }),
+            Err(DocOpError::OutOfRange(_))
+        ));
+        assert!(same_body(&body, &before));
+    }
+
+    #[test]
+    fn remove_page_break_needs_a_break_at_the_paragraph_end() {
+        let mut body = three_paragraphs();
+        // "Hello world" does not end with a page break.
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::RemovePageBreak {
+                para: 0,
+                split: false
+            }),
+            Err(DocOpError::Invalid(_))
+        ));
+        // A break in the middle of the paragraph is not one the op removes.
+        DocModel { body: &mut body }
+            .apply(&DocOp::InsertText {
+                para: 2,
+                char: 2,
+                text: "\u{c}".into(),
+            })
+            .unwrap();
+        let mid = body.clone();
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::RemovePageBreak {
+                para: 2,
+                split: false
+            }),
+            Err(DocOpError::Invalid(_))
+        ));
+        assert!(same_body(&body, &mid));
+        // A split with nothing after it to rejoin cannot be undone — and nothing is taken.
+        let mut last = wo_ooxml::model::DocxBody::new();
+        last.push_paragraph(create_test_paragraph("Only\u{c}"));
+        assert!(matches!(
+            DocModel { body: &mut last }.apply(&DocOp::RemovePageBreak {
+                para: 0,
+                split: true
+            }),
+            Err(DocOpError::OutOfRange(_))
+        ));
+        assert_eq!(block_texts(&last), ["Only\u{c}"]);
+    }
+
+    #[test]
+    fn remove_page_break_rejoins_the_split_text() {
+        let mut body = three_paragraphs();
+        DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 0, char: 5 })
+            .unwrap();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::RemovePageBreak {
+                para: 0,
+                split: true,
+            })
+            .unwrap();
+        assert_eq!(block_texts(&body), ["Hello world", "Second", "Third"]);
+        assert_eq!(inverse, DocOp::InsertPageBreak { para: 0, char: 5 });
+        // The rejoined paragraph is the first half's (look) with the second half's runs.
+        match &body.blocks[0] {
+            DocxBlock::Paragraph(p) => {
+                assert_eq!(
+                    p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+                    "Hello world"
+                );
+                assert_eq!(
+                    p.properties.alignment,
+                    Some(wo_ooxml::model::TextAlignment::Center)
+                );
+            }
+            _ => panic!("Expected paragraph"),
+        }
+    }
+
+    /// Save → reopen: the break is Word's `<w:br w:type="page"/>` in the file and comes back
+    /// as the same page break, at the same place.
+    #[test]
+    fn page_break_survives_save_and_reopen() {
+        let mut body = three_paragraphs();
+        DocModel { body: &mut body }
+            .apply(&DocOp::InsertPageBreak { para: 0, char: 5 })
+            .unwrap();
+        let doc = wo_ooxml::model::OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Docx,
+            version: "1.0".into(),
+            content_types: vec![],
+            main_part: Some("word/document.xml".into()),
+            shared_strings: vec![],
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: vec![],
+            docx_body: Some(body.clone()),
+            xlsx_workbook: None,
+        };
+        let bytes = wo_ooxml::OoxmlSerializer::new()
+            .serialize(&doc)
+            .expect("serializes");
+        let reopened = wo_ooxml::OoxmlParser::new()
+            .parse(&bytes)
+            .expect("re-parses")
+            .docx_body
+            .expect("body");
+        assert_eq!(
+            block_texts(&reopened),
+            ["Hello\u{c}", " world", "Second", "Third"]
+        );
+    }
+
+    /// A page break is a body-level thing: not inside a table cell.
+    #[test]
+    fn page_break_is_refused_inside_a_table_cell() {
+        let mut body = body_with_table_block();
+        let before = body.clone();
+        assert!(matches!(
+            DocModel { body: &mut body }.apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::InsertPageBreak { para: 0, char: 2 }),
+            }),
+            Err(DocOpError::Invalid(_))
+        ));
+        assert!(same_body(&body, &before));
     }
 }
