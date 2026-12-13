@@ -8,11 +8,11 @@
 use std::collections::HashMap;
 
 use wasm_bindgen::JsCast;
-use web_sys::{Document as DomDocument, Element, HtmlElement, Node, Text};
+use web_sys::{CssStyleDeclaration, Document as DomDocument, Element, HtmlElement, Node, Text};
 
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties, DocxRun,
-    DocxRunProperties, DocxStyleChain, DocxStyles, SectPrGeometry,
+    CommentAnchor, DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties,
+    DocxRun, DocxRunProperties, DocxStyleChain, DocxStyles, SectPrGeometry,
 };
 use wo_ooxml_ops::PAGE_BREAK;
 
@@ -180,6 +180,9 @@ pub fn caret_range(c: Caret) -> ModelRange {
 #[derive(Default)]
 pub struct DomCtx {
     pub page: Option<Element>,
+    /// The comment margin beside the page: one card per comment, laid out by
+    /// [`layout_comments`] after every render and reconcile.
+    pub margin: Option<Element>,
     /// Every rendered `<p>` (body and table-cell) keyed by its model target.
     pub paras: HashMap<Target, Element>,
     pub rendered_paras: usize,
@@ -494,8 +497,31 @@ fn fill_para_el(
     apply_para_css(el, &p.properties, list, style);
     apply_list_attrs(el, list);
     let runs = cut_runs(p, range);
+    // The comments anchored in this part of the paragraph (any marker of theirs), for the
+    // margin to find the paragraph a comment hangs beside; and the range that is open at
+    // each run — the text between a Start and its End is highlighted as Word does.
+    let mut ids: Vec<&str> = Vec::new();
     for run in &runs {
-        el.append_child(&run_node(doc, run)).ok();
+        if let Some(id) = run_anchor_id(run)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    match ids.is_empty() {
+        true => el.remove_attribute("data-comments").ok(),
+        false => el.set_attribute("data-comments", &ids.join(" ")).ok(),
+    };
+    let mut open: Option<String> = None;
+    for run in &runs {
+        let inside = open.clone();
+        if let Some(CommentAnchor::Start(id)) = &run.comment_anchor {
+            open = Some(id.clone());
+        }
+        el.append_child(&run_node(doc, run, inside.as_deref())).ok();
+        if let Some(CommentAnchor::End(_)) = &run.comment_anchor {
+            open = None;
+        }
     }
     if runs.iter().all(|r| r.text.is_empty()) {
         // A paragraph without characters has no text node to put a caret in — the blank
@@ -604,9 +630,20 @@ fn apply_para_css(
     }
 }
 
+/// The comment an anchor run belongs to, whatever kind of marker it is.
+fn run_anchor_id(run: &DocxRun) -> Option<&str> {
+    match &run.comment_anchor {
+        Some(CommentAnchor::Start(id)) | Some(CommentAnchor::End(id)) => Some(id),
+        Some(CommentAnchor::Reference(id)) => Some(id),
+        None => None,
+    }
+}
+
 /// A run as a DOM node. Marker runs (no text, a `comment_anchor`/`field`/`bookmark`/`sdt`) are
-/// hidden spans; text runs are `<span>`s carrying their formatting as a `style`.
-fn run_node(doc: &DomDocument, run: &DocxRun) -> Node {
+/// hidden spans; text runs are `<span>`s carrying their formatting as a `style`. A text run
+/// inside a comment's range (`comment`, the open comment's id) is highlighted as Word marks
+/// commented text, with the id in `data-comment`.
+fn run_node(doc: &DomDocument, run: &DocxRun, comment: Option<&str>) -> Node {
     let is_marker = run.text.is_empty()
         && (run.comment_anchor.is_some()
             || run.field.is_some()
@@ -620,8 +657,11 @@ fn run_node(doc: &DomDocument, run: &DocxRun) -> Node {
         }
         el.dyn_into::<Node>().unwrap()
     } else {
-        if run.comment_anchor.is_some() {
+        if comment.is_some() || run.comment_anchor.is_some() {
             el.set_attribute("class", "comment-hl").ok();
+        }
+        if let Some(id) = comment.or_else(|| run_anchor_id(run)) {
+            el.set_attribute("data-comment", id).ok();
         }
         let mut css = String::new();
         if run.bold {
@@ -1156,9 +1196,148 @@ fn format_number(num_fmt: &str, value: u32) -> String {
 /// Everything the DOM projection of a run depends on.
 fn run_signature(r: &DocxRun) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-        r.text, r.bold, r.italic, r.underline, r.strikethrough, r.font, r.font_size, r.color
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        r.text,
+        r.bold,
+        r.italic,
+        r.underline,
+        r.strikethrough,
+        r.font,
+        r.font_size,
+        r.color,
+        r.comment_anchor
     )
+}
+
+// ── the comment margin: one card per comment, beside the paragraph it anchors ────────────────
+
+/// How far the comment margin sits from the page's right edge, and how wide it is (CSS px —
+/// index.html's `.comments-margin` carries the same width).
+pub const MARGIN_GAP_PX: f64 = 12.0;
+const MARGIN_WIDTH_PX: f64 = 220.0;
+const CARD_GAP_PX: f64 = 4.0;
+
+/// Lay the comment cards out beside the page: the margin's left edge is one gap right of the
+/// page, and every comment's card sits at the top of the paragraph its range starts in (its
+/// end marker, else its reference, when the start is not rendered — a reply, a point
+/// comment). A card that would touch the card above it is pushed below it, so cards never
+/// overlap; the paragraph's own line is kept as a connector. Cards are rebuilt from the
+/// model — the margin is never edited in place. A hidden margin (the Comments switch off) is
+/// shown for the measurement and hidden again, so the stacking is right when it comes back.
+pub fn layout_comments(dom: &DomCtx, body: &DocxBody) {
+    let Some(margin) = dom.margin.clone() else {
+        return;
+    };
+    let Some(page) = dom.page.clone() else {
+        return;
+    };
+    let Some(host) = margin.parent_element() else {
+        return;
+    };
+    let Some(doc) = margin.owner_document() else {
+        return;
+    };
+    let was_hidden = margin.class_list().contains("hidden");
+    let margin_css = css_of(&margin);
+    if was_hidden && let Some(css) = &margin_css {
+        css.set_property("display", "block").ok();
+    }
+    margin.set_inner_html("");
+    // Positions count from the host's padding-box origin, the way `top` of an absolutely
+    // positioned child does; the host's scroll offset brings a scrolled document along.
+    let host_rect = host.get_bounding_client_rect();
+    let page_rect = page.get_bounding_client_rect();
+    let scroll_top = host.scroll_top() as f64;
+    let scroll_left = host.scroll_left() as f64;
+    if let Some(css) = &margin_css {
+        css.set_property(
+            "left",
+            &format!(
+                "{:.2}px",
+                page_rect.right() - host_rect.left() + scroll_left + MARGIN_GAP_PX
+            ),
+        )
+        .ok();
+        css.set_property("width", &format!("{MARGIN_WIDTH_PX}px"))
+            .ok();
+    }
+    // Every comment with a rendered anchor: where its paragraph starts, and which block
+    // that paragraph is in (the card carries it, as the page's paragraphs do).
+    let mut anchors: Vec<(f64, usize, String)> = Vec::new();
+    for (i, c) in body.comments.iter().enumerate() {
+        if let Some((el, block)) = anchor_paragraph(&page, &c.id) {
+            let r = el.get_bounding_client_rect();
+            anchors.push((r.top() - host_rect.top() + scroll_top, i, block));
+        }
+    }
+    anchors.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+    let mut cursor = 0.0f64;
+    for (top, i, block) in anchors {
+        let c = &body.comments[i];
+        let card = doc.create_element("div").unwrap();
+        card.set_class_name("comment-card");
+        card.set_attribute("data-comment", &c.id).ok();
+        card.set_attribute("data-block", &block).ok();
+        card.set_attribute("role", "comment").ok();
+        card.set_attribute("aria-label", &format!("Comment by {}", c.author))
+            .ok();
+        let y = top.max(cursor);
+        if let Some(css) = css_of(&card) {
+            css.set_property("top", &format!("{y:.2}px")).ok();
+        }
+        let who = doc.create_element("span").unwrap();
+        who.set_class_name("cauthor");
+        who.set_attribute("aria-hidden", "true").ok();
+        who.set_text_content(Some(&initials(&c.author)));
+        let text = doc.create_element("span").unwrap();
+        text.set_class_name("ctext");
+        text.set_text_content(Some(&c.text));
+        card.append_child(&who).ok();
+        card.append_child(&text).ok();
+        margin.append_child(&card).ok();
+        cursor = y + card.get_bounding_client_rect().height() + CARD_GAP_PX;
+    }
+    if was_hidden && let Some(css) = margin_css {
+        css.remove_property("display").ok();
+    }
+}
+
+/// An element's inline style declaration (`None` for a non-HTML element).
+fn css_of(el: &Element) -> Option<CssStyleDeclaration> {
+    el.dyn_ref::<HtmlElement>().map(|h| h.style())
+}
+
+/// The author's initials, as Word's comment bubbles show them ("Ada Lovelace" → "AL").
+fn initials(author: &str) -> String {
+    let init: String = author
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    match init.is_empty() {
+        true => author.chars().take(2).collect(),
+        false => init,
+    }
+}
+
+/// The paragraph showing comment `id`'s range: the one holding its start marker, else its
+/// end marker, else its reference run — and the `data-block` of the block it sits in (the
+/// paragraph itself, or the table a cell paragraph belongs to).
+fn anchor_paragraph(page: &Element, id: &str) -> Option<(Element, String)> {
+    for kind in ["Start", "End", "Reference"] {
+        let selector = format!(r#"span.marker[data-comment='{kind}("{id}")']"#);
+        if let Ok(Some(marker)) = page.query_selector(&selector)
+            && let Ok(Some(p)) = marker.closest("p")
+            && let Some(block) = p
+                .closest("[data-block]")
+                .ok()
+                .flatten()
+                .and_then(|b| b.get_attribute("data-block"))
+        {
+            return Some((p, block));
+        }
+    }
+    None
 }
 
 // ── Selection ↔ model ───────────────────────────────────────────────────────────────────────

@@ -131,7 +131,9 @@
     button.find-btn:hover { border-color: #1a73e8; background: #f6fafe; }
     button.find-btn:active { background: #d3e3fd; border-color: #a8c7fa; }
     /* ── the document ──────────────────────────────────────────────────────────────────────── */
-    #pages { flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
+    /* The host of the page and of the comment margin beside it: the margin is positioned
+       against this box (its padding box), so it scrolls with the document. */
+    #pages { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
     /* The document host: the contenteditable, centred like a sheet of paper. It holds the
        pages — one .page.sheet per page, stacked with a gap, so a page break starts the text
        after it on the next page (Rust builds them; there is no pagination yet). */
@@ -149,7 +151,45 @@
     .page [data-style="Title"] { font-size: 18pt; text-align: center; }
     .page a { color: #0563c1; text-decoration: underline; }
     .page .marker { display: none; }   /* comment/field/bookmark marker runs: kept in the model, invisible in the DOM */
-    .page .comment-hl { background: #fff8c4; }
+    /* Text inside a comment's range, as Word marks commented text. */
+    .page .comment-hl { background: #fff8c4; border-radius: 2px; }
+    /* ── the comment margin: Word's markup area beside the page ─────────────────────────────── */
+    /* One card per comment, laid out by Rust at the top of the paragraph it anchors (the
+       card carries data-comment = the id, data-block = the paragraph's block). The column
+       itself is positioned against #pages; its left edge is set from the page's right edge. */
+    .comments-margin { position: absolute; top: 0; width: 220px; z-index: 5; }
+    .comments-margin.hidden { display: none; }
+    .comment-card {
+      position: absolute; left: 0; right: 0; box-sizing: border-box;
+      display: flex; align-items: flex-start; gap: 6px;
+      padding: 6px 8px 7px; background: #fffdf3;
+      border: 1px solid #e3d48a; border-left: 3px solid #d9b800; border-radius: 4px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.14);
+      font: 11.5px / 1.3 system-ui, sans-serif; color: #202124; cursor: default;
+    }
+    .comment-card .cauthor {
+      flex: none; display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border-radius: 50%;
+      background: #d9b800; color: #fff; font-size: 10px; font-weight: 700;
+    }
+    .comment-card .ctext { user-select: text; overflow-wrap: anywhere; }
+    /* ── the New comment box: Word's small window beside the selection ──────────────────────── */
+    .comment-editor {
+      position: fixed; right: 24px; z-index: 60; width: 236px;
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 10px 12px 10px;
+      background: #fffdf3; border: 1px solid #d9b800; border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0,0,0,.28);
+      font: 13px / 1.3 system-ui, sans-serif; color: #202124; user-select: none;
+    }
+    .comment-editor.closed { display: none; }
+    .ce-title { font-weight: 600; font-size: 12px; }
+    .comment-editor .ce-box {
+      height: 26px; padding: 0 6px; box-sizing: border-box;
+      border: 1px solid #c5c9d0; border-radius: 4px;
+      font: 13px system-ui, sans-serif; color: #202124; background: #fff; user-select: text;
+    }
+    .ce-actions { display: flex; justify-content: flex-end; gap: 6px; }
     /* List paragraphs: the marker is a ::before fed by data-marker — never a text node, so it stays
        out of the selection, the caret mapping and the DOM text. The paragraph carries the list indent
        as padding and a negative text-indent one gutter wide (--hang, set inline), the classic hanging

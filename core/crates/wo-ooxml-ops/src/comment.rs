@@ -44,26 +44,6 @@ fn collect_anchor_ids(runs: &[DocxRun], used: &mut Vec<u32>) {
     }
 }
 
-/// The anchor runs of comment `id` in a paragraph's run list, by kind.
-fn anchors(runs: &[DocxRun], id: &str) -> Vec<&'static str> {
-    runs.iter()
-        .filter_map(|r| match &r.comment_anchor {
-            Some(CommentAnchor::Start(i)) if i == id => Some("start"),
-            Some(CommentAnchor::End(i)) if i == id => Some("end"),
-            Some(CommentAnchor::Reference(i)) if i == id => Some("reference"),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The text of every run that carries text — the paragraph as a person reads it.
-fn texts(runs: &[DocxRun]) -> Vec<String> {
-    runs.iter()
-        .filter(|r| !r.text.is_empty())
-        .map(|r| r.text.clone())
-        .collect()
-}
-
 /// Split the text runs of `runs` at model char offset `offset`, each half keeping the run's
 /// formatting. A run that carries a marker of its own (a comment anchor with text, a field
 /// char) stays whole: its marker must not be duplicated.
@@ -279,6 +259,26 @@ mod tests {
         DocxTableCell, DocxTableRow,
     };
 
+    /// The anchor runs of comment `id` in a paragraph's run list, by kind.
+    fn anchors(runs: &[DocxRun], id: &str) -> Vec<&'static str> {
+        runs.iter()
+            .filter_map(|r| match &r.comment_anchor {
+                Some(CommentAnchor::Start(i)) if i == id => Some("start"),
+                Some(CommentAnchor::End(i)) if i == id => Some("end"),
+                Some(CommentAnchor::Reference(i)) if i == id => Some("reference"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text of every run that carries text — the paragraph as a person reads it.
+    fn texts(runs: &[DocxRun]) -> Vec<String> {
+        runs.iter()
+            .filter(|r| !r.text.is_empty())
+            .map(|r| r.text.clone())
+            .collect()
+    }
+
     fn para(text: &str) -> DocxParagraph {
         DocxParagraph {
             runs: vec![DocxRun {
@@ -416,7 +416,7 @@ mod tests {
             Err(DocOpError::OutOfRange(_))
         ));
         // Nothing landed.
-        assert_eq!(texts(runs_of(&model.body, 0)), vec!["alpha beta gamma"]);
+        assert_eq!(texts(runs_of(model.body, 0)), vec!["alpha beta gamma"]);
         assert_eq!(model.body.comments.len(), 1);
     }
 
