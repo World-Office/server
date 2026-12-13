@@ -1514,6 +1514,25 @@ impl DocxBody {
         self.raw_sect_pr = Some(next);
     }
 
+    /// Whether the body's `sectPr` carries a page setup the way Word writes it: a
+    /// `w:pgSz` and a `w:pgMar` that names the header and footer distances besides
+    /// the four margins. Word, LibreOffice and python-docx always write all seven;
+    /// a generator that cares about the margins only (the repository's own
+    /// demo.docx) leaves the two out. Such a section still reads through
+    /// [`Self::page_geometry_tw`], but a page that shows it keeps its own default
+    /// look — as it did before any Layout tab — until a complete setup is written
+    /// ([`Self::set_page_geometry_tw`] always writes one).
+    pub fn page_setup_complete(&self) -> bool {
+        let raw = self.raw_sect_pr.as_deref().unwrap_or("");
+        let Some(mar_at) = raw.find("<w:pgMar") else {
+            return false;
+        };
+        let mar = &raw[mar_at..];
+        let end = mar.find('/').unwrap_or(mar.len());
+        let mar = &mar[..end];
+        mar.contains("w:header=") && mar.contains("w:footer=")
+    }
+
     /// The column setup the body's `sectPr` carries (`w:cols` — DD-COLUMNS), Word's
     /// defaults when absent: one column, a 720-twip (0.5") gap, no divider. The read
     /// half of [`Self::set_cols_tw`] — a re-opened file reports what it persists, so
@@ -1559,8 +1578,9 @@ impl DocxBody {
 }
 
 /// Page geometry as the body `sectPr`'s `w:pgSz` / `w:pgMar` carry it — twips
-/// (twentieths of a point), the unit the OOXML attributes use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// (twentieths of a point), the unit the OOXML attributes use. Serialized as-is: a
+/// `SetPageLayout` op carries one, so history and collaboration read its numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectPrGeometry {
     /// `w:pgSz/@w:w` — page width.
     pub w: i32,
@@ -5494,6 +5514,29 @@ mod sect_geometry_tests {
         assert_eq!((g.top, g.bottom, g.left, g.right), (1440, 1440, 1440, 1440));
         assert_eq!((g.header, g.footer, g.gutter), (720, 720, 0));
         assert!(!g.is_landscape());
+    }
+
+    #[test]
+    fn a_page_setup_is_complete_the_way_word_writes_it() {
+        let mut body = DocxBody::new();
+        // No sectPr at all, or one without a pgMar.
+        assert!(!body.page_setup_complete());
+        body.raw_sect_pr =
+            Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#.to_string());
+        assert!(!body.page_setup_complete());
+        // A generator's margins-only pgMar (demo.docx): the numbers read, the setup is partial.
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#.to_string());
+        assert_eq!(body.page_geometry_tw().map(|g| g.w), Some(11906));
+        assert!(!body.page_setup_complete());
+        // Word's spelling (new.docx) carries the header/footer distances.
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>"#.to_string());
+        assert!(body.page_setup_complete());
+        // A headerReference is not a header distance.
+        body.raw_sect_pr = Some(r#"<w:sectPr><w:headerReference w:type="default" r:id="rId7"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/></w:sectPr>"#.to_string());
+        assert!(!body.page_setup_complete());
+        // Whatever the section said before, the editor's own write is complete.
+        body.set_page_geometry_tw(&SectPrGeometry::default());
+        assert!(body.page_setup_complete());
     }
 
     #[test]

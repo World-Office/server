@@ -16,9 +16,13 @@ use dom::{
     get_para, page_layout, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
-use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, TextAlignment};
+use wo_ooxml::model::{
+    DocxBlock, DocxBody, DocxParagraph, OoxmlDocument, SectPrGeometry, TextAlignment,
+};
 use wo_ooxml_ops::list::MAX_LIST_LEVEL;
-use wo_ooxml_ops::{DocModel, DocOp, ListKind, RunAttrs, WrapMode};
+use wo_ooxml_ops::{
+    DocModel, DocOp, ListKind, MarginPreset, Orientation, PageSetup, PaperSize, RunAttrs, WrapMode,
+};
 
 /// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
 const INDENT_STEP_TWIPS: i32 = 720;
@@ -58,6 +62,10 @@ thread_local! {
     static DOC_NAME: RwSignal<String> = RwSignal::new(String::new());
     /// The active ribbon tab.
     static TAB: RwSignal<Tab> = RwSignal::new(Tab::Home);
+    /// The page setup of the body's section (`w:pgSz` + `w:pgMar`, twips) — what the Layout
+    /// tab's Margins, Orientation and Size buttons show as pressed. `None` until a document
+    /// is open. Refreshed after every op (the Layout tab's own write its inverse).
+    static LAYOUT: RwSignal<Option<SectPrGeometry>> = RwSignal::new(None);
     /// The formatting AT the caret: what the Font boxes show, what Bold/Italic/Underline/
     /// Strikethrough and the Paragraph buttons (alignment, Bullets, Numbering) show as pressed
     /// — the Word ribbon's live state. Refreshed on every selection change (the same way the
@@ -177,6 +185,7 @@ enum Tab {
     File,
     Home,
     Insert,
+    Layout,
     View,
 }
 
@@ -262,10 +271,14 @@ fn init_signals() {
     let _ = pick();
     let _ = find_open();
     let _ = find_count();
+    let _ = layout();
 }
 
 /// Apply an op to the model, reconcile the DOM in place, restore the caret. Returns the inverse.
 fn apply(op: DocOp) -> Result<DocOp, String> {
+    // A page-layout op (its own inverse included) moves no text: the sheets keep their
+    // paragraphs and take the section's width, height and margins.
+    let page_layout_op = matches!(op, DocOp::SetPageLayout { .. });
     let inverse = BODY.with(|b| {
         let mut b = b.borrow_mut();
         DocModel { body: &mut b }
@@ -287,11 +300,31 @@ fn apply(op: DocOp) -> Result<DocOp, String> {
             dom.render_all(&body);
         } else {
             reconcile_para(&mut dom, &body);
+            if page_layout_op {
+                dom.apply_page_geometry(&body);
+            }
         }
     });
     refresh_words();
     refresh_caret_format();
+    refresh_layout();
     Ok(inverse)
+}
+
+/// The page setup the Layout tab reflects: the body's section as it is now — Word's
+/// new-document defaults for a body without a page setup to read.
+fn refresh_layout() {
+    LAYOUT.with(|l| l.set(BODY.with(|b| b.borrow().page_geometry_tw().unwrap_or_default().into())));
+}
+
+fn layout() -> Option<SectPrGeometry> {
+    LAYOUT.with(|l| l.get())
+}
+
+/// The geometry the Layout tab's buttons read: the body's page setup, Word's new-document
+/// defaults when there is none yet.
+fn page_setup() -> SectPrGeometry {
+    layout().unwrap_or_default()
 }
 
 /// The word count the status bar shows: whitespace-separated words over every paragraph of the
@@ -941,6 +974,7 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     let body = BODY.with(|b| b.borrow().clone());
     DOM.with(|dom| dom.borrow_mut().render_all(&body));
     refresh_words();
+    refresh_layout();
     set_status(format!(
         "opened {} blocks",
         BODY.with(|b| b.borrow().blocks.len())
@@ -1728,6 +1762,30 @@ fn open_file_chosen(ev: web_sys::Event) {
             Err(e) => set_status(e.as_string().unwrap_or_else(|| "open: failed".into())),
         }
     });
+}
+
+// ── Layout › Margins, Orientation, Size ────────────────────────────────────────────────────────
+
+/// One choice of the Layout tab: the page setup the choice makes of the current one is
+/// written as ONE op, so Undo and Redo turn the page back and forth like any other edit.
+/// The chrome never took the focus, so the caret stays; the page follows in place — its
+/// width, height and margins come from the section the op wrote.
+fn set_page_layout(setup: PageSetup) {
+    let next = setup.apply(page_setup());
+    match apply(DocOp::SetPageLayout { geometry: next }) {
+        Ok(inv) => {
+            record(inv, None);
+            set_status(match setup {
+                PageSetup::Margins(MarginPreset::Normal) => "margins: normal",
+                PageSetup::Margins(MarginPreset::Wide) => "margins: wide",
+                PageSetup::Orientation(Orientation::Portrait) => "orientation: portrait",
+                PageSetup::Orientation(Orientation::Landscape) => "orientation: landscape",
+                PageSetup::Size(PaperSize::A4) => "size: A4",
+                PageSetup::Size(PaperSize::Letter) => "size: Letter",
+            });
+        }
+        Err(e) => set_status(e),
+    }
 }
 
 // ── Insert › Picture ────────────────────────────────────────────────────────────────────────────
@@ -2534,6 +2592,14 @@ const ICON_PICTURE: &[&str] = &[
     "M11 5.75v.01",
 ];
 /// Two pages one above the other, the rule between them dashed: a page break.
+// Layout: a page with its text block (the gap is the margin), the two orientations, the two
+// papers (a sheet of lines; a sheet with a stamp corner).
+const ICON_MARGIN_NORMAL: &[&str] = &["M2.5 2.5h11v11h-11z", "M5 5h6v6H5z"];
+const ICON_MARGIN_WIDE: &[&str] = &["M2.5 2.5h11v11h-11z", "M6 6h4v4H6z"];
+const ICON_PORTRAIT: &[&str] = &["M4.5 1.5h7v13h-7z"];
+const ICON_LANDSCAPE: &[&str] = &["M1.5 4.5h13v7h-13z"];
+const ICON_A4: &[&str] = &["M4.5 1.5h7v13h-7z", "M6 5h4", "M6 7.5h4", "M6 10h2.5"];
+const ICON_LETTER: &[&str] = &["M4.5 1.5h7v13h-7z", "M8.5 4h2v2h-2z", "M6 9h4", "M6 11.5h3"];
 const ICON_PAGE_BREAK: &[&str] = &[
     "M3.5 1.5h9v3.5h-9z",
     "M1 8h2.2",
@@ -3126,6 +3192,7 @@ fn PageDom() -> impl IntoView {
                     {ribbon_tab(Tab::File, "File")}
                     {ribbon_tab(Tab::Home, "Home")}
                     {ribbon_tab_button(Tab::Insert, "Insert")}
+                    {ribbon_tab_button(Tab::Layout, "Layout")}
                     {ribbon_tab(Tab::View, "View")}
                 </div>
                 <div class="quick">
@@ -3257,6 +3324,64 @@ fn PageDom() -> impl IntoView {
                                     "Pages",
                                     view! {
                                         {rbtn("Page break", ICON_PAGE_BREAK, move |_| insert_page_break())}
+                                    },
+                                )}
+                            </div>
+                        }
+                        .into_any()
+                    }
+                    Tab::Layout => {
+                        view! {
+                            <div class="panel" id="panel-layout" role="tabpanel" aria-label="Layout">
+                                {group(
+                                    "Margins",
+                                    view! {
+                                        {rbtn_toggle(
+                                            "Normal",
+                                            ICON_MARGIN_NORMAL,
+                                            || MarginPreset::of(&page_setup()) == Some(MarginPreset::Normal),
+                                            move |_| set_page_layout(PageSetup::Margins(MarginPreset::Normal)),
+                                        )}
+                                        {rbtn_toggle(
+                                            "Wide",
+                                            ICON_MARGIN_WIDE,
+                                            || MarginPreset::of(&page_setup()) == Some(MarginPreset::Wide),
+                                            move |_| set_page_layout(PageSetup::Margins(MarginPreset::Wide)),
+                                        )}
+                                    },
+                                )}
+                                {group(
+                                    "Orientation",
+                                    view! {
+                                        {rbtn_toggle(
+                                            "Portrait",
+                                            ICON_PORTRAIT,
+                                            || Orientation::of(&page_setup()) == Orientation::Portrait,
+                                            move |_| set_page_layout(PageSetup::Orientation(Orientation::Portrait)),
+                                        )}
+                                        {rbtn_toggle(
+                                            "Landscape",
+                                            ICON_LANDSCAPE,
+                                            || Orientation::of(&page_setup()) == Orientation::Landscape,
+                                            move |_| set_page_layout(PageSetup::Orientation(Orientation::Landscape)),
+                                        )}
+                                    },
+                                )}
+                                {group(
+                                    "Size",
+                                    view! {
+                                        {rbtn_toggle(
+                                            "A4",
+                                            ICON_A4,
+                                            || PaperSize::of(&page_setup()) == Some(PaperSize::A4),
+                                            move |_| set_page_layout(PageSetup::Size(PaperSize::A4)),
+                                        )}
+                                        {rbtn_toggle(
+                                            "Letter",
+                                            ICON_LETTER,
+                                            || PaperSize::of(&page_setup()) == Some(PaperSize::Letter),
+                                            move |_| set_page_layout(PageSetup::Size(PaperSize::Letter)),
+                                        )}
                                     },
                                 )}
                             </div>
