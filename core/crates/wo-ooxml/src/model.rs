@@ -5130,18 +5130,17 @@ impl ChartSpace {
                         serde_json::json!(format!("#{}", color.trim_start_matches('#')));
                 }
                 if !ser.trendlines.is_empty() {
-                    series["trendlines"] = serde_json::json!(ser
-                        .trendlines
-                        .iter()
-                        .map(trendline_value)
-                        .collect::<Vec<_>>());
+                    series["trendlines"] = serde_json::json!(
+                        ser.trendlines
+                            .iter()
+                            .map(trendline_value)
+                            .collect::<Vec<_>>()
+                    );
                 }
                 if !ser.error_bars.is_empty() {
-                    series["error_bars"] = serde_json::json!(ser
-                        .error_bars
-                        .iter()
-                        .map(err_bar_value)
-                        .collect::<Vec<_>>());
+                    series["error_bars"] = serde_json::json!(
+                        ser.error_bars.iter().map(err_bar_value).collect::<Vec<_>>()
+                    );
                 }
                 series_values.push(series);
             }
@@ -5543,8 +5542,8 @@ pub fn builtin_theme_presets() -> Vec<ThemePreset> {
 #[cfg(test)]
 mod sect_geometry_tests {
     use super::*;
-    use crate::serializer::OoxmlSerializer;
     use crate::OoxmlParser;
+    use crate::serializer::OoxmlSerializer;
     use std::io::{Cursor, Write};
 
     #[test]
@@ -5575,11 +5574,12 @@ mod sect_geometry_tests {
             Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#.to_string());
         body.set_page_geometry_tw(&SectPrGeometry::default());
         assert!(body.page_setup_stated());
-        assert!(body
-            .raw_sect_pr
-            .as_deref()
-            .unwrap()
-            .contains(r#"w:orient="portrait""#));
+        assert!(
+            body.raw_sect_pr
+                .as_deref()
+                .unwrap()
+                .contains(r#"w:orient="portrait""#)
+        );
     }
 
     #[test]

@@ -353,7 +353,11 @@ mod tests {
         use std::io::Read;
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
         let mut xml = String::new();
-        archive.by_name(name).expect(name).read_to_string(&mut xml).unwrap();
+        archive
+            .by_name(name)
+            .expect(name)
+            .read_to_string(&mut xml)
+            .unwrap();
         xml
     }
 
@@ -436,17 +440,30 @@ mod tests {
             ),
             "{xml}"
         );
-        assert!(xml.contains(r#"<w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1""#), "{xml}");
+        assert!(
+            xml.contains(r#"<w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1""#),
+            "{xml}"
+        );
         let settings_xml = part_xml(&saved, "word/settings.xml");
-        assert!(settings_xml.contains("<w:trackRevisions/>"), "{settings_xml}");
-        assert!(settings_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{settings_xml}");
+        assert!(
+            settings_xml.contains("<w:trackRevisions/>"),
+            "{settings_xml}"
+        );
+        assert!(
+            settings_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#),
+            "{settings_xml}"
+        );
         assert_eq!(read(&saved), (runs.clone(), parsed_settings.clone()));
 
         // A second open → save leaves everything as it was.
         let rt = OoxmlRoundtrip::new();
         rt.parse(&saved).expect("re-parse should succeed");
         let twice = rt.serialize().expect("serialize should succeed");
-        assert_eq!(document_xml(&twice), xml, "second save changed the revisions");
+        assert_eq!(
+            document_xml(&twice),
+            xml,
+            "second save changed the revisions"
+        );
         assert_eq!(part_xml(&twice, "word/settings.xml"), settings_xml);
 
         // The switch, written the way an editor's Review › Track Changes does: off takes the
@@ -467,8 +484,14 @@ mod tests {
         let off = rt.serialize().expect("serialize should succeed");
         let off_xml = part_xml(&off, "word/settings.xml");
         assert!(!off_xml.contains("trackRevisions"), "{off_xml}");
-        assert!(off_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#), "{off_xml}");
-        assert!(off_xml.contains(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#), "{off_xml}");
+        assert!(
+            off_xml.contains(r#"<w:defaultTabStop w:val="708"/>"#),
+            "{off_xml}"
+        );
+        assert!(
+            off_xml.contains(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#),
+            "{off_xml}"
+        );
         // Off is Word's default: nothing in the file says so, and the model reads it as off.
         assert_ne!(read(&off).1.and_then(|s| s.track_changes), Some(true));
 
@@ -506,7 +529,9 @@ mod tests {
         let mut doc = rt.doc.borrow_mut();
         let body = doc.as_mut().unwrap().docx_body.as_mut().unwrap();
         assert!(body.settings.is_none());
-        body.settings.get_or_insert_with(Default::default).set_track_changes(true);
+        body.settings
+            .get_or_insert_with(Default::default)
+            .set_track_changes(true);
         drop(doc);
         let made = rt.serialize().expect("serialize should succeed");
         assert!(part_xml(&made, "word/settings.xml").contains("<w:trackRevisions/>"));

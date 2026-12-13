@@ -197,7 +197,7 @@ impl<'a> DocModel<'a> {
         if split {
             self.apply_split_paragraph(para, char)?;
         }
-        self.apply_insert_text(para, char, PAGE_BREAK.to_string())?;
+        self.apply_insert_text_plain(para, char, PAGE_BREAK.to_string())?;
         Ok(DocOp::RemovePageBreak { para, split })
     }
 
@@ -238,7 +238,7 @@ impl<'a> DocModel<'a> {
                 )));
             }
         }
-        self.apply_delete_text(para, len - 1, len)?;
+        self.apply_delete_text_plain(para, len - 1, len)?;
         if split {
             self.rejoin_after_page_break(para);
         }
@@ -277,6 +277,8 @@ impl<'a> DocModel<'a> {
             }
         }
         head.runs.extend(tail_runs);
+        // Track changes: a span the split had closed here and reopened is one again.
+        crate::revision::splice_reopened(&mut head.runs);
         self.body.blocks.remove(para + 1);
     }
 
