@@ -2282,30 +2282,6 @@ fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
     .into_any()
 }
 
-/// A tab of the strip that is a button, not an ARIA tab: it shows its panel exactly as
-/// `ribbon_tab` does, and `aria-pressed` says which one is showing.
-fn ribbon_tab_button(this: Tab, label: &'static str) -> AnyView {
-    let selected = move || active_tab() == this;
-    view! {
-        <div
-            class="tab"
-            class:selected=selected
-            role="button"
-            tabindex="0"
-            aria-pressed=move || selected().to_string()
-            on:click=move |_| set_tab(this)
-            on:keydown=move |ev: web_sys::KeyboardEvent| {
-                if ev.key() == "Enter" || ev.key() == " " {
-                    set_tab(this);
-                }
-            }
-        >
-            {label}
-        </div>
-    }
-    .into_any()
-}
-
 #[component]
 fn PageDom() -> impl IntoView {
     let page = NodeRef::<leptos::html::Div>::new();
@@ -2358,7 +2334,7 @@ fn PageDom() -> impl IntoView {
                 <div class="tabs" role="tablist">
                     {ribbon_tab(Tab::File, "File")}
                     {ribbon_tab(Tab::Home, "Home")}
-                    {ribbon_tab_button(Tab::Insert, "Insert")}
+                    {ribbon_tab(Tab::Insert, "Insert")}
                     {ribbon_tab(Tab::View, "View")}
                 </div>
                 <div class="quick">
