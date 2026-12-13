@@ -8,7 +8,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 rc=0
 # `common.sh` resolves its probe relative to the repository root.
 HERE="$(git rev-parse --show-prefix)"
-for flow in gui letter report table paste; do
+for flow in gui letter report table paste mark; do
   bash "$(pwd)/common.sh" "$HERE$flow.cjs" 2>&1 | grep 'FAIL\|FLOW\|error\[\|gate:'
   r=${PIPESTATUS[0]}
   [ "$r" -ne 0 ] && rc=1
