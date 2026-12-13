@@ -96,7 +96,7 @@ async function flow(ctx, check) {
   );
 
   // ── the Review tab and its Comments switch ─────────────────────────────────────────────────────
-  const reviewTab = page.getByRole('button', { name: 'Review', exact: true });
+  const reviewTab = page.getByRole('tab', { name: 'Review', exact: true });
   await reviewTab.click();
   const panelShown = await page.$eval('#panel-review', (e) => e.getClientRects().length > 0);
   const marginBefore = await box(page, '#comments-margin');

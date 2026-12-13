@@ -127,7 +127,7 @@ L.run('gui', '?doc=demo.docx', async (ctx, check) => {
   );
 
   // ── Home: Clipboard, Font, Paragraph — captions UNDER their buttons ─────────────────────────
-  await page.getByRole('tab', { name: 'Home' }).click();
+  await page.getByRole('tab', { name: 'Home', exact: true }).click();
   const groups = await page.evaluate(() =>
     ['Clipboard', 'Font', 'Paragraph'].map((g) => {
       const el = [...document.querySelectorAll('[role="group"]')].find((e) => e.getAttribute('aria-label') === g);
@@ -152,12 +152,12 @@ L.run('gui', '?doc=demo.docx', async (ctx, check) => {
   );
 
   // ── View: Zoom — and back to Home ────────────────────────────────────────────────────────────
-  await page.getByRole('tab', { name: 'View' }).click();
+  await page.getByRole('tab', { name: 'View', exact: true }).click();
   const zoomGroup = await page.evaluate(() => {
     const el = [...document.querySelectorAll('[role="group"]')].find((e) => e.getAttribute('aria-label') === 'Zoom');
     return { there: !!el, visible: !!el && el.getClientRects().length > 0 };
   });
-  await page.getByRole('tab', { name: 'Home' }).click();
+  await page.getByRole('tab', { name: 'Home', exact: true }).click();
   const zoomGoneHomeBack = await page.evaluate(() => {
     const zoom = [...document.querySelectorAll('[role="group"]')].find((e) => e.getAttribute('aria-label') === 'Zoom');
     const clip = [...document.querySelectorAll('[role="group"]')].find((e) => e.getAttribute('aria-label') === 'Clipboard');
@@ -171,13 +171,13 @@ L.run('gui', '?doc=demo.docx', async (ctx, check) => {
 
   // ── every button: an icon 16–20 px and a name a person understands — on every tab ────────────
   const collect = async () => (await chromeButtons(page)).filter((b) => b.visible);
-  await page.getByRole('tab', { name: 'File' }).click();
+  await page.getByRole('tab', { name: 'File', exact: true }).click();
   const fileBtns = await collect();
-  await page.getByRole('tab', { name: 'Home' }).click();
+  await page.getByRole('tab', { name: 'Home', exact: true }).click();
   const homeBtns = await collect();
-  await page.getByRole('tab', { name: 'View' }).click();
+  await page.getByRole('tab', { name: 'View', exact: true }).click();
   const viewBtns = await collect();
-  await page.getByRole('tab', { name: 'Home' }).click();
+  await page.getByRole('tab', { name: 'Home', exact: true }).click();
   const buttons = [...fileBtns, ...homeBtns, ...viewBtns];
   const bad = buttons.filter(
     (b) => !b.hasIcon || b.w < 16 || b.w > 20 || b.h < 16 || b.h > 20 || b.name.length < 3 || !/[a-z]/i.test(b.name) || !b.currentColor,
@@ -299,7 +299,7 @@ L.run('gui', '?doc=demo.docx', async (ctx, check) => {
   );
 
   // ── the zoom control scales the page ─────────────────────────────────────────────────────────
-  await page.getByRole('tab', { name: 'View' }).click();
+  await page.getByRole('tab', { name: 'View', exact: true }).click();
   const pageWidth = () => page.$eval('.page', (e) => Math.round(e.getBoundingClientRect().width));
   const w100 = await pageWidth();
   await page.getByRole('slider').fill('150');
