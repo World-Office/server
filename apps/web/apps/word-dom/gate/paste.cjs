@@ -53,7 +53,11 @@ async function flow(ctx, check) {
   check('the text of a web snippet arrives', JSON.stringify(L.bodyParas(m)) === JSON.stringify(['Notes from the web:', 'Bold and a link.']), JSON.stringify(L.bodyParas(m)));
   check('the DOM shows it', JSON.stringify(await L.domBodyParas(page)) === JSON.stringify(['Notes from the web:', 'Bold and a link.']), JSON.stringify(await L.domBodyParas(page)));
   check('bold from the web page is kept', m.blocks[1].runs.some((r) => r.text.trim() && r.bold === true), JSON.stringify(runs));
-  check('the link from the web page is kept', JSON.stringify(m.blocks[1]).includes('example.com'), JSON.stringify(m.blocks[1]).slice(0, 220));
+  // A link is a run's hyperlink_rid resolved through the body's relationships (since paste-rich); the
+  // address no longer sits in the block itself.
+  const linkRun = m.blocks[1].runs.find((r) => r.text === 'a link');
+  const linkRel = linkRun && (m.hyperlink_rels || []).find((r) => r.id === linkRun.hyperlink_rid);
+  check('the link from the web page is kept', !!linkRel && linkRel.target === 'https://example.com/' && linkRel.target_mode === 'External', JSON.stringify({ linkRun, linkRel }).slice(0, 220));
 
   // A paste inside a table cell lands in the cell, as paragraphs.
   await page.goto(`${ctx.url}?doc=demo.docx`, { waitUntil: 'load' });

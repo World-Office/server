@@ -11,5 +11,5 @@ paste: the DOM shows it
 paste: a paste inside a table cell lands in the cell, as paragraphs
 paste: and nowhere else
 paste: no page errors
-~paste: bold from the web page is kept
-~paste: the link from the web page is kept
+paste: bold from the web page is kept
+paste: the link from the web page is kept
