@@ -369,6 +369,127 @@ mod tests {
         );
     }
 
+    /// A .docx whose `word/document.xml` is `document` (the two plumbing parts Word
+    /// needs around it): the package a page-setup round trip starts from.
+    fn docx_with_document(document: &str) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            zip.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+            )
+            .unwrap();
+            zip.start_file("_rels/.rels", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+            )
+            .unwrap();
+            zip.start_file("word/document.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(document.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf
+    }
+
+    /// The page geometry read from a saved package (the typed read of its `w:pgSz` /
+    /// `w:pgMar`).
+    fn geometry_of(bytes: &[u8]) -> Option<crate::model::SectPrGeometry> {
+        crate::OoxmlParser::new()
+            .parse(bytes)
+            .expect("parses")
+            .docx_body
+            .expect("a body")
+            .page_geometry_tw()
+    }
+
+    #[test]
+    fn test_roundtrip_page_geometry_survives_save_and_reopen() {
+        use crate::model::SectPrGeometry;
+        // A4 portrait at Word's Normal margins, as a generator states it (no orientation
+        // attribute, no header/footer distances) — and a second body without any sectPr.
+        let a4 = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Page setup</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+  </w:body>
+</w:document>"#;
+        let none = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t>No page setup</w:t></w:r></w:p></w:body>
+</w:document>"#;
+        // Letter, turned sideways, with Wide margins: the Layout tab's choice.
+        let layout = SectPrGeometry {
+            w: 15840,
+            h: 12240,
+            top: 2880,
+            bottom: 2880,
+            left: 2880,
+            right: 2880,
+            ..SectPrGeometry::default()
+        };
+
+        for document in [&a4[..], &none[..]] {
+            let original = docx_with_document(std::str::from_utf8(document).unwrap());
+            let rt = OoxmlRoundtrip::new();
+            rt.parse(&original).expect("parse should succeed");
+            {
+                let mut doc = rt.doc.borrow_mut();
+                let body = doc
+                    .as_mut()
+                    .expect("parsed")
+                    .docx_body
+                    .as_mut()
+                    .expect("a body");
+                body.set_page_geometry_tw(&layout);
+            }
+            let saved = rt.serialize().expect("serialize should succeed");
+            let xml = document_xml(&saved);
+            assert!(
+                xml.contains(r#"<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"#),
+                "{xml}"
+            );
+            assert!(
+                xml.contains(r#"<w:pgMar w:top="2880" w:right="2880" w:bottom="2880" w:left="2880" w:header="720" w:footer="720" w:gutter="0"/>"#),
+                "{xml}"
+            );
+            assert!(
+                roxmltree::Document::parse(&xml).is_ok(),
+                "not well-formed: {xml}"
+            );
+            // Re-opened, the document reports exactly the geometry that was set — the
+            // typed numbers, not just the string.
+            assert_eq!(
+                geometry_of(&saved),
+                Some(layout),
+                "{}",
+                document_xml(&saved)
+            );
+            // And a second open → save leaves the page as it was.
+            let rt = OoxmlRoundtrip::new();
+            rt.parse(&saved).expect("re-parse should succeed");
+            let twice = rt.serialize().expect("serialize should succeed");
+            assert_eq!(geometry_of(&twice), Some(layout));
+            assert_eq!(
+                document_xml(&twice),
+                xml,
+                "second save changed the page setup"
+            );
+        }
+    }
+
     #[test]
     fn test_roundtrip_with_formatting() {
         let mut buf = Vec::new();

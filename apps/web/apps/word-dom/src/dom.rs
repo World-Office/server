@@ -8,11 +8,11 @@
 use std::collections::HashMap;
 
 use wasm_bindgen::JsCast;
-use web_sys::{Document as DomDocument, Element, Node, Text};
+use web_sys::{Document as DomDocument, Element, HtmlElement, Node, Text};
 
 use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxNumbering, DocxParagraph, DocxParagraphProperties, DocxRun,
-    DocxRunProperties, DocxStyleChain, DocxStyles,
+    DocxRunProperties, DocxStyleChain, DocxStyles, SectPrGeometry,
 };
 use wo_ooxml_ops::PAGE_BREAK;
 
@@ -51,6 +51,36 @@ pub struct ListVisual {
 const LIST_INDENT_BASE: i32 = 720;
 const LIST_INDENT_STEP: i32 = 360;
 const LIST_HANGING: i32 = 360;
+
+/// Twips as CSS px at 96 dpi: 1440 twips to the inch, 96 px to the inch — a twip is a
+/// fifteenth of a pixel (A4's 11906 × 16838 → 793.73 × 1122.53 px, Letter's 12240 × 15840
+/// → 816 × 1056, Word's 1440-twip Normal margin → 96 px, the 2880 Wide → 192).
+fn twips_px(twips: i32) -> f64 {
+    f64::from(twips) / 15.0
+}
+
+/// The inline style of a sheet laid out as the section's page says: its width and its
+/// min-height from `w:pgSz`, and — when the section states its setup
+/// ([`DocxBody::page_setup_stated`]) — its padding, the margins the text flows in, from
+/// `w:pgMar`. Without the padding the `.page.sheet` rule in index.html keeps its own
+/// margins (Word's classic 2.54 cm × 3.17 cm), the look such a page always had.
+pub fn sheet_style(g: &SectPrGeometry, margins: bool) -> String {
+    let mut css = format!(
+        "width:{:.2}px;min-height:{:.2}px;",
+        twips_px(g.w),
+        twips_px(g.h)
+    );
+    if margins {
+        css.push_str(&format!(
+            "padding:{:.2}px {:.2}px {:.2}px {:.2}px;",
+            twips_px(g.top),
+            twips_px(g.right),
+            twips_px(g.bottom),
+            twips_px(g.left)
+        ));
+    }
+    css
+}
 
 /// One block as a sheet shows it: whole, or — when a page break splits a paragraph across
 /// two sheets — that paragraph's characters `[start, end)`. A whole block carries no range.
@@ -234,6 +264,54 @@ impl DomCtx {
         self.rendered_paras = self.paras.len();
         self.rendered_blocks = body.blocks.len();
         self.revision += 1;
+        self.apply_page_geometry(body);
+    }
+
+    /// Lay the sheets out as the body's section says ([`sheet_style`]): paper and turn
+    /// from `w:pgSz`, the margins from `w:pgMar` once the section states its setup, and
+    /// the host as wide as the page so a Letter or a sideways page stays centred. A
+    /// section without a stated setup keeps the page's own margins — the look it had
+    /// before the Layout tab — until the Layout tab writes it; a body without any
+    /// `w:pgSz` keeps the page's own defaults whole. Runs on a full render and after
+    /// every page-layout op; the caret is untouched (a sheet's padding and size move the
+    /// text, not the model).
+    pub fn apply_page_geometry(&mut self, body: &DocxBody) {
+        let Some(page) = self.page.clone() else {
+            return;
+        };
+        let stated = body.page_setup_stated();
+        let geometry = body.page_geometry_tw();
+        let style = geometry.as_ref().map(|g| sheet_style(g, stated));
+        if let Ok(sheets) = page.query_selector_all(".page.sheet") {
+            for i in 0..sheets.length() {
+                let Some(sheet) = sheets.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                    continue;
+                };
+                match &style {
+                    Some(css) => {
+                        sheet.set_attribute("style", css).ok();
+                    }
+                    None => {
+                        sheet.remove_attribute("style").ok();
+                    }
+                }
+            }
+        }
+        let Ok(host) = page.dyn_into::<HtmlElement>() else {
+            return;
+        };
+        // A property, not the attribute: the zoom control's `style: zoom` lives there too.
+        let host_style = host.style();
+        match geometry {
+            Some(g) => {
+                host_style
+                    .set_property("width", &format!("{:.2}px", twips_px(g.w)))
+                    .ok();
+            }
+            None => {
+                host_style.remove_property("width").ok();
+            }
+        }
     }
 
     /// Whether the sheets as rendered still lay out the body the way `layout` ([`page_layout`])
