@@ -16,8 +16,12 @@ use dom::{
     get_para, reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
-use wo_ooxml::model::{DocxBlock, DocxBody, OoxmlDocument};
-use wo_ooxml_ops::{DocModel, DocOp, RunAttrs};
+use wo_ooxml::model::{DocxBlock, DocxBody, OoxmlDocument, TextAlignment};
+use wo_ooxml_ops::list::MAX_LIST_LEVEL;
+use wo_ooxml_ops::{DocModel, DocOp, ListKind, RunAttrs};
+
+/// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
+const INDENT_STEP_TWIPS: i32 = 720;
 
 /// The parity fixture — a running footer, a field TOC and an anchored comment; see
 /// `ribbon-leptos/tests/fixture/make-fixture.py`. Embedded so the spike boots offline.
@@ -51,9 +55,10 @@ thread_local! {
     static DOC_NAME: RwSignal<String> = RwSignal::new(String::new());
     /// The active ribbon tab.
     static TAB: RwSignal<Tab> = RwSignal::new(Tab::Home);
-    /// The formatting AT the caret: what the Font boxes show and what Bold/Italic/Underline/
-    /// Strikethrough show as pressed — the Word ribbon's live state. Refreshed on every
-    /// selection change (the same way the word count is refreshed after every op).
+    /// The formatting AT the caret: what the Font boxes show, what Bold/Italic/Underline/
+    /// Strikethrough and the Paragraph buttons (alignment, Bullets, Numbering) show as pressed
+    /// — the Word ribbon's live state. Refreshed on every selection change (the same way the
+    /// word count is refreshed after every op).
     static CARET_FMT: RwSignal<CaretFmt> = RwSignal::new(CaretFmt::default());
     /// The colour the Font-colour button applies — Word's split-button "current" colour; the
     /// palette arrow picks another one, the button itself re-applies the current one.
@@ -70,7 +75,7 @@ thread_local! {
 
 /// The run formatting the ribbon reflects at the caret. `font`/`size_pt`/`color` are `None`
 /// when the run carries no explicit value ("(default)" in the boxes).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct CaretFmt {
     bold: bool,
     italic: bool,
@@ -79,6 +84,29 @@ struct CaretFmt {
     font: Option<String>,
     size_pt: Option<f32>,
     color: Option<String>,
+    /// The paragraph's alignment at the caret (Left when it says nothing) — which of the
+    /// four alignment buttons shows pressed.
+    align: TextAlignment,
+    /// The paragraph is a bulleted / a numbered list item — Bullets and Numbering pressed.
+    bullet: bool,
+    number: bool,
+}
+
+impl Default for CaretFmt {
+    fn default() -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            font: None,
+            size_pt: None,
+            color: None,
+            align: TextAlignment::Left,
+            bullet: false,
+            number: false,
+        }
+    }
 }
 
 /// The font families the family box offers, in the order Word's gallery lists the common ones.
@@ -390,6 +418,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
     }
     let para = target_para(c.target);
     let mut merge_caret: Option<(Target, usize)> = None;
+    let mut ended_list = false;
     let result = (|| -> Result<DocOp, String> {
         match input_type.as_str() {
             "insertText" => {
@@ -418,13 +447,36 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                     text: ev.data().unwrap_or_default(),
                 },
             )),
-            "insertParagraph" => apply(wrap_op(
-                c.target,
-                DocOp::SplitParagraph {
-                    para,
-                    char: c.offset,
-                },
-            )),
+            "insertParagraph" => {
+                // Enter on an empty list item ends the list, as in Word: the paragraph stays
+                // and becomes plain. Anywhere else the split carries the list to the new
+                // paragraph (SplitParagraph copies the properties), so the next item follows.
+                let empty_list_item = c.offset == 0
+                    && para_len(c.target) == 0
+                    && BODY.with(|b| {
+                        get_para(&b.borrow(), c.target)
+                            .is_some_and(|p| p.properties.num_id.is_some_and(|n| n != 0))
+                    });
+                if empty_list_item {
+                    ended_list = true;
+                    apply(wrap_op(
+                        c.target,
+                        DocOp::SetListLevel {
+                            para,
+                            level: 0,
+                            num_id: 0,
+                        },
+                    ))
+                } else {
+                    apply(wrap_op(
+                        c.target,
+                        DocOp::SplitParagraph {
+                            para,
+                            char: c.offset,
+                        },
+                    ))
+                }
+            }
             "deleteContentBackward" => {
                 if c.offset > 0 {
                     apply(wrap_op(
@@ -506,6 +558,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                 }
                 "deleteWordBackward" => (c.target, word_range(c.target, c.offset, true).0),
                 "deleteContentForward" | "deleteWordForward" => (c.target, c.offset),
+                "insertParagraph" if ended_list => (c.target, 0),
                 "insertParagraph" => (next_para(c.target), 0),
                 _ => (c.target, c.offset),
             };
@@ -639,7 +692,12 @@ fn paste_plain(c: Caret, text: String) {
 
 /// Ctrl/⌘+B/I/U and Ctrl/⌘+Z / Shift+Z — the format toggles go through `FormatRun`.
 fn on_keydown(ev: web_sys::KeyboardEvent) {
-    let (ctrl, key) = (ev.ctrl_key() || ev.meta_key(), ev.key());
+    // Case-insensitive: with Shift held (Ctrl+Shift+Z is redo) or Caps Lock on, the browser
+    // reports "Z", and a lowercase-only match left those shortcuts dead.
+    let (ctrl, key) = (
+        ev.ctrl_key() || ev.meta_key(),
+        ev.key().to_ascii_lowercase(),
+    );
     if !ctrl {
         return;
     }
@@ -1019,6 +1077,10 @@ fn caret_fmt_now() -> Option<CaretFmt> {
     let at = selection_range(&c).map(|(s, _)| s).unwrap_or(c.offset);
     Some(BODY.with(|b| {
         let body = b.borrow();
+        let (bullet, number) = match list_kind_at(&body, c.target) {
+            Some(kind) => (kind == ListKind::Bullet, kind == ListKind::Number),
+            None => (false, false),
+        };
         CaretFmt {
             bold: run_attr_at(&body, c.target, at, |r| r.bold),
             italic: run_attr_at(&body, c.target, at, |r| r.italic),
@@ -1029,8 +1091,29 @@ fn caret_fmt_now() -> Option<CaretFmt> {
                 .flatten()
                 .map(|half| half as f32 / 2.0),
             color: run_attr_map(&body, c.target, at, |r| r.color.clone()).flatten(),
+            align: get_para(&body, c.target)
+                .and_then(|p| p.properties.alignment)
+                .unwrap_or(TextAlignment::Left),
+            bullet,
+            number,
         }
     }))
+}
+
+/// The list kind of the paragraph at `target` through the document's numbering definitions
+/// (a bullet level → Bullet, any counter format → Number); `None` for a plain paragraph, or a
+/// list paragraph whose definition the document does not carry (shown without a marker, so no
+/// button claims it).
+fn list_kind_at(body: &DocxBody, target: Target) -> Option<ListKind> {
+    let p = get_para(body, target)?;
+    let num_id = p.properties.num_id.filter(|n| *n != 0)?;
+    let ilvl = u32::from(p.properties.ilvl.unwrap_or(0));
+    let level = body.numbering.as_ref()?.level_for(num_id, ilvl)?;
+    match level.num_fmt.as_deref() {
+        Some("bullet") => Some(ListKind::Bullet),
+        Some("none") | None => None,
+        Some(_) => Some(ListKind::Number),
+    }
 }
 
 /// Re-read the caret's formatting into the ribbon's signals. Runs on every selection change
@@ -1191,7 +1274,7 @@ fn toggle_palette(btn: NodeRef<leptos::html::Button>) {
 
 /// Paragraph alignment through `SetParagraphProps` — a real paragraph property that the
 /// reconcile re-renders (`text-align`).
-fn set_alignment(a: wo_ooxml::model::TextAlignment) {
+fn set_alignment(a: TextAlignment) {
     let Some(c) = model_caret() else { return };
     let mut props = BODY
         .with(|b| get_para(&b.borrow(), c.target).map(|p| p.properties.clone()))
@@ -1208,6 +1291,121 @@ fn set_alignment(a: wo_ooxml::model::TextAlignment) {
         Ok(inv) => {
             record(inv, before);
             set_status("align");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+/// Bullets / Numbering, Word's toggle: on a list item of that kind the list comes off; on
+/// anything else the paragraph becomes an item of that kind — at its list level when it already
+/// is an item (the kind changes, the depth stays), at level 0 otherwise. The definition comes
+/// from the engine (`SetList` finds the document's or creates one); Undo restores the exact
+/// previous `(numId, ilvl)`.
+fn set_list(kind: ListKind) {
+    let Some(c) = model_caret() else { return };
+    let props = BODY.with(|b| get_para(&b.borrow(), c.target).map(|p| p.properties.clone()));
+    let Some(props) = props else { return };
+    let current = BODY.with(|b| list_kind_at(&b.borrow(), c.target));
+    let same = current == Some(kind);
+    let level = props.ilvl.unwrap_or(0).min(MAX_LIST_LEVEL);
+    let op = if same {
+        // The paragraph is already that kind of list: the button takes the list off.
+        DocOp::SetListLevel {
+            para: target_para(c.target),
+            level: 0,
+            num_id: 0,
+        }
+    } else {
+        DocOp::SetList {
+            para: target_para(c.target),
+            list: kind,
+            level,
+        }
+    };
+    let before = selection_before();
+    match apply(wrap_op(c.target, op)) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            set_status(if same { "list off" } else { "list" });
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+/// List off: the paragraph is plain again — `numId 0`, OOXML's "no numbering" — so no marker
+/// and no list indent; the text keeps its place as a normal paragraph. Undo brings the list back.
+fn list_off() {
+    let Some(c) = model_caret() else { return };
+    let is_list = BODY.with(|b| {
+        get_para(&b.borrow(), c.target).is_some_and(|p| p.properties.num_id.is_some_and(|n| n != 0))
+    });
+    if !is_list {
+        set_status("not a list paragraph");
+        return;
+    }
+    let before = selection_before();
+    match apply(wrap_op(
+        c.target,
+        DocOp::SetListLevel {
+            para: target_para(c.target),
+            level: 0,
+            num_id: 0,
+        },
+    )) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            set_status("list off");
+        }
+        Err(e) => set_status(e),
+    }
+}
+
+/// Word's Increase / Decrease indent: on a list item one level deeper or shallower (the
+/// marker's look and the indent follow the level; level 0 is as shallow as a list goes), on a
+/// plain paragraph half an inch of left indent more or less (never below zero).
+fn indent(delta: i32) {
+    let Some(c) = model_caret() else { return };
+    let props = BODY.with(|b| get_para(&b.borrow(), c.target).map(|p| p.properties.clone()));
+    let Some(mut props) = props else { return };
+    let para = target_para(c.target);
+    let op = if let Some(num_id) = props.num_id.filter(|n| *n != 0) {
+        let level = props.ilvl.unwrap_or(0);
+        let next = if delta > 0 {
+            level.saturating_add(1).min(MAX_LIST_LEVEL)
+        } else {
+            level.saturating_sub(1)
+        };
+        if next == level {
+            set_status(if delta > 0 {
+                "deepest list level"
+            } else {
+                "first list level"
+            });
+            return;
+        }
+        props.ilvl = Some(next);
+        DocOp::SetListLevel {
+            para,
+            level: next,
+            num_id,
+        }
+    } else {
+        let left = (props.indent_left.unwrap_or(0) + delta * INDENT_STEP_TWIPS).max(0);
+        if left == props.indent_left.unwrap_or(0) {
+            set_status("no indent");
+            return;
+        }
+        props.indent_left = (left > 0).then_some(left);
+        DocOp::SetParagraphProps { para, props }
+    };
+    let before = selection_before();
+    match apply(wrap_op(c.target, op)) {
+        Ok(inv) => {
+            record(inv, before.clone());
+            restore_selection(before);
+            set_status("indent");
         }
         Err(e) => set_status(e),
     }
@@ -1340,6 +1538,45 @@ const ICON_STRIKE: &[&str] = &[
 const ICON_ALIGN_LEFT: &[&str] = &["M2 4.5h12", "M2 8h8", "M2 11.5h12"];
 const ICON_ALIGN_CENTER: &[&str] = &["M2 4.5h12", "M4 8h8", "M2 11.5h12"];
 const ICON_ALIGN_RIGHT: &[&str] = &["M2 4.5h12", "M6 8h8", "M2 11.5h12"];
+const ICON_ALIGN_JUSTIFY: &[&str] = &["M2 3.5h12", "M2 7h12", "M2 10.5h12", "M2 14h12"];
+const ICON_BULLETS: &[&str] = &[
+    "M4 4a1 1 0 1 1-2 0 1 1 0 0 1 2 0z",
+    "M4 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0z",
+    "M4 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0z",
+    "M6.5 4h7.5",
+    "M6.5 8h7.5",
+    "M6.5 12h7.5",
+];
+const ICON_NUMBERING: &[&str] = &[
+    "M1.8 4.3 3.4 3v5",
+    "M1.8 8h3.2",
+    "M1.8 10.2c0-1.7 3-1.7 3 0 0 1.2-3 2-3 3.8h3",
+    "M7 5h7",
+    "M7 11h7",
+];
+const ICON_INDENT_INCREASE: &[&str] = &[
+    "M2.5 3v10",
+    "M5.5 4h5",
+    "M5.5 8h5",
+    "M5.5 12h5",
+    "M11.5 5.5 14 8l-2.5 2.5",
+    "M11 8h3",
+];
+const ICON_INDENT_DECREASE: &[&str] = &[
+    "M2.5 3v10",
+    "M5.5 4h5",
+    "M5.5 8h5",
+    "M5.5 12h5",
+    "M14 5.5 11.5 8l2.5 2.5",
+    "M11.5 8h3",
+];
+const ICON_NO_LIST: &[&str] = &[
+    "M4 4.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0z",
+    "M4 11.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0z",
+    "M6.5 4.5h7.5",
+    "M6.5 11.5h7.5",
+    "M1.5 14.5 14.5 1.5",
+];
 const ICON_ZOOM_OUT: &[&str] = &[
     "M7 11.5A4.5 4.5 0 1 0 7 2.5a4.5 4.5 0 0 0 0 9z",
     "M10.5 10.5 14 14",
@@ -1423,6 +1660,29 @@ fn rbtn_toggle(
         >
             {svg_icon(icon)}
             <span class="lbl">{name}</span>
+        </button>
+    }
+    .into_any()
+}
+
+/// An icon-only ribbon command with live state (the alignment buttons, which Word draws as
+/// icons in a row): `aria-pressed` and a pressed face fed from the paragraph AT the caret.
+fn rbtn_toggle_icon(
+    name: &'static str,
+    icon: &'static [&'static str],
+    pressed: impl Fn() -> bool + Send + Copy + 'static,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> AnyView {
+    view! {
+        <button
+            class="rbtn icon-only"
+            class:pressed=move || pressed()
+            aria-pressed=move || pressed().to_string()
+            aria-label=name
+            title=name
+            on:click=on_click
+        >
+            {svg_icon(icon)}
         </button>
     }
     .into_any()
@@ -1797,9 +2057,15 @@ fn PageDom() -> impl IntoView {
                                 {group(
                                     "Paragraph",
                                     view! {
-                                        {rbtn_icon("Align left", ICON_ALIGN_LEFT, move |_| set_alignment(wo_ooxml::model::TextAlignment::Left))}
-                                        {rbtn_icon("Align centre", ICON_ALIGN_CENTER, move |_| set_alignment(wo_ooxml::model::TextAlignment::Center))}
-                                        {rbtn_icon("Align right", ICON_ALIGN_RIGHT, move |_| set_alignment(wo_ooxml::model::TextAlignment::Right))}
+                                        {rbtn_toggle_icon("Align left", ICON_ALIGN_LEFT, || caret_fmt().align == TextAlignment::Left, move |_| set_alignment(TextAlignment::Left))}
+                                        {rbtn_toggle_icon("Align centre", ICON_ALIGN_CENTER, || caret_fmt().align == TextAlignment::Center, move |_| set_alignment(TextAlignment::Center))}
+                                        {rbtn_toggle_icon("Align right", ICON_ALIGN_RIGHT, || caret_fmt().align == TextAlignment::Right, move |_| set_alignment(TextAlignment::Right))}
+                                        {rbtn_toggle_icon("Justify", ICON_ALIGN_JUSTIFY, || caret_fmt().align == TextAlignment::Both, move |_| set_alignment(TextAlignment::Both))}
+                                        {rbtn_toggle("Bullets", ICON_BULLETS, || caret_fmt().bullet, move |_| set_list(ListKind::Bullet))}
+                                        {rbtn_toggle("Numbering", ICON_NUMBERING, || caret_fmt().number, move |_| set_list(ListKind::Number))}
+                                        {rbtn_icon("No list", ICON_NO_LIST, move |_| list_off())}
+                                        {rbtn("Increase indent", ICON_INDENT_INCREASE, move |_| indent(1))}
+                                        {rbtn("Decrease indent", ICON_INDENT_DECREASE, move |_| indent(-1))}
                                     },
                                 )}
                             </div>

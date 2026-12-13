@@ -16,6 +16,15 @@ pub enum WrapMode {
     InFront,
 }
 
+/// The two list kinds the ribbon's Paragraph group offers. `SetList` resolves the kind to a
+/// numbering definition — an existing one of that kind, or one the engine creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    Bullet,
+    Number,
+}
+
 /// Run formatting attributes
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunAttrs {
@@ -134,6 +143,15 @@ pub enum DocOp {
         level: u8,
         num_id: u32,
     },
+    /// Make `para` an item of a `kind` list at `level`. The numbering definition comes from
+    /// [`DocModel::ensure_numbering`] (found in the document, or created in
+    /// `DocxBody::numbering`); `SetListLevel` stays the exact-id primitive whose `num_id: 0`
+    /// ends the list.
+    SetList {
+        para: usize,
+        list: ListKind,
+        level: u8,
+    },
     InsertSectionBreak {
         after_para: usize,
         cols: u8,
@@ -241,6 +259,7 @@ impl<'a> DocModel<'a> {
                 level,
                 num_id,
             } => self.list_apply_set_level(*para, *level, *num_id),
+            DocOp::SetList { para, list, level } => self.list_apply_set(*para, *list, *level),
             DocOp::InsertSectionBreak { after_para, cols } => {
                 self.section_apply_insert_break(*after_para, *cols)
             }
@@ -271,6 +290,7 @@ impl<'a> DocModel<'a> {
                 | DocOp::SetParagraphProps { .. }
                 | DocOp::FormatRun { .. }
                 | DocOp::SetListLevel { .. }
+                | DocOp::SetList { .. }
         );
         if !allowed {
             return Err(DocOpError::Invalid(
@@ -285,7 +305,11 @@ impl<'a> DocModel<'a> {
                 .ok_or(DocOpError::TableIndexOutOfRange(table, row, cell))?,
             _ => return Err(DocOpError::TableIndexOutOfRange(table, row, cell)),
         };
+        // The inner model sees the document's numbering definitions (a SetList inside a cell
+        // may create one); whatever it leaves behind is the document's afterwards.
+        let mut numbering = self.body.numbering.clone();
         let mut tmp = DocxBody::new();
+        tmp.numbering = numbering.take();
         tmp.blocks = std::mem::take(&mut tc.paragraphs)
             .into_iter()
             .map(DocxBlock::Paragraph)
@@ -299,6 +323,7 @@ impl<'a> DocModel<'a> {
                 _ => None,
             })
             .collect();
+        self.body.numbering = tmp.numbering;
         let inverse = res?;
         Ok(DocOp::InCell {
             table,
@@ -420,6 +445,64 @@ mod in_cell_tests {
         assert_eq!(cell_paras(&body, 0, 1), vec!["beta gamma"]);
         DocModel { body: &mut body }.apply(&inv1).unwrap();
         assert_eq!(cell_paras(&body, 0, 1), vec!["beta"]);
+    }
+
+    #[test]
+    fn in_cell_set_list_creates_the_definition_in_the_document() {
+        let mut body = body_with_table();
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::SetList {
+                    para: 0,
+                    list: ListKind::Bullet,
+                    level: 0,
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            inverse,
+            DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::SetListLevel {
+                    para: 0,
+                    level: 0,
+                    num_id: 0,
+                }),
+            }
+        );
+        let numbering = body
+            .numbering
+            .as_ref()
+            .expect("the definition lives in the document");
+        assert_eq!(numbering.nums.len(), 1);
+        assert_eq!(list_props(&body, 1, 0, 0), (Some(1), Some(0)));
+        // The body paragraph outside the cell is untouched.
+        assert_eq!(list_props(&body, 0, 0, 0), (None, None));
+
+        // Undo ends the list inside the cell; the definition stays (nothing depends on it).
+        DocModel { body: &mut body }.apply(&inverse).unwrap();
+        assert_eq!(list_props(&body, 1, 0, 0), (None, None));
+        assert_eq!(body.numbering.as_ref().unwrap().nums.len(), 1);
+    }
+
+    /// `(numId, ilvl)` of a paragraph: body (`cell` is `None`) or `[table, row, column]`.
+    fn list_props(
+        body: &DocxBody,
+        block: usize,
+        row: usize,
+        col: usize,
+    ) -> (Option<u32>, Option<u8>) {
+        let para = match &body.blocks[block] {
+            DocxBlock::Table(t) => &t.rows[row].cells[col].paragraphs[0],
+            DocxBlock::Paragraph(p) => p,
+            _ => panic!("expected a paragraph"),
+        };
+        (para.properties.num_id, para.properties.ilvl)
     }
 
     #[test]
