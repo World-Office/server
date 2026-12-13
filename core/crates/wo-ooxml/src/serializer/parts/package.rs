@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::serializer::OoxmlSerializer;
 
 use crate::serializer::escape_xml;
+use crate::serializer::parts::document::image_parts;
 
 /// True when the body carries a parsed (non-empty) numbering part — the
 /// P2-05 signal that numbering.xml must be emitted even when no body
@@ -134,6 +135,11 @@ impl OoxmlSerializer {
                 zip.start_file(&part.name, options)?;
                 zip.write_all(&part.bytes)?;
             }
+            // … and the image blocks' pictures (the parts `image_parts` names for them).
+            for part in image_parts(body) {
+                zip.start_file(&part.name, options)?;
+                zip.write_all(part.bytes)?;
+            }
         }
 
         // 4d-2. unmanaged-parts bag (P2-06): foreign parts the model does
@@ -253,10 +259,13 @@ impl OoxmlSerializer {
                     escape_xml(&ct)
                 ));
             }
+            let pictures = image_parts(body);
             let mut exts: Vec<&str> = body
                 .media
                 .iter()
-                .filter_map(|m| m.name.rsplit('.').next())
+                .map(|m| m.name.as_str())
+                .chain(pictures.iter().map(|p| p.name.as_str()))
+                .filter_map(|n| n.rsplit('.').next())
                 .filter(|e| e.len() <= 5 && e.len() > 1)
                 .collect();
             exts.sort_unstable();
@@ -342,6 +351,14 @@ impl OoxmlSerializer {
                     rel.rel_type,
                     escape_xml(&rel.target),
                     mode
+                ));
+            }
+            // The image blocks' pictures: one relationship each, to the part the zip carries.
+            for part in image_parts(body) {
+                extra.push_str(&format!(
+                    "\n  <Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{}\"/>",
+                    part.rid,
+                    part.name.strip_prefix("word/").unwrap_or(&part.name)
                 ));
             }
         }
