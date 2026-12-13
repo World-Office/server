@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Gate helper for the Word editor: build word-dom with trunk, serve dist/ on a random local port,
+# run one Playwright flow.
+#   usage:  bash apps/web/apps/word-dom/gate/common.sh apps/web/apps/word-dom/gate/<flow>.cjs
+# The flow receives the base URL as argv[1]; its exit code is the gate result. gate/flows.sh runs
+# every flow. This IS the done gate for Word (server/AGENTS.md "DONE MEANS USER OUTCOMES"): the
+# flows assert on the document and the DOM, never on #status.
+# Playwright comes from server/tests/node_modules (npm ci there; a worktree has none — set
+# WO_E2E_NODE_MODULES).
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+CRATE="$ROOT/apps/web/apps/word-dom"
+PROBE="$ROOT/$1"
+[ -f "$PROBE" ] || { echo "gate: flow not found: $1"; exit 2; }
+E2E_NM="${WO_E2E_NODE_MODULES:-$ROOT/tests/node_modules}"
+[ -d "$E2E_NM/@playwright/test" ] || { echo "gate: playwright not found at $E2E_NM (npm ci in server/tests, or set WO_E2E_NODE_MODULES)"; exit 2; }
+
+cd "$CRATE"
+LOG="$(mktemp)"
+if ! trunk build --release >"$LOG" 2>&1; then grep -E "^error|ERROR|error\[" -A6 "$LOG" | head -60; echo "gate: BUILD FAILED"; exit 1; fi
+WASM=$(ls dist/*_bg.wasm | head -1); JS=$(ls dist/*.js | head -1)
+printf 'gate: wasm %s B (%s B gzip)  js %s B\n' \
+  "$(stat -c%s "$WASM")" "$(gzip -9c "$WASM" | wc -c)" "$(stat -c%s "$JS")"
+
+# The flows edit REAL documents — the repo's own assets, no test-only binaries: the blank "new
+# document" template (write a letter) and the product demo with its table, image and styles.
+# They ride along in dist/, which is the served root, so a flow opens them by name.
+cp "$ROOT/assets/templates/new/en-US/new.docx" dist/letter.docx
+cp "$ROOT/assets/demo.docx" dist/demo.docx
+
+# A port nobody listens on (parallel gates must never share a server — that serves another
+# gate's dist). bash's /dev/tcp connect fails fast on a closed port.
+PORT=""
+for p in $(shuf -i 8700-8799); do
+  if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then PORT=$p; break; fi
+done
+[ -n "$PORT" ] || { echo "gate: no free port in 8700-8799"; exit 2; }
+python3 -m http.server "$PORT" --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+SRV=$!
+PROBE_PID=
+trap 'kill "$SRV" "${PROBE_PID:-$SRV}" 2>/dev/null || true' EXIT
+# A TERM/INT/HUP sent to THIS pid alone does not run the EXIT trap by default, and bash defers a
+# trap while a FOREGROUND child runs — so exit explicitly on the signal and wait in the background.
+trap 'exit 143' TERM INT HUP
+sleep 0.7
+# A flow that never exits must fail loudly, not hang the gate — and the human waiting on it.
+NODE_PATH="$E2E_NM" timeout -k 5 300 node "$PROBE" "http://127.0.0.1:$PORT/" &
+PROBE_PID=$!
+wait "$PROBE_PID" && rc=0 || rc=$?
+[ "$rc" -ne 124 ] || echo "gate: flow did not exit within 300s (browser.close() hang?) — killed"
+exit "$rc"

@@ -32,6 +32,7 @@ pub struct Caret {
 }
 
 /// A DOM selection mapped into the model.
+#[derive(Clone)]
 pub enum ModelRange {
     Within {
         target: Target,
@@ -452,15 +453,17 @@ pub fn selection_to_model(page: &Element) -> Option<ModelRange> {
     })
 }
 
-/// Place the caret at a model offset inside the page's paragraph `c.target`.
-pub fn caret_dom(page: &Element, c: Caret) {
+/// Select the model range `[start, end)` of paragraph `target` in the page — a caret when both
+/// ends are equal.
+pub fn sel_dom(page: &Element, target: Target, start: usize, end: usize) {
     let Some(doc) = page.owner_document() else {
         return;
     };
-    let Some(p) = find_p(page, c.target) else {
+    let Some(p) = find_p(page, target) else {
         return;
     };
-    let Some((node, off)) = dom_point(&p, c.offset) else {
+    let (Some((a_node, a_off)), Some((b_node, b_off))) = (dom_point(&p, start), dom_point(&p, end))
+    else {
         return;
     };
     let Ok(range) = doc.create_range() else {
@@ -469,10 +472,15 @@ pub fn caret_dom(page: &Element, c: Caret) {
     let Some(sel) = web_sys::window().and_then(|w| w.get_selection().ok().flatten()) else {
         return;
     };
-    let _ = range.set_start(&node, off as u32);
-    let _ = range.collapse();
+    let _ = range.set_start(&a_node, a_off as u32);
+    let _ = range.set_end(&b_node, b_off as u32);
     let _ = sel.remove_all_ranges();
     let _ = sel.add_range(&range);
+}
+
+/// Place the caret at a model offset inside the page's paragraph `c.target`.
+pub fn caret_dom(page: &Element, c: Caret) {
+    sel_dom(page, c.target, c.offset, c.offset);
 }
 
 fn find_p(page: &Element, target: Target) -> Option<Element> {

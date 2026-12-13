@@ -12,7 +12,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::{Element, HtmlElement};
 
 use dom::{
-    Caret, DomCtx, Target, caret_dom, caret_to_model, count_paras, get_para, reconcile_para,
+    Caret, DomCtx, ModelRange, Target, caret_dom, caret_to_model, count_paras, get_para,
+    reconcile_para, sel_dom, selection_to_model,
 };
 use wo_ooxml::OoxmlParser;
 use wo_ooxml::model::{DocxBody, OoxmlDocument};
@@ -22,12 +23,20 @@ use wo_ooxml_ops::{DocModel, DocOp, RunAttrs};
 /// `ribbon-leptos/tests/fixture/make-fixture.py`. Embedded so the spike boots offline.
 const FIXTURE_DOCX: &[u8] = include_bytes!("../../ribbon-leptos/tests/fixture/rich-fixture.docx");
 
+/// One history entry: the op that inverts the edit, and the selection the edit replaced. Undo
+/// brings that selection back — the letter flow caught the caret landing at the paragraph end
+/// after an undo instead of where the undone edit happened.
+struct Step {
+    inverse: DocOp,
+    before: Option<ModelRange>,
+}
+
 thread_local! {
     /// The model. Every `DocOp` goes through here; the DOM is rebuilt from it after each op.
     static BODY: RefCell<DocxBody> = RefCell::new(DocxBody::new());
-    /// Undo stack of inverse ops (the ops crate returns the inverse of every apply).
-    static UNDO: RefCell<Vec<DocOp>> = const { RefCell::new(Vec::new()) };
-    static REDO: RefCell<Vec<DocOp>> = const { RefCell::new(Vec::new()) };
+    /// History, newest last: `UNDO` inverts edits, `REDO` inverts undos.
+    static UNDO: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
+    static REDO: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
     static DOM: RefCell<DomCtx> = RefCell::new(DomCtx::default());
     /// The status line IS a Leptos signal — a plain thread_local String is invisible to the
     /// reactivity (the spike's 4th finding: the status never updated although every op ran).
@@ -138,6 +147,56 @@ fn restore_caret(c: Caret) {
     }
 }
 
+/// The selection as it is now, in model coordinates — taken BEFORE an edit changes the DOM.
+fn selection_before() -> Option<ModelRange> {
+    let page = DOM.with(|dom| dom.borrow().page.clone());
+    page.as_ref().and_then(selection_to_model)
+}
+
+/// Bring a remembered selection back. A selection across paragraphs is not restored (the
+/// format and paste paths act within one paragraph).
+fn restore_selection(sel: Option<ModelRange>) {
+    let page = DOM.with(|dom| dom.borrow().page.clone());
+    if let Some(page) = page
+        && let Some(ModelRange::Within { target, start, end }) = sel
+    {
+        sel_dom(&page, target, start, end);
+    }
+}
+
+/// An edit landed in the document: it can be undone, and redo starts anew.
+fn record(inverse: DocOp, before: Option<ModelRange>) {
+    UNDO.with(|u| u.borrow_mut().push(Step { inverse, before }));
+    REDO.with(|r| r.borrow_mut().clear());
+}
+
+/// Undo (`Ctrl+Z`) / redo (`Ctrl+Shift+Z`) — the keyboard and the toolbar share this path. The
+/// selection the undone edit replaced comes back; the selection it displaces is remembered for
+/// the way back.
+fn history(redo: bool) {
+    let displaced = selection_before();
+    let step = if redo {
+        REDO.with(|r| r.borrow_mut().pop())
+    } else {
+        UNDO.with(|u| u.borrow_mut().pop())
+    };
+    let Some(step) = step else {
+        return;
+    };
+    if let Ok(inverse) = apply(step.inverse) {
+        let back = Step {
+            inverse,
+            before: displaced,
+        };
+        if redo {
+            UNDO.with(|u| u.borrow_mut().push(back));
+        } else {
+            REDO.with(|r| r.borrow_mut().push(back));
+        }
+    }
+    restore_selection(step.before);
+}
+
 /// `beforeinput` — THE editing path. Every edit is intercepted, turned into a `DocOp`, and
 /// the browser's own DOM mutation is cancelled (`prevent_default`), so the DOM can never
 /// drift from the model. Exception: during an active IME composition (`compositionstart` ..
@@ -156,6 +215,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
         set_status("caret not in a block");
         return;
     };
+    let before = selection_before();
     let para = target_para(c.target);
     let mut merge_caret: Option<(Target, usize)> = None;
     let result = (|| -> Result<DocOp, String> {
@@ -263,8 +323,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
     })();
     match result {
         Ok(inverse) => {
-            UNDO.with(|u| u.borrow_mut().push(inverse));
-            REDO.with(|r| r.borrow_mut().clear());
+            record(inverse, before);
             // The model knows where the caret must be. NEVER read it back from the DOM here:
             // Chrome may still be holding its pre-event selection when this runs.
             let (target, new_offset) = match input_type.as_str() {
@@ -319,8 +378,14 @@ fn on_compositionend(ev: web_sys::CompositionEvent) {
     );
     match apply(op) {
         Ok(inv) => {
-            UNDO.with(|u| u.borrow_mut().push(inv));
-            REDO.with(|r| r.borrow_mut().clear());
+            record(
+                inv,
+                Some(ModelRange::Within {
+                    target: start.target,
+                    start: start.offset,
+                    end: start.offset,
+                }),
+            );
             restore_caret(Caret {
                 target: start.target,
                 offset: start.offset + text.chars().count(),
@@ -346,7 +411,6 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
     };
     let text = dt.get_data("text/plain").unwrap_or_default();
     let para = target_para(c.target);
-    let mut last = None;
     let mut offset = c.offset;
     for ch in text.chars() {
         match apply(wrap_op(
@@ -357,16 +421,21 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
                 text: ch.to_string(),
             },
         )) {
-            Ok(inv) => last = Some(inv),
+            // One history entry per character, like typing.
+            Ok(inv) => record(
+                inv,
+                Some(ModelRange::Within {
+                    target: c.target,
+                    start: offset,
+                    end: offset,
+                }),
+            ),
             Err(e) => {
                 set_status(e);
                 return;
             }
         }
         offset += 1;
-    }
-    if let Some(inv) = last {
-        UNDO.with(|u| u.borrow_mut().push(inv));
     }
     restore_caret(Caret {
         target: c.target,
@@ -387,6 +456,7 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
             let Some((s, e)) = selection_range(&c) else {
                 return;
             };
+            let before = selection_before();
             ev.prevent_default();
             let attrs = match key.as_str() {
                 "b" => RunAttrs {
@@ -412,8 +482,10 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
                     attrs,
                 },
             )) {
+                // Word keeps the selection after a format toggle.
                 Ok(inv) => {
-                    UNDO.with(|u| u.borrow_mut().push(inv));
+                    record(inv, before.clone());
+                    restore_selection(before);
                     set_status(key);
                 }
                 Err(e) => set_status(e),
@@ -421,17 +493,7 @@ fn on_keydown(ev: web_sys::KeyboardEvent) {
         }
         "z" => {
             ev.prevent_default();
-            if ev.shift_key() {
-                if let Some(op) = REDO.with(|r| r.borrow_mut().pop()) {
-                    if let Ok(inv) = apply(op) {
-                        UNDO.with(|u| u.borrow_mut().push(inv));
-                    }
-                }
-            } else if let Some(op) = UNDO.with(|u| u.borrow_mut().pop()) {
-                if let Ok(inv) = apply(op) {
-                    REDO.with(|r| r.borrow_mut().push(inv));
-                }
-            }
+            history(ev.shift_key());
         }
         _ => {}
     }
@@ -683,10 +745,11 @@ fn PageDom() -> impl IntoView {
         });
     });
     view! {
-        <header>
+        // The toolbar must not take the selection away from the page (standard editor trick).
+        <header on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()>
             <button on:click=move |_| { let _ = save_async(); }>"Save"</button>
-            <button on:click=move |_| { UNDO.with(|u| { if let Some(op) = u.borrow_mut().pop() { if let Ok(inv) = apply(op) { REDO.with(|r| r.borrow_mut().push(inv)); } } }); }>"Undo"</button>
-            <button on:click=move |_| { REDO.with(|r| { if let Some(op) = r.borrow_mut().pop() { if let Ok(inv) = apply(op) { UNDO.with(|u| u.borrow_mut().push(inv)); } } }); }>"Redo"</button>
+            <button on:click=move |_| history(false)>"Undo"</button>
+            <button on:click=move |_| history(true)>"Redo"</button>
             <span class="sep"></span>
             <button on:click=move |_| toggle_format(|r| r.bold, |b| RunAttrs { bold: Some(b), ..Default::default() })>"B"</button>
             <button on:click=move |_| toggle_format(|r| r.italic, |i| RunAttrs { italic: Some(i), ..Default::default() })>"I"</button>
@@ -707,6 +770,7 @@ fn toggle_format(is: fn(&wo_ooxml::model::DocxRun) -> bool, make: fn(bool) -> Ru
         return;
     };
     let body = BODY.with(|b| b.borrow().clone());
+    let before = selection_before();
     let attrs = make(!run_attr_at(&body, c.target, s, is));
     match apply(wrap_op(
         c.target,
@@ -718,7 +782,8 @@ fn toggle_format(is: fn(&wo_ooxml::model::DocxRun) -> bool, make: fn(bool) -> Ru
         },
     )) {
         Ok(inv) => {
-            UNDO.with(|u| u.borrow_mut().push(inv));
+            record(inv, before.clone());
+            restore_selection(before);
             set_status("format");
         }
         Err(e) => set_status(e),
@@ -806,7 +871,9 @@ fn App() -> impl IntoView {
     view! { <PageDom /> }
 }
 
-#[wasm_bindgen::prelude::wasm_bindgen]
+// `start`: opening the page must mount the editor. Trunk's generated snippet only runs the wasm
+// init; nobody calls into the module unless the module starts itself.
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn mount() {
     console_error_panic_hook::set_once();
     // `?doc=<url>` loads a document by URL; otherwise the embedded fixture.

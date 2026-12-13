@@ -1,0 +1,154 @@
+// Shared helpers for the word-dom gate flows — the binding done gate for Word (server/AGENTS.md,
+// "DONE MEANS USER OUTCOMES"). A flow asserts on the DOCUMENT (the model, and the file the Save
+// button produces, re-opened) and on the DOM — never on #status.
+const { chromium } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+
+// common.sh serves dist/ and runs the flow from the crate dir: cwd/dist is the served root, and
+// the wasm module is whatever .js trunk put there (its name is hashed).
+const DIST = path.join(process.cwd(), 'dist');
+const JS = fs.readdirSync(DIST).find((f) => f.endsWith('.js'));
+
+// Open the editor at `query` (e.g. '?doc=letter.docx' — the product's own boot path) and wait
+// until the page is mounted. Opening a URL must mount the editor by itself: a real page has no
+// console to call mount() from.
+async function open(url, query = '') {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.goto(url + query, { waitUntil: 'load' });
+  await page.waitForSelector('.page', { timeout: 20000 });
+  return { browser, page, errors, url, mod: url + JS };
+}
+
+// The wasm module's exported functions (wo_model, wo_caret, ...).
+const call = (ctx, fn, ...args) =>
+  ctx.page.evaluate(async ({ src, fn, args }) => (await import(src))[fn](...args), { src: ctx.mod, fn, args });
+
+const model = async (ctx) => JSON.parse(await call(ctx, 'wo_model'));
+
+const paraText = (p) => p.runs.map((r) => r.text).join('');
+
+// Text of every top-level paragraph, in document order.
+const bodyParas = (md) => md.blocks.filter((b) => b.kind === 'paragraph').map(paraText);
+
+// Text of one cell's paragraphs: `table` is the block index, as in the DOM's data-block.
+const cellParas = (md, table, row, cell) =>
+  md.blocks[table].rows[row].cells[cell].paragraphs.map(paraText);
+
+const domBodyParas = (page) =>
+  page.$$eval('.page > p[data-block]', (els) => els.map((e) => e.textContent.replace(/\u200B/g, '')));
+
+const domCellParas = (page, table, row, cell) =>
+  page.$$eval(
+    `.page > [data-block="${table}"] [data-cell="${row}:${cell}"] [data-cell-para]`,
+    (els) => els.map((e) => e.textContent.replace(/\u200B/g, '')),
+  );
+
+// What the user sees selected — independent of the model's own caret bookkeeping.
+const domSel = (page) =>
+  page.evaluate(() => {
+    const s = getSelection();
+    return { text: s.toString(), collapsed: s.isCollapsed };
+  });
+
+// Put the caret at a model offset of a top-level paragraph, the way a click would.
+async function placeCaret(page, block, offset) {
+  await page.focus('.page');
+  const ok = await page.evaluate(({ block, offset }) => {
+    const p = document.querySelector(`.page > [data-block="${block}"]`);
+    const tw = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let n;
+    let seen = 0;
+    while ((n = tw.nextNode())) {
+      if (n.parentElement.classList.contains('marker')) continue;
+      const len = n.data.replace(/\u200B/g, '').length;
+      if (seen + len >= offset) {
+        const domOff = offset - seen + (n.data[0] === '\u200B' ? 1 : 0);
+        const r = document.createRange();
+        r.setStart(n, domOff);
+        r.collapse(true);
+        const s = getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+        return true;
+      }
+      seen += len;
+    }
+    // An empty paragraph may have no text node at all: the caret goes into the <p> itself,
+    // which is what a click there does.
+    const r = document.createRange();
+    r.setStart(p, 0);
+    r.collapse(true);
+    const s = getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    return true;
+  }, { block, offset });
+  if (!ok) throw new Error(`placeCaret: no paragraph ${block}`);
+}
+
+const type = (page, text) => page.keyboard.type(text);
+const press = (page, key) => page.keyboard.press(key);
+
+// Click the real Save button, keep the downloaded file in the served root under `name`, and
+// re-open it the way a user would (the ?doc= boot path).
+async function saveAndReopen(ctx, name) {
+  const [download] = await Promise.all([
+    ctx.page.waitForEvent('download'),
+    ctx.page.click('header button:has-text("Save")'),
+  ]);
+  const file = path.join(DIST, name);
+  await download.saveAs(file);
+  await ctx.page.goto(`${ctx.url}?doc=${name}`, { waitUntil: 'load' });
+  await ctx.page.waitForSelector('.page > p[data-block]', { timeout: 20000 });
+  return fs.readFileSync(file);
+}
+
+function checks(label) {
+  let failed = 0;
+  return {
+    check(name, ok, detail) {
+      console.log(`${ok ? 'PASS' : 'FAIL'} ${label}: ${name}${detail ? ' — ' + detail : ''}`);
+      if (!ok) failed++;
+    },
+    async close(ctx) {
+      if (ctx) {
+        this.check('no page errors', ctx.errors.length === 0, ctx.errors.join(' | '));
+        await ctx.browser.close();
+      }
+      console.log(failed ? `FLOW ${label}: ${failed} FAILED` : `FLOW ${label}: OK`);
+      return failed ? 1 : 0;
+    },
+  };
+}
+
+async function run(label, query, flow) {
+  // The flow's exit code IS the gate result (common.sh reports it): never leave it at 0 on failure.
+  try {
+    const c = checks(label);
+    let ctx;
+    try {
+      ctx = await open(process.argv[2], query);
+    } catch (e) {
+      c.check('opening the URL mounts the editor', false, e.message.split('\n')[0]);
+      process.exitCode = await c.close(undefined);
+      return;
+    }
+    try {
+      await flow(ctx, c.check);
+    } catch (e) {
+      c.check('flow ran to the end', false, e.message.split('\n')[0]);
+    }
+    process.exitCode = await c.close(ctx);
+  } catch (e) {
+    console.log(`FAIL ${label}: harness crashed — ${e.message.split('\n')[0]}`);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { DIST, open, call, model, paraText, bodyParas, cellParas, domBodyParas, domCellParas, domSel, placeCaret, type, press, saveAndReopen, run };
