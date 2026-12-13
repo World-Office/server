@@ -1926,6 +1926,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wo-html"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wo-common",
+]
+
+[[package]]
 name = "wo-ooxml"
 version = "0.1.0"
 dependencies = [
@@ -1963,6 +1975,7 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "wo-common",
+ "wo-html",
  "wo-ooxml",
  "wo-ooxml-ops",
  "zip",
