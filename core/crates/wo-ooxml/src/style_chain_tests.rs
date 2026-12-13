@@ -550,3 +550,52 @@ fn serializer_builtin_styles_xml_resolves() {
         .unwrap();
     assert_eq!(normal.style_id, "Normal");
 }
+
+// --- parse_docx_styles: the styles part straight from the package bytes -----------
+
+#[test]
+fn parse_docx_styles_reads_the_package_styles_part() {
+    // A serialized package: its styles part is read back exactly as `parse_styles` does
+    // through the archive — the template's Heading1 resolves from the bytes alone.
+    let doc = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".to_string(),
+        content_types: vec![],
+        main_part: Some("word/document.xml".to_string()),
+        shared_strings: vec![],
+        part_count: 1,
+        core_properties: CoreProperties::default(),
+        docx_body: Some(DocxBody::default()),
+        relationships: Vec::new(),
+        xlsx_workbook: None,
+    };
+    let bytes = OoxmlSerializer::new().serialize(&doc).unwrap();
+    let styles = OoxmlParser::new()
+        .parse_docx_styles(&bytes)
+        .unwrap()
+        .expect("the package carries word/styles.xml");
+    let chain = styles.resolve_paragraph_chain(Some("Heading1"), None);
+    assert_eq!(chain.run_properties.bold, Some(true));
+    assert_eq!(chain.run_properties.font_size, Some(36));
+    assert!(!chain.missing);
+
+    // A package without a styles part has none: `None`, never an error.
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<w:document/>").unwrap();
+        zip.finish().unwrap();
+    }
+    assert!(OoxmlParser::new()
+        .parse_docx_styles(&buf)
+        .unwrap()
+        .is_none());
+
+    // Not a package at all: a parse error, the parser's own shape.
+    assert!(OoxmlParser::new().parse_docx_styles(b"not a zip").is_err());
+}

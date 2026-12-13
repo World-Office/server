@@ -84,6 +84,14 @@ pub enum DocOp {
         para: usize,
         props: DocxParagraphProperties,
     },
+    /// Make `para` a paragraph of the style `style_id` names (`w:pStyle`). `None` is the
+    /// document's default style — Word's "Normal" — which OOXML writes as no `w:pStyle` at
+    /// all. The paragraph keeps its own properties (alignment, indents, numbering); the
+    /// inverse names the style the paragraph had.
+    SetParagraphStyle {
+        para: usize,
+        style_id: Option<String>,
+    },
     FormatRun {
         para: usize,
         start_char: usize,
@@ -212,6 +220,9 @@ impl<'a> DocModel<'a> {
             DocOp::SetParagraphProps { para, props } => {
                 self.apply_set_paragraph_props(*para, props.clone())
             }
+            DocOp::SetParagraphStyle { para, style_id } => {
+                self.apply_set_paragraph_style(*para, style_id.clone())
+            }
             DocOp::FormatRun {
                 para,
                 start_char,
@@ -288,6 +299,7 @@ impl<'a> DocModel<'a> {
                 | DocOp::InsertParagraph { .. }
                 | DocOp::DeleteParagraph { .. }
                 | DocOp::SetParagraphProps { .. }
+                | DocOp::SetParagraphStyle { .. }
                 | DocOp::FormatRun { .. }
                 | DocOp::SetListLevel { .. }
                 | DocOp::SetList { .. }
@@ -556,5 +568,76 @@ mod in_cell_tests {
             }),
             Err(DocOpError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn in_cell_set_paragraph_style_roundtrip() {
+        let mut body = body_with_table();
+        let mut styled = DocxParagraph {
+            runs: vec![DocxRun {
+                text: "cell".into(),
+                ..Default::default()
+            }],
+            style_id: Some("Heading2".into()),
+            ..Default::default()
+        };
+        styled.raw_ppr =
+            Some("<w:pPr><w:pStyle w:val=\"Heading2\"/><w:jc w:val=\"left\"/></w:pPr>".into());
+        let DocxBlock::Table(t) = &mut body.blocks[1] else {
+            panic!("expected table");
+        };
+        t.rows[0].cells[0].paragraphs[0] = styled;
+        let inverse = DocModel { body: &mut body }
+            .apply(&DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::SetParagraphStyle {
+                    para: 0,
+                    style_id: None,
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            inverse,
+            DocOp::InCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                op: Box::new(DocOp::SetParagraphStyle {
+                    para: 0,
+                    style_id: Some("Heading2".into()),
+                }),
+            }
+        );
+        let cell_style = |body: &DocxBody| match &body.blocks[1] {
+            DocxBlock::Table(t) => (
+                t.rows[0].cells[0].paragraphs[0].style_id.clone(),
+                t.rows[0].cells[0].paragraphs[0].raw_ppr.clone(),
+            ),
+            _ => panic!("expected table"),
+        };
+        // Normal inside the cell: the verbatim pPr lost only its w:pStyle; the other cell
+        // and the body paragraph are untouched.
+        assert_eq!(
+            cell_style(&body),
+            (None, Some("<w:pPr><w:jc w:val=\"left\"/></w:pPr>".into()))
+        );
+        assert_eq!(cell_paras(&body, 0, 1), vec!["beta"]);
+        assert_eq!(style_of_body(&body, 0), None);
+        // Undo brings the style (and its w:pStyle) back.
+        DocModel { body: &mut body }.apply(&inverse).unwrap();
+        assert_eq!(cell_style(&body).0.as_deref(), Some("Heading2"));
+        assert!(cell_style(&body)
+            .1
+            .unwrap()
+            .contains("<w:pStyle w:val=\"Heading2\"/>"));
+    }
+
+    fn style_of_body(body: &DocxBody, block: usize) -> Option<String> {
+        match &body.blocks[block] {
+            DocxBlock::Paragraph(p) => p.style_id.clone(),
+            _ => panic!("expected a paragraph"),
+        }
     }
 }

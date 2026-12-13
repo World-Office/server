@@ -9,6 +9,18 @@ use crate::model::*;
 use crate::parser::OoxmlParser;
 
 impl OoxmlParser {
+    /// The style definitions of a DOCX package, read straight from its bytes — for a
+    /// consumer that keeps only the body (a `DocxBody` carries no styles) and still needs
+    /// the document's own look. `None` when the package has no `word/styles.xml`.
+    pub fn parse_docx_styles(&self, data: &[u8]) -> Result<Option<DocxStyles>> {
+        let cursor = Cursor::new(data);
+        let mut archive = zip::ZipArchive::new(cursor).map_err(|e| CoreError::Parse {
+            format: "ooxml".into(),
+            message: format!("Invalid ZIP: {}", e),
+        })?;
+        self.parse_styles(&mut archive)
+    }
+
     /// Parse styles from word/styles.xml.
     pub fn parse_styles(
         &self,
