@@ -292,10 +292,10 @@ fn run_node(doc: &DomDocument, run: &DocxRun) -> Node {
         if !run.text.is_empty() {
             el.append_child(&doc.create_text_node(&run.text)).ok();
         }
-        if run.image_rid.is_some() {
-            if let Some(img) = image_for_run(run) {
-                el.append_child(&img).ok();
-            }
+        if run.image_rid.is_some()
+            && let Some(img) = image_for_run(run)
+        {
+            el.append_child(&img).ok();
         }
         el.dyn_into::<Node>().unwrap()
     }
@@ -515,42 +515,39 @@ fn ancestor_target(mut node: Node, page: &Element) -> Option<(Target, Element)> 
     let mut cell_para: Option<(usize, Element)> = None;
     let mut cell_rc: Option<(usize, usize)> = None;
     loop {
-        if node.node_type() == Node::ELEMENT_NODE {
-            if let Some(el) = node.dyn_ref::<Element>() {
-                if cell_para.is_none() {
-                    if let Some(pi) = el
-                        .get_attribute("data-cell-para")
-                        .and_then(|s| s.parse().ok())
-                    {
-                        cell_para = Some((pi, el.clone()));
-                    }
+        if node.node_type() == Node::ELEMENT_NODE
+            && let Some(el) = node.dyn_ref::<Element>()
+        {
+            if cell_para.is_none()
+                && let Some(pi) = el
+                    .get_attribute("data-cell-para")
+                    .and_then(|s| s.parse().ok())
+            {
+                cell_para = Some((pi, el.clone()));
+            }
+            if cell_rc.is_none()
+                && let Some(rc) = el.get_attribute("data-cell")
+                && let Some((r, c)) = rc.split_once(':')
+                && let (Ok(r), Ok(c)) = (r.parse(), c.parse())
+            {
+                cell_rc = Some((r, c));
+            }
+            if let Some(block) = el.get_attribute("data-block").and_then(|s| s.parse().ok()) {
+                if let (Some((para, pe)), Some((row, cell))) = (cell_para, cell_rc) {
+                    return Some((
+                        Target::Cell {
+                            table: block,
+                            row,
+                            cell,
+                            para,
+                        },
+                        pe,
+                    ));
                 }
-                if cell_rc.is_none() {
-                    if let Some(rc) = el.get_attribute("data-cell") {
-                        if let Some((r, c)) = rc.split_once(':') {
-                            if let (Ok(r), Ok(c)) = (r.parse(), c.parse()) {
-                                cell_rc = Some((r, c));
-                            }
-                        }
-                    }
-                }
-                if let Some(block) = el.get_attribute("data-block").and_then(|s| s.parse().ok()) {
-                    if let (Some((para, pe)), Some((row, cell))) = (cell_para, cell_rc) {
-                        return Some((
-                            Target::Cell {
-                                table: block,
-                                row,
-                                cell,
-                                para,
-                            },
-                            pe,
-                        ));
-                    }
-                    return Some((Target::Body(block), el.clone()));
-                }
-                if el.is_same_node(Some(page)) {
-                    return None;
-                }
+                return Some((Target::Body(block), el.clone()));
+            }
+            if el.is_same_node(Some(page)) {
+                return None;
             }
         }
         node = node.parent_node()?;

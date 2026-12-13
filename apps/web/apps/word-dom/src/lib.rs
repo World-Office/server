@@ -284,9 +284,8 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                 // One op per character keeps undo granular and mirrors the engine's own path.
                 // The offset ADVANCES with each char — inserting every char at the caret the
                 // event started with reverses multi-char insertions (the spike's 3rd finding).
-                let mut offset = c.offset;
                 let mut last = None;
-                for ch in text.chars() {
+                for (offset, ch) in (c.offset..).zip(text.chars()) {
                     last = Some(apply(wrap_op(
                         c.target,
                         DocOp::InsertText {
@@ -295,7 +294,6 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                             text: ch.to_string(),
                         },
                     ))?);
-                    offset += 1;
                 }
                 last.ok_or_else(|| "insertText without data".to_string())
             }
@@ -331,10 +329,10 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                     merge_caret = Some((prev, para_len(prev)));
                     apply(wrap_op(c.target, DocOp::MergeWithPrevious { para }))
                 } else {
-                    return Err(match c.target {
+                    Err(match c.target {
                         Target::Body(_) => "delete at document start".into(),
                         Target::Cell { .. } => "delete at cell start".into(),
-                    });
+                    })
                 }
             }
             "deleteContentForward" => {
@@ -349,7 +347,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
                         },
                     ))
                 } else {
-                    return Err("delete at paragraph end".into());
+                    Err("delete at paragraph end".into())
                 }
             }
             "deleteWordBackward" => {
@@ -377,7 +375,7 @@ fn on_beforeinput(ev: web_sys::InputEvent) {
             // Everything else (historyUndo/Redo, formatBold…) is handled by the keydown
             // interceptor or deliberately left to the browser's native behaviour in the
             // spike; `insertFromPaste` is the `paste` event, not here.
-            other => return Err(format!("unhandled beforeinput {other}")),
+            other => Err(format!("unhandled beforeinput {other}")),
         }
     })();
     match result {
@@ -746,7 +744,6 @@ async fn fetch(url: &str, method: &str, body: &[u8]) -> Result<web_sys::Response
         .unwrap()
         .fetch_with_request(&req)
         .await
-        .map(JsValue::from)
         .map(|v| v.unchecked_into())
 }
 
@@ -761,13 +758,13 @@ fn download(name: &str, bytes: &[u8]) {
     let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
         return;
     };
-    if let Some(doc) = w.document() {
-        if let Ok(a) = doc.create_element("a") {
-            let _ = a.set_attribute("href", &url);
-            let _ = a.set_attribute("download", name);
-            if let Some(h) = a.dyn_ref::<HtmlElement>() {
-                h.click();
-            }
+    if let Some(doc) = w.document()
+        && let Ok(a) = doc.create_element("a")
+    {
+        let _ = a.set_attribute("href", &url);
+        let _ = a.set_attribute("download", name);
+        if let Some(h) = a.dyn_ref::<HtmlElement>() {
+            h.click();
         }
     }
     let _ = web_sys::Url::revoke_object_url(&url);
@@ -833,7 +830,7 @@ fn PageDom() -> impl IntoView {
     view! {
         // The toolbar must not take the selection away from the page (standard editor trick).
         <header on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()>
-            <button on:click=move |_| { let _ = save_async(); }>"Save"</button>
+            <button on:click=move |_| { save_async(); }>"Save"</button>
             <button on:click=move |_| history(false)>"Undo"</button>
             <button on:click=move |_| history(true)>"Redo"</button>
             <span class="sep"></span>
