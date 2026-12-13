@@ -10,6 +10,7 @@ pub mod list;
 pub mod model;
 pub mod ops;
 pub mod paragraph;
+pub mod paste;
 pub mod section;
 pub mod table;
 pub mod text;
@@ -22,3 +23,4 @@ pub use ops::{
     DocModel, DocOp, DocOpError, ListKind, MarginPreset, Orientation, PageSetup, PaperSize,
     RunAttrs, WrapMode, PAGE_BREAK,
 };
+pub use paste::{PasteParagraph, PastePlan, PasteRun, RichPaste};

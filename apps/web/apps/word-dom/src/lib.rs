@@ -4,12 +4,14 @@
 //! (never re-rendered wholesale), so the caret survives every keystroke — the kill criterion.
 
 mod dom;
+pub mod html_paste;
 
 use std::cell::{Cell, RefCell};
 
+use js_sys::Array;
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
-use web_sys::{Element, HtmlElement};
+use web_sys::{Blob, ClipboardItem, Element, HtmlElement};
 
 use dom::{
     Caret, DomCtx, ModelRange, Target, caret_dom, caret_range, caret_to_model, count_paras,
@@ -25,6 +27,9 @@ use wo_ooxml_ops::{
     DocModel, DocOp, ListKind, MarginPreset, Orientation, PageSetup, PaperSize, RunAttrs, WrapMode,
 };
 use wo_ooxml_ops::{LINK_COLOR, next_comment_id, next_link_id};
+
+use crate::html_paste::rich_or_plain;
+use wo_ooxml_ops::paste::paste_ops;
 
 /// Word's indent step for Increase / Decrease indent on a plain paragraph: half an inch.
 const INDENT_STEP_TWIPS: i32 = 720;
@@ -231,6 +236,25 @@ fn wrap_op(target: Target, op: DocOp) -> DocOp {
             row,
             cell,
             op: Box::new(op),
+        },
+    }
+}
+
+/// The paragraph `n` further down than `target` — a cell's paragraph inside the cell, a body
+/// paragraph in the body.
+fn para_plus(target: Target, n: usize) -> Target {
+    match target {
+        Target::Body(i) => Target::Body(i + n),
+        Target::Cell {
+            table,
+            row,
+            cell,
+            para,
+        } => Target::Cell {
+            table,
+            row,
+            cell,
+            para: para + n,
         },
     }
 }
@@ -757,8 +781,8 @@ fn on_compositionend(ev: web_sys::CompositionEvent) {
     }
 }
 
-/// `paste` — rich HTML through `wo-html` → `HtmlToDocxConverter` is the day-2 target; the
-/// spike takes `text/plain` (and keeps the HTML path visible for the follow-up).
+/// `paste` — the clipboard's `text/html` when it has any (a web page, Word: `paste_rich`,
+/// one history entry), else `text/plain` as it is.
 fn on_paste(ev: web_sys::ClipboardEvent) {
     ev.prevent_default();
     let Some(c) = model_caret() else { return };
@@ -769,13 +793,22 @@ fn on_paste(ev: web_sys::ClipboardEvent) {
         .get_data("text/plain")
         .unwrap_or_default()
         .replace('\r', "");
-    paste_plain(c, text);
+    let html = dt
+        .get_data("text/html")
+        .ok()
+        .filter(|h| !h.trim().is_empty());
+    paste_rich(c, html.as_deref(), &text);
 }
 
-/// Insert pasted text at `c` over the model: one op per character (one history entry, like
-/// typing), a new paragraph per `\n`. Shared by the browser's `paste` event and the ribbon's
-/// Paste button — one path, one behaviour.
-fn paste_plain(c: Caret, text: String) {
+/// Paste: the clipboard's HTML read through `wo-html` (`html_paste`) into paragraphs — or,
+/// when there is no HTML with text, its plain text — planned by the engine (`paste_ops`) and
+/// applied as ONE history entry, so one Ctrl+Z takes the whole paste back, formatting, lists,
+/// links and paragraphs alike. One path for the browser's paste event and the ribbon's Paste.
+fn paste_rich(c: Caret, html: Option<&str>, text: &str) {
+    let paste = rich_or_plain(html, text);
+    if paste.paragraphs.is_empty() {
+        return;
+    }
     let mut c = c;
     match replace_selection(&selection_before(), &c) {
         Ok(Some(at)) => c.offset = at,
@@ -785,48 +818,39 @@ fn paste_plain(c: Caret, text: String) {
             return;
         }
     }
-    let mut target = c.target;
-    let mut offset = c.offset;
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            // A line break in pasted text starts a new paragraph, as in Word — never a raw
-            // newline inside a run.
-            match apply(wrap_op(
-                target,
-                DocOp::SplitParagraph {
-                    para: target_para(target),
-                    char: offset,
-                },
-            )) {
-                Ok(inv) => record(inv, Some(caret_range(Caret { target, offset }))),
-                Err(e) => {
-                    set_status(e);
-                    return;
-                }
-            }
-            target = next_para(target);
-            offset = 0;
+    // The paragraph at the caret and the document's link relationships: a link to an address
+    // the document knows reuses that relationship (a cell's paragraphs paste the same way —
+    // `InCell` carries the relationships along).
+    let body = BODY.with(|b| b.borrow().clone());
+    let dest = get_para(&body, c.target).cloned();
+    let rels = body.hyperlink_rels.clone();
+    let Some(dest) = dest else { return };
+    let plan = match paste_ops(&dest, target_para(c.target), c.offset, &paste, &rels) {
+        Ok(plan) => plan,
+        Err(e) => {
+            set_status(e.to_string());
+            return;
         }
-        for ch in line.chars() {
-            match apply(wrap_op(
-                target,
-                DocOp::InsertText {
-                    para: target_para(target),
-                    char: offset,
-                    text: ch.to_string(),
-                },
-            )) {
-                // One history entry per character, like typing.
-                Ok(inv) => record(inv, Some(caret_range(Caret { target, offset }))),
-                Err(e) => {
-                    set_status(e);
-                    return;
-                }
+    };
+    let before = Some(caret_range(c));
+    let mut inverses = Vec::with_capacity(plan.ops.len());
+    for op in &plan.ops {
+        match apply(wrap_op(c.target, op.clone())) {
+            Ok(inverse) => inverses.push(inverse),
+            Err(e) => {
+                // What landed is one history entry too, so Undo takes it back as one step.
+                record_many(std::mem::take(&mut inverses), before.clone());
+                set_status(e);
+                return;
             }
-            offset += 1;
         }
     }
-    restore_caret(Caret { target, offset });
+    record_many(inverses, before);
+    // The plan's caret is relative to the paragraph at the caret.
+    restore_caret(Caret {
+        target: para_plus(c.target, plan.caret.0 - target_para(c.target)),
+        offset: plan.caret.1,
+    });
     set_status("paste");
 }
 
@@ -2091,13 +2115,21 @@ fn copy_selection(cut: bool) {
     });
 }
 
-/// Paste from the clipboard through the same op path as the browser's paste event.
+/// Paste from the clipboard through the same op path as the browser's paste event: the
+/// HTML the async clipboard hands over when there is any (read first: a second `read` after
+/// `read_text` asks the user again in Chrome), else the text.
 fn paste_clipboard() {
     let Some(cb) = web_sys::window().map(|w| w.navigator().clipboard()) else {
         set_status("clipboard unavailable");
         return;
     };
+    // The caret is read before the first `await`: the promise resolves after the click.
+    let caret = model_caret();
     wasm_bindgen_futures::spawn_local(async move {
+        let html = match wasm_bindgen_futures::JsFuture::from(cb.read()).await {
+            Ok(items) => read_html_item(items).await,
+            Err(_) => None,
+        };
         let text = match wasm_bindgen_futures::JsFuture::from(cb.read_text()).await {
             Ok(v) => v.as_string().unwrap_or_default(),
             Err(e) => {
@@ -2105,10 +2137,36 @@ fn paste_clipboard() {
                 return;
             }
         };
-        if let Some(c) = model_caret() {
-            paste_plain(c, text.replace('\r', ""));
+        if let Some(c) = caret {
+            paste_rich(c, html.as_deref(), &text.replace('\r', ""));
         }
     });
+}
+
+/// The `text/html` of the first item the async clipboard read, when it carries any.
+async fn read_html_item(items: JsValue) -> Option<String> {
+    let item = items
+        .dyn_into::<Array>()
+        .ok()?
+        .get(0)
+        .dyn_into::<ClipboardItem>()
+        .ok()?;
+    let has_html = item
+        .types()
+        .iter()
+        .any(|t| t.as_string().as_deref() == Some("text/html"));
+    if !has_html {
+        return None;
+    }
+    let blob = wasm_bindgen_futures::JsFuture::from(item.get_type("text/html"))
+        .await
+        .ok()?
+        .dyn_into::<Blob>()
+        .ok()?;
+    let text = wasm_bindgen_futures::JsFuture::from(blob.text())
+        .await
+        .ok()?;
+    text.as_string()
 }
 
 /// The hidden `<input type=file>`'s change: open the picked .docx the same way a `?doc=` boot
