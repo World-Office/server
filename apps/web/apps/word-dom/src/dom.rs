@@ -390,18 +390,23 @@ pub fn reconcile_para(dom: &mut DomCtx, body: &DocxBody) {
         };
         // Compare the run SIGNATURE (text AND formatting), not just the text: a FormatRun
         // changes no text, and a text-only comparison left the DOM showing the old style
-        // (the spike's 6th finding).
-        let want = p
-            .runs
-            .iter()
-            .map(run_signature)
-            .collect::<Vec<_>>()
-            .join("|");
+        // (the spike's 6th finding). Paragraph properties (alignment, indents, spacing) are
+        // part of what a person sees — a SetParagraphProps must re-render them too.
+        let want = format!(
+            "{:?}|{}",
+            p.properties,
+            p.runs
+                .iter()
+                .map(run_signature)
+                .collect::<Vec<_>>()
+                .join("|")
+        );
         if el.get_attribute("data-sig").as_deref() == Some(want.as_str()) {
             continue;
         }
         el.set_attribute("data-sig", &want).ok();
         el.set_inner_html("");
+        apply_para_css(&el, &p.properties);
         let doc = web_sys::window().unwrap().document().unwrap();
         for run in &p.runs {
             el.append_child(&run_node(&doc, run)).ok();

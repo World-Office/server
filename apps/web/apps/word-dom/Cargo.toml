@@ -26,7 +26,8 @@ web-sys = { version = "0.3", features = [
   "Selection", "Range", "Text", "Event", "EventTarget", "InputEvent",
   "CompositionEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
   "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
-  "DomRect", "HtmlImageElement",
+  "DomRect", "HtmlImageElement", "HtmlInputElement", "FileList", "File",
+  "Navigator", "Clipboard",
 ] }
 console_error_panic_hook = "0.1"
 wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
