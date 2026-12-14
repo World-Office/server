@@ -1,0 +1,224 @@
+# .github/workflows/word-dom-gate.yml
+#
+# word-dom's quality net: its unit tests and its 22 browser flows, in a pipeline.
+#
+# Until this file existed word-dom (apps/web/apps/word-dom — the 6th editor, a
+# contenteditable semantic-DOM Word editor on wo-ooxml-ops) was wired into NOTHING:
+# 0 files under .github/ referenced it. CI's `cargo test --workspace` never ran an
+# app's unit tests (apps/ are each their own trunk workspace, not root members), and
+# its 22 flows — gate/<flow>.cjs judged against gate/<flow>.labels by gate/accept.sh
+# — had never run in CI at all (measured 2026-12-14, word-dom wiring 2/4, base
+# leptos-port 9107f08c5). A word-dom regression could not fail anything.
+#
+# Why a new workflow and not a job in ci.yml: ci.yml fires on pushes to main and on
+# PRs only, while the branch that matters is leptos-port (every push to it deploys
+# prod) — widening ci.yml's triggers would change when ALL of its jobs run. This file
+# mirrors wopi-e2e.yml (pushes to main + leptos-port, PRs, manual) with its own
+# triggers, scoped by paths to what can break word-dom — the app, its engines, the
+# flows' fixtures, the toolchain and the Playwright lock — so a docs-only push does
+# not pay for a browser gate. Any push outside those paths cannot change what the
+# gate measures.
+#
+# Why NOT on the deploy path (deploy-legion.yml): a break must be visible on the push
+# that causes it, and the gate must not queue behind — or block — the prod deploy
+# cycle (self-hosted legion runner, concurrency group legion-prod). word-dom is not
+# deployed yet either (tests/parity/make-editor-ui.sh stages only the five older
+# editors). At the measured cost below the FULL run is cheap enough for every push,
+# so no flow is deferred and none is excluded.
+#
+# Measured runtime (legion, word-dom at 9107f08c5 + the common.sh server fix):
+#   cold `trunk build --release`   62 s (opt-level z + lto, wasm 2068480 B / 808207 B gz)
+#   `accept.sh --all`             107 s for 22/22 flows OK — 4–6 s per flow (incremental
+#                                 trunk build + Playwright run against a local server)
+#   `cargo test` (unit)            40 s cold compile on the host target, 28 tests in 5 binaries
+# On a hosted runner expect roughly 2–3x (fewer cores, no warm caches); the split is
+# therefore NOT unit-per-push / flows-on-deploy but two parallel jobs per push, each
+# well inside its timeout, with rust-cache on the trunk target dir so the second run
+# pays neither the cold wasm compile nor trunk's tool downloads.
+#
+# Why the hosted runner (ubuntu-24.04 — Playwright ships no Chromium for
+# ubuntu-latest 26.04, the same pin as wopi-e2e.yml) and not [self-hosted, legion]:
+# the gate is self-contained — trunk + the wasm32 target + Playwright from tests/
+# (npm ci; the flows read it through WO_E2E_NODE_MODULES) — so it does not depend on
+# the legion box's /tmp/wo-pw, its rustup targets, or its bare-python3 shim (the
+# broken shim that kept this suite dead for days; gate/common.sh now launches its
+# server with /usr/bin/python3 and exits 2, loudly, when nothing answers).
+#
+# Flows with a measured environment dependency (declared, none excluded): gui and
+# ribbon measure the ribbon's fit at 1280 px and 640 px in real pixels, which depends
+# on the font the runner picks for `system-ui, sans-serif` (legion: DejaVu Sans, ~28
+# px spare at 1280). `playwright install --with-deps` installs the standard Linux font
+# set; should those two fit checks flip on the runner, the fix is to pin the fonts the
+# manifest was measured with — never to loosen gate/*.labels.
+
+name: word-dom gate (unit tests + 22 browser flows)
+
+on:
+  # The same path list twice (push, pull_request): GitHub's workflow parser takes no
+  # YAML anchors/aliases, and duplicating eleven lines is cheaper than a red workflow.
+  push:
+    branches: [main, leptos-port]
+    paths:
+      - 'apps/web/apps/word-dom/**'
+      - 'core/crates/wo-ooxml/**'
+      - 'core/crates/wo-ooxml-ops/**'
+      - 'core/crates/wo-html/**'
+      - 'core/crates/wo-common/**'
+      - 'assets/demo.docx'
+      - 'assets/templates/new/en-US/new.docx'
+      - 'apps/web/apps/ribbon-leptos/tests/fixture/rich-fixture.docx'
+      - 'rust-toolchain.toml'
+      - 'tests/package.json'
+      - 'tests/package-lock.json'
+      - '.github/workflows/word-dom-gate.yml'
+  pull_request:
+    paths:
+      - 'apps/web/apps/word-dom/**'
+      - 'core/crates/wo-ooxml/**'
+      - 'core/crates/wo-ooxml-ops/**'
+      - 'core/crates/wo-html/**'
+      - 'core/crates/wo-common/**'
+      - 'assets/demo.docx'
+      - 'assets/templates/new/en-US/new.docx'
+      - 'apps/web/apps/ribbon-leptos/tests/fixture/rich-fixture.docx'
+      - 'rust-toolchain.toml'
+      - 'tests/package.json'
+      - 'tests/package-lock.json'
+      - '.github/workflows/word-dom-gate.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # word-dom's own workspace: lib unit tests + tests/{html_paste,model_roundtrip,roundtrip}.
+  # CI's `cargo test --workspace` at the root cannot see any of it — the crate is not a
+  # member (deliberately: its leptos/wasm lock must never churn the server lockfile).
+  # --locked: the committed Cargo.lock is the contract; a Cargo.toml edit without its
+  # lock update fails here instead of being silently re-resolved on the runner.
+  word-dom-unit:
+    name: word-dom unit tests (own trunk workspace)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      # word-dom links no pdfium crate (its Cargo.lock has none): no setup-pdfium-cache.
+      - name: Install Rust toolchain (nightly — rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+        timeout-minutes: 10
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/web/apps/word-dom -> target
+          key: word-dom-unit
+        timeout-minutes: 5
+
+      - name: Run word-dom's unit tests
+        working-directory: apps/web/apps/word-dom
+        run: cargo test --locked
+        timeout-minutes: 15
+
+  # The done gate: gate/accept.sh --all builds word-dom once per flow (incremental),
+  # serves dist/ on a free port in 8700-8799 and runs every flow that has a manifest
+  # (22 today). Each flow is judged against gate/<flow>.labels — the contract the gate
+  # owner commits; a task never edits it — and accept.sh exits 1 on the first flow that
+  # misses a required check, fails a check, or cannot run (common.sh exits 2 when its
+  # server did not start: a gate that cannot start fails loudly, never as a flow with
+  # nothing to test). No `|| true`, no continue-on-error anywhere on this leg: a
+  # word-dom regression is a red pipeline.
+  word-dom-flows:
+    name: word-dom browser flows (gate/accept.sh --all)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+
+      - name: Install Rust toolchain + wasm32 target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: wasm32-unknown-unknown
+        timeout-minutes: 10
+
+      # The trunk target dir: wasm32 release + the host-side build scripts/proc-macros.
+      # A hit turns the cold 62 s wasm compile into the incremental ~1 s per flow.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/web/apps/word-dom -> target
+          key: word-dom-flows
+        timeout-minutes: 5
+
+      # trunk builds the editor (gate/common.sh runs `trunk build --release` per flow);
+      # not preinstalled on the runner. Pinned release binary — the version the suite was
+      # measured with — because it is seconds where `cargo install trunk` compiles ~400
+      # crates for ~5 min on a hosted runner, and a silent trunk bump must not be the
+      # reason a dist's size or its hashed file names change under the gate. The sha256 is
+      # the release's own; cargo install of the same version is the fallback when GitHub
+      # release downloads are throttled (the shape of ci.yml's wasm-pack step).
+      - name: Install trunk v0.22.2 (release binary, throttle-proof)
+        timeout-minutes: 25
+        run: |
+          if command -v trunk >/dev/null 2>&1; then trunk --version; exit 0; fi
+          base="https://github.com/trunk-rs/trunk/releases/download/v0.22.2"
+          asset="trunk-x86_64-unknown-linux-musl.tar.gz"
+          for i in 1 2 3; do
+            if curl -L -f -s --retry 3 --retry-delay 5 "$base/$asset" -o /tmp/trunk.tgz \
+               && curl -L -f -s --retry 3 --retry-delay 5 "$base/$asset.sha256" -o /tmp/trunk.tgz.sha256 \
+               && [ "$(sha256sum /tmp/trunk.tgz | cut -d' ' -f1)" = "$(tr -d '[:space:]' < /tmp/trunk.tgz.sha256)" ] \
+               && tar -xzf /tmp/trunk.tgz -C /tmp \
+               && sudo mv /tmp/trunk /usr/local/bin/trunk; then
+              trunk --version
+              exit 0
+            fi
+            echo "trunk release download failed (attempt $i/3) — falling back to cargo install"
+            cargo install trunk --locked --version 0.22.2 && exit 0
+          done
+          echo "trunk v0.22.2 could not be installed — the gate cannot start" >&2
+          exit 1
+
+      # trunk fetches wasm-bindgen and wasm-opt (binaryen) from GitHub releases on first
+      # use (~26 MB measured: wasm-bindgen-0.2.130 7.9 MB, wasm-opt-version_131 18 MB), and
+      # release downloads get throttled from runner IPs (setup-pdfium-cache exists for the
+      # same reason). Keyed on the trunk pin + the lock (the lock picks wasm-bindgen).
+      - name: Cache trunk's tools (wasm-bindgen, wasm-opt)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trunk
+          key: trunk-tools-v0.22.2-${{ hashFiles('apps/web/apps/word-dom/Cargo.lock') }}
+        timeout-minutes: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+        timeout-minutes: 5
+
+      # The flows take Playwright from WO_E2E_NODE_MODULES (gate/common.sh): tests/' own
+      # install, whose lock pins @playwright/test 1.59.1. npm ci, not npm install — the
+      # lock is the contract. A fresh runner has no node_modules anywhere above the gate
+      # dir, so node resolves the flows' require('@playwright/test') from NODE_PATH alone.
+      - name: Install Playwright (tests/)
+        working-directory: tests
+        run: npm ci --no-audit --no-fund
+        timeout-minutes: 10
+
+      # Must run from tests/ so the browser build matches the @playwright/test that
+      # actually loads. --with-deps installs Chromium's system libraries and the
+      # standard Linux font set (the gui/ribbon flows measure text in pixels).
+      - name: Install Chromium (+ system libraries) for that Playwright
+        working-directory: tests
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 15
+
+      - name: Run the word-dom done gate (every flow with a manifest)
+        env:
+          WO_E2E_NODE_MODULES: ${{ github.workspace }}/tests/node_modules
+        run: bash apps/web/apps/word-dom/gate/accept.sh --all
+        timeout-minutes: 25
