@@ -15,6 +15,7 @@
 
 mod arrange;
 mod charts;
+pub mod cloud;
 
 // The wo-chart MODEL, compiled from its real source — `core/crates/wo-chart/src/model.rs`,
 // verbatim via #[path]. A crate path dependency is impossible from this standalone trunk
@@ -85,6 +86,78 @@ fn param(q: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The word app's contract, now hoisted: the ONE home is `wo_editor_shell::wopi` —
+/// this wrapper keeps the app's call sites and contract tests on the shared fn.
+pub fn wopi_from_query(q: &str) -> bool {
+    wo_editor_shell::wopi::from_query(q)
+}
+
+// ── CE-IDENTITY (the word app's cloud identity, ported 1:1) ─────────────────────────────
+// A WOPI-backed doc session (`?doc_id=wopi_…`, the wo-cloudwopi W1 path) fetches
+// GET /api/documents/{id}/user BEFORE mount so the first render already carries the
+// presence name. Everything here is fail-safe: a plain boot (`?doc=`, plain `?doc_id=`,
+// bare index.html) does NO network for identity at all, and any fetch/parse failure
+// plus every anonymous/demo boot keeps the default name.
+
+/// The default presence name — the shared contract lives in `wo_editor_shell::wopi`.
+const DEMO_USER: &str = wo_editor_shell::wopi::DEMO_USER;
+
+/// The sentinel user id before identity resolved (and the host twin).
+const BOOT_HOST_UID: &str = "boot-host";
+
+thread_local! {
+    /// The boot's user, set once before mount (WOPI `?doc_id=` boot) and read everywhere
+    /// through [`current_user`] — the `woProbe("user")` gate hook (and, at CE-PRESENCE,
+    /// the grid). One global, like `PROBE_CTX`.
+    #[allow(non_upper_case_globals)]
+    static wo_user: std::cell::RefCell<String> =
+        std::cell::RefCell::new(DEMO_USER.to_string());
+}
+
+thread_local! {
+    /// The boot's raw WOPI user id (the docserver's `/user` payload `user_id`), when the
+    /// host names one. The co-edit session uses it as the participant id so the service's
+    /// self-echo filter can tell one peer from another; a boot without a named id falls
+    /// back to a per-page-load id (wasm) or the host sentinel (`coedit_user_id`).
+    #[allow(non_upper_case_globals)]
+    static wo_uid: std::cell::RefCell<String> =
+        std::cell::RefCell::new(BOOT_HOST_UID.to_string());
+}
+
+/// The presence name of the user this editor session belongs to: the WOPI host's
+/// `UserFriendlyName`, falling back to its raw `UserId`; "Demo User" when the boot is
+/// anonymous/demo or the identity could not be resolved (CE-PRESENCE binds to this).
+pub fn current_user() -> String {
+    wo_user.with(|u| u.borrow().clone())
+}
+
+/// The co-edit participant id: the WOPI host's raw `UserId` when named, else a
+/// per-page-load id under wasm (two anonymous boots must not share an id — each would
+/// swallow the other's frames as self-echo). The host twin keeps the sentinel.
+pub fn coedit_user_id() -> String {
+    let stored = wo_uid.with(|u| u.borrow().clone());
+    if stored != BOOT_HOST_UID {
+        return stored;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let id = format!("boot-{}", (js_sys::Math::random() * 1.0e9) as u64);
+        wo_uid.with(|u| *u.borrow_mut() = id.clone());
+        id
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stored
+    }
+}
+
+/// The display name out of the docserver's `/api/documents/{id}/user` Json — the shared
+/// contract (`wo_editor_shell::wopi::user_display_name`); this wrapper keeps the app's
+/// call sites and its branch-pinning host test on the shared fn.
+fn user_display_name(identity: &serde_json::Value) -> String {
+    wo_editor_shell::wopi::user_display_name(identity)
 }
 
 /// `zoom value=150`, `renameSheet value=Budget` → `(name, Command)`: the bar's dispatch
@@ -523,6 +596,7 @@ fn FuncPanel(ctx: Arc<AppCtx>) -> impl IntoView {
 /// is `select_sheet` — view state, but the active index lives in the document.
 #[component]
 fn SheetTabs(ctx: Arc<AppCtx>) -> impl IntoView {
+    let presence = PRESENCE.with(|p| p.get().copied());
     let (count, names) = ctx.doc.with_untracked(|d| {
         (
             d.sheets.len(),
@@ -584,7 +658,25 @@ fn SheetTabs(ctx: Arc<AppCtx>) -> impl IntoView {
             >
                 +
             </button>
+            {presence_pill(presence)}
         </div>
+    }
+}
+
+/// CE-PRESENCE: the tab strip's live session count (the word app's cloud-tab pill,
+/// `presence::collab_count_pill` — same markup contract, non-interactive on purpose).
+/// Renders the roster size (self included); a plain boot reads 0, exactly like a
+/// degraded link does — no invented "1".
+fn presence_pill(count: Option<leptos::prelude::RwSignal<usize>>) -> impl IntoView {
+    view! {
+        <span id="cloud-collab-count" class="btn" data-kind="button" data-command=""
+            title="Connected users" aria-label="Connected users"
+            style="pointer-events:none;cursor:default">
+            <span class="icon" data-icon="Users" style="pointer-events:none">"Users"</span>
+            <span class="caption" style="pointer-events:none;font-weight:600">
+                {move || count.map(|c| c.get()).unwrap_or(0).to_string()}
+            </span>
+        </span>
     }
 }
 
@@ -609,6 +701,50 @@ pub fn woProbe(what: String) -> String {
         Some(ctx) => probe::probe(&what, ctx),
         None => "{\"error\":\"the app is not booted yet\"}".to_string(),
     }
+}
+
+/// The booted app context, for the cloud layer's remote-op path (and the probe). `None`
+/// before mount — a remote frame that arrives that early is dropped by the caller.
+pub(crate) fn probe_ctx() -> Option<&'static std::sync::Arc<ops::AppCtx>> {
+    PROBE_CTX.get()
+}
+
+/// True when this wasm boot is a WOPI session (the boot's WOPI state, read from the page
+/// location; [`wopi_from_query`] pins the contract). The cloud layer's join gate.
+fn is_wopi_boot() -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .map(|q| wopi_from_query(&q))
+        .unwrap_or(false)
+}
+
+thread_local! {
+    /// The status line signal, set once at boot — the cloud layer's one UI seam (join,
+    /// degrade, presence notes). Host tests: unset, [`status_line`] is a no-op.
+    static STATUS: std::sync::OnceLock<leptos::prelude::RwSignal<String>> =
+        const { std::sync::OnceLock::new() };
+}
+
+/// The status line, shared by the boot and the cloud layer (the word app's `note_status`).
+pub(crate) fn status_line(text: &str) {
+    if let Some(status) = STATUS.with(|s| s.get().copied()) {
+        status.set(text.to_string());
+    }
+}
+
+/// Presence moved (join/left) — the tab strip's participant pill re-reads the link's
+/// live roster. No signal on a plain boot's host tests: a no-op there.
+pub(crate) fn presence_changed() {
+    if let Some(presence) = PRESENCE.with(|p| p.get().copied()) {
+        presence.set(cloud::presence_count());
+    }
+}
+
+thread_local! {
+    /// The live session roster size (self included) — the tab strip pill's number, the
+    /// word app's cloud-tab count. Set at boot; zero until a join lands.
+    static PRESENCE: std::sync::OnceLock<leptos::prelude::RwSignal<usize>> =
+        const { std::sync::OnceLock::new() };
 }
 
 /// The gate's SETUP hook (the `woSetEditMode` pattern): types cells and anchors selection
@@ -650,9 +786,18 @@ pub fn start() {
     } else {
         search.as_deref().and_then(|q| param(q, "doc_id"))
     };
+    // CE-IDENTITY: the WOPI boot's doc session id, when this is one — the identity
+    // fetch (before mount, the word app's order) keys off it; a plain boot never
+    // fetches identity (no network) and keeps the default "Demo User".
+    let wopi_doc = search
+        .as_deref()
+        .filter(|q| wopi_from_query(q))
+        .and_then(|q| param(q, "doc_id"));
 
     wasm_bindgen_futures::spawn_local(async move {
         let status = RwSignal::new("booting — opening the workbook…".to_string());
+        let _ = STATUS.with(|s| s.set(status));
+        let _ = PRESENCE.with(|p| p.set(RwSignal::new(0)));
         let ctx = Arc::new(AppCtx::new(status));
         let _ = PROBE_CTX.set(ctx.clone());
         let base = docclient::base_url();
@@ -668,6 +813,25 @@ pub fn start() {
             None => None,
         };
         let boot = boot_document(&base, raw, doc_id, &ctx.session, Some(|| blank_bytes())).await;
+        // CE-IDENTITY (before mount): a WOPI-backed doc session names the user — the
+        // raw `user_id` becomes the co-edit participant id. Any failure keeps
+        // "Demo User"; the editor boots regardless of what this call does.
+        if let Some(id) = wopi_doc.as_deref() {
+            let url = format!("{base}/api/documents/{id}/user");
+            if let Ok(bytes) = fetch_doc(&url).await {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    wo_user.with(|u| *u.borrow_mut() = user_display_name(&v));
+                    if let Some(uid) = v
+                        .get("user_id")
+                        .and_then(|x| x.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        wo_uid.with(|u| *u.borrow_mut() = uid.to_string());
+                    }
+                }
+            }
+        }
         match boot {
             Ok(booted) => {
                 let source = match booted.source {
@@ -689,6 +853,83 @@ pub fn start() {
             }
             Err(e) => ctx.status.set(format!("boot failed — {e}")),
         }
+        // CE-COEDIT (the word app's order — identity first, then join): a WOPI boot
+        // joins the doc session; a plain boot never opens a socket.
+        if let Some(id) = wopi_doc {
+            cloud::maybe_join(&base, &id);
+        }
         mount_to_body(move || app_view(ctx.clone()));
     });
+}
+
+#[cfg(test)]
+mod wopi_tests {
+    use super::*;
+
+    /// CR-CONTEXT: the WOPI detection contract — ported 1:1 from the word app's
+    /// `wopi_tests::wopi_detection_matches_the_docserver_contract` (ribbon-leptos
+    /// lib.rs): the docserver's WOPI-backed doc session (`wopi_`-prefixed doc_id,
+    /// `wopi_doc::DOC_ID_PREFIX`) and the legacy token/file_id pass-through are WOPI
+    /// boots; every plain boot (`?doc=` fixture, plain `?doc_id=`, bare index.html)
+    /// is not — the spreadsheet's cloud identity/co-edit boot gates on this.
+    #[test]
+    fn wopi_detection_matches_the_docserver_contract() {
+        assert!(
+            wopi_from_query("?doc_id=wopi_28"),
+            "minted WOPI doc session"
+        );
+        assert!(wopi_from_query("?doc_id=wopi_28&embedded=1"));
+        assert!(
+            wopi_from_query("?doc_id=d1&access_token=t"),
+            "legacy token pass-through"
+        );
+        assert!(wopi_from_query("?file_id=42"));
+        assert!(!wopi_from_query(""));
+        assert!(!wopi_from_query("?doc=tests/fixture/sample.xlsx"));
+        assert!(!wopi_from_query("?doc_id=doc-abc"));
+        assert!(!wopi_from_query("?doc_id=doc-abc&embedded=1"));
+    }
+
+    /// CE-IDENTITY: the boot's display name out of the docserver's `/user`
+    /// Json — the WOPI host's UserFriendlyName wins, the raw UserId is the
+    /// fallback, an anonymous (public link) or unnamed boot is "Demo User".
+    /// Every branch, pinned pure (the word app's test, ported 1:1).
+    #[test]
+    fn user_display_name_prefers_the_wopi_friendly_name() {
+        let alice = serde_json::json!({
+            "wopi": true,
+            "user_id": "alice",
+            "user_name": "Alice Weiss",
+            "is_anonymous": false,
+        });
+        assert_eq!(user_display_name(&alice), "Alice Weiss");
+        // A host carrying only the raw id (no friendly name) still names the user.
+        let id_only = serde_json::json!({
+            "wopi": true,
+            "user_id": "u-42",
+            "user_name": serde_json::Value::Null,
+            "is_anonymous": false,
+        });
+        assert_eq!(user_display_name(&id_only), "u-42");
+        // A blank name is no name — fall through to the id.
+        let blank = serde_json::json!({ "user_name": "   ", "user_id": "u9" });
+        assert_eq!(user_display_name(&blank), "u9");
+        // Anonymous (public link) and empty/missing fields are the demo boot.
+        let anon = serde_json::json!({
+            "wopi": true,
+            "user_id": "anon",
+            "user_name": "Anon",
+            "is_anonymous": true,
+        });
+        assert_eq!(user_display_name(&anon), "Demo User");
+        assert_eq!(user_display_name(&serde_json::json!({})), "Demo User");
+    }
+
+    /// CE-IDENTITY: the accessor's default on a plain boot — no network was made,
+    /// nothing was fetched, and the presence name is still a usable string
+    /// ("Demo User"). This is what CE-PRESENCE will bind to.
+    #[test]
+    fn current_user_defaults_to_the_demo_user() {
+        assert_eq!(current_user(), "Demo User");
+    }
 }

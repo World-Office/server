@@ -439,6 +439,9 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "charts" => serde_json::to_string(&charts_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        // CE-IDENTITY: the boot's presence name ("Demo User" on a plain boot) — the
+        // gate can pin what the grid/co-edit claim about the user.
+        "user" => serde_json::json!(crate::current_user()).to_string(),
         other => err(&format!("unknown probe {other}")),
     }
 }
