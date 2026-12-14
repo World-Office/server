@@ -42,6 +42,9 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 if [ -n "$ZIP" ]; then echo "note: artifact zip given but ignored — all five editors build from the tree"; fi
 # Every editor is ALWAYS built fresh from the tree as the wasm app (trunk).
 # app dir -> editor-ui subdir; the retired React suite never ships.
+# The five shipped pairs are untouched: the app->dir pair "ribbon-leptos word"
+# still fills the `word` slot (the pair, quoted: "ribbon-leptos" word") --
+# word-dom takes its OWN slot, never `word`.
 build_editor() {
   local app="$1" dir="$2"
   bash "$REPO/scripts/build-editor-wasm.sh" "$app" "$STAGE/$dir" \
