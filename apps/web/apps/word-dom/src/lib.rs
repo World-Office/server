@@ -1145,14 +1145,45 @@ fn doc_url_name(url: &str) -> String {
     }
 }
 
-/// One value of the page's query string (`?a=b&c=d`), undecoded — file names, store URLs and
-/// tokens are written plain.
+/// One value of the page's query string (`?a=b&c=d`), undecoded — machine values like the
+/// store URL and its `token` are written plain. A value a person's link wrote through
+/// `encodeURIComponent` (`doc`) is decoded by the caller: `decode_pct`.
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query
         .trim_start_matches('?')
         .split('&')
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
         .filter(|v| !v.is_empty())
+}
+
+/// Percent-decodes one query value: every `%xx` escape becomes its byte (`%2F` → `/`,
+/// `%20` → space), anything else — a lone `%`, an invalid escape, a literal `+` (which
+/// `encodeURIComponent` never writes) — is kept as written. The bytes are joined before the
+/// text, so a multi-byte UTF-8 name survives (`%C3%A4` → `ä`).
+fn decode_pct(value: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if let (true, Some(&h), Some(&l)) = (bytes[i] == b'%', bytes.get(i + 1), bytes.get(i + 2)) {
+            if let (Some(h), Some(l)) = (hex(h), hex(l)) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn doc_id() -> Option<String> {
@@ -4519,7 +4550,10 @@ pub fn mount() {
     let query = web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    let doc_url = query_param(&query, "doc").map(str::to_string);
+    // A link a person followed percent-encodes the path (`?doc=` + encodeURIComponent('/demo/
+    // files/letter.docx')): decode the `doc` value before naming or fetching it — the document
+    // tab reads the real file name, and the fetch resolves the real path. `token` stays plain.
+    let doc_url = query_param(&query, "doc").map(decode_pct);
     AUTH_TOKEN.with(|t| *t.borrow_mut() = query_param(&query, "token").map(str::to_string));
     DOC_STORE_URL.with(|s| {
         *s.borrow_mut() = doc_url
@@ -4580,7 +4614,7 @@ async fn fetch_bytes(url: &str, token: Option<&str>) -> Result<Vec<u8>, JsValue>
 
 #[cfg(test)]
 mod tests {
-    use super::{doc_url_name, image_size, query_param, store_doc_id, with_docx};
+    use super::{decode_pct, doc_url_name, image_size, query_param, store_doc_id, with_docx};
 
     #[test]
     fn a_store_contents_url_names_its_document() {
@@ -4638,6 +4672,38 @@ mod tests {
         assert_eq!(query_param("?doc_id=x&token=", "doc"), None);
         assert_eq!(query_param("?token=", "token"), None);
         assert_eq!(query_param("doc=a.docx", "doc"), Some("a.docx"));
+    }
+
+    #[test]
+    fn a_percent_encoded_doc_value_names_the_real_file() {
+        // The demo comparison page sends `?doc=` + encodeURIComponent('/demo/files/letter.docx').
+        // The tab must read the file's name, not the escapes — the value is decoded before
+        // doc_url_name names it.
+        let doc = query_param("?doc=%2Fletter.docx", "doc").map(decode_pct);
+        assert_eq!(doc.as_deref(), Some("/letter.docx"));
+        assert_eq!(
+            doc.as_deref().map(doc_url_name).as_deref(),
+            Some("letter.docx")
+        );
+        // The decoded value is what the editor fetches: a plain root-relative path, escapes
+        // gone, so the request resolves against the page's origin like any other file URL.
+        assert!(!doc.as_deref().unwrap_or_default().contains('%'));
+        // Decoded before store_doc_id too, so a percent-encoded contents URL still names its
+        // document id (Save writes back to the right document).
+        let store = query_param(
+            "?doc=http%3A%2F%2F127.0.0.1%3A8086%2Fapi%2Fdocuments%2Fletter.docx%2Fcontents",
+            "doc",
+        )
+        .map(decode_pct);
+        assert_eq!(store.as_deref().and_then(store_doc_id), Some("letter.docx"));
+        // `token` is a machine value: it is never decoded.
+        assert_eq!(query_param("?token=a%2Fb", "token"), Some("a%2Fb"));
+        // Plain values and broken escapes survive byte for byte.
+        assert_eq!(decode_pct("letter.docx"), "letter.docx");
+        assert_eq!(decode_pct("a%20b"), "a b");
+        assert_eq!(decode_pct("%2letter.docx"), "%2letter.docx");
+        assert_eq!(decode_pct("%zz"), "%zz");
+        assert_eq!(decode_pct("100%"), "100%");
     }
 
     #[test]
