@@ -783,6 +783,8 @@ const PINNED_ROUTES: &[&str] = &[
     "/diagram/assets/{*asset_path}",
     "/pdf/",
     "/pdf/assets/{*asset_path}",
+    "/word-dom/",
+    "/word-dom/assets/{*asset_path}",
     "/",
 ];
 
@@ -806,13 +808,18 @@ async fn test_editor_route_table_pinned() {
     // OPTIONS probe below a router-membership oracle (registered path →
     // 405 method-not-allowed, unregistered path → fallback 404).
     let dir = std::env::temp_dir().join(format!("wo-routepin-{}", std::process::id()));
-    for app in ["word", "sheet", "slide", "diagram", "pdf"] {
+    for app in ["word", "sheet", "slide", "diagram", "pdf", "word-dom"] {
         let assets = dir.join(app).join("assets");
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::write(dir.join(app).join("index.html"), format!("<h1>{app}</h1>")).unwrap();
     }
     std::fs::write(
         dir.join("word/assets/app-deadbeef.js"),
+        "// pinned-route probe",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("word-dom/assets/app-deadbeef.js"),
         "// pinned-route probe",
     )
     .unwrap();
@@ -823,7 +830,7 @@ async fn test_editor_route_table_pinned() {
 
     assert_eq!(
         PINNED_ROUTES.len(),
-        62,
+        64,
         "route count drifted — update PINNED_ROUTES together with create_app"
     );
 
@@ -871,7 +878,7 @@ async fn test_editor_route_table_pinned() {
     }
 
     // Guardrail: the direct editor paths must really serve the UI.
-    for app_name in ["word", "sheet", "slide", "diagram", "pdf"] {
+    for app_name in ["word", "sheet", "slide", "diagram", "pdf", "word-dom"] {
         let resp = app
             .clone()
             .oneshot(
@@ -915,6 +922,129 @@ async fn test_editor_route_table_pinned() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_word_dom_route_pinned_not_404() {
+    // /word-dom/ is a sixth editor app (wysiwyg port) served through the
+    // same `editor_routes!` expansion as the five shipped ones. This test
+    // pins the *route*, not the macro comment: GET /word-dom/ must answer
+    // with the editor index (NOT 404 — that was the prod regression this
+    // pins), /word-dom/assets/<x> must serve the hashed asset with the
+    // immutable cache policy, and an unregistered name (/nope-dom/) must
+    // still fall through to the 404 fallback. The five shipped apps are
+    // re-probed in the same breath so a macro regression cannot drop one
+    // while adding word-dom.
+    let dir = std::env::temp_dir().join(format!("wo-worddom-route-{}", std::process::id()));
+    for app in ["word", "sheet", "slide", "diagram", "pdf", "word-dom"] {
+        std::fs::create_dir_all(dir.join(app).join("assets")).unwrap();
+        std::fs::write(dir.join(app).join("index.html"), format!("<h1>{app}</h1>")).unwrap();
+    }
+    std::fs::write(
+        dir.join("word-dom/assets/index-1234abc.js"),
+        "// word-dom route probe",
+    )
+    .unwrap();
+
+    let mut cfg = test_config();
+    cfg.editor_ui_dir = dir.to_str().unwrap().to_string();
+    let app = create_app(cfg);
+
+    // GET /word-dom/ → editor index, 200 (this is the property that
+    // matters: a route registration that still 404s is a failed accept).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/word-dom/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET /word-dom/ must not 404");
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache, no-store, must-revalidate"),
+        "index.html must revalidate like every other editor app"
+    );
+
+    // GET /word-dom/assets/<x> → the asset, with the shared immutable
+    // cache policy (proves the second macro expansion routes too).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/word-dom/assets/index-1234abc.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET /word-dom/assets must 200");
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=31536000, immutable"),
+        "word-dom hashed assets must keep the immutable cache policy"
+    );
+
+    // OPTIONS /word-dom/ → 405, the router-membership oracle used by
+    // test_editor_route_table_pinned (registered path, wrong method).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/word-dom/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::METHOD_NOT_ALLOWED,
+        "/word-dom/ must be a registered route (OPTIONS → 405), not a fallback hit"
+    );
+
+    // The five shipped apps must still route — adding a literal to the
+    // macro list must not drop one of them.
+    for app_name in ["word", "sheet", "slide", "diagram", "pdf"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/{app_name}/"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET /{app_name}/ must 200");
+    }
+
+    // Contrast: an unregistered editor name must still be a 404 (the
+    // fallback can't find "nope-dom/" under the editor UI dir).
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/nope-dom/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "/nope-dom/ is not an editor route and must stay a 404"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1925,11 +2055,17 @@ fn lib_rs_is_router_shell_and_core_routes_still_serve() {
 /// must not grow or shrink silently.
 #[test]
 fn test_route_table_inventory_count() {
-    assert_eq!(PINNED_ROUTES.len(), 62);
+    assert_eq!(PINNED_ROUTES.len(), 64);
     assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
     assert!(
         PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
         "direct editor routes must stay registered"
+    );
+    assert!(
+        PINNED_ROUTES
+            .iter()
+            .any(|p| p.starts_with("/word-dom/")),
+        "word-dom editor routes must stay registered"
     );
 }
 

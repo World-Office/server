@@ -15,6 +15,7 @@ fn resolve_editor_dir(type_key: &str) -> Option<&'static str> {
         "presentation" | "slide" => Some("slide"),
         "pdf" => Some("pdf"),
         "diagram" => Some("diagram"),
+        "word-dom" => Some("word-dom"),
         _ => None,
     }
 }
