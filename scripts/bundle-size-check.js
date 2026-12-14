@@ -38,14 +38,18 @@ const ROOT = path.resolve(__dirname, "..")
 const APPS_WEB = path.join(ROOT, "apps/web/apps")
 
 // All five editor apps in this repo (the retired React suite is gone —
-// 2026-12-05). Each is a trunk workspace; its dist is only present after a
-// `scripts/build-editor-wasm.sh <app>` run.
+// 2026-12-05), plus word-dom: the contenteditable semantic-DOM word spike,
+// measured under its own name so its bundle cannot grow unpoliced. It is a
+// WORD editor but must never take the `word` slot (that is ribbon-leptos,
+// the production word editor). Each is a trunk workspace; its dist is only
+// present after a `scripts/build-editor-wasm.sh <app>` run.
 const EDITOR_APPS = [
   "ribbon-leptos",
   "sheet-leptos",
   "presentation-leptos",
   "visio-leptos",
   "pdf-leptos",
+  "word-dom",
 ]
 
 // Per-kind budgets, MB uncompressed, set from the measured baselines

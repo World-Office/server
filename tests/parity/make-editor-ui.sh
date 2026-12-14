@@ -2,7 +2,7 @@
 # make-editor-ui.sh — stage the editor-ui bundle for a legion deploy.
 #
 # Prod (legion, opencloud-compose) serves editor UI from
-# ~/editor-ui-<sha>/{word,sheet,slide,diagram,pdf} via ro compose mounts. The
+# ~/editor-ui-<sha>/{word,sheet,slide,diagram,pdf,word-dom} via ro compose mounts. The
 # compose file points at ~/editor-ui-latest, a SYMLINK to the release dir —
 # a flip re-points the symlink and recreates the container (the mounts of a
 # running container are fixed at creation). Never cp/rm through the symlink:
@@ -19,6 +19,10 @@
 #          presentation-leptos, visio-leptos, pdf-leptos), trunk build --release
 #          from the tree (build_suite() -> scripts/build-editor-wasm.sh). The
 #          React suite is retired — 2026-12-05, all five editors are wasm.
+#          word-dom/ = the word-dom spike (apps/web/apps/word-dom, the
+#          contenteditable semantic-DOM word editor), staged through the same
+#          build-editor-wasm.sh under its OWN name `word-dom` — never under
+#          `word`, which is ribbon-leptos, the production word editor.
 #
 # Every dir gets build-info.json {sha} — deploy-freshness.cjs gates on it.
 #
@@ -56,7 +60,7 @@ build_editor() {
 # that one job and leave a partial tree behind.
 _pids=()
 for pair in "ribbon-leptos word" "sheet-leptos sheet" "presentation-leptos slide" \
-            "visio-leptos diagram" "pdf-leptos pdf"; do
+            "visio-leptos diagram" "pdf-leptos pdf" "word-dom word-dom"; do
   # shellcheck disable=SC2086  # intentional word-splitting of the pair
   set -- $pair
   build_editor "$1" "$2" >"$STAGE/.$2.build.log" 2>&1 &
@@ -75,7 +79,7 @@ done
 [ "$_rc" -eq 0 ] || { rm -rf "$STAGE"; exit 1; }
 rm -f "$STAGE"/.*.build.log
 printf '{"sha":"%s","builtAt":"%s"}\n' "$SHA" "$(date -u +%F)" > "$STAGE/build-info.json"
-for d in word sheet slide diagram pdf; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
+for d in word sheet slide diagram pdf word-dom; do cp "$STAGE/build-info.json" "$STAGE/$d/build-info.json"; done
 
 cat <<EOF
 staged: $STAGE
@@ -84,4 +88,8 @@ deploy:
   rsync -a $STAGE/ legion-vpn:~/editor-ui-$SHA/
   ssh legion-vpn "ln -sfn editor-ui-$SHA editor-ui-latest && docker compose -p opencloud-compose --project-directory /home/weiss/opencloud-compose -f /home/weiss/opencloud-compose/docker-compose.yml up -d --no-deps docserver"
 verify: node tests/parity/surfaces/deploy-freshness.cjs
+# word-dom needs its own compose mount before it serves on prod (the compose
+# file lists word/sheet/slide/diagram/pdf only — a UI-only deploy must recreate
+# the docserver so the new bind-mount is read):
+#   - /home/weiss/editor-ui-latest/word-dom:/app/editor-ui/word-dom:ro
 EOF
