@@ -27,7 +27,7 @@
 # Every dir gets build-info.json {sha} — deploy-freshness.cjs gates on it.
 #
 # Usage: tests/parity/make-editor-ui.sh <sha7>
-#   ALL five editors are built locally from the tree — needs trunk + the
+#   ALL six editors are built locally from the tree — needs trunk + the
 #   wasm32-unknown-unknown target (see scripts/build-editor-wasm.sh).
 # Output: ~/editor-ui-<sha>/ on legion, plus flip instructions.
 set -euo pipefail
@@ -91,8 +91,8 @@ deploy:
   rsync -a $STAGE/ legion-vpn:~/editor-ui-$SHA/
   ssh legion-vpn "ln -sfn editor-ui-$SHA editor-ui-latest && docker compose -p opencloud-compose --project-directory /home/weiss/opencloud-compose -f /home/weiss/opencloud-compose/docker-compose.yml up -d --no-deps docserver"
 verify: node tests/parity/surfaces/deploy-freshness.cjs
-# word-dom needs its own compose mount before it serves on prod (the compose
-# file lists word/sheet/slide/diagram/pdf only — a UI-only deploy must recreate
-# the docserver so the new bind-mount is read):
+# word-dom is served through its own compose mount, which scripts/deploy-legion.sh
+# 2d wires idempotently (the five were written by hand). A NEW bind-mount needs the
+# docserver RECREATED (compose up -d after the edit) -- a restart keeps the old mounts:
 #   - /home/weiss/editor-ui-latest/word-dom:/app/editor-ui/word-dom:ro
 EOF
