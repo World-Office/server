@@ -38,6 +38,7 @@ pub mod conversion;
 pub mod converge;
 pub mod docclient;
 pub mod model;
+pub mod wopi;
 
 #[cfg(test)]
 pub(crate) mod test_util {
