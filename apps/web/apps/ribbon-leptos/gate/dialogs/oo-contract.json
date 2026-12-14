@@ -1406,6 +1406,645 @@
    "deferred": [],
    "oo_key_count": 2,
    "status": "shipped"
+  },
+  "table": {
+   "oo": "web-apps/common/main/lib/view/InsertTableDialog.js (window-insert-table — the common 'Table size' window)",
+   "locale": "Common.Views.InsertTableDialog",
+   "title": "Table size",
+   "entries": [
+    "Insert > Table grid menu > the 'custom' item (controller/Toolbar.js onInsertTableClick, value 'custom') — the OO window this golden measures; the same window doubles as Split Cell (split: true, DocumentHolderExt.js:2708)",
+    "WO: the Insert tab's Table button (id insert-table) opens ONLYOFFICE's 8×8 grid picker and any pick inserts a FIXED 2×2 table (ribbon/ops/structure.rs — the engine's insert-table arm takes no size parameter)"
+   ],
+   "open": [],
+   "fields": [],
+   "deferred": [
+    {
+     "key": "txtColumns",
+     "label": "Number of columns",
+     "reason": "the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled — a column count cannot be chosen: a pick on the grid lands the fixed 2×2"
+    },
+    {
+     "key": "txtRows",
+     "label": "Number of rows",
+     "reason": "the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled — a row count cannot be chosen: a pick on the grid lands the fixed 2×2"
+    },
+    {
+     "key": "txtTitle",
+     "label": "Table size",
+     "reason": "the window itself does not exist on the Leptos editor — no table-size dialog opens, so there is no title; the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "txtTitleSplit",
+     "label": "Split cell",
+     "reason": "OO reuses this window as the Split Cell dialog (split: true); the Leptos editor has no split-cell dialog or command — the grid picker is the only table-insert surface (the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled)"
+    }
+   ],
+   "notes": "L-CONTRACT (ledger truth 2/3): the ledger row dialog.table-dialog.l4 describes an insert-table dialog with Rows / Columns number fields (its L4 rests on the RETIRED React editor's table-dialog probe). OO's own source has exactly that window — Common.Views.InsertTableDialog, 'Table size' — behind the grid menu's 'custom' item; the Leptos editor has no counterpart (the grid picker inserts a fixed 2×2), so the golden is declared PENDING: 0/4 carried, all 4 keys deferred with the measured reason. The window's validation strings (txtMinText / txtMaxText / textInvalidRowsCols) are not `this.` keys of the view (the generator's rule) and are not counted. OO's OTHER table window — 'Table - advanced settings' (DE.Views.TableSettingsAdvanced) — is the separate 'tableadvanced' golden, likewise pending.",
+   "oo_key_count": 4,
+   "status": "pending"
+  },
+  "tableadvanced": {
+   "oo": "web-apps/documenteditor/main/app/view/TableSettingsAdvanced.js (Common.Views.AdvancedSettingsWindow — 'Table - advanced settings')",
+   "locale": "DE.Views.TableSettingsAdvanced",
+   "title": "Table - advanced settings",
+   "entries": [
+    "Right panel 'Show advanced settings' (view/TableSettings.js:939) and the table context menu's 'Advanced settings' (controller/DocumentHolderExt.js:2180) — the OO window this golden measures",
+    "WO: no counterpart — the Insert tab's Table button (id insert-table) is the ribbon's only table control (an 8×8 grid picker inserting a fixed 2×2); the right rail's table-settings button (rail-table) is rendered disabled"
+   ],
+   "open": [],
+   "fields": [],
+   "deferred": [
+    {
+     "key": "textAlt",
+     "label": "Alternative text",
+     "reason": "the Alternative text tab (title + description for assistive technology) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textAnchorText",
+     "label": "Text",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textAutofit",
+     "label": "Automatically resize to fit contents",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textBordersBackgroung",
+     "label": "Borders & Background",
+     "reason": "the Borders & Background tab (border diagram, style, size, color, cell background) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textBottom",
+     "label": "Bottom",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textCellProps",
+     "label": "Cell",
+     "reason": "the Cell tab (cell size, default cell margins and their top / left / bottom / right values) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textCenter",
+     "label": "Center",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textCenterTooltip",
+     "label": "Center",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textCheckMargins",
+     "label": "Use default margins",
+     "reason": "the Cell tab (cell size, default cell margins and their top / left / bottom / right values) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textLeft",
+     "label": "Left",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textLeftTooltip",
+     "label": "Left",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textMargin",
+     "label": "Margin",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textMove",
+     "label": "Move object with text",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textOverlap",
+     "label": "Allow overlap",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textPage",
+     "label": "Page",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textRight",
+     "label": "Right",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textRightTooltip",
+     "label": "Right",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textTable",
+     "label": "Table",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textTablePosition",
+     "label": "Table position",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textTitle",
+     "label": "Table - advanced settings",
+     "reason": "the window itself does not exist on the Leptos editor — no table-properties dialog opens, so there is no title; the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textTop",
+     "label": "Top",
+     "reason": "the Table position tab (alignment left / center / right, relative to margin / page / text, top / bottom, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textWrap",
+     "label": "Text wrapping",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textWrapNoneTooltip",
+     "label": "Inline table",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textWrapParallelTooltip",
+     "label": "Flow table",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textWrapText",
+     "label": "Wrap text",
+     "reason": "the Text wrapping tab (wrap text, the inline-table / flow-table buttons and their left / center / right alignment) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "textareaAltDescription",
+     "label": "Description (the alt-text textarea — the view's textareaAltDescription, labelled by textAltDescription)",
+     "reason": "the Alternative text tab (title + description for assistive technology) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "txtCm",
+     "label": "Centimeter",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "txtInch",
+     "label": "Inch",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "txtPercent",
+     "label": "Percent",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    },
+    {
+     "key": "txtPt",
+     "label": "Point",
+     "reason": "the Table tab (preferred width, measure in % / cm / in / pt, automatically resize to fit contents) has no surface on the Leptos editor — the Leptos editor ships no table dialog: Insert > Table (id insert-table) opens ONLYOFFICE's 8×8 grid picker and every pick inserts a FIXED 2×2 — the engine's insert-table arm takes no size parameter (ribbon/ops/structure.rs, status 'insertTable ok (2×2)'); it is the ribbon's only table control (word-ribbon.ts) and the right rail's table-settings button (rail-table, ribbon/sidebar.rs) is rendered disabled"
+    }
+   ],
+   "notes": "L-CONTRACT (ledger truth 2/3): the generator lists the view's 30 `this.text*` keys (the six tabs Table / Cell / Borders & Background / Table position / Text wrapping / Alternative text); the locale-only tab captions the template reaches without `this.` (textWidthSpaces, textWrappingStyle, textAltTitle …) are not counted. The Leptos editor ships no table dialog of any kind, so the golden is declared PENDING: 0/30 carried, every key deferred with the measured reason of its tab. The insert-table window is the separate 'table' golden (Common.Views.InsertTableDialog).",
+   "oo_key_count": 30,
+   "status": "pending"
+  },
+  "image": {
+   "oo": "web-apps/documenteditor/main/app/view/ImageSettingsAdvanced.js (Common.Views.AdvancedSettingsWindow — 'Image - advanced settings', the window shared with shapes and charts)",
+   "locale": "DE.Views.ImageSettingsAdvanced",
+   "title": "Image - advanced settings",
+   "entries": [
+    "Right panel 'Show advanced settings' (view/ImageSettings.js:703) and the image context menu's 'Advanced settings' (controller/DocumentHolderExt.js:2630) — the OO window this golden measures; Insert > Image itself is a menu into the OS file picker / SelectFileDlg / the one-field Common.Views.ImageFromUrlDialog (controller/Toolbar.js:1716-2003), no field-level insert dialog",
+    "WO: no counterpart — Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes: one data:/base64 input + Apply, native size); the right rail's image-settings button (rail-image) is rendered disabled"
+   ],
+   "open": [],
+   "fields": [],
+   "deferred": [
+    {
+     "key": "textAbsoluteWH",
+     "label": "Absolute",
+     "reason": "the Size category (width / height in absolute or relative units, constant proportions, lock aspect ratio) has no surface on the Leptos editor — the picture lands at its native size; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textAlignment",
+     "label": "Alignment",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textAlt",
+     "label": "Alternative text",
+     "reason": "the Alternative text category (title + description for assistive technology) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textAspectRatio",
+     "label": "Lock aspect ratio",
+     "reason": "the Size category (width / height in absolute or relative units, constant proportions, lock aspect ratio) has no surface on the Leptos editor — the picture lands at its native size; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textBevel",
+     "label": "Bevel",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textBottom",
+     "label": "Bottom",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textBottomMargin",
+     "label": "Bottom margin",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textBtnWrap",
+     "label": "Text wrapping",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textCategoryName",
+     "label": "Category Name",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textCenter",
+     "label": "Center",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textCharacter",
+     "label": "Character",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textColumn",
+     "label": "Column",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textFit",
+     "label": "Fit Width",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textFlat",
+     "label": "Flat",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textHorAxis",
+     "label": "Horizontal Axis",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textHorAxisSec",
+     "label": "Secondary Horizontal Axis",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textHorizontal",
+     "label": "Horizontal",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textHorizontally",
+     "label": "Horizontally",
+     "reason": "the Rotation category (angle, flip horizontally / vertically) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textInnerBottom",
+     "label": "Inner Bottom",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textInnerTop",
+     "label": "Inner Top",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textKeepRatio",
+     "label": "Constant proportions",
+     "reason": "the Size category (width / height in absolute or relative units, constant proportions, lock aspect ratio) has no surface on the Leptos editor — the picture lands at its native size; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textLayout",
+     "label": "Layout",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLeft",
+     "label": "Left",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textLeftMargin",
+     "label": "Left margin",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textLeftOverlay",
+     "label": "Left Overlay",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLegendBottom",
+     "label": "Bottom",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLegendLeft",
+     "label": "Left",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLegendRight",
+     "label": "Right",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLegendTop",
+     "label": "Top",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textLine",
+     "label": "Line",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textMargin",
+     "label": "Margin",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textMarkers",
+     "label": "Markers",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textMiter",
+     "label": "Miter",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textMove",
+     "label": "Move object with text",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textNoOverlay",
+     "label": "No Overlay",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textNone",
+     "label": "None",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textOuterTop",
+     "label": "Outer Top",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textOverlap",
+     "label": "Allow overlap",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textOverlay",
+     "label": "Overlay",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textPage",
+     "label": "Page",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textParagraph",
+     "label": "Paragraph",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textPosition",
+     "label": "Position",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textPositionPc",
+     "label": "Relative position",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textRelativeWH",
+     "label": "Relative",
+     "reason": "the Size category (width / height in absolute or relative units, constant proportions, lock aspect ratio) has no surface on the Leptos editor — the picture lands at its native size; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textResizeFit",
+     "label": "Resize shape to fit text",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textRight",
+     "label": "Right",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textRightMargin",
+     "label": "Right margin",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textRightOverlay",
+     "label": "Right Overlay",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textRotation",
+     "label": "Rotation",
+     "reason": "the Rotation category (angle, flip horizontally / vertically) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textRound",
+     "label": "Round",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textSeriesName",
+     "label": "Series Name",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textSize",
+     "label": "Size",
+     "reason": "the Size category (width / height in absolute or relative units, constant proportions, lock aspect ratio) has no surface on the Leptos editor — the picture lands at its native size; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textSmooth",
+     "label": "Smooth",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textSquare",
+     "label": "Square",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textStraight",
+     "label": "Straight",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textTextBox",
+     "label": "Text box",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textTitle",
+     "label": "Image - advanced settings",
+     "reason": "the window itself does not exist on the Leptos editor — no image-properties dialog opens, so there is no title; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textTitleChart",
+     "label": "Chart - advanced settings",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textTitleShape",
+     "label": "Shape - advanced settings",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textTop",
+     "label": "Top",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textTopMargin",
+     "label": "Top margin",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textValue",
+     "label": "Value",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textVertAxis",
+     "label": "Vertical Axis",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textVertAxisSec",
+     "label": "Secondary Vertical Axis",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "textVertical",
+     "label": "Vertical",
+     "reason": "the Position category (horizontal / vertical alignment, relative position, relative to margin / page / paragraph / line / character / column, move object with text, allow overlap) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textVertically",
+     "label": "Vertically",
+     "reason": "the Rotation category (angle, flip horizontally / vertically) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWeightArrows",
+     "label": "Weights & Arrows",
+     "reason": "a shape-only control of the SHARED ImageSettingsAdvanced window (the Weights & Arrows / Text box categories, shown only for a shape — isShape, view :1540-1553); not part of the image dialog, and the Leptos editor has no shape-advanced dialog either"
+    },
+    {
+     "key": "textWrapBehindTooltip",
+     "label": "Behind text",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapInFrontTooltip",
+     "label": "In front of text",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapInlineTooltip",
+     "label": "In line with text",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapSquareTooltip",
+     "label": "Square",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapThroughTooltip",
+     "label": "Through",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapTightTooltip",
+     "label": "Tight",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textWrapTopbottomTooltip",
+     "label": "Top and bottom",
+     "reason": "the Wrapping category has no surface as a DIALOG field on the Leptos editor — the wrap mode is reachable only through the Layout > Arrange > Wrapping ribbon menu (set-wrap), never as an image-dialog field; the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "textareaAltDescription",
+     "label": "Description (the alt-text textarea — the view's textareaAltDescription, labelled by textAltDescription)",
+     "reason": "the Alternative text category (title + description for assistive technology) has no surface on the Leptos editor — the Leptos editor ships no image dialog: Insert > Image (id insert-image) opens the ribbon's inline picture panel (#ops-shapes[data-mode=image]: one #shapes-value input for a data: URL or base64 bytes + Apply — 'Lands after the caret paragraph at its native size', ribbon/ops/shapes.rs); the right rail's image-settings button (rail-image, ribbon/sidebar.rs) is rendered disabled; the only picture-formatting control is Layout > Arrange > Wrapping (id wrapping: square, tight, through, top-and-bottom, none or inline — the set-wrap op on the selected shape or every floating image), a ribbon menu, not a dialog"
+    },
+    {
+     "key": "txtEmpty",
+     "label": "(the chart data-label separator's blank-error text — no locale key)",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    },
+    {
+     "key": "txtSeparator",
+     "label": "Data Labels Separator (the chart separator input — no locale key; the label is the view's textSeparator)",
+     "reason": "a chart-axis / data-label / legend control of the SHARED ImageSettingsAdvanced window (categories 0-4, shown only when imageProps carries chart properties — isChart, view :1540-1553); not part of the image dialog, and the Leptos editor has no chart-advanced dialog either"
+    }
+   ],
+   "notes": "L-CONTRACT (ledger truth 2/3): the generator lists the shared view's 77 `this.text*` keys — 41 belong to the image window (Size / Rotation / Wrapping / Position / Alternative text), 27 to the chart categories it hides for a picture, 9 to the shape categories (isChart / isShape, view :1540-1553); each deferred entry says which. The Leptos editor ships no image dialog, so the golden is declared PENDING: 0/77 carried, every key deferred with the measured reason. OO's insert flow has no field-level dialog of its own (OS picker / storage / the one-field URL dialog), so the ledger row's React-era 'Insert image' file + width / height shape has no OO window to pin either.",
+   "oo_key_count": 77,
+   "status": "pending"
+  },
+  "pagenumber": {
+   "oo": "web-apps/documenteditor/main/app/view/PageNumberingDlg.js (Common.UI.Window — 'Page numbering', title DE.Controllers.HeaderFooterTab.txtNumberingDlgTitle)",
+   "locale": "DE.Views.PageNumberingDlg",
+   "title": "Page Numbering",
+   "entries": [
+    "Header & Footer contextual tab > Page Number menu > 'Page numbering' (controller/HeaderFooterTab.js onInsertPageNumberMenuClick, value 'format' — :290) — the OO window this golden measures; Insert > Page Number itself is a position picker that calls api.put_PageNum directly (controller/Toolbar.js:2629), no dialog",
+    "WO: no counterpart — Insert > Header & Footer > Page Number (id insert-page-number) inserts the PAGE field directly (status 'insertPageNumber ok (PAGE field in the header)'); no Header & Footer contextual tab exists"
+   ],
+   "open": [],
+   "fields": [],
+   "deferred": [
+    {
+     "key": "textPrev",
+     "label": "Continue from previous section",
+     "reason": "the Leptos editor ships no page-numbering dialog: Insert > Header & Footer > Page Number (id insert-page-number) runs the engine's insert-page-number op directly — status 'insertPageNumber ok (PAGE field in the header)' (ribbon/ops/fields.rs); no start-at / number-format / continue-from-previous control exists on the ribbon (word-ribbon.ts) and there is no Header & Footer contextual tab — the section's page numbering cannot be set to continue"
+    },
+    {
+     "key": "textFrom",
+     "label": "Start at",
+     "reason": "the Leptos editor ships no page-numbering dialog: Insert > Header & Footer > Page Number (id insert-page-number) runs the engine's insert-page-number op directly — status 'insertPageNumber ok (PAGE field in the header)' (ribbon/ops/fields.rs); no start-at / number-format / continue-from-previous control exists on the ribbon (word-ribbon.ts) and there is no Header & Footer contextual tab — no start value can be given (the inserted PAGE field numbers from the document's own count)"
+    },
+    {
+     "key": "textMoreTypes",
+     "label": "More types",
+     "reason": "the Leptos editor ships no page-numbering dialog: Insert > Header & Footer > Page Number (id insert-page-number) runs the engine's insert-page-number op directly — status 'insertPageNumber ok (PAGE field in the header)' (ribbon/ops/fields.rs); no start-at / number-format / continue-from-previous control exists on the ribbon (word-ribbon.ts) and there is no Header & Footer contextual tab — OO's link into the Header & Footer tab's page-number formats has no target on the Leptos ribbon"
+    },
+    {
+     "key": "txtTitle",
+     "label": "Page Numbering",
+     "reason": "the window itself does not exist on the Leptos editor — no page-numbering dialog opens, so there is no title; the Leptos editor ships no page-numbering dialog: Insert > Header & Footer > Page Number (id insert-page-number) runs the engine's insert-page-number op directly — status 'insertPageNumber ok (PAGE field in the header)' (ribbon/ops/fields.rs); no start-at / number-format / continue-from-previous control exists on the ribbon (word-ribbon.ts) and there is no Header & Footer contextual tab"
+    }
+   ],
+   "notes": "L-CONTRACT (ledger truth 2/3): the ledger row dialog.pagenumber-dialog.l4 describes a position / format / alignment dialog (its L4 rests on the RETIRED React editor's probe). OO's own source has a real page-numbering window — DE.Views.PageNumberingDlg, 4 generator keys (the view's txtTitle is unused: the controller passes txtNumberingDlgTitle 'Page Numbering'); the Number format combo (textNumberFormat) is reached only through the template local `t.` and is NOT a generator key (the caption golden's precedent — widening the regex would change the counts of link / list / toc / caption). The Leptos editor inserts the PAGE field directly, so the golden is declared PENDING: 0/4 carried, all 4 keys deferred with the measured reason.",
+   "oo_key_count": 4,
+   "status": "pending"
   }
  }
 }
