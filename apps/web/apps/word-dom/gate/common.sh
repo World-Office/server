@@ -14,6 +14,13 @@ PROBE="$ROOT/$1"
 [ -f "$PROBE" ] || { echo "gate: flow not found: $1"; exit 2; }
 E2E_NM="${WO_E2E_NODE_MODULES:-$ROOT/tests/node_modules}"
 [ -d "$E2E_NM/@playwright/test" ] || { echo "gate: playwright not found at $E2E_NM (npm ci in server/tests, or set WO_E2E_NODE_MODULES)"; exit 2; }
+# Playwright's browser cache: a campaign worktree's HOME is an isolated dir whose
+# .cache/ms-playwright is empty, and then browserType.launch dies with "Executable doesn't exist"
+# — a gate-start failure that must never read as a flow failure. When the local cache holds no
+# chromium, fall back to the real user cache (legion's); PLAYWRIGHT_BROWSERS_PATH wins if set.
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && ! ls "$HOME/.cache/ms-playwright" 2>/dev/null | grep -q chromium; then
+  export PLAYWRIGHT_BROWSERS_PATH=/home/weiss/.cache/ms-playwright
+fi
 
 cd "$CRATE"
 LOG="$(mktemp)"
