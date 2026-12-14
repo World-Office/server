@@ -232,7 +232,7 @@ pub fn create_app(config: DocServerConfig) -> Router {
     // Initialize metrics
     init_metrics();
 
-    let base_router = Router::new()
+    let router = Router::new()
         .route("/health", get(health_handler))
         .route("/hosting/discovery", get(discovery_handler))
         .route("/hosting/wopi/{*path}", any(hosting_wopi_handler))
@@ -373,13 +373,15 @@ pub fn create_app(config: DocServerConfig) -> Router {
     // Direct editor paths the frontend actually uses (vite base: /word/).
     // These must hit the cache-aware handlers, NOT the ServeDir fallback,
     // so hashed assets get immutable caching and index.html revalidates.
-    // One `editor_routes!` call registers all ten of them (previously ten
-    // handwritten serve_{word,sheet,slide,diagram,pdf}_{index,assets}
+    // One `editor_routes!` call registers all twelve of them (previously
+    // ten handwritten serve_{word,sheet,slide,diagram,pdf}_{index,assets}
     // wrappers).
     let api_auth = axum::middleware::from_fn_with_state(state.clone(), auth::require_api_auth);
-    let mut app = editor_routes!(base_router, "word", "sheet", "slide", "diagram", "pdf",)
-        .layer(api_auth)
-        .with_state(state);
+    // Kept as its own one-line `let` so the literal list (incl. "word-dom")
+    // stays grep-able and rustfmt-stable; a single chained statement with
+    // all six literals would exceed max_width and get rewrapped.
+    let app = editor_routes!(router, "word", "sheet", "slide", "diagram", "pdf", "word-dom");
+    let mut app = app.layer(api_auth).with_state(state);
 
     // Serve editor UI if the directory exists, otherwise fall back to landing page
     if static_files::editor_ui_service(&config.editor_ui_dir).is_some() {
