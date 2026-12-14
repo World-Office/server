@@ -36,14 +36,33 @@ for p in $(shuf -i 8700-8799); do
   if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then PORT=$p; break; fi
 done
 [ -n "$PORT" ] || { echo "gate: no free port in 8700-8799"; exit 2; }
-python3 -m http.server "$PORT" --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+# House convention: the ABSOLUTE /usr/bin/python3 — bare `python3` on legion resolves to a broken
+# shim (~/.pi/agent/bin/python3 execs a venv that no longer exists), the server never comes up and
+# every flow reads as net::ERR_CONNECTION_REFUSED. 21 other gate scripts already do this.
+SRVLOG="$(mktemp)"
+/usr/bin/python3 -m http.server "$PORT" --bind 127.0.0.1 --directory dist >"$SRVLOG" 2>&1 &
 SRV=$!
 PROBE_PID=
-trap 'kill "$SRV" "${PROBE_PID:-$SRV}" 2>/dev/null || true' EXIT
+trap 'kill "$SRV" "${PROBE_PID:-$SRV}" 2>/dev/null || true; rm -f "$SRVLOG"' EXIT
 # A TERM/INT/HUP sent to THIS pid alone does not run the EXIT trap by default, and bash defers a
 # trap while a FOREGROUND child runs — so exit explicitly on the signal and wait in the background.
 trap 'exit 143' TERM INT HUP
-sleep 0.7
+# Readiness: confirm OUR server is the one listening on the port we chose before any flow runs. A
+# gate that cannot start must fail loudly here — never as a flow-level connection-refused that
+# reads like an app bug (this suite once sat dead for days behind a broken shim masquerading as
+# python3). The double check matters: if the port was grabbed between the free-port probe and the launch, our
+# http.server fails to bind and dies, so only a live SRV plus an answering port proves readiness.
+READY=""
+for _ in $(seq 1 50); do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && kill -0 "$SRV" 2>/dev/null; then READY=1; break; fi
+  kill -0 "$SRV" 2>/dev/null || break
+  sleep 0.2
+done
+[ -n "$READY" ] || {
+  echo "gate: SERVER DID NOT START — nothing is listening on 127.0.0.1:$PORT (gate-start failure, not a flow failure; server log follows)"
+  cat "$SRVLOG"
+  exit 2
+}
 # A flow that never exits must fail loudly, not hang the gate — and the human waiting on it.
 NODE_PATH="$E2E_NM" timeout -k 5 300 node "$PROBE" "http://127.0.0.1:$PORT/" &
 PROBE_PID=$!
