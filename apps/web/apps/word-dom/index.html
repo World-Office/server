@@ -35,7 +35,10 @@
     .tab:hover { background: #e8eaed; }
     .tab[aria-selected="true"], .tab[aria-pressed="true"] { border-bottom-color: #1a73e8; color: #174ea6; font-weight: 600; }
     .quick { display: flex; align-items: center; gap: 2px; margin-left: auto; padding-right: 4px; }
-    .quick button { flex-direction: row; }
+    /* A quick command sits in the strip's 30 px like a quick-access button: the icon beside the label
+       in a 24 px box, centred (so it ends 4 px above the strip's bottom border). button.rbtn below
+       ties `.quick button` on specificity and would win by order — this selector outranks it. */
+    .quick button.rbtn { flex-direction: row; gap: 3px; height: 24px; box-sizing: border-box; padding: 0 6px; }
     .quick button .lbl { display: inline; }
     /* Row 3 — the ribbon content: groups with a caption underneath. */
     .ribbon { display: flex; align-items: stretch; min-height: 72px; padding: 4px 8px 0; background: #fafafa; overflow: hidden; }
