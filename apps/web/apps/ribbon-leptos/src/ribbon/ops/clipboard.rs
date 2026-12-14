@@ -22,6 +22,14 @@
 //!
 //! `drawSelect` answers an honest `Err`: there is no shape-selection tool.
 //!
+//! `pasteStyle` is the painter's PAINT addressed from the keyboard (the OO `PasteFormat`
+//! shortcut, `ribbon::shortcuts`' Ctrl+Alt+V — OO's "format painter — applies to next
+//! selection"): it applies what `copyStyle` COPIED to the CURRENT engine selection right now,
+//! through the same engine call and the same JSON the `mouseup` path uses, then disarms and
+//! reports what it painted. Nothing copied (or the painter disarmed by a landed paint) → the
+//! honest nothing-to-paint status; no selection → the honest no-selection status (the painter
+//! paints ranges — a collapsed caret is not one). Nothing is written in either case.
+//!
 //! Command NAMES are owned, matched on `cmd.command` — never on `cmd.id` (the id only tells
 //! which of several buttons was clicked): the Draw/Plugins twins (`draw-cut`, `plugins-cut`,
 //! `draw-copy-style`, …) carry the SAME command as their Home originals and come free.
@@ -35,11 +43,14 @@ use wasm_bindgen::JsValue;
 
 /// The command names this module answers (the `Some` cases of [`exec`]); everything else is
 /// `None` — the engine and the other modules own their own names, disjoint by contract.
+/// `pasteStyle` has no button: it is the keyboard-only paint the OO shortcut table dispatches
+/// (`ribbon::shortcuts`), the twin of the painter's mouse-driven paint.
 pub const OWNED: &[&str] = &[
     "cut",
     "copy",
     "paste",
     "copyStyle",
+    "pasteStyle",
     "selectAll",
     "drawSelect",
 ];
@@ -58,6 +69,11 @@ const FORMAT_PAINTER_CLASS: &str = "format-painter";
 const STATUS_DISARMED: &str = "copyStyle ok (disarmed)";
 const STATUS_NOTHING_TO_COPY: &str =
     "copyStyle ok (nothing to copy: the caret run has no formatting)";
+/// The honest `pasteStyle` no-op statuses (nothing is written in either case).
+const STATUS_NOTHING_TO_PAINT: &str =
+    "pasteStyle ok (nothing to paint: no format copied — copy one first)";
+const STATUS_NO_SELECTION_TO_PAINT: &str =
+    "pasteStyle ok (nothing to paint: no selection — select the text to paint)";
 
 /// The honest `Err` text (lib.rs prefixes `"<command> failed — "`: it must not start with the
 /// command name itself).
@@ -96,6 +112,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
         "paste" => paste(ui),
         "selectAll" => select_all(ui),
         "copyStyle" => copy_style(ui),
+        "pasteStyle" => paste_style(ui),
         "drawSelect" => Some(toggle_draw_select(cmd.value.as_deref(), ui)),
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).
@@ -229,6 +246,44 @@ fn copy_style(ui: &Ui) -> Option<Result<String, String>> {
     }
 }
 
+/// Paste format: the painter's paint, from the keyboard. Armed with a copied format AND a
+/// real engine selection → the same `apply_formatting` the `mouseup` path runs, on the
+/// selection as it stands; then disarm and report what was painted. Anything else is an
+/// honest no-op status (see the module docs) — never a pretend paint.
+fn paste_style(ui: &Ui) -> Option<Result<String, String>> {
+    let Some(armed) = ARMED.with(std::cell::Cell::get) else {
+        return Some(Err("the format painter is not mounted yet".into()));
+    };
+    let Some(json) = COPIED.with(|c| c.borrow().clone()).filter(|_| armed.get()) else {
+        crate::editor::focus_input();
+        return Some(Ok(STATUS_NOTHING_TO_PAINT.into()));
+    };
+    let doc = ui.doc();
+    if !selection_present(&doc.selection_rects()) {
+        crate::editor::focus_input();
+        return Some(Ok(STATUS_NO_SELECTION_TO_PAINT.into()));
+    }
+    let desc = describe_paint_json(&json);
+    let p = doc.page_setup(); // the (s, o, m) idiom — page_setup.rs / engine.rs
+    match wo_renderer_wasm::apply_formatting(
+        doc.handle(),
+        &json.to_string(),
+        p.size,
+        p.orientation,
+        p.margin_pt,
+    ) {
+        Ok(layout) => {
+            ui.refresh(&layout);
+            disarm(armed);
+            crate::editor::focus_input();
+            Some(Ok(paste_style_status(&desc)))
+        }
+        Err(e) => Some(Err(format!(
+            "the copied formatting could not be applied — {e}"
+        ))),
+    }
+}
+
 // ── Format Painter pure helpers (unit-tested on the host) ─────────────────────────────────────
 
 /// The paint JSON: ONLY the keys of the source run formatting that are REALLY set. Booleans
@@ -345,6 +400,12 @@ fn armed_status(desc: &str) -> String {
 /// `copyStyle ok (painted: <copied>)`
 fn painted_status(desc: &str) -> String {
     format!("copyStyle ok (painted: {desc})")
+}
+
+/// `pasteStyle ok (painted: <copied>)` — the keyboard paint landed (same body as the
+/// mouseup one, the command's own name so the status names what acted).
+fn paste_style_status(desc: &str) -> String {
+    format!("pasteStyle ok (painted: {desc})")
 }
 
 /// Is there a real selection? `Doc::selection_rects` reports one empty Vec per page when
@@ -534,6 +595,7 @@ mod tests {
             "copy",
             "paste",
             "copyStyle",
+            "pasteStyle",
             "selectAll",
             "drawSelect",
         ] {
@@ -633,6 +695,25 @@ mod tests {
             STATUS_NOTHING_TO_COPY,
             "copyStyle ok (nothing to copy: the caret run has no formatting)"
         );
+    }
+
+    /// The keyboard paint's statuses are exact and honest: a landed paint names what it
+    /// painted under the command's own name; the two no-ops say WHY nothing was written.
+    #[test]
+    fn paste_style_status_texts_are_exact() {
+        assert_eq!(paste_style_status("bold, 20 pt"), "pasteStyle ok (painted: bold, 20 pt)");
+        assert_eq!(
+            STATUS_NOTHING_TO_PAINT,
+            "pasteStyle ok (nothing to paint: no format copied — copy one first)"
+        );
+        assert_eq!(
+            STATUS_NO_SELECTION_TO_PAINT,
+            "pasteStyle ok (nothing to paint: no selection — select the text to paint)"
+        );
+        for text in [STATUS_NOTHING_TO_PAINT, STATUS_NO_SELECTION_TO_PAINT] {
+            assert!(text.starts_with("pasteStyle ok ("), "status must name the command: {text}");
+            assert!(!text.contains(" failed"), "a no-op is not a failure: {text}");
+        }
     }
 
     #[test]

@@ -23,6 +23,10 @@ use wasm_bindgen::JsCast;
 /// `None`. The generated spec dispatches `dropCap` for `#insert-drop-cap` (not `insertDropCap`).
 /// `dateTimeDialog` is the Date & time dialog launcher (R-DATETIME) — a free name per
 /// ADR-F3 (`insertDateTime` stays the panel's text path).
+///
+/// `symbol` has two forms: bare (the Insert > Symbol button) opens the picker on its symbol
+/// section; VALUED (`value` = a [`SYMBOLS`] slug — the OO `Alt+;` shortcut's dispatch in
+/// `ribbon::shortcuts`) inserts that glyph at the caret, exactly as the picker's button does.
 pub const OWNED: &[&str] = &["insertDateTime", "symbol", "dateTimeDialog"];
 
 /// (command, the gap). `lib.rs` renders `<command> failed — <gap>`, so the gap must NOT start
@@ -72,7 +76,7 @@ thread_local! {
     static SECTION: Cell<Option<RwSignal<&'static str>>> = const { Cell::new(None) };
 }
 
-pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
+pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !owns(cmd.command) {
         return None;
     }
@@ -80,6 +84,20 @@ pub fn exec(cmd: &Cmd, _ui: &Ui) -> Option<Result<String, String>> {
         return Some(Err(gap.to_string()));
     }
     match cmd.command {
+        // The VALUED form is the OO `Alt+;` shortcut's dispatch (`ribbon::shortcuts`,
+        // HorizontalEllipsis): insert the listed glyph at the caret right now — the same
+        // engine insert the panel's `it-sym-<slug>` button runs — instead of opening the
+        // picker. A slug nothing lists is an honest Err, never a silent panel.
+        "symbol" if cmd.value.is_some() => {
+            let slug = cmd.value.as_deref().unwrap_or_default();
+            let Some((glyph, _)) = SYMBOLS.iter().find(|(_, s)| *s == slug) else {
+                return Some(Err(format!("no symbol is listed as `{slug}`")));
+            };
+            Some(
+                insert(ui, &glyph.to_string())
+                    .map(|()| format!("symbol ok ({glyph} inserted as text)")),
+            )
+        }
         "insertDateTime" | "symbol" => {
             let Some(open) = OPEN.with(Cell::get) else {
                 return Some(Err("panel not mounted".into()));
@@ -582,6 +600,36 @@ mod tests {
         for (g, slug) in SYMBOLS {
             assert!(!slug.is_empty() && !slug.contains(' '), "slug of {g}");
         }
+    }
+
+    /// The VALUED `symbol` command inserts the listed glyph at the caret — the real engine
+    /// insert, the same status text the picker's button reports — and never opens the picker
+    /// (there is no panel on the host; a bare `symbol` says so).
+    #[test]
+    fn valued_symbol_inserts_the_listed_glyph_at_the_caret() {
+        let ui = ui();
+        ui.doc().insert_text("end").expect("seed text");
+        for (slug, glyph) in [("ellipsis", '…'), ("euro", '€')] {
+            let cmd = Cmd {
+                id: "shortcut-symbol",
+                command: "symbol",
+                value: Some(slug.to_string()),
+            };
+            let r = exec(&cmd, &ui).expect("owned");
+            assert_eq!(r, Ok(format!("symbol ok ({glyph} inserted as text)")), "{slug}");
+        }
+        ui.doc().key("a", true, false).expect("ctrl+a");
+        assert_eq!(ui.doc().selected_text(), "end…€");
+        // A slug nothing lists is an honest Err — never a silent picker, never a pretend insert.
+        let cmd = Cmd {
+            id: "shortcut-symbol",
+            command: "symbol",
+            value: Some("no-such-glyph".to_string()),
+        };
+        assert_eq!(
+            exec(&cmd, &ui),
+            Some(Err("no symbol is listed as `no-such-glyph`".to_string()))
+        );
     }
 
     #[test]

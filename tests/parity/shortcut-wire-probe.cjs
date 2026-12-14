@@ -9,7 +9,11 @@
  * worktree and serves dist/ on a local port — and writes
  * tests/parity/shortcut-wire-results.json:
  *
- *   [{ combo, type, wired, mutated, dialog, evidence, build }, …]
+ *   [{ combo, type, wired, mutated, dialog, evidence, base_url, build }, …]
+ *
+ * base_url is the LOCAL 127.0.0.1 port common.sh served the worktree's dist/ on — the proof
+ * that the handler measured is THIS build's (prod still serves the previous wasm; a prod URL
+ * here would be a false claim).
  *
  * mutated = woProbe('model') changed; dialog = the S-PROBE's visible-chrome class (no model
  * change, but the visible surface changed — a panel opened, or the zoom rescaled the pages);
@@ -38,6 +42,9 @@ const { chromium } = require('@playwright/test');
 
 const url = process.argv[2];
 if (!url) { console.error('shortcut-wire-probe: no base URL (argv[1]) — run me through gate/common.sh'); process.exit(2); }
+// The re-probe is only truth on a LOCAL build: a prod URL cannot prove a new handler (prod
+// serves the previous wasm until the next deploy).
+if (!/^http:\/\/(127\.0\.0\.1|localhost)(:|\/)/.test(url)) { console.error(`shortcut-wire-probe: base URL ${url} is not a local build — refusing to write a false claim`); process.exit(2); }
 const ROOT = path.resolve(__dirname, '..', '..');
 const OUT = process.env.WO_WIRE_OUT || path.join(ROOT, 'tests/parity/shortcut-wire-results.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -314,6 +321,7 @@ const toPW = (c) => c.split('+').map((x) => (x === 'Ctrl' ? 'Control' : x)).join
     repaired: r.repaired,
     undoneExact: r.undoneExact,
     prep: r.prep,
+    base_url: url,
     via: TAG,
     build: sha,
     capturedAt,
