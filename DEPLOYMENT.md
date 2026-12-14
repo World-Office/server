@@ -4,6 +4,34 @@
 
 This document describes the image-based deployment pipeline for World-Office.
 
+### Registries (2026-12)
+
+- **Primary**: `registry.openedusuite.org/world-office/*` (build & push via
+  `scripts/build-images.sh` + `scripts/publish-images.sh`).
+- **Mirror**: `ghcr.io/world-office/*` (`publish-images.sh --mirror-ghcr`, needs
+  a token with `packages:write` and org-level package creation rights).
+- The legacy `codeberg.org/world-office/*` namespace is empty (never built) —
+  do not use it. `IMAGE_REPO` in the compose files selects the registry.
+
+### Build & publish (one dependency-compile, not six)
+
+```bash
+scripts/build-images.sh                 # build (microservices + docserver)
+scripts/publish-images.sh               # push to registry.openedusuite.org
+scripts/publish-images.sh --mirror-ghcr # …and mirror to ghcr.io
+```
+
+The six Rust microservices are compiled from a **single shared stage**
+(`services-all.Dockerfile`) and split into thin runtime images — the dependency
+tree is built exactly once instead of once per service. The docserver image
+bakes in the editor UI (`frontend-dist/`; stage from a host with
+`tests/parity/make-editor-ui.sh` or sync from legion via `UI_SOURCE=legion`).
+
+### Demo sandbox
+
+A ready-made single-host OpenCloud + World-Office WOPI demo lives in
+`deploy/demo/` (see `deploy/demo/README.md`).
+
 ## Architecture
 
 ### Services
