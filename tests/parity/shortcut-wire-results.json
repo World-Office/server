@@ -11,9 +11,10 @@
   "repaired": false,
   "undoneExact": false,
   "prep": "select-all",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -28,9 +29,10 @@
   "repaired": true,
   "undoneExact": false,
   "prep": "select-all",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -45,9 +47,10 @@
   "repaired": false,
   "undoneExact": false,
   "prep": "caret",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -62,9 +65,10 @@
   "repaired": false,
   "undoneExact": true,
   "prep": "caret",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -73,15 +77,16 @@
   "wired": true,
   "mutated": true,
   "dialog": false,
-  "evidence": "wo-shortcut-core S-WIRE re-probe (worktree build): trusted key Ctrl+Alt+V → PasteFormat mutated the document [prep: first word bolded (Ctrl+B), painter armed via #copy-style (copyStyle ok (armed: bold — drag over te…), plain tail selected \"obe.\"] — woProbe('model') changed, status \"pasteStyle ok (painted: bold — onto the selection)\"",
-  "status": "pasteStyle ok (painted: bold — onto the selection)",
+  "evidence": "wo-shortcut-core S-WIRE re-probe (worktree build): trusted key Ctrl+Alt+V → PasteFormat mutated the document [prep: first word bolded (Ctrl+B), painter armed via #copy-style (copyStyle ok (armed: bold — drag over te…), plain tail selected \"obe.\"] — woProbe('model') changed, status \"pasteStyle ok (painted: bold)\"",
+  "status": "pasteStyle ok (painted: bold)",
   "restored": true,
   "repaired": true,
   "undoneExact": false,
   "prep": "first word bolded (Ctrl+B), painter armed via #copy-style (copyStyle ok (armed: bold — drag over te…), plain tail selected \"obe.\"",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -96,9 +101,10 @@
   "repaired": false,
   "undoneExact": true,
   "prep": "zoom 100% → 90% via #status-zoom-out, .page 714x1011",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -113,9 +119,10 @@
   "repaired": false,
   "undoneExact": true,
   "prep": "caret",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  },
  {
@@ -130,9 +137,10 @@
   "repaired": false,
   "undoneExact": true,
   "prep": "caret",
+  "base_url": "http://127.0.0.1:8750/",
   "via": "wo-shortcut-core S-WIRE re-probe (worktree build)",
-  "build": "9bc363e26",
-  "capturedAt": "2026-12-14T22:05:24.218Z",
+  "build": "v1.0.0-334-g3f383794e-dirty",
+  "capturedAt": "2026-12-14T22:25:54.118Z",
   "note": "Deploy-time truth: measured on the worktree build, not prod. Prod serves the previous build until the next deploy; the harness ledger (census/census/census-wo-acts.json) promotes these rows only after that deploy re-measures them on prod — this artifact does NOT claim the ledger moved. dialog = the S-PROBE visible-chrome class (a panel opened / the zoom rescaled the pages), not necessarily a modal; the evidence names what changed."
  }
 ]
