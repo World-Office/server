@@ -1,0 +1,7 @@
+# ribbon — required checks (gate owner). In a narrow window (the side-by-side demo frame is
+# ~640 px wide) the ribbon is wider than its strip; a person must be able to scroll it left and
+# right instead of losing the right-hand groups.
+ribbon: at 640 px the ribbon content is wider than the ribbon
+ribbon: a right scroll control moves the ribbon to its end
+ribbon: a left scroll control moves it back to the start
+ribbon: the tab strip still shows all six tabs at 640 px

@@ -1,0 +1,4 @@
+# quickbar — required checks (gate owner). Undo, Redo and Save are the document-level quick
+# commands at the right end of the tab strip; their boxes must not hang into the ribbon body.
+quickbar: the quick buttons end at least 3 px above the strip's bottom edge
+quickbar: no quick button overlaps the ribbon body

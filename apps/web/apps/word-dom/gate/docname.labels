@@ -1,0 +1,6 @@
+# docname — required checks (gate owner). The document tab names the document a person opened,
+# not the URL machinery. A demo frame encodes its path as ?doc=%2Fdemo%2Ffiles%2Fletter.docx;
+# the tab must read "letter.docx", and the same document must still open.
+docname: the tab shows letter.docx for a percent-encoded path
+docname: the document opens from that path
+docname: a plain ?doc=letter.docx shows the same name
