@@ -40,8 +40,22 @@
        ties `.quick button` on specificity and would win by order — this selector outranks it. */
     .quick button.rbtn { flex-direction: row; gap: 3px; height: 24px; box-sizing: border-box; padding: 0 6px; }
     .quick button .lbl { display: inline; }
-    /* Row 3 — the ribbon content: groups with a caption underneath. */
-    .ribbon { display: flex; align-items: stretch; min-height: 72px; padding: 4px 8px 0; background: #fafafa; overflow: hidden; }
+    /* Row 3 — the ribbon content: groups with a caption underneath, in a viewport that scrolls
+       sideways when the window is narrower than the groups (the side-by-side demo's 640 px
+       frame). A scroll control sits at each end of the row, OUTSIDE the clipped content so it
+       never scrolls away; the two show only while the groups are wider than the row (Rust
+       measures it: .wide). No scrollbar — the controls are the way in (the wheel still scrolls),
+       so the row keeps its height at every window width. */
+    .ribbon-row { display: flex; align-items: stretch; background: #fafafa; }
+    .ribbon-row:not(.wide) button.ribbon-scroll { display: none; }
+    .ribbon {
+      display: flex; align-items: stretch; flex: 1; min-width: 0; min-height: 72px; padding: 4px 8px 0;
+      background: #fafafa; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    }
+    .ribbon::-webkit-scrollbar { display: none; }
+    button.rbtn.ribbon-scroll { flex: none; width: 20px; min-width: 0; padding: 0; border-radius: 0; }
+    button.rbtn.ribbon-scroll.first { box-shadow: inset -1px 0 0 #d9dce1; }
+    button.rbtn.ribbon-scroll.last { box-shadow: inset 1px 0 0 #d9dce1; }
     .panel { display: flex; align-items: stretch; gap: 0; }
     .panel.file { display: flex; align-items: center; gap: 6px; padding: 4px 0 6px; }
     .panel.file button { flex-direction: row; }

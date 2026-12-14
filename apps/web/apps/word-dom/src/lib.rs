@@ -73,6 +73,13 @@ thread_local! {
     static DOC_NAME: RwSignal<String> = RwSignal::new(String::new());
     /// The active ribbon tab.
     static TAB: RwSignal<Tab> = RwSignal::new(Tab::Home);
+    /// The ribbon's scroll viewport (the `.ribbon` in the ribbon row): the scroll controls turn
+    /// it, and the measure of whether they are needed reads it.
+    static RIBBON_VIEWPORT: NodeRef<leptos::html::Div> = NodeRef::new();
+    /// The active tab's groups are wider than the ribbon row at the current window width: the
+    /// scroll controls at the row's ends show (`.ribbon-row.wide`). Measured from the laid-out
+    /// DOM by `refresh_ribbon_wide` — after mount, after every tab switch and window resize.
+    static RIBBON_WIDE: RwSignal<bool> = RwSignal::new(false);
     /// The page setup of the body's section (`w:pgSz` + `w:pgMar`, twips) — what the Layout
     /// tab's Margins, Orientation and Size buttons show as pressed. `None` until a document
     /// is open. Refreshed after every op (the Layout tab's own write its inverse).
@@ -326,6 +333,8 @@ fn init_signals() {
     let _ = zoom_pct();
     let _ = doc_name();
     let _ = active_tab();
+    let _ = RIBBON_VIEWPORT.with(|r| r.get());
+    let _ = ribbon_wide();
     let _ = caret_fmt();
     let _ = font_color();
     let _ = palette_open();
@@ -1295,9 +1304,11 @@ fn attach_editing_listeners(page: &Element) {
     doc.add_event_listener_with_callback("selectionchange", sc.as_ref().unchecked_ref())
         .ok();
     sc.forget();
-    // A resized window reflows the page: the comment cards follow their paragraphs.
+    // A resized window reflows the page: the comment cards follow their paragraphs, and the
+    // ribbon's scroll controls follow the ribbon's width.
     let rz = Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(|_: web_sys::Event| {
         relayout_comments();
+        refresh_ribbon_wide();
     }));
     web_sys::window()
         .unwrap()
@@ -1660,6 +1671,37 @@ fn doc_name() -> String {
 
 fn active_tab() -> Tab {
     TAB.with(|t| t.get())
+}
+
+fn ribbon_wide() -> bool {
+    RIBBON_WIDE.with(|w| w.get())
+}
+
+/// The ribbon's scroll viewport, once it is mounted.
+fn ribbon_viewport() -> Option<Element> {
+    RIBBON_VIEWPORT
+        .with(|r| r.get())
+        .and_then(|d| d.dyn_into::<Element>().ok())
+}
+
+/// Measure the ribbon: its groups are wider than the row when the viewport's content is wider
+/// than the row itself. The row is what the viewport would span without the scroll controls,
+/// so the measure does not depend on whether they already show — nothing flip-flops.
+fn refresh_ribbon_wide() {
+    let Some(vp) = ribbon_viewport() else { return };
+    let Some(row) = vp.parent_element() else {
+        return;
+    };
+    let wide = vp.scroll_width() > row.client_width();
+    RIBBON_WIDE.with(|w| w.set(wide));
+}
+
+/// Turn the ribbon one page left (`dir` < 0) or right (`dir` > 0): a page is the viewport's
+/// own width, and the browser stops at the ends.
+fn scroll_ribbon(dir: f64) {
+    if let Some(vp) = ribbon_viewport() {
+        vp.scroll_by_with_x_and_y(dir * vp.client_width() as f64, 0.0);
+    }
 }
 
 fn caret_fmt() -> CaretFmt {
@@ -3461,6 +3503,8 @@ const ICON_ZOOM_IN: &[&str] = &[
     "M7 4.8v4.4",
 ];
 const ICON_PALETTE_ARROW: &[&str] = &["M4.5 6.5 8 10l3.5-3.5"];
+const ICON_CHEVRON_LEFT: &[&str] = &["M10 3.5 5.5 8l4.5 4.5"];
+const ICON_CHEVRON_RIGHT: &[&str] = &["M6 3.5 10.5 8 6 12.5"];
 const ICON_STYLE_NORMAL: &[&str] = &["M2.5 4h11", "M2.5 8h11", "M2.5 12h7"];
 const ICON_STYLE_H1: &[&str] = &["M3 12.5v-9", "M8 12.5v-9", "M3 8h5", "M10.5 5.5 12 4.5v8"];
 const ICON_STYLE_H2: &[&str] = &[
@@ -4054,6 +4098,24 @@ fn ribbon_tab(this: Tab, label: &'static str) -> AnyView {
     .into_any()
 }
 
+/// A ribbon scroll control: the chevron at one end of the ribbon row, OUTSIDE the clipped
+/// content so it never scrolls away; one click turns the viewport by a page. The controls
+/// show only while the groups are wider than the row (`.ribbon-row.wide`, from
+/// `ribbon_wide`); the accessible name and the tooltip say which way.
+fn ribbon_scroll(name: &'static str, icon: &'static [&'static str], dir: f64) -> AnyView {
+    let class = if dir < 0.0 {
+        "rbtn ribbon-scroll first"
+    } else {
+        "rbtn ribbon-scroll last"
+    };
+    view! {
+        <button class=class aria-label=name title=name on:click=move |_| scroll_ribbon(dir)>
+            {svg_icon(icon)}
+        </button>
+    }
+    .into_any()
+}
+
 /// The Review tab: the comment margin (Comments), New comment, and the spell check of the
 /// document area.
 fn review_panel() -> AnyView {
@@ -4104,6 +4166,7 @@ fn review_panel() -> AnyView {
 fn PageDom() -> impl IntoView {
     let page = NodeRef::<leptos::html::Div>::new();
     let margin = NodeRef::<leptos::html::Div>::new();
+    let ribbon_vp = RIBBON_VIEWPORT.with(|r| *r);
     let open_input = NodeRef::<leptos::html::Input>::new();
     let open_pick = move |_| {
         if let Some(input) = open_input.get() {
@@ -4145,6 +4208,16 @@ fn PageDom() -> impl IntoView {
             );
         });
     });
+    // The ribbon's scroll controls follow the active tab's own groups (Home is the wide one).
+    // The view's update below builds the new panel and may land after this effect runs, so the
+    // measure waits a tick; the window's own resize listener re-measures as well.
+    Effect::new(move |_| {
+        let _ = active_tab();
+        leptos::task::spawn_local(async {
+            leptos::task::tick().await;
+            refresh_ribbon_wide();
+        });
+    });
     view! {
         // The chrome must not take the selection away from the page (standard editor trick).
         <header on:mousedown=chrome_mousedown>
@@ -4171,10 +4244,15 @@ fn PageDom() -> impl IntoView {
                     {rbtn("Save", ICON_SAVE, move |_| { save_async(); })}
                 </div>
             </div>
-            // Row 3 — the ribbon content: the active tab's groups. A tab that showed nothing
-            // would not exist.
-            <div class="ribbon">
-                {move || match active_tab() {
+            // Row 3 — the ribbon content: the active tab's groups, in a viewport that scrolls
+            // sideways when the window is narrower than the groups (the side-by-side demo's
+            // 640 px frame). A scroll control at each end turns the viewport by a page; they
+            // sit outside the clipped content so they never scroll away, and show only while
+            // the groups are wider than the row. A tab that showed nothing would not exist.
+            <div class="ribbon-row" class:wide=move || ribbon_wide()>
+                {ribbon_scroll("Scroll ribbon left", ICON_CHEVRON_LEFT, -1.0)}
+                <div class="ribbon" node_ref=ribbon_vp>
+                    {move || match active_tab() {
                     Tab::File => {
                         view! {
                             <div class="panel file" id="panel-file" role="tabpanel" aria-label="File">
@@ -4381,6 +4459,8 @@ fn PageDom() -> impl IntoView {
                             .into_any()
                     }
                 }}
+                </div>
+                {ribbon_scroll("Scroll ribbon right", ICON_CHEVRON_RIGHT, 1.0)}
             </div>
         </header>
         <div id="pages">
