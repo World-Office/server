@@ -255,7 +255,17 @@ fi
 # cannot drift apart.
 STAGED_APPS="$(sed -n '/^for pair in/,/do$/p' "$REPO/tests/parity/make-editor-ui.sh" 2>/dev/null \
   | grep -oE '"[a-z0-9-]+ [a-z0-9-]+"' | tr -d '"' | awk '{print $2}' | tr '\n' ' ')"
-[ -n "$STAGED_APPS" ] || STAGED_APPS="word sheet slide diagram pdf"   # never verify nothing
+# A parse that yields nothing must FAIL LOUDLY, not fall back silently. The whole point of deriving the
+# set is that verification cannot drift from staging; a quiet fallback to five hardcoded names would
+# recreate exactly the hole that let /word-dom/ sit at 404 (a renamed staging loop -> the check silently
+# stops looking at the sixth app). The old `|| STAGED_APPS="word sheet slide diagram pdf"` was worse than
+# no check: it looks green while verifying less.
+if [ -z "$STAGED_APPS" ]; then
+  echo "deploy: could not derive the staged app set from tests/parity/make-editor-ui.sh" >&2
+  echo "        (the 'for pair in' loop moved or changed shape?). Refusing to verify a guessed" >&2
+  echo "        set -- fix the parse rather than letting the deploy check nothing." >&2
+  exit 1
+fi
 # shellcheck disable=SC2086  # intentional word-splitting of the app list
 for i in $(seq 1 60); do
   missing=""
