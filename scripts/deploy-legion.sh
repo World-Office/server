@@ -249,9 +249,17 @@ fi
 # 60 x 2s is generous for a container that took ~10s to come back, and a wrong sha after
 # that is a real failure. A 404 that never clears names the app: that is a mount the compose
 # lacks (2026-12-14, /word-dom/) or a route the running image predates, never a race.
+# The checked set is DERIVED from what make-editor-ui.sh stages, not hardcoded: a hardcoded list is
+# how /word-dom/ sat at 404 while "wired in" -- add a seventh editor and a hardcoded loop simply
+# never looks at it. Parse the staging pairs out of the script itself, so staging and verification
+# cannot drift apart.
+STAGED_APPS="$(sed -n '/^for pair in/,/do$/p' "$REPO/tests/parity/make-editor-ui.sh" 2>/dev/null \
+  | grep -oE '"[a-z0-9-]+ [a-z0-9-]+"' | tr -d '"' | awk '{print $2}' | tr '\n' ' ')"
+[ -n "$STAGED_APPS" ] || STAGED_APPS="word sheet slide diagram pdf"   # never verify nothing
+# shellcheck disable=SC2086  # intentional word-splitting of the app list
 for i in $(seq 1 60); do
   missing=""
-  for app in word sheet slide diagram pdf word-dom; do
+  for app in $STAGED_APPS; do
     live="$(curl -fsS --max-time 10 "$PUBLIC_URL/$app/build-info.json" 2>/dev/null || true)"
     echo "$live" | grep -q "\"sha\":\"$SHA\"" || missing="$missing $app"
   done
@@ -266,7 +274,8 @@ for i in $(seq 1 60); do
   fi
   sleep 2
 done
-for app in word sheet slide diagram pdf word-dom; do
+# shellcheck disable=SC2086  # intentional word-splitting of the app list
+for app in $STAGED_APPS; do
   echo "live /$app/build-info.json: $(curl -fsS --max-time 10 "$PUBLIC_URL/$app/build-info.json" 2>/dev/null || echo missing)"
 done
 # AI gateway: POST /ai/generate must answer 200 end-to-end (real litellm call).
