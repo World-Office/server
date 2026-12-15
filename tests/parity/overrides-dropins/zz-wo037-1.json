@@ -5,10 +5,9 @@
       "effektClass": "view",
       "selector": "#tab-home",
       "assertion": {
-        "kind": "dom-attr",
-        "selector": "#tab-home",
-        "attr": "aria-selected",
-        "equals": "true"
+        "kind": "viewport-flag",
+        "rootSelector": "#tab-home",
+        "hasClass": "active"
       },
       "contract": {
         "selector": "#tab-home",
@@ -27,10 +26,9 @@
       "effektClass": "view",
       "selector": "#tab-layout",
       "assertion": {
-        "kind": "dom-attr",
-        "selector": "#tab-layout",
-        "attr": "aria-selected",
-        "equals": "true"
+        "kind": "viewport-flag",
+        "rootSelector": "#tab-layout",
+        "hasClass": "active"
       },
       "contract": {
         "selector": "#tab-layout",
@@ -48,10 +46,9 @@
       "effektClass": "view",
       "selector": "#tab-references",
       "assertion": {
-        "kind": "dom-attr",
-        "selector": "#tab-references",
-        "attr": "aria-selected",
-        "equals": "true"
+        "kind": "viewport-flag",
+        "rootSelector": "#tab-references",
+        "hasClass": "active"
       },
       "contract": {
         "selector": "#tab-references",
@@ -69,10 +66,9 @@
       "effektClass": "view",
       "selector": "#tab-collaboration",
       "assertion": {
-        "kind": "dom-attr",
-        "selector": "#tab-collaboration",
-        "attr": "aria-selected",
-        "equals": "true"
+        "kind": "viewport-flag",
+        "rootSelector": "#tab-collaboration",
+        "hasClass": "active"
       },
       "contract": {
         "selector": "#tab-collaboration",
