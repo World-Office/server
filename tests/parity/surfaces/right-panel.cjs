@@ -27,9 +27,10 @@ if (!process.env.WO_DOCSERVER_BIN && !fs.existsSync(LOCAL_BIN) && fs.existsSync(
   process.env.WO_DOCSERVER_BIN = MAIN_BIN;
 }
 if (!process.env.EDITOR_UI_DIR || !fs.existsSync(path.join(process.env.EDITOR_UI_DIR, 'word', 'index.html'))) {
-  const stage = fs.mkdtempSync('/tmp/wo-parity-ui-');
-  fs.symlinkSync('/home/weiss/git/World-Office/server/apps/web/apps/documenteditor-react/dist', path.join(stage, 'word'));
-  process.env.EDITOR_UI_DIR = stage;
+  // The React bundle this used to stage was deleted with the editor (ADR-F1,
+  // 2026-11-27); symlink a dead path and every contract dies as a 404 boot.
+  throw new Error('right-panel: set EDITOR_UI_DIR to a built editor bundle '
+    + '(tests/parity/make-editor-ui.sh) — the React bundle this fell back to is gone');
 }
 
 const boot = require('../_boot.cjs');

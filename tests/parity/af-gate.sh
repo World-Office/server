@@ -73,14 +73,23 @@ CEN=$(/usr/bin/node parity/surfaces/tab-census.cjs 2>&1) || {
 }
 echo "$CEN" | tail -2
 
-# Command liveness: every data-cmd control must be wired (runCommand branch,
-# dedicated handler) or a supported native execCommand — no silent no-ops.
-LIV=$(/usr/bin/node parity/surfaces/command-liveness.cjs 2>&1) || {
-  echo "$LIV" | tail -12
-  echo "gate: command-liveness FAILED"
+# Command liveness: every shipped ribbon control must be wired — no silent
+# no-ops. This is the register sweep (gate/sweep.cjs over register.json), NOT
+# the old data-cmd scan: the Leptos ribbon emits ZERO data-cmd attributes, so
+# that scan measured nothing and printed "0 shipped controls, ok" (2026-12-15).
+# A gate that proves nothing must not pass — it now fails closed below and
+# measures the real register instead (206 controls; DEAD 0 / NO-DISPATCH 0).
+WO_LIVENESS_OUT="${WO_LIVENESS_OUT:-/tmp/wo-af-gate-sweep.log}"
+bash apps/web/apps/ribbon-leptos/gate/sweep.sh >"$WO_LIVENESS_OUT" 2>&1 || {
+  tail -15 "$WO_LIVENESS_OUT"
+  echo "gate: register sweep (command liveness) FAILED"
   exit 1
 }
-echo "$LIV" | tail -1
+tail -2 "$WO_LIVENESS_OUT"
+grep -qE '"DEAD": 0' apps/web/apps/ribbon-leptos/gate/register.json || {
+  echo "gate: register.json carries DEAD controls — the sweep cannot certify liveness" >&2
+  exit 1
+}
 
 # Right-panel parity: WO settings panel sections at floor + OO anchor coverage.
 RP=$(/usr/bin/node parity/surfaces/right-panel.cjs 2>&1) || {

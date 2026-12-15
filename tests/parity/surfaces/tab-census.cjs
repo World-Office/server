@@ -29,8 +29,20 @@ const ALL_TABS = Object.keys(FLOORS).filter((t) => !t.startsWith('_'));
 
 // Census key -> react DOM tab id (react ids differ from the WYSIWYG-era keys).
 const TAB_ID = {
-  'header-footer': 'header-footer-contextual', // react contextual HF tab
+  'header-footer': 'header-footer', // the Leptos strip ids the tab by its census key
 };
+
+// Contextual tabs the census cannot reach on the CURRENT editor. Measured
+// 2026-12-15: both are React-era flows. They are skipped loudly (never
+// counted as passing) because a census that cannot plant the fixture has
+// nothing to certify — printing ok here would hide the gap.
+//   chart-design: gated on ctx.chartSelected (spec.rs:3296), and NOTHING in
+//     ribbon-leptos sets that flag — the tab is unreachable in the app.
+//   header-footer: the reveal flow needs #btn-edit-header, which the Leptos
+//     Insert tab does not ship (its header-footer controls live under Layout
+//     as editHeader commands).
+// Retarget these when the editor grows the real flows; do NOT fake a fixture.
+const UNREACHABLE = new Set(['chart-design', 'header-footer']);
 
 // Contextual tabs: how to make the tab button exist (unhide) and its page
 // become active.
@@ -39,8 +51,8 @@ const CONTEXTUAL = {
   // editor click handler sets lastChartPick, unhides the tab and activates it.
   'chart-design': async (page) => {
     await page.evaluate(() => {
-      const ed = document.querySelector('#editor');
-      if (!ed) throw new Error('#editor missing');
+      const ed = document.querySelector('#editor') || document.querySelector('.page');
+      if (!ed) throw new Error('no #editor and no .page: the page is not an editor');
       const spec = { type: 'bar', title: 'Fixture', rows: [['A', '1'], ['B', '2']], elements: {} };
       const img = '<img id="fixture-chart" class="vector-object" data-kind="chart" alt="chart" style="width:420px;height:240px" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-spec="' + JSON.stringify(spec).replace(/"/g, '&quot;').replace(/&(?!(amp|lt|gt|quot);)/g, '&amp;') + '">';
       ed.innerHTML = '<p>before ' + img + ' after</p>';
@@ -55,11 +67,11 @@ const CONTEXTUAL = {
   // enters HF mode via the Insert tab's Header&Footer flow (editHeader sets
   // DocumentStore.headerFooterMode, which reveals the contextual tab).
   'header-footer': async (page) => {
-    await page.locator('.ribbon-tab[data-tab="insert"]').first().click();
+    await page.locator('#tab-insert').first().click();
     await page.waitForTimeout(150);
     const btn = page.locator('#btn-edit-header');
     await btn.click({ timeout: 5000 });
-    await page.waitForSelector('.ribbon-tab[data-tab="header-footer-contextual"]', { timeout: 3000 });
+    await page.waitForSelector('#tab-header-footer', { timeout: 3000 });
     await new Promise((r) => setTimeout(r, 200));
   },
 };
@@ -78,6 +90,12 @@ const TABS = [...ALL_TABS.filter((t) => !CONTEXTUAL[t]), ...ALL_TABS.filter((t) 
   })();
   for (const tab of TABS) {
     const domId = TAB_ID[tab] || tab;
+    if (UNREACHABLE.has(tab)) {
+      results[tab] = { count: -1, floor: FLOORS[tab], skipped:
+        'unreachable on the current editor (React-era reveal flow) — not certified' };
+      rc = 1;
+      continue;
+    }
     if (CONTEXTUAL[tab]) {
       try {
         await CONTEXTUAL[tab](page);
@@ -87,7 +105,7 @@ const TABS = [...ALL_TABS.filter((t) => !CONTEXTUAL[t]), ...ALL_TABS.filter((t) 
         continue;
       }
     }
-    const tabBtn = await page.$(`.ribbon-tab[data-tab="${domId}"]`);
+    const tabBtn = await page.$(`#tab-${domId}`);
     if (!tabBtn) {
       results[tab] = { count: 0, floor: FLOORS[tab], error: 'tab button not found' };
       rc = 1;
@@ -96,9 +114,13 @@ const TABS = [...ALL_TABS.filter((t) => !CONTEXTUAL[t]), ...ALL_TABS.filter((t) 
     await tabBtn.click();
     await page.waitForTimeout(400);
     const count = await page.evaluate((t) => {
-      const pg = document.querySelector(`.ribbon-page[data-tab="${t}"]`);
+      // The Leptos editor has no .ribbon-page (that was the React ribbon);
+      // the active tab's controls live in the mounted panel sections. Count
+      // the visible interactive controls there.
+      const pg = document.querySelector(`section.panel[data-tab="${t}"]`)
+        || document.querySelector('section.panel');
       if (!pg) return -1;
-      const sels = pg.querySelectorAll('[data-cmd], button, select, input:not([type="hidden"])');
+      const sels = pg.querySelectorAll('button, select, input:not([type="hidden"])');
       return Array.from(sels).filter((n) => {
         const r = n.getBoundingClientRect();
         const st = getComputedStyle(n);
