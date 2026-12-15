@@ -14,17 +14,23 @@
 #   * OpenCloud 9.x refuses to boot with a plain-http issuer, so `gw` (nginx)
 #     terminates self-signed TLS on 9200/8082 — TLS in front, HTTP behind, the
 #     same shape production uses (cloud.graphwiz.ai is TLS-fronted too).
+#   * Co-editing: the editor UI is same-origin with the docserver and derives
+#     every URL from the page origin, so the browser calls /sessions and
+#     wss://…/ws/{id} on :8082 — `gw` routes BOTH straight to the `coauthoring`
+#     container (the OpenCloud gateway cannot: it demands auth the browser
+#     client never sends and strips the Upgrade header).
 #
 # Usage:
 #   scripts/setup-certs.sh                      # generate self-signed certs once
 #   docker compose -f deploy/demo/docker-compose.yml up -d
+#   deploy/demo/smoke.sh                         # optional: probe the stack through the edge
 #   # then browse to:
 #   #   https://<HOST_IP>:9200      OpenCloud (demo users, see below)
 #   #   https://<HOST_IP>:8082/word World-Office word editor (standalone demo)
 #
 # Env overrides:
 #   HOST_IP     bind + advertise address   (default: 192.168.42.7, the VPN IP)
-#   IMAGE_TAG   docserver image tag        (default: latest)
+#   IMAGE_TAG   docserver + coauthoring image tag (default: latest)
 #   OC_VERSION  OpenCloud image version    (default: 9.2.0)
 #
 # Sandbox-only secrets — replace before anything public-facing:
@@ -156,6 +162,30 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # Co-authoring service — sessions + WebSocket fan-out for two editors on the
+  # same document. Built by scripts/build-images.sh (MICRO_SERVICES). It has no
+  # dependencies of its own (sessions live in a local SQLite file) and is NOT
+  # published on a host port: the browser reaches it only through `gw`
+  # (/sessions, /ws, /coauthoring/health on :8082). The editor degrades to solo
+  # when it is down, so nothing else depends_on it except gw's start order.
+  coauthoring:
+    image: registry.openedusuite.org/world-office/coauthoring-service:${IMAGE_TAG:-latest}
+    environment:
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: "8004"
+      DATABASE_PATH: /var/lib/worldoffice/data/coauthoring_sessions.db
+      RUST_LOG: "info"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8004/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
   # Apache Tika — OpenCloud search / text extraction (required since 7.3.0).
   tika:
     image: apache/tika:latest
@@ -171,8 +201,10 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   # TLS gateway — self-signed cert terminates https on 9200 (OpenCloud) and
-  # 8082 (docserver). Without it OpenCloud 9.x refuses to bootstrap (its IdP
-  # requires an https issuer). Certs: scripts/setup-certs.sh.
+  # 8082 (docserver + co-editing routes). Without it OpenCloud 9.x refuses to
+  # bootstrap (its IdP requires an https issuer). Certs: scripts/setup-certs.sh.
+  # nginx resolves the `coauthoring` upstream name at START, so gw waits for the
+  # coauthoring container to be up; later it only needs the name to exist.
   gw:
     image: nginx:alpine
     restart: unless-stopped
@@ -181,6 +213,8 @@ services:
         condition: service_healthy
       docserver:
         condition: service_started
+      coauthoring:
+        condition: service_healthy
     ports:
       - "${HOST_IP:-192.168.42.7}:9200:9200"
       - "${HOST_IP:-192.168.42.7}:8082:8082"

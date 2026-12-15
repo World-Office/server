@@ -10,6 +10,9 @@ Browser ──► OpenCloud (9200, file storage + WOPI host)
                │
                ▼
         World-Office docserver (8082, Rust WOPI client + editor UI)
+               │  same origin: /sessions + /ws/{id} via the nginx edge (gw)
+               ▼
+        coauthoring (8004, sessions + WebSocket fan-out — collaborative editing)
 ```
 
 Documents you create/upload in OpenCloud open in the **World-Office**
@@ -29,14 +32,15 @@ straight back into OpenCloud storage.
 cp deploy/demo/.env.example .env   # optional overrides
 docker compose -f deploy/demo/docker-compose.yml up -d
 docker compose -f deploy/demo/docker-compose.yml ps
+deploy/demo/smoke.sh               # optional: probe every route through the edge
 ```
 
-Then open:
+Then open (TLS with the self-signed cert from `deploy/demo/setup-certs.sh`):
 
 | Service | URL |
 |---|---|
-| OpenCloud | `http://<HOST_IP>:9200` |
-| World-Office word editor (standalone) | `http://<HOST_IP>:8082/word/` |
+| OpenCloud | `https://<HOST_IP>:9200` |
+| World-Office word editor (standalone) | `https://<HOST_IP>:8082/word/` |
 
 ## Demo accounts
 
@@ -64,6 +68,49 @@ release notes if a user is missing.)
 3. The docserver renders the editor UI in an iframe; content is read/written
    via WOPI `GetFile`/`PutFile` through the collaboration proxy
    (`WOPI_HOST_URL=http://collaboration:9300`).
+
+## Collaborative editing
+
+Two people opening the **same document** through OpenCloud edit it together in
+near-real-time: text changes, remote cursors and presence flow between the
+editors through the `coauthoring` service (WebSocket). Saving is unchanged —
+each editor still writes back through the WOPI `PutFile` path above.
+
+**Best-effort and solo-degrading by design.** Co-editing rides on top of the
+single-user flow and never blocks it: if the service is down, the edge route is
+missing or the socket drops, the editor simply keeps working solo (no reconnect
+loop, no error dialog). The session state lives inside the `coauthoring`
+container (memory + a local SQLite file) — it is not durable storage and not a
+conflict-resolution layer; OpenCloud storage remains the source of truth.
+
+### How to see it
+
+1. Bring the stack up (`docker compose -f deploy/demo/docker-compose.yml up -d`).
+   `deploy/demo/smoke.sh` checks that every route below answers through the edge.
+2. Log into OpenCloud (`https://<HOST_IP>:9200`) as one demo user and open a
+   `.docx` in the word editor.
+3. Open the **same file** from a second session — another browser profile, an
+   incognito window logged in as a second demo user (e.g. `marie`), or a second
+   machine. The editor iframe runs on the same origin (`:8082`) for both.
+4. Type in one window: the text and a remote cursor show up in the other.
+   Closing a window removes its cursor; a late joiner catches up on open.
+
+### What carries it — the two nginx routes
+
+The editor derives every URL from the page origin (`https://<HOST_IP>:8082`),
+so the `gw` edge routes both paths **straight to the `coauthoring` container**
+(`registry.openedusuite.org/world-office/coauthoring-service`, port 8004, no
+host port of its own). OpenCloud's gateway cannot carry this traffic: its
+`/sessions` route demands a token the browser client never sends, and its proxy
+strips the WebSocket `Upgrade` header.
+
+| Route on `:8082` | Backend | Purpose |
+|---|---|---|
+| `/sessions` | `coauthoring:8004` | plain HTTP — create / list / join a session, late-join catch-up |
+| `/ws/{session_id}` | `coauthoring:8004` | the WebSocket (`wss://`): HTTP/1.1 + `Upgrade`/`Connection` forwarded, 24 h read timeout (neither side sends heartbeats) |
+
+`/coauthoring/health` (same backend, exact-match location) exists for
+`deploy/demo/smoke.sh`; the docserver's own `/health` is untouched.
 
 ## Fixes baked in (from production, `deploy/reference/legion-docker-compose.yml`)
 
