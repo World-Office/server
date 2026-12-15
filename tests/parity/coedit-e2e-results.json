@@ -1,0 +1,66 @@
+{
+  "base_url": "http://127.0.0.1:37699",
+  "generated_at": "2026-12-15T15:38:59.003Z",
+  "marker": "WO-COEDIT-mxov9p2y-ALPHA",
+  "harness": "apps/web/apps/ribbon-leptos/gate/coedit-e2e.cjs",
+  "machine": {
+    "docserver": "target/debug/wo-docserver (real binary; its WOPI host = the shim's mock /wopi — the OCIS stand-in, byte-for-byte the role of wo-docserver's own mock_upstream tests)",
+    "coauthoring": "target/debug/coauthoring-service (real binary, fresh sqlite; /sessions + /join + /ws broadcast + cursor tracker)",
+    "serving": "loopback same-origin shim (trunk dist/ + /api,/hosting → docserver + /sessions → coauthoring + /ws tap-relay) — the client derives everything from window.location.origin"
+  },
+  "deviations": [
+    "services/coauthoring-service/src/main.rs app() has NO /sessions/{id}/ops route and its WS initial_state feeds only the legacy Edit CRDT (the DocumentOp arm only broadcasts) — the service cannot replay ModelOp history to a late joiner, and the client boot never calls wo_editor_shell::coedit::converge_once. The gate therefore taps the service's own broadcast (passive, bytes unmodified) and replays the captured document_op envelopes into a LATE joiner's socket after its initial_state; the client-side catch-up (CoEdit receipts + engine apply_op) is fully real. FIX-THE-CAUSE follow-up: an ops route + document_op op-log in the service, plus a boot-time converge call in the client (both outside this task's file scope).",
+    "The mock WOPI host (CheckFileInfo/GetFile/PutFile/locks) lives in the shim — the OCIS stand-in, byte-for-byte the role wo-docserver's own wopi_tests mock_upstream plays. It names no UserId, so every boot takes the shell's anonymous per-page id (lib.rs coedit_user_id → boot-<rand>): two anonymous WOPI sessions must not share an id (self-echo), and the cursor assert matches by user id."
+  ],
+  "asserts": [
+    {
+      "name": "trio-up",
+      "pass": true,
+      "evidence": "docserver :38219 health=\"ok\"; coauthoring :36349 status=ok v0.1.0; shim :37699",
+      "ms": null
+    },
+    {
+      "name": "wopi-mint",
+      "pass": true,
+      "evidence": "POST /hosting/wopi/word/edit → wopi_e2ecoedit (the docserver's wopi_doc register; boot http://127.0.0.1:37699/editors/document/?doc_id=wopi_e2ecoedit)",
+      "ms": null
+    },
+    {
+      "name": "wopi-getfile",
+      "pass": true,
+      "evidence": "GET /api/documents/wopi_e2ecoedit/contents → 7425 B via the docserver's GetFile proxy (mock-host bytes: 7425 B)",
+      "ms": null
+    },
+    {
+      "name": "boots-share-session",
+      "pass": true,
+      "evidence": "A boot-208287717 and B boot-164666583 in session 561424a1-087b-4e0b-8483-cc53d0b29faa (roster 1→2)",
+      "ms": null
+    },
+    {
+      "name": "a-types-b-converges",
+      "pass": true,
+      "evidence": "A typed \"WO-COEDIT-mxov9p2y-ALPHA\" (A model has it, A status insert ok); B's woProbe(\"model\") gained it in 2 ms (keystroke→document_op broadcast→apply_op→relayout)",
+      "ms": 2
+    },
+    {
+      "name": "remote-cursor-renders",
+      "pass": true,
+      "evidence": "B's woProbe(\"cursors\") carries A (boot-208287717) as {\"user_id\":\"boot-208287717\",\"name\":\"Admin\",\"color\":\"#E74C3C\",\"anchor\":{\"char\":28,\"kind\":\"text\",\"para\":1,\"run\":0}} — read from the cursor store, never written by the gate (1 ms)",
+      "ms": 1
+    },
+    {
+      "name": "late-joiner-replays",
+      "pass": true,
+      "evidence": "C booted AFTER A's edits, converged in 864 ms: model serialization IDENTICAL across A/B/C (A=37282 B=37282 C=37282 chars); #status never degraded (1 samples, no solo/offline); coedit=\"joined (socket open: true)\"; relay replayed 24 captured envelopes into C (service has no ops route — the recorded deviation); GET /sessions/{id}/ops?since=0 → 24 ops (parse_ops_since shape)",
+      "ms": 864
+    },
+    {
+      "name": "no-page-errors",
+      "pass": true,
+      "evidence": "no pageerror on any of the three boots",
+      "ms": null
+    }
+  ],
+  "failed": []
+}
