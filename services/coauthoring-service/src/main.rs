@@ -23,6 +23,7 @@ use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 static METRICS: LazyLock<PrometheusHandle> = LazyLock::new(|| {
@@ -35,6 +36,10 @@ fn describe_metrics() {
     metrics::describe_counter!(
         "connection_refused_total",
         "Total number of WebSocket connection attempts refused (session not found)"
+    );
+    metrics::describe_counter!(
+        "unenrolled_author_ops_total",
+        "Total number of ops refused because the claimed author has no enrollment in the session"
     );
     metrics::describe_gauge!(
         "sessions_active",
@@ -650,6 +655,13 @@ struct AppState {
     cursor_trackers: Arc<Mutex<HashMap<String, coauthoring_service::cursor::CursorTracker>>>,
     /// Broadcast channels per session for cursor updates.
     cursor_channels: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
+    /// Live WS enrollments per session: session_id -> user_id -> open
+    /// connection count. Backs roster persistence on WS connect
+    /// (#coa-ws-join-not-persisted): the roster entry lives while at least
+    /// one connection for the user is open and is removed on the last
+    /// disconnect, and backs unenrolled-author enforcement
+    /// (#coa-spoof-unjoined-author) via the persisted roster.
+    ws_enrollments: Arc<Mutex<HashMap<String, HashMap<String, usize>>>>,
 }
 
 /// Health check response.
@@ -973,6 +985,198 @@ async fn ws_upgrade(
     ws.on_upgrade(move |socket| handle_ws(socket, state, session_id, user_id, username))
 }
 
+/// Monotonic server-side counter for per-connection identities
+/// (#coa-spoof-same-user-id). Unique within the process lifetime, which is
+/// all a self-echo filter needs.
+static WS_CONN_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// ADDITIVE WIRE FIELD (#coa-spoof-same-user-id): stamp every outbound frame
+/// with the receiving connection's server-issued `conn_id`.
+///
+/// `user_id` remains the roster identity and no existing field is removed or
+/// renamed — old clients keep parsing every frame unchanged. What the stamp
+/// buys: two sockets claiming the SAME user_id no longer receive
+/// byte-identical frames, so a client can filter self-echo PER CONNECTION
+/// (drop frames whose `conn_id` equals its own) without swallowing its twin's
+/// legitimate ops.
+fn stamp_conn_id(frame: &str, conn_id: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(frame) {
+        Ok(mut v) => match v.as_object_mut() {
+            Some(obj) => {
+                obj.insert(
+                    "conn_id".to_string(),
+                    serde_json::Value::String(conn_id.to_string()),
+                );
+                v.to_string()
+            }
+            // Non-object JSON (never produced by this service): pass through.
+            None => frame.to_string(),
+        },
+        Err(_) => frame.to_string(),
+    }
+}
+
+/// Error frame sent to the SENDER of an op whose claimed author has no
+/// enrollment in the session (#coa-spoof-unjoined-author). Never broadcast.
+#[derive(Serialize)]
+struct UnenrolledAuthorFrame<'a> {
+    error: &'static str,
+    reason: String,
+    session_id: &'a str,
+    user_id: &'a str,
+}
+
+/// FIX(#coa-spoof-unjoined-author): refuse a frame whose claimed author is
+/// not enrolled in the session. Replies to the sending connection with an
+/// error frame naming the reason; the op is NOT applied and NOT broadcast,
+/// nothing panics, other participants are unaffected.
+fn refuse_unenrolled_author(
+    reply_tx: Option<&tokio::sync::mpsc::Sender<String>>,
+    session_id: &str,
+    author: &str,
+) {
+    metrics::counter!("unenrolled_author_ops_total").increment(1);
+    tracing::warn!(
+        session_id = %session_id,
+        user_id = %author,
+        "refusing op from unenrolled author"
+    );
+    let frame = UnenrolledAuthorFrame {
+        error: "unenrolled author",
+        reason: format!(
+            "op refused: author \"{author}\" has no enrollment in session {session_id}; not applied, not broadcast"
+        ),
+        session_id,
+        user_id: author,
+    };
+    if let Some(reply) = reply_tx
+        && let Ok(json) = serde_json::to_string(&frame)
+    {
+        // try_send: the dispatch loop must never block on a slow sender.
+        let _ = reply.try_send(json);
+    }
+}
+
+/// The identity a frame CLAIMS for its author, if it carries one. Used for
+/// roster enforcement (#coa-spoof-unjoined-author): the claimed author must
+/// have an enrollment in the session, no matter which socket forwards the
+/// frame. `InitialStateMsg` carries no author and is never sent by clients.
+fn frame_author(msg: &WsMessage) -> Option<&str> {
+    match msg {
+        WsMessage::Edit { operation } => Some(&operation.user_id),
+        WsMessage::ParticipantUpdate { update } => Some(&update.user_id),
+        WsMessage::CommentEvent { data } => Some(&data.author_id),
+        WsMessage::PresentationOp { user_id, .. }
+        | WsMessage::SpreadsheetOp { user_id, .. }
+        | WsMessage::PdfAnnotationOp { user_id, .. }
+        | WsMessage::VisioDiagramOp { user_id, .. } => Some(user_id),
+        WsMessage::DocumentOp { envelope } => Some(&envelope.user_id),
+        WsMessage::CursorUpdate { event } => Some(&event.user_id),
+        WsMessage::InitialStateMsg { .. } => None,
+    }
+}
+
+/// True when `user_id` has an enrollment in the session's PERSISTED roster.
+/// WS connects enroll (see `enroll_ws_participant`), POST /join does too, so
+/// every legitimate author passes; a never-joined identity does not.
+async fn author_enrolled(state: &Arc<AppState>, session_id: &str, user_id: &str) -> bool {
+    let repo = state.sessions.lock().await;
+    matches!(
+        repo.get(session_id),
+        Ok(Some(session)) if session.participants.iter().any(|p| p.user_id == user_id)
+    )
+}
+
+/// FIX(#coa-ws-join-not-persisted): enroll a WS connection into the PERSISTED
+/// roster — user_id/username from the WS query are written exactly like
+/// POST /sessions/{id}/join writes them (same Participant shape, same
+/// EDITOR_COLORS rotation, same last_activity touch, same `repo.update`).
+///
+/// Idempotent per user_id: a repeat connect (second tab, reconnect after a
+/// drop) keeps the existing entry and color instead of duplicating it, and
+/// bumps the live-connection count backing `release_ws_participant`. Returns
+/// the participant color for presence frames.
+async fn enroll_ws_participant(
+    state: &Arc<AppState>,
+    session_id: &str,
+    user_id: &str,
+    username: &str,
+) -> Result<String, String> {
+    {
+        let mut live = state.ws_enrollments.lock().await;
+        let per_user = live.entry(session_id.to_string()).or_default();
+        *per_user.entry(user_id.to_string()).or_insert(0) += 1;
+    }
+
+    let repo = state.sessions.lock().await;
+    let mut session = repo
+        .get(session_id)
+        .map_err(|e| format!("database error: {e}"))?
+        .ok_or_else(|| format!("session {session_id} not found"))?;
+
+    let color = match session.participants.iter_mut().find(|p| p.user_id == user_id) {
+        Some(p) => p.color.clone(),
+        None => {
+            let color_index = session.participants.len() % EDITOR_COLORS.len();
+            let color = EDITOR_COLORS[color_index].to_string();
+            session.participants.push(Participant {
+                user_id: user_id.to_string(),
+                username: username.to_string(),
+                color: color.clone(),
+                cursor_position: None,
+                selection: None,
+            });
+            session.last_activity = Utc::now().to_rfc3339();
+            color
+        }
+    };
+
+    repo.update(&session).map_err(|e| format!("database error: {e}"))?;
+    tracing::info!(session_id = %session_id, user_id = %user_id, "participant enrolled from ws upgrade");
+    Ok(color)
+}
+
+/// Mirror of `enroll_ws_participant`: when the LAST live connection for a
+/// (session, user_id) pair drops, remove that user's entry from the persisted
+/// roster (the disconnect is the leave). Extra live connections keep the
+/// entry — a twin dropping must not unenroll the survivor.
+async fn release_ws_participant(state: &Arc<AppState>, session_id: &str, user_id: &str) {
+    let last = {
+        let mut live = state.ws_enrollments.lock().await;
+        let mut last = false;
+        if let Some(per_user) = live.get_mut(session_id) {
+            if let Some(count) = per_user.get_mut(user_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    per_user.remove(user_id);
+                    last = true;
+                }
+            }
+            if per_user.is_empty() {
+                live.remove(session_id);
+            }
+        }
+        last
+    };
+    if !last {
+        return;
+    }
+
+    let repo = state.sessions.lock().await;
+    if let Ok(Some(mut session)) = repo.get(session_id) {
+        let before = session.participants.len();
+        session.participants.retain(|p| p.user_id != user_id);
+        if session.participants.len() != before {
+            session.last_activity = Utc::now().to_rfc3339();
+            if let Err(e) = repo.update(&session) {
+                tracing::error!(session_id = %session_id, user_id = %user_id, error = %e, "ws roster cleanup failed");
+            } else {
+                tracing::info!(session_id = %session_id, user_id = %user_id, "participant roster entry released on ws disconnect");
+            }
+        }
+    }
+}
+
 /// Handle an individual WebSocket connection.
 async fn handle_ws(
     mut socket: WebSocket,
@@ -1120,6 +1324,32 @@ async fn handle_ws(
 
     tracing::info!(session_id = %session_id, user_id = %user_id, "WebSocket connected");
 
+    // FIX(#coa-ws-join-not-persisted): the WS upgrade IS a join — persist the
+    // connection's identity into the session roster exactly like
+    // POST /sessions/{id}/join does, before anything is sent. Failure here
+    // means the session row is gone/unreadable: refuse like the not-found
+    // paths above.
+    let session_color = match enroll_ws_participant(&state, &session_id, &user_id, &username).await
+    {
+        Ok(color) => color,
+        Err(e) => {
+            metrics::counter!("connection_refused_total").increment(1);
+            tracing::error!(session_id = %session_id, user_id = %user_id, error = %e, "ws enroll failed");
+            let _ = socket
+                .send(Message::Text(
+                    format!(r#"{{"error":"Session {} not found"}}"#, session_id).into(),
+                ))
+                .await;
+            return;
+        }
+    };
+
+    // Per-connection identity (#coa-spoof-same-user-id): user_id stays the
+    // roster identity, but every outbound frame of THIS socket is stamped
+    // with a server-issued conn_id, so two sockets sharing one user_id no
+    // longer receive byte-identical frames.
+    let conn_id = format!("conn-{}", WS_CONN_SEQ.fetch_add(1, Ordering::Relaxed));
+
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
     // Single mpsc channel for all outgoing WS messages
@@ -1128,20 +1358,6 @@ async fn handle_ws(
     let presence_tx = {
         let channels = state.presence_channels.lock().await;
         channels.get(&session_id).cloned()
-    };
-
-    let session_color = {
-        let repo = state.sessions.lock().await;
-        repo.get(&session_id)
-            .ok()
-            .flatten()
-            .and_then(|s| {
-                s.participants
-                    .iter()
-                    .find(|p| p.user_id == user_id)
-                    .map(|p| p.color.clone())
-            })
-            .unwrap_or_else(|| "#E74C3C".to_string())
     };
 
     let initial_state = {
@@ -1187,10 +1403,12 @@ async fn handle_ws(
         let _ = tx.send(json);
     }
 
-    // Forward all outgoing messages to the WebSocket
+    // Forward all outgoing messages to the WebSocket. Every frame is stamped
+    // with this connection's conn_id (additive wire field, see stamp_conn_id).
     let send_task = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            if ws_sender.send(Message::Text(msg.into())).await.is_err() {
+            let stamped = stamp_conn_id(&msg, &conn_id);
+            if ws_sender.send(Message::Text(stamped.into())).await.is_err() {
                 break;
             }
         }
@@ -1271,7 +1489,8 @@ async fn handle_ws(
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
-            handle_ws_text(&state, &session_id, presence_tx.as_ref(), &text).await;
+            handle_ws_text(&state, &session_id, presence_tx.as_ref(), Some(&out_tx), &text)
+                .await;
         }
     }
 
@@ -1288,6 +1507,10 @@ async fn handle_ws(
     {
         let _ = tx.send(json);
     }
+
+    // FIX(#coa-ws-join-not-persisted) cleanup: the last disconnect for this
+    // user removes the roster entry the WS enroll added (like a leave).
+    release_ws_participant(&state, &session_id, &user_id).await;
 
     recv_presence.abort();
     recv_edit.abort();
@@ -1308,13 +1531,31 @@ async fn handle_ws(
 /// with malformed, oversized, spoofed and flood frames). Frames that fail to
 /// parse as `WsMessage` (or the legacy bare-`EditOperation` fallback) are
 /// silently ignored — session state and the broadcast loops are untouched.
+///
+/// FIX(#coa-spoof-unjoined-author): every op-carrying frame names an author
+/// (`frame_author`). If the claimed author has no enrollment in the session,
+/// the frame is REFUSED: an error frame goes back to the sending connection
+/// (`reply_tx`), the op is not applied and not broadcast, and other
+/// participants are unaffected. Legit authors are enrolled by the WS upgrade
+/// itself (`enroll_ws_participant`) or by POST /join.
 async fn handle_ws_text(
     state: &Arc<AppState>,
     session_id: &str,
     presence_tx: Option<&broadcast::Sender<String>>,
+    reply_tx: Option<&tokio::sync::mpsc::Sender<String>>,
     text: &str,
 ) {
-    if let Ok(ws_msg) = serde_json::from_str::<WsMessage>(text) {
+    let ws_msg = serde_json::from_str::<WsMessage>(text).ok();
+
+    // Roster enforcement gate for every envelope that carries an author.
+    if let Some(author) = ws_msg.as_ref().and_then(frame_author)
+        && !author_enrolled(state, session_id, author).await
+    {
+        refuse_unenrolled_author(reply_tx, session_id, author);
+        return;
+    }
+
+    if let Some(ws_msg) = ws_msg {
         match ws_msg {
             WsMessage::InitialStateMsg { .. } => { /* clients do not send InitialState */ }
             WsMessage::Edit { operation } => {
@@ -1420,6 +1661,11 @@ async fn handle_ws_text(
             }
         }
     } else if let Ok(edit_op) = serde_json::from_str::<EditOperation>(text) {
+        // Legacy bare-EditOperation fallback: same roster enforcement gate.
+        if !author_enrolled(state, session_id, &edit_op.user_id).await {
+            refuse_unenrolled_author(reply_tx, session_id, &edit_op.user_id);
+            return;
+        }
         let applied = {
             let mut docs = state.documents.lock().await;
             if let Some(doc) = docs.get_mut(session_id) {
@@ -1484,6 +1730,7 @@ async fn main() {
         document_op_channels: Arc::new(Mutex::new(HashMap::new())),
         cursor_trackers: Arc::new(Mutex::new(HashMap::new())),
         cursor_channels: Arc::new(Mutex::new(HashMap::new())),
+        ws_enrollments: Arc::new(Mutex::new(HashMap::new())),
     });
     let app = app(state);
 
