@@ -8,12 +8,17 @@
 //!    and empty payloads. The service must not panic and must not poison
 //!    the broadcast loop: later valid ops still flow.
 //! 2. oversized/flood frames — a 1 MiB envelope and a 200-frame rapid burst.
-//! 3. identity spoofing / self-echo — duplicate `user_id` on the wire, ops
-//!    claimed by a user that never joined, and the exact self-echo content
-//!    the service puts on the wire (what client-side user-id filters rely on).
-//! 4. session lifecycle/GC/disconnect — a socket that drops without a leave
-//!    frame, double join with the same `user_id`, join after the last
-//!    participant left, and the (documented) absence of any GC.
+//! 3. identity spoofing / self-echo — FIXED (X-COA-TRUST): ops claimed by a
+//!    never-enrolled author are refused (error frame to the sender, nothing
+//!    applied/broadcast), duplicate `user_id` sockets get distinct
+//!    server-issued `conn_id`s on every outbound frame (per-connection
+//!    self-echo filtering), and the self-echo content (user_id still on the
+//!    wire) is pinned for client-side filters.
+//! 4. session lifecycle/GC/disconnect — WS connects now persist the roster
+//!    entry and the last disconnect removes it (drop = leave); a socket that
+//!    drops without a leave frame, double join with the same `user_id` via
+//!    POST /join, join after the last participant left, and the (documented)
+//!    absence of any session GC.
 //! 5. catch-up `since` edges — `Document::ops_since(rev)` at since=0, since
 //!    = current head, since > head, and since between persisted revisions,
 //!    each asserted with the exact returned envelope shape (measured
@@ -24,11 +29,16 @@
 //!
 //! Tests are plain sync `#[test]` fns driving their async bodies through a
 //! current-thread tokio runtime (`block_on` helper).
-//! Every test documents CURRENT behavior. Findings are named inline
-//! (`FINDING:` comments) and summarized in wo-test-harness knowledge/GATES.md.
-//! No behavior was changed: `handle_ws`'s loop body was extracted verbatim
-//! into `handle_ws_text` so the real dispatch path is reachable without a
-//! socket; the WS-level tests additionally drive the real `app()` router
+//! The identity/roster class is FIXED (X-COA-TRUST) and its tests assert the
+//! FIXED behavior: the WS upgrade enrolls the connection into the persisted
+//! roster (drop = leave), ops from a never-enrolled author are refused
+//! (error frame to the sender, nothing applied/broadcast), and every outbound
+//! frame carries a server-issued per-connection `conn_id` so two sockets
+//! sharing one user_id are distinguishable. Findings that remain documented
+//! only (`FINDING:` comments) are summarized in wo-test-harness
+//! knowledge/GATES.md. `handle_ws`'s loop body is extracted verbatim into
+//! `handle_ws_text` so the real dispatch path is reachable without a socket;
+//! the WS-level tests additionally drive the real `app()` router
 //! over loopback TCP with a minimal hand-rolled RFC6455 client (no
 //! extensions offered, so frames stay plain — no new dependencies).
 
@@ -60,6 +70,7 @@ fn test_state() -> Arc<AppState> {
         document_op_channels: Arc::new(Mutex::new(HashMap::new())),
         cursor_trackers: Arc::new(Mutex::new(HashMap::new())),
         cursor_channels: Arc::new(Mutex::new(HashMap::new())),
+        ws_enrollments: Arc::new(Mutex::new(HashMap::new())),
     })
 }
 
@@ -522,38 +533,54 @@ fn self_echo_service_rebroadcasts_sender_frame_with_user_id() {
 }
 
 #[test]
-fn spoof_two_clients_claiming_same_user_id_frames_indistinguishable() {
+fn same_user_id_two_sockets_get_distinct_conn_ids_per_connection_echo_filter() {
     block_on(async {
     let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-spoof").await;
+    let sid = make_session(&state, "doc-twin").await;
 
-    // Two connections claim the SAME user_id.
+    // Two connections claim the SAME user_id — allowed: user_id is the
+    // roster identity (both are enrolled idempotently), not a connection id.
     let mut a = connect_ws_ready(&base, &sid, "twin").await;
     let mut b = connect_ws_ready(&base, &sid, "twin").await;
     // A receives B's presence joined (drain it).
     let b_join = next_text(&mut a).await;
     assert!(b_join.contains("\"user_id\":\"twin\""));
 
-    // B edits — both A and B receive the identical frame.
+    // B edits — A and B each receive the op.
     ws_send_edit(&mut b, "twin", 0, 0, "from b").await;
     let at_a = next_text(&mut a).await;
     let at_b = next_text(&mut b).await;
-    assert_eq!(at_a, at_b, "identical bytes to both holders of the user_id");
+    assert!(at_a.contains("\"user_id\":\"twin\"") && at_a.contains("from b"));
+    assert!(at_b.contains("\"user_id\":\"twin\"") && at_b.contains("from b"));
 
-    // FINDING(spoof-same-user-id): both wire frames carry the same
-    // user_id — a client filtering self-echo by user_id cannot distinguish
-    // its twin's LEGIT ops from its own echo and will swallow both. The
-    // service offers no per-connection identity (no connection id on the
-    // frame), so the filter is sufficient only while user_ids are unique.
-    assert!(at_a.contains("\"user_id\":\"twin\""));
-    assert!(at_a.contains("from b"));
+    // FIXED(spoof-same-user-id): the two copies are NO LONGER
+    // byte-identical — every outbound frame carries the server-issued
+    // `conn_id` of the RECEIVING connection, so a client filtering self-echo
+    // per connection keeps its twin's legit ops instead of swallowing them.
+    let id_a = conn_of(&at_a);
+    let id_b = conn_of(&at_b);
+    assert!(!id_a.is_empty() && !id_b.is_empty(), "conn_id stamped: {at_a}");
+    assert_ne!(id_a, id_b, "frames distinguish the two connections");
 
-    // A edits back — B receives it; same indistinguishability.
+    // A edits back — the echo on A's own socket carries A's conn_id, the
+    // copy on B's socket carries B's: per-connection self-echo filtering is
+    // exact (drop frames whose conn_id == mine, keep everything else).
     ws_send_edit(&mut a, "twin", 1, 6, " from a").await;
+    let echo_at_a = next_text(&mut a).await;
     let at_b2 = next_text(&mut b).await;
+    assert_eq!(conn_of(&echo_at_a), id_a, "own echo carries own conn_id");
+    assert_eq!(conn_of(&at_b2), id_b, "twin's copy carries twin conn_id");
     assert!(at_b2.contains(" from a"));
-    assert!(at_b2.contains("\"user_id\":\"twin\""));
+    assert!(at_a.contains("from b"), "user_id stays the roster identity");
     });
+}
+
+/// The server-issued per-connection id of an outbound frame ("" if absent).
+fn conn_of(frame: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(frame)
+        .ok()
+        .and_then(|v| v.get("conn_id").and_then(|c| c.as_str().map(String::from)))
+        .unwrap_or_default()
 }
 
 async fn ws_send_edit(ws: &mut WsConn, user: &str, rev: u64, pos: u64, content: &str) {
@@ -561,26 +588,56 @@ async fn ws_send_edit(ws: &mut WsConn, user: &str, rev: u64, pos: u64, content: 
 }
 
 #[test]
-fn wrong_user_op_from_never_joined_user_is_applied_and_broadcast() {
+fn wrong_user_op_from_unenrolled_author_is_refused_not_applied_not_broadcast() {
     block_on(async {
     let (base, state) = spawn_app().await;
     let sid = make_session(&state, "doc-wrong-user").await;
     let mut rx = subscribe_edit(&state, &sid).await;
     let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // "mallory" never connected to this session; alice forwards a frame
-    // CLAIMING mallory's authorship. FINDING(spoof-unjoined-author): there
-    // is no roster/identity enforcement — the op is applied under the
-    // claimed identity and rebroadcast verbatim.
+    // "mallory" never connected/joined; alice forwards a frame CLAIMING
+    // mallory's authorship. FIXED(spoof-unjoined-author): the op is
+    // refused — an error frame naming the reason goes to the SENDER, the op
+    // is NOT applied and NOT broadcast.
     ws.send_text(&edit_frame("mallory", 0, 0, "intruder text")).await;
 
+    let err = next_text(&mut ws).await;
+    assert!(err.contains("unenrolled"), "error frame names the reason: {err}");
+    assert!(err.contains("mallory"), "error frame names the author: {err}");
+    expect_rx_silence(&mut rx, 150).await;
+    assert_eq!(
+        doc_text(&state, &sid).await,
+        "",
+        "op NOT applied under the spoofed identity"
+    );
+
+    // The legacy bare-EditOperation fallback gets the same gate.
+    let legacy = EditOperation {
+        session_id: "ignored-by-server".to_string(),
+        user_id: "mallory".to_string(),
+        revision: 1,
+        op_type: "insert".to_string(),
+        position: 0,
+        length: 5,
+        content: Some("again".to_string()),
+        timestamp: "2026-12-15T00:00:00+00:00".to_string(),
+    };
+    ws.send_text(&serde_json::to_string(&legacy).unwrap()).await;
+    let err = next_text(&mut ws).await;
+    assert!(err.contains("unenrolled") && err.contains("mallory"), "{err}");
+    expect_rx_silence(&mut rx, 150).await;
+    assert_eq!(doc_text(&state, &sid).await, "", "legacy fallback refused too");
+
+    // Enrolled authors are unaffected: alice's own op still applies and
+    // broadcasts, and the session is healthy.
+    ws.send_text(&edit_frame("alice", 0, 0, "alice text")).await;
     let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
-        .expect("claimed op broadcast")
+        .expect("enrolled author op broadcast")
         .expect("channel open");
-    assert!(frame.contains("\"user_id\":\"mallory\""));
-    assert!(frame.contains("intruder text"));
-    assert_eq!(doc_text(&state, &sid).await, "intruder text");
+    assert!(frame.contains("\"user_id\":\"alice\""));
+    assert!(frame.contains("alice text"));
+    assert_eq!(doc_text(&state, &sid).await, "alice text");
     });
 }
 
@@ -765,19 +822,21 @@ fn join_after_last_participant_left_session_survives_and_rejoins() {
     );
     let ws = connect_ws_ready(&base, &sid, "alice").await;
     drop(ws);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // FINDING(roster-never-shrinks): "last participant left" is unobservable
-    // in the roster — nothing ever removes a participant (the WS path never
-    // even writes one). The persisted roster still lists alice...
+    // The WS drop acted as alice's leave: her roster entry is removed again
+    // (WS-enroll lifecycle, X-COA-TRUST) — the roster is empty...
     let repo = state.sessions.lock().await;
     let sess = repo.get(&sid).expect("db").expect("session");
-    assert_eq!(sess.participants.len(), 1);
-    assert_eq!(sess.participants[0].user_id, "alice");
+    assert!(
+        sess.participants.is_empty(),
+        "last WS disconnect cleaned the roster: {:?}",
+        sess.participants
+    );
     drop(repo);
 
-    // ...and a fresh join after everyone left succeeds against the SAME
-    // session: it survives indefinitely.
+    // ...while the SESSION row survives indefinitely, and a fresh join
+    // against the SAME session succeeds.
     let rejoin = handler_ok(
         join_session(
         State(state.clone()),
@@ -790,13 +849,13 @@ fn join_after_last_participant_left_session_survives_and_rejoins() {
     .await,
     "rejoin after all left",
     );
-    assert_eq!(rejoin.participants.len(), 2);
-    assert_eq!(rejoin.participants[1].user_id, "bob");
+    assert_eq!(rejoin.participants.len(), 1);
+    assert_eq!(rejoin.participants[0].user_id, "bob");
     });
 }
 
 #[test]
-fn ws_connect_never_persists_roster_entry_to_session() {
+fn ws_connect_persists_roster_entry_and_last_disconnect_cleans_up() {
     block_on(async {
     let (base, state) = spawn_app().await;
     let sid = make_session(&state, "doc-ws-roster").await;
@@ -808,14 +867,32 @@ fn ws_connect_never_persists_roster_entry_to_session() {
     assert!(echo.contains("\"here\""));
     assert_eq!(doc_text(&state, &sid).await, "here");
 
-    // ...but FINDING(ws-join-not-persisted): the WS path never adds her to
-    // the persisted roster — `get_session` still reports zero participants,
-    // so HTTP-side observers see an empty roster for a live session.
+    // FIXED(ws-join-not-persisted): the WS upgrade enrolled alice — the
+    // PERSISTED roster names her, so HTTP-side observers (GET /sessions/{id})
+    // see a populated roster for the live session, exactly like POST /join
+    // persists its joins.
+    {
+        let repo = state.sessions.lock().await;
+        let sess = repo.get(&sid).expect("db").expect("session");
+        assert_eq!(
+            sess.participants.len(),
+            1,
+            "roster persisted (nonempty) after WS connect: {:?}",
+            sess.participants
+        );
+        assert_eq!(sess.participants[0].user_id, "alice");
+        assert_eq!(sess.participants[0].username, "alice");
+    }
+
+    // ...and the LAST disconnect for the user removes the entry again
+    // (drop acts as the leave; the session row itself survives).
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let repo = state.sessions.lock().await;
     let sess = repo.get(&sid).expect("db").expect("session");
     assert!(
         sess.participants.is_empty(),
-        "WS join did not persist to roster: {:?}",
+        "roster cleaned up after the last disconnect: {:?}",
         sess.participants
     );
     });
