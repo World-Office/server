@@ -15,7 +15,11 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="${GATE_HYGIENE_REPO:-/home/weiss/git/World-Office/server}"
+# The repo UNDER TEST is the one this check ships in. Pointing at a sibling
+# checkout (the old default, /home/weiss/git/World-Office/server) meant the
+# fake merge target was cut from THAT repo's refs — a different branch state
+# than the code being checked, so the honest case judged a stale tree.
+SRC="${GATE_HYGIENE_REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}"
 NODE_PATH="${NODE_PATH:-/home/weiss/node_modules}"; export NODE_PATH   # af worktrees have no node_modules
 T="$(mktemp -d /tmp/gate-hygiene-XXXXXX)"
 trap 'git -C "$T/main" worktree remove --force "$T/wt" 2>/dev/null || true; rm -rf "$T"' EXIT
@@ -38,8 +42,11 @@ git -C "$T/main" sparse-checkout set tests/parity >/dev/null
 # stale branch makes the check judge code nobody ships (2026-12-15: the
 # honest-drop-in case stayed RED forever because main still had the React-era
 # #editor boot while the fix sat on the feature branch).
-SRC_BRANCH="$(git -C "$SRC" rev-parse --abbrev-ref HEAD)"
-git -C "$T/main" checkout -q "$SRC_BRANCH"   # its commits ARE the worktrees' merge base
+# Detached at the checkout's own HEAD: works for feature branches AND for a
+# repo where the branch is origin-only, and still gives the worktrees a real
+# merge base (their commits land on top of it).
+SRC_HEAD="$(git -C "$SRC" rev-parse HEAD)"
+git -C "$T/main" checkout -q --detach "$SRC_HEAD"   # its commits ARE the worktrees' merge base
 # the gate scripts UNDER TEST are the ones next to this check (committed or not)
 cp "$HERE/loop-gate.sh" "$HERE/af-gate.sh" "$T/main/tests/parity/"
 git -C "$T/main" add tests/parity
