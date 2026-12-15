@@ -472,7 +472,7 @@ pub fn App() -> impl IntoView {
         // The canvas host, mounted once the document exists. Its hidden textarea is also the
         // IME bridge (`#ime-bridge` / `#ime-out` — the IME gate's contract).
         <Show when=move || doc.with(|d| d.is_some())>
-            {move || view! { <Editor doc=doc.try_get().flatten().unwrap_or(0) view pressed status/> }}
+            {move || view! { <Editor doc=doc.try_get().flatten().unwrap_or(0) view pressed status cmd/> }}
         </Show>
         </div>
     }

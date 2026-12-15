@@ -13,7 +13,7 @@ use web_sys::{
     ClipboardEvent, HtmlCanvasElement, HtmlElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent,
 };
 
-use crate::ribbon::control::Pressed;
+use crate::ribbon::control::{Cmd, Pressed};
 use crate::ribbon::engine::{pages_of, pressed_from_formatting, Doc, Rect};
 
 /// Everything the page view needs. `rev` bumps ONLY when page pixels change (→ repaint); the
@@ -111,7 +111,9 @@ impl PageView {
 }
 
 /// Keys the engine handles itself (the rest are plain text or left to the browser). Only these
-/// get `prevent_default` — Tab, F-keys and Alt combos must keep their browser behaviour.
+/// get `prevent_default` — Tab, F-keys and Alt combos must keep their browser behaviour (the
+/// OO shortcut table in `ribbon::shortcuts` is the one sanctioned exception: its Alt combos are
+/// the editor's own, and it `prevent_default`s them itself).
 const ENGINE_KEYS: [&str; 9] = [
     "Enter",
     "Backspace",
@@ -124,8 +126,10 @@ const ENGINE_KEYS: [&str; 9] = [
     "End",
 ];
 
-/// Ctrl/⌘ combos `handle_key_event` implements (lib.rs ctrl branch). Everything else — Ctrl+S,
-/// Ctrl+F, Ctrl+P… — stays with the browser rather than becoming an engine no-op.
+/// Ctrl/⌘ combos `handle_key_event` implements (lib.rs ctrl branch). The OO shortcut table
+/// (`ribbon::shortcuts`, S-WIRE) is asked FIRST and dispatches its combos on the ribbon's
+/// command bus; everything else — Ctrl+S, Ctrl+F, Ctrl+P… — stays with the browser rather than
+/// becoming an engine no-op.
 const ENGINE_CTRL: [&str; 6] = ["a", "z", "y", "b", "i", "u"];
 
 /// Whether a keydown edits the document — Viewing mode refuses exactly these. Navigation,
@@ -160,6 +164,9 @@ struct Host {
     /// `input`-event text, paste) — the IME gate reads these (`#ime-out`).
     composed: RwSignal<String>,
     committed: RwSignal<String>,
+    /// The ribbon's command bus: an OO shortcut (`ribbon::shortcuts`) dispatches its command
+    /// here exactly as its button does — `lib.rs`'s effect runs the one dispatch.
+    cmd: RwSignal<Option<Cmd>>,
 }
 
 impl Host {
@@ -188,15 +195,32 @@ impl Host {
         true
     }
 
-    /// Keydown: navigation/edit keys and engine Ctrl combos only. Printable characters are NOT
+    /// Keydown: the OO shortcut table first (a bound combo is its button's command on the bus),
+    /// then navigation/edit keys and engine Ctrl combos only. Printable characters are NOT
     /// handled here — the browser types them into the textarea and `input` delivers them, which
     /// is also the only signal mobile keyboards, dictation and emoji pickers send (no keydown).
     fn key(self, e: KeyboardEvent) {
-        if e.is_composing() || e.alt_key() {
-            return; // IME in flight: `compositionend` commits; Alt belongs to the browser
+        if e.is_composing() {
+            return; // IME in flight: `compositionend` commits
         }
         let key = e.key();
         let ctrl = e.ctrl_key() || e.meta_key();
+        // S-WIRE: the OO shortcut table answers BEFORE the Alt bail below — its Ctrl+Alt+… and
+        // Alt+; combos belong to the editor, not the browser. The dispatch is the button's own
+        // (one bus, one handler per op); Viewing mode refuses the document-writing rows like
+        // it refuses Ctrl+B, with the same honest status.
+        if let Some(b) = crate::ribbon::shortcuts::lookup(&key, ctrl, e.alt_key(), e.shift_key())
+        {
+            e.prevent_default();
+            if b.edits && self.refused(b.command) {
+                return;
+            }
+            self.cmd.set(Some(b.command()));
+            return;
+        }
+        if e.alt_key() {
+            return; // Alt belongs to the browser
+        }
         if edits_document(&key, ctrl) && self.refused(&format!("key {key}")) {
             e.prevent_default();
             return;
@@ -504,13 +528,15 @@ fn blink_every(blink: RwSignal<bool>, ms: i32) {
 }
 
 /// The document area: a hidden textarea as the focus target (keyboard + IME + clipboard events)
-/// and one `<canvas>` per page.
+/// and one `<canvas>` per page. `cmd` is the ribbon's command bus — the OO shortcuts
+/// (`ribbon::shortcuts`) dispatch their button's command through it.
 #[component]
 pub fn Editor(
     doc: u32,
     view: PageView,
     pressed: Pressed,
     status: RwSignal<String>,
+    cmd: RwSignal<Option<Cmd>>,
 ) -> impl IntoView {
     // CE-CLIENT: bind the view seam to the co-edit link (a no-op binding on plain boots
     // — the link only ever joins on a WOPI boot) and the caret store for remote cursors.
@@ -523,6 +549,7 @@ pub fn Editor(
         blink: RwSignal::new(true),
         composed: RwSignal::new(String::new()),
         committed: RwSignal::new(String::new()),
+        cmd,
     };
     // Caret blink at the React host's cadence.
     blink_every(host.blink, 530);
