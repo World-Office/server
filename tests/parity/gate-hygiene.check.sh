@@ -33,7 +33,13 @@ S_STATUS="$(git -C "$SRC" status --porcelain | sha256sum)"
 # --- fake "main": the real history (objects shared), only tests/parity out ---
 git clone -q --shared --no-checkout "$SRC" "$T/main"
 git -C "$T/main" sparse-checkout set tests/parity >/dev/null
-git -C "$T/main" checkout -q main   # on the branch: its commits ARE the worktrees' merge base
+# The merge base must be the checkout UNDER TEST, not a hard-coded "main":
+# the worktrees are cut from this ref and run ITS tests/parity, so pinning a
+# stale branch makes the check judge code nobody ships (2026-12-15: the
+# honest-drop-in case stayed RED forever because main still had the React-era
+# #editor boot while the fix sat on the feature branch).
+SRC_BRANCH="$(git -C "$SRC" rev-parse --abbrev-ref HEAD)"
+git -C "$T/main" checkout -q "$SRC_BRANCH"   # its commits ARE the worktrees' merge base
 # the gate scripts UNDER TEST are the ones next to this check (committed or not)
 cp "$HERE/loop-gate.sh" "$HERE/af-gate.sh" "$T/main/tests/parity/"
 git -C "$T/main" add tests/parity
