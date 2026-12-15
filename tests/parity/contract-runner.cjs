@@ -280,7 +280,7 @@ async function checkEffect(page, ov, assertion) {
         } else if (assertion.open.selector) {
           if (assertion.open.woTab) {
             const needsClick = await page.evaluate((t) => { const pg = document.querySelector(`.ribbon-page[data-tab="${t}"]`); return pg && getComputedStyle(pg).display === 'none'; }, assertion.open.woTab);
-            if (needsClick) { await page.click(`.ribbon-tab[data-tab="${assertion.open.woTab}"]`); await sleep(150); }
+            if (needsClick) { await page.click(`#tab-${assertion.open.woTab}`); await sleep(150); }
           }
           await page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) throw new Error('dialog-action: opener missing ' + sel); el.click(); }, assertion.open.selector);
           await sleep(300);
@@ -946,7 +946,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         // editing, then collapse the caret at the START of its text so a
         // navigation chord (End) has a measurable before-state
         await page.evaluate(() => {
-          const tab = document.querySelector('.ribbon-tab[data-tab="insert"]');
+          const tab = document.querySelector('#tab-insert');
           if (!tab) throw new Error('hf-caret pre: insert tab missing');
           tab.click();
         });
@@ -979,7 +979,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         // collapsed at offset 1 so Home/Left have somewhere to go and
         // End/Right/Down/word-moves have text to cross.
         await page.evaluate(() => {
-          const tab = document.querySelector('.ribbon-tab[data-tab="insert"]');
+          const tab = document.querySelector('#tab-insert');
           if (!tab) throw new Error('hf-caret-fill pre: insert tab missing');
           tab.click();
         });
@@ -1243,7 +1243,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         });
         await page.waitForSelector('#fixture-chart', { timeout: 3000 });
         await page.locator('#fixture-chart').click({ timeout: 5000 });
-        await page.waitForSelector('.ribbon-tab[data-tab="chart-design"]:not([hidden])', { timeout: 3000 });
+        await page.waitForSelector('#tab-chart-design:not([hidden])', { timeout: 3000 });
         await sleep(200);
         await page.evaluate(() => {
           const trig = document.querySelector('[data-i18n="Chart.Elements"]');
@@ -1265,7 +1265,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         });
         await page.waitForSelector('#fixture-chart', { timeout: 3000 });
         await page.locator('#fixture-chart').click({ timeout: 5000 });
-        await page.waitForSelector('.ribbon-tab[data-tab="chart-design"]:not([hidden])', { timeout: 3000 });
+        await page.waitForSelector('#tab-chart-design:not([hidden])', { timeout: 3000 });
         await sleep(200);
       }
       else if (ov.pre === 'ctx-menu-cells') {
@@ -1553,7 +1553,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         });
         await page.waitForSelector('#fixture-hf', { timeout: 3000 });
         await page.locator('#fixture-hf').dblclick({ timeout: 5000 });
-        await page.waitForSelector('.ribbon-tab[data-tab="header-footer"]:not([hidden])', { timeout: 3000 });
+        await page.waitForSelector('#tab-header-footer:not([hidden])', { timeout: 3000 });
         await sleep(150);
       }
       else if (ov.pre === 'formatted-selection') {
@@ -1682,7 +1682,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         // Layout margins dropdown (same flow as the menu: pre)
         await page.evaluate(() => {
           localStorage.setItem('wo-last-custom-margins', JSON.stringify({ top: 120, bottom: 120, left: 130, right: 130 }));
-          document.querySelector('.ribbon-tab[data-tab="layout"]').click();
+          document.querySelector('#tab-layout').click();
         });
         await page.evaluate((sel) => {
           const el = document.querySelector(sel);
@@ -1705,7 +1705,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         });
         await page.waitForSelector('#fixture-chart', { timeout: 3000 });
         await page.locator('#fixture-chart').click({ timeout: 5000 });
-        await page.waitForSelector('.ribbon-tab[data-tab="chart-design"]:not([hidden])', { timeout: 3000 });
+        await page.waitForSelector('#tab-chart-design:not([hidden])', { timeout: 3000 });
         await sleep(150);
       }
       else if ((ov.pre || '').startsWith('menu:')) {
@@ -1720,7 +1720,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
           // list would unhide inside a display:none ancestor (invisible)
           const pg = el.closest('.ribbon-page[data-tab]');
           if (pg && getComputedStyle(pg).display === 'none') {
-            document.querySelector(`.ribbon-tab[data-tab="${pg.dataset.tab}"]`).click();
+            document.querySelector(`#tab-${pg.dataset.tab}`).click();
           }
           el.click();
         }, trig);
@@ -1739,7 +1739,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
         // the insert-tab ribbon page is lazy-mounted: activate the tab first
         // so the trigger button exists, then click it to open the Fluent popover
         if (ov.woTab) await page.evaluate((t) => {
-          const tb = document.querySelector(`.ribbon-tab[data-tab="${t}"]`);
+          const tb = document.querySelector(`#tab-${t}`);
           if (tb) tb.click();
         }, ov.woTab).catch(() => {});
         await sleep(300);
@@ -1796,7 +1796,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
           // react ribbon renders pages lazily: missing page also needs the tab click
           return !pg || getComputedStyle(pg).display === 'none';
         }, woTab);
-        if (needsClick) { await page.click(`.ribbon-tab[data-tab="${woTab}"]`); await sleep(150); }
+        if (needsClick) { await page.click(`#tab-${woTab}`); await sleep(150); }
       }
       // data-cmd="[object Object]": e.wo is the {match,where} ledger join object whose wo.match is PROSE for shortcut rows — never interpolate it into a click selector; prose rows resolve to a KEY CHORD instead (chordFromProse).
       const woToken = e.wo && typeof e.wo.match === 'string' && !e.wo.match.includes(' ') ? e.wo.match : null;
