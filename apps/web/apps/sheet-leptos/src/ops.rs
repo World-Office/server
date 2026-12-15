@@ -568,7 +568,26 @@ impl AppCtx {
     }
 
     /// Apply one engine op to the ACTIVE sheet, with the engine's own error sentences.
+    /// The ONE local mutation funnel (commands, charts, setup all come through here) —
+    /// a successful op ships to the co-edit session (no-op while solo).
     pub fn apply_op(&self, op: &SheetOp) -> Result<String, String> {
+        let out = self.raw_apply(op);
+        if out.is_ok() {
+            crate::cloud::publish_sheet_op(op);
+        }
+        out
+    }
+
+    /// The collab twin of [`apply_op`]: a REMOTE op lands through the same mutate path
+    /// (snapshot + repaint — the word app's "remote ops land through the EXISTING engine
+    /// op path"), but never publishes back (an echo loop) and never enters the local
+    /// undo history as the user's own action.
+    pub(crate) fn apply_collab_op(&self, op: &SheetOp) -> Result<String, String> {
+        self.raw_apply(op)
+    }
+
+    /// The shared mutation body of both apply paths.
+    fn raw_apply(&self, op: &SheetOp) -> Result<String, String> {
         self.mutate(|wb| {
             wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
             apply_to_workbook(wb, op)

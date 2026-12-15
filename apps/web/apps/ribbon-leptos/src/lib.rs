@@ -86,9 +86,8 @@ pub(crate) fn set_app_handle(h: u32) {
 // `?doc_id=`, bare index.html) does NO network for identity at all, and any
 // fetch/parse failure plus every anonymous/demo boot keeps the default name.
 
-/// The default presence name: an anonymous (public-link), demo or offline
-/// boot has no named WOPI user — say so instead of inventing one.
-const DEMO_USER: &str = "Demo User";
+/// The default presence name — the shared contract lives in `wo_editor_shell::wopi`.
+const DEMO_USER: &str = wo_editor_shell::wopi::DEMO_USER;
 
 thread_local! {
     /// The boot's user, set once before mount (WOPI `?doc_id=` boot) and read
@@ -144,27 +143,11 @@ pub fn current_user() -> String {
 /// The display name out of the docserver's `/api/documents/{id}/user` Json
 /// (the WOPI host's CheckFileInfo fields, see `editor_docs.rs`). `user_name`
 /// (UserFriendlyName) wins, the raw `user_id` is the fallback, and an
-/// anonymous boot or a missing/blank name is the demo boot. Pure so the host
-/// tests pin every branch.
+/// anonymous boot or a missing/blank name is the demo boot. The shared
+/// contract (`wo_editor_shell::wopi::user_display_name`); this wrapper keeps
+/// the app's call sites and its branch-pinning host test on the shared fn.
 fn user_display_name(identity: &serde_json::Value) -> String {
-    let field = |k: &str| {
-        identity
-            .get(k)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    if identity
-        .get("is_anonymous")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        return DEMO_USER.to_string();
-    }
-    field("user_name")
-        .or_else(|| field("user_id"))
-        .unwrap_or_else(|| DEMO_USER.to_string())
+    wo_editor_shell::wopi::user_display_name(identity)
 }
 
 /// Gate hook: inspect the APP's document through the engine — `runfmt` (formatting at the caret,
@@ -268,20 +251,10 @@ const SAVED_TITLE: &str = "Gespeichert";
 /// (b) the legacy hosting pass-through, which keeps the raw `access_token`/`file_id`
 ///     in the query. A plain boot (`?doc=…` fixture, plain `?doc_id=…`, bare index.html)
 ///     matches none of these — no Cloud tab there.
+/// The word app's contract, now hoisted: the ONE home is `wo_editor_shell::wopi` —
+/// this wrapper keeps the app's call sites and contract tests on the shared fn.
 fn wopi_from_query(q: &str) -> bool {
-    let get = |name: &str| -> Option<String> {
-        for pair in q.trim_start_matches('?').split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                if k == name {
-                    return Some(v.to_string());
-                }
-            }
-        }
-        None
-    };
-    get("doc_id").is_some_and(|d| d.starts_with("wopi_"))
-        || get("access_token").is_some()
-        || get("file_id").is_some()
+    wo_editor_shell::wopi::from_query(q)
 }
 
 /// The boot's WOPI state, read from the page location once at mount (`App`'s context).
