@@ -79,11 +79,11 @@
    },
    "subFeatures": null,
    "contract": {
-    "selector": ".ribbon-tab[data-tab=\"home\"]",
+    "selector": "#tab-home",
     "woTab": "layout",
     "assertion": {
      "kind": "dom-attr",
-     "selector": ".ribbon-tab[data-tab=\"home\"]",
+     "selector": "#tab-home",
      "attr": "aria-selected",
      "equals": "true"
     },
@@ -164,10 +164,10 @@
    },
    "subFeatures": null,
    "contract": {
-    "selector": ".ribbon-tab[data-tab=\"layout\"]",
+    "selector": "#tab-layout",
     "assertion": {
      "kind": "dom-attr",
-     "selector": ".ribbon-tab[data-tab=\"layout\"]",
+     "selector": "#tab-layout",
      "attr": "aria-selected",
      "equals": "true"
     },
@@ -196,10 +196,10 @@
    },
    "subFeatures": null,
    "contract": {
-    "selector": ".ribbon-tab[data-tab=\"references\"]",
+    "selector": "#tab-references",
     "assertion": {
      "kind": "dom-attr",
-     "selector": ".ribbon-tab[data-tab=\"references\"]",
+     "selector": "#tab-references",
      "attr": "aria-selected",
      "equals": "true"
     },
@@ -228,10 +228,10 @@
    },
    "subFeatures": null,
    "contract": {
-    "selector": ".ribbon-tab[data-tab=\"collaboration\"]",
+    "selector": "#tab-collaboration",
     "assertion": {
      "kind": "dom-attr",
-     "selector": ".ribbon-tab[data-tab=\"collaboration\"]",
+     "selector": "#tab-collaboration",
      "attr": "aria-selected",
      "equals": "true"
     },
