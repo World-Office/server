@@ -225,11 +225,13 @@ function startShim(opts) {
     oplog: new Map(), // "user:rev" → { user_id, revision, raw, at } — insertion order kept
     wopiSaves: [],    // PutFile bodies that reached the mock host
     relays: 0,
+    frames: [],
+    t0: Date.now(),
     replays: [],      // per late connection: injected envelope count
     opsServed: 0,
   };
 
-  const noteOp = (raw) => {
+  const noteOp = (raw, src, conn) => {
     try {
       const v = JSON.parse(raw);
       if (v && v.type === 'document_op' && v.envelope
@@ -239,6 +241,11 @@ function startShim(opts) {
         if (!state.oplog.has(key)) {
           state.oplog.set(key, { user_id: v.envelope.user_id, revision: v.envelope.revision, raw, at: Date.now() });
         }
+        state.frames.push({
+          at: Date.now() - state.t0, src, conn: conn || '?',
+          user: v.envelope.user_id, rev: v.envelope.revision,
+          payload: String(v.envelope.op !== undefined ? JSON.stringify(v.envelope.op) : '').slice(0, 90),
+        });
       }
     } catch { /* a frame that is not a document_op Json — nothing to record */ }
   };
@@ -369,6 +376,12 @@ function startShim(opts) {
     const m = /^\/ws\/([^/?]+)/.exec(req.url);
     if (!m) { browser.destroy(); return; }
     const uid = new URL(req.url, 'http://x').searchParams.get('user_id') || '';
+    // THE LATE-JOINER SET, taken at connection start: every op captured BEFORE this
+    // socket existed. The service broadcasts only to connections that already exist,
+    // so these are exactly the ops this socket would otherwise never see — anything
+    // captured later arrives live and must NOT be replayed (the app's apply path has
+    // no dedupe; a double delivery would splice the text twice).
+    const history = [...state.oplog.values()].filter((o) => o.user_id !== uid);
     const key = req.headers['sec-websocket-key'] || crypto.randomBytes(16).toString('base64');
     const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
     // Accept the browser's upgrade WITHOUT negotiating extensions (no permessage-deflate
@@ -393,17 +406,16 @@ function startShim(opts) {
     let injected = false;
 
     const svcFrame = (opcode, payload) => {
-      if (opcode === 0x1) noteOp(payload.toString('utf8'));
+      if (opcode === 0x1) noteOp(payload.toString('utf8'), 's2c', uid);
     };
 
     const inject = () => {
       if (injected || browser.destroyed) return;
       injected = true;
-      const mine = [...state.oplog.values()].filter((o) => o.user_id !== uid);
-      for (const op of mine) {
+      for (const op of history) {
         try { browser.write(wsTextFrame(op.raw)); } catch { break; }
       }
-      state.replays.push({ user_id: uid || '(anon)', injected: mine.length, captured: state.oplog.size });
+      state.replays.push({ user_id: uid || '(anon)', injected: history.length, captured: state.oplog.size, at: Date.now() - state.t0, revisions: history.map((o) => o.revision) });
     };
 
     up.on('data', (chunk) => {
@@ -416,18 +428,19 @@ function startShim(opts) {
           browser.destroy(); up.destroy(); return;
         }
         const rest = hbuf.subarray(idx + 4);
-        if (rest.length) toBr.push(rest, svcFrame);
+        if (rest.length) { if (!browser.destroyed) browser.write(rest); toBr.push(rest, svcFrame); }
         // Replay AFTER the service's initial_state had a beat to land (mount + render
         // settle), so the late joiner's engine handle exists when the ops arrive.
         setTimeout(inject, 400);
         return;
       }
+      if (!browser.destroyed) browser.write(chunk); // the pipe — the tap never consumes
       toBr.push(chunk, svcFrame);
     });
     browser.on('data', (chunk) => {
       up.write(chunk);
       toSvc.push(chunk, (opcode, payload) => {
-        if (opcode === 0x1) noteOp(payload.toString('utf8'));
+        if (opcode === 0x1) noteOp(payload.toString('utf8'), 'c2s', uid);
       });
     });
     const drop = () => { try { browser.destroy(); } catch {} try { up.destroy(); } catch {} };
@@ -513,11 +526,14 @@ async function bootTrio() {
     const wopiLen = fs.statSync(FIXTURE).size;
 
     // ── trio up (both services answer their real /health) ──
-    const docHealth = await (await fetch('http://127.0.0.1:' + trio.docPort + '/health', { signal: AbortSignal.timeout(5000) })).json();
+    // the docserver answers plain-text "ok" (core_routes.rs health_handler); the
+    // service answers Json {status:"ok"} — read each in its own honest shape.
+    const docHealth = await (await fetch('http://127.0.0.1:' + trio.docPort + '/health', { signal: AbortSignal.timeout(5000) })).text();
     const coHealth = await (await fetch('http://127.0.0.1:' + trio.coauthPort + '/health', { signal: AbortSignal.timeout(5000) })).json();
+    const docOk = docHealth.trim() === 'ok';
     line('trio-up',
-      docHealth.status === 'ok' && coHealth.status === 'ok',
-      'docserver :' + trio.docPort + ' ' + docHealth.status + '; coauthoring :' + trio.coauthPort + ' ' + coHealth.status + ' v' + coHealth.version + '; shim :' + trio.shim.port);
+      docOk && coHealth.status === 'ok',
+      'docserver :' + trio.docPort + ' health=' + JSON.stringify(docHealth) + '; coauthoring :' + trio.coauthPort + ' status=' + coHealth.status + ' v' + coHealth.version + '; shim :' + trio.shim.port);
 
     // ── the REAL WOPI mint through the REAL hosting handler ──
     const mintRes = await fetch(base + '/hosting/wopi/word/edit?WOPISrc=' + encodeURIComponent(base + '/wopi/files/e2ecoedit'), {
@@ -629,12 +645,28 @@ async function bootTrio() {
     const mA = await modelOf(A.page);
     const mC = await modelOf(C.page);
     const identical = !!inC && mA === mB && mB === mC;
+    if (!identical) {
+      try {
+        fs.mkdirSync('/tmp/xco-models', { recursive: true });
+        fs.writeFileSync('/tmp/xco-models/A.json', mA);
+        fs.writeFileSync('/tmp/xco-models/B.json', mB);
+        fs.writeFileSync('/tmp/xco-models/C.json', mC);
+        const n = Math.min(mA.length, mB.length, mC.length);
+        let d = -1;
+        for (let i = 0; i < n; i++) if (mA[i] !== mB[i] || mA[i] !== mC[i]) { d = i; break; }
+        if (d < 0) d = n;
+        console.log('coedit-e2e: model divergence at char ' + d + ' of ' + n + ' (A=' + mA.length + ' B=' + mB.length + ' C=' + mC.length + ')');
+        console.log('  A: ' + JSON.stringify(mA.slice(Math.max(0, d - 100), d + 100)));
+        console.log('  B: ' + JSON.stringify(mB.slice(Math.max(0, d - 100), d + 100)));
+        console.log('  C: ' + JSON.stringify(mC.slice(Math.max(0, d - 100), d + 100)));
+      } catch (e) { console.log('coedit-e2e: dump failed: ' + e.message); }
+    }
     const opsRoute = await fetch(base + '/sessions/' + A.joined.session_id + '/ops?since=0', { signal: AbortSignal.timeout(5000) });
     const opsBody = await opsRoute.json();
     const replayEntry = trio.shim.state.replays.find((r) => r.user_id === C.joined.user_id) || trio.shim.state.replays.find((r) => r.injected > 0);
     line('late-joiner-replays', !!inC && cJoined && !cDegraded && identical,
       inC
-        ? 'C booted AFTER A\'s edits, converged in ' + msC + ' ms: model serialization IDENTICAL across A/B/C (' + mB.length + ' chars); #status never degraded (' + cStatuses.length + ' samples, no solo/offline); coedit=' + JSON.stringify(cState.state) + '; relay replayed ' + (replayEntry ? replayEntry.injected : '?') + ' captured envelopes into C (service has no ops route — the recorded deviation); GET /sessions/{id}/ops?since=0 → ' + (Array.isArray(opsBody.ops) ? opsBody.ops.length : '?') + ' ops (parse_ops_since shape)'
+        ? 'C booted AFTER A\'s edits, converged in ' + msC + ' ms: model serialization IDENTICAL across A/B/C (A=' + mA.length + ' B=' + mB.length + ' C=' + mC.length + ' chars); #status never degraded (' + cStatuses.length + ' samples, no solo/offline); coedit=' + JSON.stringify(cState.state) + '; relay replayed ' + (replayEntry ? replayEntry.injected : '?') + ' captured envelopes into C (service has no ops route — the recorded deviation); GET /sessions/{id}/ops?since=0 → ' + (Array.isArray(opsBody.ops) ? opsBody.ops.length : '?') + ' ops (parse_ops_since shape)'
         : 'C\'s model lacks the marker (C coedit: ' + JSON.stringify(cState) + ', statuses: ' + JSON.stringify(cStatuses) + '; oplog ' + trio.shim.state.oplog.size + ')',
       msC);
 
@@ -649,7 +681,20 @@ async function bootTrio() {
       try { await p.ctx.close(); } catch {}
     }
     try { await browser.close(); } catch {}
-    if (trio) { try { trio.shim.server.close(); } catch {} }
+    if (trio) {
+      try {
+        fs.writeFileSync('/tmp/xco-frames.json', JSON.stringify({
+          relays: trio.shim.state.relays,
+          replays: trio.shim.state.replays,
+          frames: trio.shim.state.frames,
+          oplog: [...trio.shim.state.oplog.values()].map((o) => ({ user: o.user_id, rev: o.revision, payload: String(JSON.parse(o.raw).envelope.op !== undefined ? JSON.stringify(JSON.parse(o.raw).envelope.op) : '').slice(0, 90) })),
+        }, null, 1));
+      } catch {}
+      try { trio.shim.server.close(); } catch {}
+    }
+    try {
+      fs.writeFileSync('/tmp/xco-statuses.json', JSON.stringify(Object.fromEntries(Object.entries(pages).map(([k, p]) => [k, p.page.__statuses || []])), null, 1));
+    } catch {}
     cleanup();
   }
 
