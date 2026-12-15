@@ -1,20 +1,21 @@
 {
-  "$comment": "zz-wo037-1.json — inline hand-promotion (no agent loop) of parked tokens whose real react-port effect was probed on the served build (2026-11-26). Keying mirrors generate-manifest precedence (overrides[token] || overrides[feature]): token keys where the base keys by token (or has no key), feature keys where the base keys by feature — so no legacy entry is orphaned as an override-only row. Replaced entries keep their legacy fields; the contract block carries the react truth. Acceptance: contract-runner.cjs --only <tokens> + af-gate.sh (the token-only loop-gate cannot count feature keys).",
+  "$comment": "zz-wo037-1.json \u2014 inline hand-promotion (no agent loop) of parked tokens whose real react-port effect was probed on the served build (2026-11-26). Keying mirrors generate-manifest precedence (overrides[token] || overrides[feature]): token keys where the base keys by token (or has no key), feature keys where the base keys by feature \u2014 so no legacy entry is orphaned as an override-only row. Replaced entries keep their legacy fields; the contract block carries the react truth. Acceptance: contract-runner.cjs --only <tokens> + af-gate.sh (the token-only loop-gate cannot count feature keys).",
   "entries": {
     "tab:home": {
       "effektClass": "view",
-      "selector": ".ribbon-tabs button[data-tab=\"home\"]",
+      "selector": "#tab-home",
       "assertion": {
-        "kind": "viewport-flag",
-        "rootSelector": ".ribbon-page[data-tab=\"home\"]",
-        "hasClass": "active"
+        "kind": "dom-attr",
+        "selector": "#tab-home",
+        "attr": "aria-selected",
+        "equals": "true"
       },
       "contract": {
-        "selector": ".ribbon-tab[data-tab=\"home\"]",
+        "selector": "#tab-home",
         "woTab": "layout",
         "assertion": {
           "kind": "dom-attr",
-          "selector": ".ribbon-tab[data-tab=\"home\"]",
+          "selector": "#tab-home",
           "attr": "aria-selected",
           "equals": "true"
         },
@@ -24,17 +25,18 @@
     },
     "tab:layout": {
       "effektClass": "view",
-      "selector": ".ribbon-tabs button[data-tab=\"layout\"]",
+      "selector": "#tab-layout",
       "assertion": {
-        "kind": "viewport-flag",
-        "rootSelector": ".ribbon-page[data-tab=\"layout\"]",
-        "hasClass": "active"
+        "kind": "dom-attr",
+        "selector": "#tab-layout",
+        "attr": "aria-selected",
+        "equals": "true"
       },
       "contract": {
-        "selector": ".ribbon-tab[data-tab=\"layout\"]",
+        "selector": "#tab-layout",
         "assertion": {
           "kind": "dom-attr",
-          "selector": ".ribbon-tab[data-tab=\"layout\"]",
+          "selector": "#tab-layout",
           "attr": "aria-selected",
           "equals": "true"
         },
@@ -44,17 +46,18 @@
     },
     "tab:references": {
       "effektClass": "view",
-      "selector": ".ribbon-tabs button[data-tab=\"references\"]",
+      "selector": "#tab-references",
       "assertion": {
-        "kind": "viewport-flag",
-        "rootSelector": ".ribbon-page[data-tab=\"references\"]",
-        "hasClass": "active"
+        "kind": "dom-attr",
+        "selector": "#tab-references",
+        "attr": "aria-selected",
+        "equals": "true"
       },
       "contract": {
-        "selector": ".ribbon-tab[data-tab=\"references\"]",
+        "selector": "#tab-references",
         "assertion": {
           "kind": "dom-attr",
-          "selector": ".ribbon-tab[data-tab=\"references\"]",
+          "selector": "#tab-references",
           "attr": "aria-selected",
           "equals": "true"
         },
@@ -64,17 +67,18 @@
     },
     "tab:collaboration": {
       "effektClass": "view",
-      "selector": ".ribbon-tabs button[data-tab=\"collaboration\"]",
+      "selector": "#tab-collaboration",
       "assertion": {
-        "kind": "viewport-flag",
-        "rootSelector": ".ribbon-page[data-tab=\"collaboration\"]",
-        "hasClass": "active"
+        "kind": "dom-attr",
+        "selector": "#tab-collaboration",
+        "attr": "aria-selected",
+        "equals": "true"
       },
       "contract": {
-        "selector": ".ribbon-tab[data-tab=\"collaboration\"]",
+        "selector": "#tab-collaboration",
         "assertion": {
           "kind": "dom-attr",
-          "selector": ".ribbon-tab[data-tab=\"collaboration\"]",
+          "selector": "#tab-collaboration",
           "attr": "aria-selected",
           "equals": "true"
         },
@@ -116,7 +120,7 @@
           "selector": "#btn-headerfooter-ok"
         }
       ],
-      "note": "ledger row: headerfooter.header-footer — btn-headerfooter-combined data-cmd=insertHeaderFooter (index.html:448) → openOverlayDialog(\"headerfooter-dialog\") (editor.js:1270-1273, 8848-8854); the L3 hf structure surfaces as this overlay dialog with type radios + distance",
+      "note": "ledger row: headerfooter.header-footer \u2014 btn-headerfooter-combined data-cmd=insertHeaderFooter (index.html:448) \u2192 openOverlayDialog(\"headerfooter-dialog\") (editor.js:1270-1273, 8848-8854); the L3 hf structure surfaces as this overlay dialog with type radios + distance",
       "contract": {
         "selector": "#btn-insert-header-footer",
         "woTab": "insert",
@@ -125,7 +129,7 @@
           "dialogSelector": "[data-header-footer-region=\"header\"]"
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: Header & Footer opens the header region (data-header-footer-region=header, 794px wide) plus the header-footer-contextual tab. No OO options dialog — retarget.",
+        "note": "2026-11-26 inline hand-promotion: Header & Footer opens the header region (data-header-footer-region=header, 794px wide) plus the header-footer-contextual tab. No OO options dialog \u2014 retarget.",
         "subFeatures": []
       }
     },
@@ -139,7 +143,7 @@
         "selector": "#editor",
         "containsDate": true
       },
-      "note": "ledger row: insert.date-time — #btn-datetime now opens #datetime-dialog (L2M-06, openDatetimeDialog); post clicks OK whose confirmDatetimeDialog inserts the default (iso) local YYYY-MM-DD text run at the caret (editor.js); text-mutation observer asserts today appears in #editor text",
+      "note": "ledger row: insert.date-time \u2014 #btn-datetime now opens #datetime-dialog (L2M-06, openDatetimeDialog); post clicks OK whose confirmDatetimeDialog inserts the default (iso) local YYYY-MM-DD text run at the caret (editor.js); text-mutation observer asserts today appears in #editor text",
       "contract": {
         "selector": "#btn-insert-date-time",
         "woTab": "insert",
@@ -163,7 +167,7 @@
         "selector": "#editor",
         "containsDate": true
       },
-      "note": "ledger row: headerfooter.date-time — same bound trigger #btn-datetime as insert.date-time (wo.match btn-datetime, where tab:insert); dialog opens, post clicks OK, confirmDatetimeDialog inserts the iso local date text run; text-mutation observer asserts today appears in #editor text",
+      "note": "ledger row: headerfooter.date-time \u2014 same bound trigger #btn-datetime as insert.date-time (wo.match btn-datetime, where tab:insert); dialog opens, post clicks OK, confirmDatetimeDialog inserts the iso local date text run; text-mutation observer asserts today appears in #editor text",
       "contract": {
         "selector": "#btn-insert-date-time",
         "woTab": "insert",
@@ -173,7 +177,7 @@
           "containsDate": true
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: Date & Time opens the header and stamps today's date into it (raw ISO string — cosmetic bug).",
+        "note": "2026-11-26 inline hand-promotion: Date & Time opens the header and stamps today's date into it (raw ISO string \u2014 cosmetic bug).",
         "post": ""
       }
     },
@@ -198,7 +202,7 @@
           "selector": "#editor span.field[data-field=\"DATE\"]"
         }
       },
-      "note": "ledger row: headerfooter.dlg-date-time PROMOTED 2026-11-07 (L2M-06) — same WO binding as insert.dlg-date-time (wo.match btn-datetime, where tab:insert): one dialog surface, two census rows, identical executable contract; each entry runs on a fresh page",
+      "note": "ledger row: headerfooter.dlg-date-time PROMOTED 2026-11-07 (L2M-06) \u2014 same WO binding as insert.dlg-date-time (wo.match btn-datetime, where tab:insert): one dialog surface, two census rows, identical executable contract; each entry runs on a fresh page",
       "contract": {
         "selector": "#btn-insert-date-time",
         "woTab": "insert",
@@ -208,7 +212,7 @@
           "containsDate": true
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: no Date & Time format dialog exists — the button inserts directly into the header (retarget for this dialog row)."
+        "note": "2026-11-26 inline hand-promotion: no Date & Time format dialog exists \u2014 the button inserts directly into the header (retarget for this dialog row)."
       }
     },
     "headerfooter.close": {
@@ -222,7 +226,7 @@
         "attr": "hidden",
         "equals": ""
       },
-      "note": "ledger row: headerfooter.close — PROMOTED 2026-11-07: the hf-editing pre (contract-runner.cjs) plants a .page-header fixture and dblclicks it, running enterHFMode (editor.js:9661) which reveals the contextual tab; #btn-hf-close (editor.js:9681-9682) then runs exitHFMode(false), which exits directly (hfHasUnsavedChanges is false after a fresh enter, so no confirm dialog) and re-hides the tab (hfTab.hidden=true, editor.js:9648-9660); viewport-flag reads the restored hidden content attribute (getAttribute -> \"\") because the runner's hasClass path has no negative form",
+      "note": "ledger row: headerfooter.close \u2014 PROMOTED 2026-11-07: the hf-editing pre (contract-runner.cjs) plants a .page-header fixture and dblclicks it, running enterHFMode (editor.js:9661) which reveals the contextual tab; #btn-hf-close (editor.js:9681-9682) then runs exitHFMode(false), which exits directly (hfHasUnsavedChanges is false after a fresh enter, so no confirm dialog) and re-hides the tab (hfTab.hidden=true, editor.js:9648-9660); viewport-flag reads the restored hidden content attribute (getAttribute -> \"\") because the runner's hasClass path has no negative form",
       "contract": {
         "selector": "#btn-edit-header",
         "woTab": "layout",
@@ -233,7 +237,7 @@
           "absent": true
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: two-step on the Layout page — Header (#btn-edit-header) opens the header region, Close (#btn-close-header-footer) removes every header/footer region and the contextual tab. Same vacuity ceiling as the promoted back row (a no-op opener would pass).",
+        "note": "2026-11-26 inline hand-promotion: two-step on the Layout page \u2014 Header (#btn-edit-header) opens the header region, Close (#btn-close-header-footer) removes every header/footer region and the contextual tab. Same vacuity ceiling as the promoted back row (a no-op opener would pass).",
         "pre": ""
       }
     },
@@ -245,7 +249,7 @@
         "kind": "dom-mutation",
         "selector": "#editor div.page-break"
       },
-      "note": "ledger row: file.insert — Insert-tab Blank page button dispatches insertBlankPage, which reuses the page-break contract: execCommand insertHTML plants <div class=\"page-break\"><br></div> plus a trailing empty <p> into #editor (editor.js:1174-1194), the fresh page's first block",
+      "note": "ledger row: file.insert \u2014 Insert-tab Blank page button dispatches insertBlankPage, which reuses the page-break contract: execCommand insertHTML plants <div class=\"page-break\"><br></div> plus a trailing empty <p> into #editor (editor.js:1174-1194), the fresh page's first block",
       "contract": {
         "selector": "#btn-blank-page",
         "woTab": "insert",
@@ -274,7 +278,7 @@
           "kind": "rev-bump"
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: Horizontal Rule inserts directly (data-wo-rev 0 -> 1); no settings dialog exists — retarget.",
+        "note": "2026-11-26 inline hand-promotion: Horizontal Rule inserts directly (data-wo-rev 0 -> 1); no settings dialog exists \u2014 retarget.",
         "pre": ""
       }
     },
@@ -321,7 +325,7 @@
           "selector": "#btn-comment-ok"
         }
       ],
-      "note": "ledger row: dialog.comment-dialog.l4 (L4 pinned, evidence: 'opened via real route: click #btn-comment (tab collaboration)') — commentBtn click -> openCommentDialog -> #comment-dialog (editor.js:8730)",
+      "note": "ledger row: dialog.comment-dialog.l4 (L4 pinned, evidence: 'opened via real route: click #btn-comment (tab collaboration)') \u2014 commentBtn click -> openCommentDialog -> #comment-dialog (editor.js:8730)",
       "contract": {
         "selector": "#btn-add-comment",
         "woTab": "insert",
@@ -368,7 +372,7 @@
           "selector": "#btn-shape-ok"
         }
       ],
-      "note": "ledger row: insert.shape — data-cmd=insertObject (data-value=shape) opens the shape picker #shape-dialog (WO-10-shape); scoped selector because insertobject is shared with chart.chart",
+      "note": "ledger row: insert.shape \u2014 data-cmd=insertObject (data-value=shape) opens the shape picker #shape-dialog (WO-10-shape); scoped selector because insertobject is shared with chart.chart",
       "contract": {
         "selector": "#btn-insert-shape",
         "woTab": "insert",
@@ -411,7 +415,7 @@
           "selector": "#btn-object-ok"
         }
       ],
-      "note": "ledger row: chart.chart — data-cmd=insertObject (data-value=chart) opens the generic object dialog #object-dialog with chart preset (not #chart-dialog); shares token insertobject with insert.shape, hence keyed by feature id",
+      "note": "ledger row: chart.chart \u2014 data-cmd=insertObject (data-value=chart) opens the generic object dialog #object-dialog with chart preset (not #chart-dialog); shares token insertobject with insert.shape, hence keyed by feature id",
       "contract": {
         "selector": "#btn-insert-chart",
         "woTab": "insert",
@@ -470,7 +474,7 @@
           "selector": "#find-count"
         }
       ],
-      "note": "ledger row: file.find-ctrl-f — toolbar Find (Ctrl+F) opens #find-dialog",
+      "note": "ledger row: file.find-ctrl-f \u2014 toolbar Find (Ctrl+F) opens #find-dialog",
       "contract": {
         "selector": "#btn-find",
         "woTab": "home",
@@ -526,7 +530,7 @@
           "selector": "#btn-find-replace-all"
         }
       ],
-      "note": "ledger row: formatting.replace-ctrl-h — toolbar Replace (Ctrl+H) opens the same #find-dialog with replace focus (editor.js openFindDialog(true))",
+      "note": "ledger row: formatting.replace-ctrl-h \u2014 toolbar Replace (Ctrl+H) opens the same #find-dialog with replace focus (editor.js openFindDialog(true))",
       "contract": {
         "selector": "#btn-replace",
         "woTab": "home",
@@ -549,7 +553,7 @@
         "prop": "background-color",
         "equals": "rgb(255, 224, 178)"
       },
-      "note": "ledger row: formatting.highlight-color — #highlight-color is <input type=\"color\"> wired to its change event (emitCommand(\"hiliteColor\")); same setValue change-dispatch as formatting.font-color — hiliteColor runs with styleWithCSS on and the selection's span carrier reads background-color rgb(255, 224, 178)",
+      "note": "ledger row: formatting.highlight-color \u2014 #highlight-color is <input type=\"color\"> wired to its change event (emitCommand(\"hiliteColor\")); same setValue change-dispatch as formatting.font-color \u2014 hiliteColor runs with styleWithCSS on and the selection's span carrier reads background-color rgb(255, 224, 178)",
       "contract": {
         "selector": "#btn-highlight-color",
         "woTab": "home",
@@ -559,7 +563,7 @@
           "kind": "rev-bump"
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: two-step — Text Highlight Color opens the 40-swatch palette (.fui-MenuPopover), the #CC0000 swatch applies to the typed+selected text (data-wo-rev bumps). The trigger alone mutates nothing.",
+        "note": "2026-11-26 inline hand-promotion: two-step \u2014 Text Highlight Color opens the 40-swatch palette (.fui-MenuPopover), the #CC0000 swatch applies to the typed+selected text (data-wo-rev bumps). The trigger alone mutates nothing.",
         "setValue": null
       }
     },
@@ -573,7 +577,7 @@
         "prop": "color",
         "equals": "rgb(255, 0, 0)"
       },
-      "note": "ledger row: formatting.font-color — #text-color is <input type=\"color\"> wired to its change event (editor.js:10623 emitCommand(\"foreColor\")); the runner's setValue step sets the value and dispatches 'change' instead of clicking (a real click opens the native picker), foreColor runs with styleWithCSS on and wraps the placeCaret 'Will' selection in <span style=\"color:#ff0000\">, which the runner's closest b,i,u,span,p reader reaches",
+      "note": "ledger row: formatting.font-color \u2014 #text-color is <input type=\"color\"> wired to its change event (editor.js:10623 emitCommand(\"foreColor\")); the runner's setValue step sets the value and dispatches 'change' instead of clicking (a real click opens the native picker), foreColor runs with styleWithCSS on and wraps the placeCaret 'Will' selection in <span style=\"color:#ff0000\">, which the runner's closest b,i,u,span,p reader reaches",
       "contract": {
         "selector": "#btn-text-color",
         "woTab": "home",
@@ -583,7 +587,7 @@
           "kind": "rev-bump"
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: two-step — Font Color opens the 40-swatch palette, the #CC0000 swatch applies to the typed+selected text (data-wo-rev bumps).",
+        "note": "2026-11-26 inline hand-promotion: two-step \u2014 Font Color opens the 40-swatch palette, the #CC0000 swatch applies to the typed+selected text (data-wo-rev bumps).",
         "setValue": null
       }
     },
@@ -596,8 +600,8 @@
         "selector": "#editor h1",
         "contains": "Willkommen bei World Office"
       },
-      "reason": "OO's Copy style (Ctrl+Alt+C) is a format painter; WO ships no copy-style control anywhere in editor.js (no copyStyle/formatPainter wiring — census fuzzy-matched #btn-copy), and clicking #btn-copy executes a plain clipboard copy with no style-state observable",
-      "note": "ledger row: file.copy-style-ctrl-alt-c — real gap: no WO format-painter control exists; honest xfail | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
+      "reason": "OO's Copy style (Ctrl+Alt+C) is a format painter; WO ships no copy-style control anywhere in editor.js (no copyStyle/formatPainter wiring \u2014 census fuzzy-matched #btn-copy), and clicking #btn-copy executes a plain clipboard copy with no style-state observable",
+      "note": "ledger row: file.copy-style-ctrl-alt-c \u2014 real gap: no WO format-painter control exists; honest xfail | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
       "contract": {
         "xfail": true,
         "selector": "#btn-copy-style",
@@ -619,8 +623,8 @@
         "selector": "#editor h1",
         "contains": "Willkommen bei World Office"
       },
-      "reason": "#btn-copy runs document.execCommand(\"copy\") (editor.js:9747) — it writes the OS clipboard only; no DOM mutation, status change or wo:* event is emitted, and the runner's assertion vocabulary cannot read the clipboard (headless clipboard-read is permission-denied), so Copy has no observable contract effect",
-      "note": "ledger row: file.copy-ctrl-insert — real gap: clipboard write is invisible to DOM-observer assertions; honest xfail | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
+      "reason": "#btn-copy runs document.execCommand(\"copy\") (editor.js:9747) \u2014 it writes the OS clipboard only; no DOM mutation, status change or wo:* event is emitted, and the runner's assertion vocabulary cannot read the clipboard (headless clipboard-read is permission-denied), so Copy has no observable contract effect",
+      "note": "ledger row: file.copy-ctrl-insert \u2014 real gap: clipboard write is invisible to DOM-observer assertions; honest xfail | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
       "contract": {
         "selector": "#btn-copy",
         "woTab": "home",
@@ -642,7 +646,7 @@
         "selector": "#editor h1",
         "contains": "kommen bei World Office"
       },
-      "note": "ledger row: file.cut-ctrl-x — toolbar Cut button runs document.execCommand(\"cut\") (editor.js:9745-9748); the runner's placed selection is \"Will\" (first 4 chars of the demo h1 \"Willkommen bei World Office\"), so the h1 reads \"kommen bei World Office\" afterwards | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
+      "note": "ledger row: file.cut-ctrl-x \u2014 toolbar Cut button runs document.execCommand(\"cut\") (editor.js:9745-9748); the runner's placed selection is \"Will\" (first 4 chars of the demo h1 \"Willkommen bei World Office\"), so the h1 reads \"kommen bei World Office\" afterwards | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
       "contract": {
         "selector": "#btn-cut",
         "woTab": "home",
@@ -664,7 +668,7 @@
         "selector": "#editor",
         "contains": "PASTE-MARKER"
       },
-      "note": "btn-paste reads navigator.clipboard.readText — browser context has clipboard permissions (_boot) and seedClipboard writes the headless system clipboard | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
+      "note": "btn-paste reads navigator.clipboard.readText \u2014 browser context has clipboard permissions (_boot) and seedClipboard writes the headless system clipboard | selector re-pointed to QAT strip id (CHROME-A) 2026-11-11",
       "contract": {
         "selector": "#btn-copy",
         "woTab": "home",
@@ -676,7 +680,7 @@
           "contains": "Pasted"
         },
         "xfail": false,
-        "note": "2026-11-26 inline hand-promotion: two-step — Copy fills the clipboard, Paste inserts it and the status bar reports \"Pasted — Keep source formatting\".",
+        "note": "2026-11-26 inline hand-promotion: two-step \u2014 Copy fills the clipboard, Paste inserts it and the status bar reports \"Pasted \u2014 Keep source formatting\".",
         "seedClipboard": null
       }
     },
@@ -720,7 +724,7 @@
         "prop": "zoom",
         "equals": "1"
       },
-      "note": "ledger row: statusbar.btn-zoom-up — runs after btn-zoom-out in manifest order, so zoom starts at the persisted 0.9; 0.9 + 0.1 lands exactly on 1 (IEEE754), proving the click handler ran (a broken handler would stay at 0.9) and ending with the clean default zoom for later contracts",
+      "note": "ledger row: statusbar.btn-zoom-up \u2014 runs after btn-zoom-out in manifest order, so zoom starts at the persisted 0.9; 0.9 + 0.1 lands exactly on 1 (IEEE754), proving the click handler ran (a broken handler would stay at 0.9) and ending with the clean default zoom for later contracts",
       "contract": {
         "selector": "#btn-zoom-in",
         "woTab": "view",
@@ -742,7 +746,7 @@
         "prop": "zoom",
         "equals": "0.9"
       },
-      "note": "ledger row: statusbar.btn-zoom-down — applyZoom sets #editor style zoom 1 -> 0.9 and persists wo-zoom; no post because the runner clicks post BEFORE asserting (a reset post would zero the assertion). The next contract (btn-zoom-in, manifest order 238 > 237) continues from the persisted 0.9",
+      "note": "ledger row: statusbar.btn-zoom-down \u2014 applyZoom sets #editor style zoom 1 -> 0.9 and persists wo-zoom; no post because the runner clicks post BEFORE asserting (a reset post would zero the assertion). The next contract (btn-zoom-in, manifest order 238 > 237) continues from the persisted 0.9",
       "contract": {
         "selector": "#btn-zoom-out",
         "woTab": "view",
@@ -765,7 +769,7 @@
         "prop": "zoom",
         "equals": "1.1"
       },
-      "note": "ledger feature shortcut.zoomin — Ctrl+= (ev.code Equal, editor.js:11206) adds 0.1 through applyZoom from the clean persisted zoom 1; no post: the runner clicks post BEFORE asserting, so a reset post would zero the observation. The next contract (shortcut.zoomout) carries the #btn-zoom-reset post that restores zoom 1",
+      "note": "ledger feature shortcut.zoomin \u2014 Ctrl+= (ev.code Equal, editor.js:11206) adds 0.1 through applyZoom from the clean persisted zoom 1; no post: the runner clicks post BEFORE asserting, so a reset post would zero the observation. The next contract (shortcut.zoomout) carries the #btn-zoom-reset post that restores zoom 1",
       "contract": {
         "key": "Control+Equal",
         "assertion": {
@@ -787,7 +791,7 @@
         "selector": "#sb-zoom-label",
         "contains": "100%"
       },
-      "note": "PROMOTED 2026-11-07 (L2M-05): the plain-ctrl en-dash intercept moved off the main-row hyphen key (en-dash now lives on the keypad variant, Ctrl+NumpadSubtract), so the physical Control+- reaches the guarded zoom-out arm (editor.js ~11205). Runs right after shortcut.zoomin, which leaves persisted zoom 1.1 — one zoom-out step writes Math.round(1.1-0.1)*100 = 100% into #sb-zoom-label (1.1-0.1 = 1.0000000000000002; a broken arm would keep 110%). No post: the runner clicks post BEFORE asserting, so the old #btn-zoom-reset post erased the observation (that, not the intercept alone, is what the old xfail diagnosis saw)",
+      "note": "PROMOTED 2026-11-07 (L2M-05): the plain-ctrl en-dash intercept moved off the main-row hyphen key (en-dash now lives on the keypad variant, Ctrl+NumpadSubtract), so the physical Control+- reaches the guarded zoom-out arm (editor.js ~11205). Runs right after shortcut.zoomin, which leaves persisted zoom 1.1 \u2014 one zoom-out step writes Math.round(1.1-0.1)*100 = 100% into #sb-zoom-label (1.1-0.1 = 1.0000000000000002; a broken arm would keep 110%). No post: the runner clicks post BEFORE asserting, so the old #btn-zoom-reset post erased the observation (that, not the intercept alone, is what the old xfail diagnosis saw)",
       "contract": {
         "key": "Control+Minus",
         "assertion": {
@@ -809,7 +813,7 @@
         "contains": "kommen",
         "lacks": "Will"
       },
-      "note": "PROMOTED 2026-11-06: the interception only handles strokes/objects; plain text falls to native deletion of the placeCaret 4-char selection ('Will' from the fixture h1) — text-mutation now has a lacks assertion to pin the shrink",
+      "note": "PROMOTED 2026-11-06: the interception only handles strokes/objects; plain text falls to native deletion of the placeCaret 4-char selection ('Will' from the fixture h1) \u2014 text-mutation now has a lacks assertion to pin the shrink",
       "contract": {
         "key": "Backspace",
         "pre": "canvas-type",
@@ -909,7 +913,7 @@
           "selector": "#btn-crossref-ok"
         }
       ],
-      "note": "ledger rows: references.cross-reference + references.dlg-cross-reference — both bind token crossref-dialog with no distinct opener (data-cmd=openCrossref -> openCrossrefDialog -> #crossref-dialog), so one contract covers both rows",
+      "note": "ledger rows: references.cross-reference + references.dlg-cross-reference \u2014 both bind token crossref-dialog with no distinct opener (data-cmd=openCrossref -> openCrossrefDialog -> #crossref-dialog), so one contract covers both rows",
       "contract": {
         "selector": "#btn-insert-cross-reference",
         "woTab": "references",
