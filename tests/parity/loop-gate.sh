@@ -43,7 +43,12 @@ hygiene() {
   dirty="$(git -C "$main" status --porcelain)"
   [ -z "$dirty" ] || fail "merge target is dirty — refusing to judge ($main); a gate must never pass because of what someone left in the checkout it trusts:
 $dirty"
-  base="$(git merge-base HEAD main)"
+  # the merge target's own HEAD, not a literal "main": a gate must judge the
+  # diff against the branch it was cut from, whatever that branch is called
+  # (a detached target, a feature branch, or a repo where main is origin-only
+  # all broke the hardcoded name — 2026-12-15)
+  base="$(git merge-base HEAD "$(git -C "$main" rev-parse HEAD) 2>/dev/null \
+         || git -C "$main" rev-parse HEAD)"
   own="$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sed '/^$/d')"
   [ -n "$own" ] || fail "no drop-in committed: this worktree does not differ from its base ($base)
 
