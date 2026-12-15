@@ -24,19 +24,22 @@ ED_URL="$SCHEME://$HOST:8082"          # editor host: docserver + co-editing rou
 # gw terminates a SELF-SIGNED cert (setup-certs.sh) → -k is the sandbox norm.
 CURL=(curl -sS -k --max-time "${SMOKE_TIMEOUT:-15}")
 
-BODY="$(mktemp)"
-trap 'rm -f "$BODY"' EXIT
+BODY="$(mktemp)"; ERR="$(mktemp)"
+trap 'rm -f "$BODY" "$ERR"' EXIT
 PASS=0; FAIL=0
 
 # probe NAME URL [PATTERN] — expects HTTP 200; with PATTERN also a body match.
 probe() {
-  local name="$1" url="$2" want="${3:-}" code body
-  code="$("${CURL[@]}" -o "$BODY" -w '%{http_code}' "$url" 2>/dev/null)" || code="000"
+  local name="$1" url="$2" want="${3:-}" code body err
+  : > "$BODY"   # fresh file: a no-response must not show the previous probe's body
+  code="$("${CURL[@]}" -o "$BODY" -w '%{http_code}' "$url" 2>"$ERR")" || code="000"
   body="$(head -c 240 "$BODY" 2>/dev/null | tr '\n' ' ')"
+  err="$(head -c 200 "$ERR" 2>/dev/null | tr '\n' ' ')"
   if [ "$code" = "200" ] && { [ -z "$want" ] || grep -q -- "$want" "$BODY"; }; then
     printf 'ok    %-26s %s\n' "$name" "$url"; PASS=$((PASS + 1))
   else
-    printf 'FAIL  %-26s %s\n        HTTP %s  body: %s\n' "$name" "$url" "$code" "$body"
+    printf 'FAIL  %-26s %s\n        HTTP %s%s  body: %s\n' "$name" "$url" "$code" \
+      "${err:+ curl: $err}" "$body"
     FAIL=$((FAIL + 1))
   fi
 }
