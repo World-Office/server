@@ -47,8 +47,9 @@ $dirty"
   # diff against the branch it was cut from, whatever that branch is called
   # (a detached target, a feature branch, or a repo where main is origin-only
   # all broke the hardcoded name — 2026-12-15)
-  base="$(git merge-base HEAD "$(git -C "$main" rev-parse HEAD) 2>/dev/null \
-         || git -C "$main" rev-parse HEAD)"
+  mtheads="$(git -C "$main" rev-parse HEAD)"
+  base="$(git merge-base HEAD "$mtheads" 2>/dev/null || true)"
+  [ -n "$base" ] || base="$mtheads"
   own="$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sed '/^$/d')"
   [ -n "$own" ] || fail "no drop-in committed: this worktree does not differ from its base ($base)
 
