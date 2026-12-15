@@ -63,22 +63,36 @@ Three sequential tasks, each independently gate-able:
 Why first: biggest row count, surface already exists, the promotion machinery was
 just built and is proven, and the OO census is already measured (81 matched).
 
-## Priority 2 — the measurement lies it now tells (small, do it regardless)
+## Priority 2 — the measurement lies it told — **DONE 2026-12-15 (`42f8dd6c2`)**
 
-`tests/parity/surfaces/command-liveness.cjs` is **vacuously green**: it collects
-`[data-cmd]` controls, but the Leptos ribbon emits **zero** `data-cmd` attributes
-(grep: 0 in `apps/web/apps/ribbon-leptos/src/`), so it reports "0 shipped data-cmd
-controls, ok — no dead controls". Before today's `#editor` fix it printed "141 DEAD
-controls" — both numbers are fiction; the gate measures nothing.
+Three gates in `tests/parity/surfaces/` were aimed at the retired React editor and
+**two of them passed by measuring nothing**:
 
-Fix: drive the ribbon the way the spec does (`.ribbon-tab` → group controls by
-ribbon-spec id, not `data-cmd`), and **fail closed on 0 measured controls** —
-a gate that proves nothing must not print ok. This is the house rule (a green
-gate never hides a gap) applied to a gate that silently rotted.
+- `command-liveness.cjs` scanned `[data-cmd]`; the Leptos ribbon emits **zero** of
+  them, so it printed "0 shipped controls, ok — no dead controls" forever (and
+  "141 DEAD controls" before the `#editor` boot fix — both numbers fiction). Its
+  claim is already made honestly by the register sweep (206 controls, DEAD 0,
+  NO-DISPATCH 0). **Deleted**; `af-gate.sh`'s liveness leg now runs that sweep and
+  fails closed if `register.json` ever carries DEAD.
+- `tab-census.cjs` counted `.ribbon-page[data-tab]`, which does not exist — it
+  reported "0/12 tabs". Retargeted to `#tab-<id>` and `section.panel[data-tab]`:
+  10 real tabs now measure above floor (home 54/44, insert 20/20, layout 30/18,
+  view 15/13, plugins 25/13, …).
+- `right-panel.cjs` staged the deleted `documenteditor-react/dist` as its UI
+  fallback; now it says so and lets `_boot.cjs` refuse.
 
-Same class of rot to sweep in one pass: 20+ remaining React-era selectors in
-`tests/parity/surfaces/*.cjs` (tab-census, right-panel, command-liveness) and in
-two drop-ins. Each is a latent vacuous-green.
+Verified after: gate-hygiene **8/8**, clippy **0 errors**, both remotes current.
+
+**Two real product gaps this surfaced** — recorded as `skipped` (they still fail
+the run loudly, never silently ok), and they are editor work, not census work:
+
+- the `chart-design` tab is **unreachable in the app**: `spec.rs:3296` gates it on
+  `ctx.chartSelected` and nothing in `ribbon-leptos` ever sets that flag;
+- the `header-footer` contextual tab needs `#btn-edit-header`, which the Leptos
+  Insert tab does not ship (its header-footer controls live under Layout).
+
+These two belong in the next server-side campaign's scope — they are cheap, named,
+and currently invisible to every green gate.
 
 ## Priority 3 — deploy-dependent truth (blocked on the owner, not on code)
 
