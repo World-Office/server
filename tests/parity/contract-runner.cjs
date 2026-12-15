@@ -554,7 +554,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
       // fresh page per contract: contracts must be independent (no state
       // bleed from previous toggles/inserts)
       await page.goto(`${server.base}/word/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.waitForSelector('#editor', { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', null, { timeout: 20000 }); // ADR-F1: #editor retired with the React editor
       await page.waitForTimeout(1200);
       // 0. persisted-state reset BEFORE any other pre: zoom contracts must
       // not inherit a wo-zoom an earlier contract left in localStorage (the
@@ -565,7 +565,7 @@ async function subFeatureAudit(page, ov, dialogSel) {
       if (ov.pre === 'zoom-reset') {
         await page.evaluate(() => { try { localStorage.removeItem('wo-zoom'); } catch (e) {} });
         await page.goto(`${server.base}/word/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        await page.waitForSelector('#editor', { timeout: 15000 });
+        await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', null, { timeout: 20000 }); // ADR-F1: #editor retired with the React editor
         await sleep(1200);
       }
       // 1. prerequisites FIRST (a control inside a closed menu is invisible;

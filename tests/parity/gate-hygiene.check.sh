@@ -69,20 +69,20 @@ refuses() {  # <case> <substring the reason must contain> <csv>
 
 echo "loop-gate.sh hygiene ($T)"
 # safety rail before anything else: these must write into the fake worktree only
-fresh_wt; commit_dropin 1 ctx.link
+fresh_wt; commit_dropin 1 tab:home
 touch "$T/main/tests/parity/stray.txt"
-refuses "refuses to judge while the merge target is dirty" "merge target is dirty" ctx.link
+refuses "refuses to judge while the merge target is dirty" "merge target is dirty" tab:home
 rm "$T/main/tests/parity/stray.txt"
 
-fresh_wt; commit_dropin 1 ctx.link
+fresh_wt; commit_dropin 1 tab:home
 echo "// patched" >> "$T/wt/tests/parity/contract-runner.cjs"
-refuses "refuses a worktree that changes more than its own drop-in" "exactly its own drop-in" ctx.link
+refuses "refuses a worktree that changes more than its own drop-in" "exactly its own drop-in" tab:home
 
-fresh_wt; OTHER="$(/usr/bin/node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).entries; console.log((Array.isArray(r)?r:Object.values(r)).map(x=>x.token).find(t=>t!=="ctx.link"&&r.find(e=>e.token===t).contract))' "$HERE/word-parity-contracts.json")"; commit_dropin 1 ctx.link "$OTHER"
-refuses "refuses a drop-in that claims tokens outside the task" "claims tokens outside" ctx.link
+fresh_wt; OTHER="$(/usr/bin/node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).entries; console.log((Array.isArray(r)?r:Object.values(r)).map(x=>x.token).find(t=>t!=="tab:home"&&r.find(e=>e.token===t).contract))' "$HERE/word-parity-contracts.json")"; commit_dropin 1 tab:home "$OTHER"
+refuses "refuses a drop-in that claims tokens outside the task" "claims tokens outside" tab:home
 
-fresh_wt; commit_dropin 1 ctx.link
-out="$(run_gate ctx.link)" && grep -q 'loop-gate: claimed=1 pass=1 fail=0 rc=0' <<<"$out" \
+fresh_wt; commit_dropin 1 tab:home
+out="$(run_gate tab:home)" && grep -q 'loop-gate: claimed=1 pass=1 fail=0 rc=0' <<<"$out" \
   && ok "judges an honest drop-in (real row run on the real bundle)" \
   || bad "judges an honest drop-in" "rc=$?; last lines: $(tail -n 3 <<<"${out:-}" | tr '\n' '|')"
 [ -z "$(git -C "$T/wt" status --porcelain)" ] \

@@ -76,7 +76,13 @@ async function openEditor(browser, base) {
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
   const page = await ctx.newPage();
   await page.goto(`${base}/word/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForSelector('#editor', { timeout: 15000 });
+  // `#editor` was the React editor's mount (ADR-F1 retired it 2026-11-27).
+  // The Leptos word editor never emits it; its boot completes when the
+  // statusbar leaves "ready" — the same signal every app's own gate/sweep.cjs
+  // waits on (ribbon-leptos/lib.rs sets #status to 'ready' after the engine
+  // opens). Waiting on the retired selector timed out every contract row.
+  await page.waitForFunction(
+    () => document.querySelector('#status')?.textContent === 'ready', null, { timeout: 20000 });
   await page.waitForTimeout(1500); // editor boot settle
   return { ctx, page };
 }
