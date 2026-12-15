@@ -1271,129 +1271,7 @@ async fn handle_ws(
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
-            if let Ok(ws_msg) = serde_json::from_str::<WsMessage>(&text) {
-                match ws_msg {
-                    WsMessage::InitialStateMsg { .. } => { /* clients do not send InitialState */ }
-                    WsMessage::Edit { operation } => {
-                        let applied = {
-                            let mut docs = state.documents.lock().await;
-                            if let Some(doc) = docs.get_mut(&session_id) {
-                                doc.apply_edit(&operation).is_ok()
-                            } else {
-                                false
-                            }
-                        };
-                        if !applied {
-                            continue;
-                        }
-                        let channels = state.edit_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    WsMessage::ParticipantUpdate { update } => {
-                        if let Some(ref tx) = presence_tx
-                            && let Ok(json) =
-                                serde_json::to_string(&WsMessage::ParticipantUpdate { update })
-                        {
-                            let _ = tx.send(json);
-                        }
-                    }
-                    WsMessage::CommentEvent { data } => {
-                        // Broadcast comment events to all session participants via edit channel
-                        let channels = state.edit_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id)
-                            && let Ok(json) =
-                                serde_json::to_string(&WsMessage::CommentEvent { data })
-                        {
-                            let _ = tx.send(json);
-                        }
-                    }
-                    WsMessage::PresentationOp {
-                        session_id: _,
-                        user_id: _,
-                        operation,
-                    } => {
-                        // Update server-side presentation state
-                        {
-                            let mut pstate = state.presentation_state.lock().await;
-                            if let Some(ps) = pstate.get_mut(&session_id) {
-                                apply_presentation_op(ps, &operation);
-                            }
-                        }
-                        // Broadcast to all participants via presentation channel
-                        let channels = state.presentation_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    WsMessage::SpreadsheetOp {
-                        session_id: _,
-                        user_id: _,
-                        operation: _, // Spreadsheet ops are broadcast as-is with no server-side state
-                    } => {
-                        // Broadcast spreadsheet operations to all participants
-                        let channels = state.spreadsheet_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    WsMessage::PdfAnnotationOp {
-                        session_id: _,
-                        user_id: _,
-                        operation: _, // PDF annotation ops are broadcast as-is
-                    } => {
-                        let channels = state.pdf_annotation_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    WsMessage::VisioDiagramOp {
-                        session_id: _,
-                        user_id: _,
-                        operation: _, // Visio diagram ops are broadcast as-is
-                    } => {
-                        let channels = state.visio_diagram_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    // DocumentOp (ModelOp) — broadcast to all session participants as-is
-                    WsMessage::DocumentOp { envelope: _ } => {
-                        let channels = state.document_op_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                    // CursorUpdate — update tracker and broadcast to other participants
-                    WsMessage::CursorUpdate { event } => {
-                        let mut trackers = state.cursor_trackers.lock().await;
-                        if let Some(tracker) = trackers.get_mut(&session_id) {
-                            tracker.update_cursor(&event.user_id, event.to_cursor_state());
-                        }
-                        let channels = state.cursor_channels.lock().await;
-                        if let Some(tx) = channels.get(&session_id) {
-                            let _ = tx.send(text.to_string());
-                        }
-                    }
-                }
-            } else if let Ok(edit_op) = serde_json::from_str::<EditOperation>(&text) {
-                let applied = {
-                    let mut docs = state.documents.lock().await;
-                    if let Some(doc) = docs.get_mut(&session_id) {
-                        doc.apply_edit(&edit_op).is_ok()
-                    } else {
-                        false
-                    }
-                };
-                if !applied {
-                    continue;
-                }
-                let channels = state.edit_channels.lock().await;
-                if let Some(tx) = channels.get(&session_id) {
-                    let _ = tx.send(text.to_string());
-                }
-            }
+            handle_ws_text(&state, &session_id, presence_tx.as_ref(), &text).await;
         }
     }
 
@@ -1421,6 +1299,143 @@ async fn handle_ws(
     recv_cursor.abort();
 
     tracing::info!(session_id = %session_id, user_id = %user_id, "WebSocket disconnected");
+}
+
+/// Process a single inbound WebSocket text frame.
+///
+/// Extracted verbatim from `handle_ws`'s receive loop so the exact dispatch
+/// path is unit-testable without a live socket (`robustness.rs` drives it
+/// with malformed, oversized, spoofed and flood frames). Frames that fail to
+/// parse as `WsMessage` (or the legacy bare-`EditOperation` fallback) are
+/// silently ignored — session state and the broadcast loops are untouched.
+async fn handle_ws_text(
+    state: &Arc<AppState>,
+    session_id: &str,
+    presence_tx: Option<&broadcast::Sender<String>>,
+    text: &str,
+) {
+    if let Ok(ws_msg) = serde_json::from_str::<WsMessage>(text) {
+        match ws_msg {
+            WsMessage::InitialStateMsg { .. } => { /* clients do not send InitialState */ }
+            WsMessage::Edit { operation } => {
+                let applied = {
+                    let mut docs = state.documents.lock().await;
+                    if let Some(doc) = docs.get_mut(session_id) {
+                        doc.apply_edit(&operation).is_ok()
+                    } else {
+                        false
+                    }
+                };
+                if !applied {
+                    return;
+                }
+                let channels = state.edit_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            WsMessage::ParticipantUpdate { update } => {
+                if let Some(tx) = presence_tx
+                    && let Ok(json) =
+                        serde_json::to_string(&WsMessage::ParticipantUpdate { update })
+                {
+                    let _ = tx.send(json);
+                }
+            }
+            WsMessage::CommentEvent { data } => {
+                // Broadcast comment events to all session participants via edit channel
+                let channels = state.edit_channels.lock().await;
+                if let Some(tx) = channels.get(session_id)
+                    && let Ok(json) = serde_json::to_string(&WsMessage::CommentEvent { data })
+                {
+                    let _ = tx.send(json);
+                }
+            }
+            WsMessage::PresentationOp {
+                session_id: _,
+                user_id: _,
+                operation,
+            } => {
+                // Update server-side presentation state
+                {
+                    let mut pstate = state.presentation_state.lock().await;
+                    if let Some(ps) = pstate.get_mut(session_id) {
+                        apply_presentation_op(ps, &operation);
+                    }
+                }
+                // Broadcast to all participants via presentation channel
+                let channels = state.presentation_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            WsMessage::SpreadsheetOp {
+                session_id: _,
+                user_id: _,
+                operation: _, // Spreadsheet ops are broadcast as-is with no server-side state
+            } => {
+                // Broadcast spreadsheet operations to all participants
+                let channels = state.spreadsheet_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            WsMessage::PdfAnnotationOp {
+                session_id: _,
+                user_id: _,
+                operation: _, // PDF annotation ops are broadcast as-is
+            } => {
+                let channels = state.pdf_annotation_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            WsMessage::VisioDiagramOp {
+                session_id: _,
+                user_id: _,
+                operation: _, // Visio diagram ops are broadcast as-is
+            } => {
+                let channels = state.visio_diagram_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            // DocumentOp (ModelOp) — broadcast to all session participants as-is
+            WsMessage::DocumentOp { envelope: _ } => {
+                let channels = state.document_op_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+            // CursorUpdate — update tracker and broadcast to other participants
+            WsMessage::CursorUpdate { event } => {
+                let mut trackers = state.cursor_trackers.lock().await;
+                if let Some(tracker) = trackers.get_mut(session_id) {
+                    tracker.update_cursor(&event.user_id, event.to_cursor_state());
+                }
+                let channels = state.cursor_channels.lock().await;
+                if let Some(tx) = channels.get(session_id) {
+                    let _ = tx.send(text.to_string());
+                }
+            }
+        }
+    } else if let Ok(edit_op) = serde_json::from_str::<EditOperation>(text) {
+        let applied = {
+            let mut docs = state.documents.lock().await;
+            if let Some(doc) = docs.get_mut(session_id) {
+                doc.apply_edit(&edit_op).is_ok()
+            } else {
+                false
+            }
+        };
+        if !applied {
+            return;
+        }
+        let channels = state.edit_channels.lock().await;
+        if let Some(tx) = channels.get(session_id) {
+            let _ = tx.send(text.to_string());
+        }
+    }
 }
 
 /// GET /health — liveness check.
@@ -1566,6 +1581,9 @@ fn apply_presentation_op(state: &mut PresentationState, op: &PresentationOp) {
         }
     }
 }
+
+#[cfg(test)]
+mod robustness;
 
 #[cfg(test)]
 mod tests {
