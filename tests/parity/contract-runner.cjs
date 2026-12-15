@@ -140,8 +140,14 @@ function resolveFixtureFile(name) {
 
 function placeCaret(page) {
   return page.evaluate(() => {
+    // The Leptos word editor has no #editor (ADR-F1 retired the React canvas
+    // editor that owned it): its key target is the hidden #ime-bridge
+    // textarea the engine binds keydown on (editor.rs). Focus that instead —
+    // a chord then reaches the same handler a caret in the document would.
+    const bridge = document.querySelector('#ime-bridge');
+    if (bridge) { bridge.focus(); return; }
     const ed = document.querySelector('#editor');
-    if (!ed) throw new Error('#editor missing');
+    if (!ed) throw new Error('no #ime-bridge and no #editor: the page is not an editor');
     // Canvas editor (documenteditor-react): the document lives in the WASM
     // engine, #editor holds <canvas> pages and no selectable text nodes —
     // focus the canvas surface so a key chord reaches the editor's own key
