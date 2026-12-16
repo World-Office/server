@@ -84,9 +84,21 @@ thread_local! {
 pub struct Doc(u32, bool /* release_on_drop */);
 
 impl Doc {
-    /// Create from DOCX bytes. The engine parses and stores the model; we keep the handle.
+    /// Create from DOCX or ODT bytes (the editor's two native containers; the
+    /// canonical save stores ODT, legacy/alternative documents are DOCX). The
+    /// package is SNIFFED the way the File>Open path does it: an ODF package
+    /// (mimetype entry = opendocument.*) goes through the ODT arm
+    /// (`create_document(.., "odt")` -> wo-odf -> the same DocxBody model);
+    /// anything else is DOCX. Before this, the boot forced every document
+    /// through "docx", so a saved ODT re-opened with
+    /// "Failed to parse DOCX: Missing [Content_Types].xml" (2026-12-16).
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
-        wo_renderer_wasm::create_document(bytes, "docx").map(|h| Self(h, true))
+        let format = if crate::ribbon::ops::file::is_odt_bytes(bytes) {
+            "odt"
+        } else {
+            "docx"
+        };
+        wo_renderer_wasm::create_document(bytes, format).map(|h| Self(h, true))
     }
 
     /// The edited document as DOCX bytes (layer 3a save): the engine's `serialize_document`.
