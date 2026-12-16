@@ -5634,6 +5634,18 @@ fn create_docx_model(bytes: &[u8]) -> Result<u32, String> {
 /// For DOCX models, uses the extract_body/store_body pattern (§4).
 #[wasm_bindgen]
 pub fn apply_op(handle: u32, op_json: &str) -> Result<(), String> {
+    apply_op_ordered(handle, op_json, false)
+}
+
+/// [`apply_op`] with the remote-op caret rule (#coa-same-position-diverges): the DOCX
+/// caret moves with the applied text — an insert before it pushes it right, a delete
+/// subtracts the characters it covered — so the next local keystroke still ships a path
+/// naming the same logical spot. The `==` case is the merge comparator's call
+/// (`caret_after_remote`: the local user's next op merges after the applied op). The
+/// plain [`apply_op`] keeps the neutral rule (no shift on `==`) — every non-coedit
+/// caller and every existing test is unaffected.
+#[wasm_bindgen]
+pub fn apply_op_ordered(handle: u32, op_json: &str, caret_after_remote: bool) -> Result<(), String> {
     // Remote ops mutate the body outside the local history stream: stale
     // undo snapshots would resurrect pre-collab text. Invalidate undo/redo
     // and any active selection for this document before applying.
@@ -5680,6 +5692,7 @@ pub fn apply_op(handle: u32, op_json: &str) -> Result<(), String> {
             editable.apply(&op).map_err(|e| e.to_string())?;
             let modified_body: DocxBody = editable.into();
             store_body(handle, modified_body)?;
+            move_cursor_for_remote_op(handle, &op, caret_after_remote);
             return Ok(());
         }
     }
@@ -5724,6 +5737,64 @@ pub fn apply_op(handle: u32, op_json: &str) -> Result<(), String> {
     }
 
     Err(format!("Model handle {} not found", handle))
+}
+
+/// Move the document caret for an APPLIED remote text op (#coa-same-position-diverges):
+/// an insert at/before the caret pushes it right by the inserted length, a delete
+/// subtracts the characters it covered and clamps a caret inside the deleted span to
+/// the deletion point. A caret that was never set stays unset (a document nobody has
+/// clicked or typed into has no caret to move). Table-cell text paths are skipped — the
+/// flat caret does not carry cell coordinates. The `==` insert case is the merge
+/// comparator's call: the remote text sits at the caret exactly when the local user's
+/// NEXT op merges after the remote one, and then the caret (the next keystroke's path)
+/// follows the remote text so both sites' next ops ship consistent positions.
+fn move_cursor_for_remote_op(handle: u32, op: &wo_common::op::ModelOp, caret_after_remote: bool) {
+    let (op_para, at_char, ins_len, del_hi) = match op {
+        wo_common::op::ModelOp::Insert { at, content } => match at {
+            wo_common::path::Path::Text { para, char, .. } => {
+                (Some(*para), Some(*char), content.chars().count(), None::<usize>)
+            }
+            _ => return,
+        },
+        wo_common::op::ModelOp::Delete { range } => {
+            let (start, end) = (&range.start, &range.end);
+            let (sp, sc) = match start {
+                wo_common::path::Path::Text { para, char, .. } => (*para, *char),
+                _ => return,
+            };
+            let (ep, ec) = match end {
+                wo_common::path::Path::Text { para, char, .. } => (*para, *char),
+                _ => return,
+            };
+            if sp != ep {
+                // Cross-paragraph deletes are refused at the op mapper, not applied.
+                return;
+            }
+            (Some(sp), Some(sc), 0, Some(ec.max(sc)))
+        }
+        _ => return,
+    };
+    let Some(para) = op_para else { return };
+    let store = CURSOR_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut store = store.lock().unwrap();
+    let Some(cursor) = store.get_mut(&handle) else {
+        return; // no caret yet — nothing to move
+    };
+    if cursor.para != para {
+        return;
+    }
+    match (at_char, del_hi) {
+        (Some(at), _) if ins_len > 0 => {
+            if at < cursor.char_idx || (at == cursor.char_idx && caret_after_remote) {
+                cursor.char_idx += ins_len;
+            }
+        }
+        (_, Some(hi)) => {
+            let removed_before = hi.min(cursor.char_idx).saturating_sub(at_char.unwrap_or(0));
+            cursor.char_idx = cursor.char_idx.saturating_sub(removed_before);
+        }
+        _ => {}
+    }
 }
 
 /// Serialize the model back to bytes.

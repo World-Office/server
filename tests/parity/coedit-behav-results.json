@@ -1,0 +1,81 @@
+{
+  "base_url": "http://127.0.0.1:44765",
+  "generated_at": "2026-12-15T21:28:38.955Z",
+  "harness": "apps/web/apps/ribbon-leptos/gate/coedit-behav.cjs",
+  "machine": {
+    "docserver": "target/debug/wo-docserver (real binary; its WOPI host = the shim's mock /wopi — the OCIS stand-in, byte-for-byte the role of wo-docserver's own mock_upstream tests)",
+    "coauthoring": "target/debug/coauthoring-service (real binary, fresh sqlite; /sessions + /join + /ws broadcast + cursor tracker)",
+    "serving": "loopback same-origin shim (trunk dist/ + /api,/hosting → docserver + /sessions → coauthoring + /ws tap-relay) — the client derives everything from window.location.origin",
+    "readers": "window.woProbe(\"model\"|\"cursors\"|\"coedit\"), #status (100 ms sample + in-page MutationObserver), the rendered presence DOM (.wo-remote-cursor/.rc-flag/.rc-caret, #cloud-collab-count)"
+  },
+  "deviations": [
+    "IDENTICAL BOOT to gate/coedit-e2e.cjs, deviations included: services/coauthoring-service/src/main.rs app() has NO /sessions/{id}/ops route and its WS initial_state feeds only the legacy Edit CRDT (the DocumentOp arm only broadcasts), and the client boot never calls wo_editor_shell::coedit::converge_once. A late joiner (the rejoining B) therefore receives its history through the shim's TAP replay (passive capture of the service's own broadcasts, deduped by user_id:revision, injected after the initial_state); the client-side catch-up (CoEdit receipts + engine apply_op) is fully real. /sessions/{id}/ops?since= is served by the shim in the parse_ops_since shape from the same captured log.",
+    "The mock WOPI host (CheckFileInfo/GetFile/PutFile/locks) lives in the shim — the OCIS stand-in. It names no UserId, so every boot takes the shell's anonymous per-page id (lib.rs coedit_user_id → boot-<rand>): a rejoining page is a NEW participant (B2), and the service keeps the departed B in its persisted roster (robustness.rs #coa-no-gc) — measured in the rejoin evidence.",
+    "Behavior order is fixed by the machine: presence (2) ends with B's page close, which IS the rejoin leg's (5) premise; the concurrent leg (4) runs with the rejoined B2; the service kill (3) is last because nothing after it can talk to the service."
+  ],
+  "asserts": [
+    {
+      "name": "trio-up",
+      "pass": true,
+      "evidence": "docserver :39801 health=\"ok\"; coauthoring :39605 status=ok v0.1.0; shim :44765",
+      "ms": null
+    },
+    {
+      "name": "wopi-mint",
+      "pass": true,
+      "evidence": "POST /hosting/wopi/word/edit → wopi_behavcoedit (the docserver's wopi_doc register; boot http://127.0.0.1:44765/editors/document/?doc_id=wopi_behavcoedit)",
+      "ms": null
+    },
+    {
+      "name": "wopi-getfile",
+      "pass": true,
+      "evidence": "GET /api/documents/wopi_behavcoedit/contents → 7425 B via the docserver's GetFile proxy (mock-host bytes: 7425 B)",
+      "ms": null
+    },
+    {
+      "name": "boots-share-session",
+      "pass": true,
+      "evidence": "A boot-333980139 and B boot-769796 in session d1856395-8fbe-4807-aab8-1485a918a795 (roster 1→2)",
+      "ms": null
+    },
+    {
+      "name": "self-echo-filter",
+      "pass": true,
+      "evidence": "A typed 18 chars (WO-ECHO-mxp7qxbl-A): every char exactly once — paragraph 1 gained the marker once and nothing else (occurrences in A's model: 1); the service DID echo A's own frames back to A: 18 of 18 document_op echoes entered A's socket (filtered by user id — the model shows no double-apply); A's own id in A's own woProbe(\"cursors\"): NEITHER (own cursor echoes swallowed as Incoming::SelfEcho); B's model has the marker 1×; B's cursors carry A yes (2525 ms)",
+      "ms": 2525
+    },
+    {
+      "name": "presence-ui-renders",
+      "pass": true,
+      "evidence": "with A + B joined: A's page renders [{\"name\":\"Admin\",\"color\":\"#3498DB\",\"left\":\"left:96px;top:96px\"}] (B's roster color #3498DB), B's page renders [{\"name\":\"Admin\",\"color\":\"#E74C3C\",\"left\":\"left:122.66px;top:119.2px\"}] (A's roster color #E74C3C) — label is the host's UserFriendlyName for every anonymous boot; #cloud-collab-count read \"2\" on A and \"2\" on B (Online tab); rosters 2/2. B's page closed: A's roster dropped to 1 in 22 ms (grace window 8000 ms; the service broadcast participant_update left on the socket drop; status \"co-edit: Admin left — 1 in session\"; A's woProbe(\"cursors\") []; pill \"1\"; rendered flags still [{\"name\":\"Admin\",\"color\":\"#3498DB\",\"left\":\"left:96px;top:96px\"}] — FINDING #coa-stale-flag-after-left: the state machine drops the departed cursor but ops/coedit.rs on_frame() never calls sync_cursors() on ParticipantEvent::Left, so the RemoteCursor signal keeps the flag mounted until the next cursor event or degrade",
+      "ms": 2347
+    },
+    {
+      "name": "rejoin-catches-up",
+      "pass": true,
+      "evidence": "B closed its page, A typed WO-AWAY-mxp7qxbl-A alone (A status insert ok), B rejoined on a FRESH page (new id boot-521726167): B's woProbe(\"model\") converged byte-identically to A's in 2345 ms (A=37312 B2=37312 chars; markers echo/away/pres present once each: true); the relay replayed 54 captured envelopes from 2 users [\"A\",\"B(old)\"] into B2 after its initial_state (the recorded X-CO-E2E deviation — the service has no ops replay; 1 new relay); GET /sessions/{id}/ops?since=0 → 54 ops (parse_ops_since shape, same captured log); B2 coedit=\"joined (socket open: true)\" roster 3 (A sees 2 — the service keeps the departed B in its persisted roster, #coa-no-gc); #status on B2: 55 transitions, degraded sentences 0, final \"co-edit: applied boot-333980139's edit (rev 36)\"",
+      "ms": 4838
+    },
+    {
+      "name": "concurrent-same-position",
+      "pass": false,
+      "evidence": "same caret path on both sides ({\"char\":4,\"kind\":\"text\",\"para\":1,\"run\":0}); A typed CCAmxp7qxblAAAA and B2 typed CCBmxp7qxblBBBB concurrently (15+15 keystrokes at 40 ms, first pair serialized (first keystrokes 7 ms apart, each landed at the peer before the peer's next key)); 30 ops, quiesced after 1826 ms; A typed at [\"p1/c4\",\"p1/c5\",\"p1/c6\",\"p1/c7\",\"p1/c8\",\"p1/c9\",\"p1/c10\",\"p1/c11\",\"p1/c12\",\"p1/c13\",\"p1/c14\",\"p1/c15\",\"p1/c16\",\"p1/c17\",\"p1/c18\"], B2 typed at [\"p1/c4\",\"p1/c5\",\"p1/c6\",\"p1/c7\",\"p1/c8\",\"p1/c9\",\"p1/c10\",\"p1/c11\",\"p1/c12\",\"p1/c13\",\"p1/c14\",\"p1/c15\",\"p1/c16\",\"p1/c17\",\"p1/c18\"]; A's paragraph 1: B marker only \"FirsCCBmxp7qxblBBBBAAAAlqbx7pAxmCCWO-AWAY-mxp7qxbl-AWO-PRES-mxp7qxbl-BWO-E\"; B2's paragraph 1: B marker only \"FirsCCBmxp7qxblBBBBAAAAlbxq7pxmACCWO-AWAY-mxp7qxbl-AWO-PRES-mxp7qxbl-BWO-E\"; DIVERGENT (A=37342 B2=37342 chars)",
+      "ms": 3548
+    },
+    {
+      "name": "degrade-once-stays-solo",
+      "pass": true,
+      "evidence": "service SIGKILLed (pid 636742, /health now refused); #status on A over 5 s / 50 samples: solo sentence entered 1× (MutationObserver: 1×; first 10 ms after the kill — \"co-edit offline — solo (socket closed)\"); statuses seen: [\"co-edit offline — solo (socket closed)\"]; B2 (the other side): entered 1× (observer 1×), coedit=\"degraded: co-edit offline — solo (socket closed)\"; no retry spin: /ws relays after the kill 0, /sessions requests after the kill 0, document_op frames after the kill 0; A keeps editing: typed WO-SOLO-mxp7qxbl-A → status \"insert ok\", paragraph 1 gained it once (occurrences 1); statuses after the kill in order: [\"co-edit offline — solo (socket closed)\",\"insert ok\"] — the solo sentence count is still 1×/1× 1.2 s later (no repeat, no retry); A coedit=\"degraded: co-edit offline — solo (socket closed)\"",
+      "ms": 7748
+    },
+    {
+      "name": "no-page-errors",
+      "pass": true,
+      "evidence": "no pageerror on any of the three boots",
+      "ms": null
+    }
+  ],
+  "failed": [
+    "concurrent-same-position"
+  ]
+}
