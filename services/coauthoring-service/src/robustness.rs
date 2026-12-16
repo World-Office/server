@@ -7,7 +7,14 @@
 //!    JSON of an unknown `type`, valid envelopes with a missing/bad field,
 //!    and empty payloads. The service must not panic and must not poison
 //!    the broadcast loop: later valid ops still flow.
-//! 2. oversized/flood frames — a 1 MiB envelope and a 200-frame rapid burst.
+//! 2. oversized/flood frames — FIXED (X-COA-HYGIENE, #coa-oversize-no-limit): a frame
+//!    larger than `ServiceConfig::max_frame_bytes` (default 256 KiB, env
+//!    `COAUTHORING_MAX_FRAME_BYTES`, injected here) is refused BEFORE it is
+//!    parsed — the sender gets a `frame too large` error frame, nothing is
+//!    applied or broadcast, the socket and the session survive, other
+//!    participants see nothing. Asserted with the finding's 1 MiB frame and at
+//!    the exact byte boundary (== cap applied, cap+1 refused). The 200-frame
+//!    burst is still applied and broadcast in order.
 //! 3. identity spoofing / self-echo — FIXED (X-COA-TRUST): ops claimed by a
 //!    never-enrolled author are refused (error frame to the sender, nothing
 //!    applied/broadcast), duplicate `user_id` sockets get distinct
@@ -17,15 +24,23 @@
 //! 4. session lifecycle/GC/disconnect — WS connects now persist the roster
 //!    entry and the last disconnect removes it (drop = leave); a socket that
 //!    drops without a leave frame, double join with the same `user_id` via
-//!    POST /join, join after the last participant left, and the (documented)
-//!    absence of any session GC.
+//!    POST /join, join after the last participant left, and — FIXED
+//!    (X-COA-HYGIENE, #coa-no-gc) — the idle reaper: `sweep_idle_sessions`
+//!    removes a session with NO live connections once its `last_activity` is
+//!    older than the TTL (default 24h, env `COAUTHORING_SESSION_IDLE_TTL_SECS`,
+//!    injected here with a backdated `last_activity` instead of sleeping):
+//!    row, CRDT, channels, tracker and op-log all go; a session with an open
+//!    socket is never reaped; a reaped session's late join fails cleanly
+//!    (404 / error frame) exactly like an unknown session.
 //! 5. catch-up `since` edges — `Document::ops_since(rev)` at since=0, since
 //!    = current head, since > head, and since between persisted revisions,
 //!    each asserted with the exact returned envelope shape (measured
 //!    semantics: strictly `revision > rev`, revisions PER-USER — since=0
 //!    skips every user's revision-0 op, documented as a finding). The HTTP surface
-//!    (`GET /sessions/{id}/ops?since=`) does NOT exist — see
-//!    `since_ops_http_route_absent_404_documented`.
+//!    `GET /sessions/{id}/ops?since=` is FIXED (X-COA-HYGIENE,
+//!    #coa-ops-http-route-missing): it serves the session's `document_op` log
+//!    over the real router — since=0 → the whole log, since>=1 → the strict
+//!    suffix `revision > since` — in the broadcast's flattened envelope shape.
 //!
 //! Tests are plain sync `#[test]` fns driving their async bodies through a
 //! current-thread tokio runtime (`block_on` helper).
@@ -53,11 +68,17 @@ use super::*;
 // Harness — in-memory AppState + real router + minimal RFC6455 client
 // ---------------------------------------------------------------------------
 
-/// Fresh in-memory AppState: SQLite `:memory:` repo + empty channel maps,
-/// exactly what `main()` builds for a file DB.
+/// Fresh in-memory AppState with the default caps (256 KiB frames, 24h TTL).
 fn test_state() -> Arc<AppState> {
+    test_state_with(ServiceConfig::default())
+}
+
+/// Fresh in-memory AppState with injected caps: SQLite `:memory:` repo + empty
+/// channel maps, exactly what `main()` builds for a file DB.
+fn test_state_with(config: ServiceConfig) -> Arc<AppState> {
     let repo = SessionRepository::new_in_memory().expect("in-memory db");
     Arc::new(AppState {
+        config,
         sessions: Arc::new(Mutex::new(repo)),
         edit_channels: Arc::new(Mutex::new(HashMap::new())),
         presence_channels: Arc::new(Mutex::new(HashMap::new())),
@@ -71,13 +92,19 @@ fn test_state() -> Arc<AppState> {
         cursor_trackers: Arc::new(Mutex::new(HashMap::new())),
         cursor_channels: Arc::new(Mutex::new(HashMap::new())),
         ws_enrollments: Arc::new(Mutex::new(HashMap::new())),
+        document_op_logs: Arc::new(Mutex::new(HashMap::new())),
     })
 }
 
 /// Bind the real router on an ephemeral loopback port. Returns the HTTP base
 /// URL and the shared state (for direct channel/repo inspection).
 async fn spawn_app() -> (String, Arc<AppState>) {
-    let state = test_state();
+    spawn_app_with(ServiceConfig::default()).await
+}
+
+/// `spawn_app` with injected caps (short TTL / small frame cap in tests).
+async fn spawn_app_with(config: ServiceConfig) -> (String, Arc<AppState>) {
+    let state = test_state_with(config);
     let app = app(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
@@ -317,6 +344,110 @@ async fn doc_text(state: &Arc<AppState>, session_id: &str) -> String {
     docs.get(session_id).expect("document exists").text()
 }
 
+/// Minimal HTTP/1.1 request over loopback (`Connection: close`): returns the
+/// status and the body. No client dependency — same stance as the WS client.
+async fn http(base: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    let addr = base.trim_start_matches("http://");
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let body = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).await.expect("write request");
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))
+        .await
+        .expect("http response within 5s")
+        .expect("read response");
+    let resp = String::from_utf8_lossy(&buf).to_string();
+    let status = resp
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in: {resp}"));
+    let body = resp.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    (status, body)
+}
+
+/// Move a session's persisted `last_activity` into the past by `by` — the
+/// deterministic way to make a session "idle" without sleeping out a TTL.
+async fn backdate_last_activity(state: &Arc<AppState>, session_id: &str, by: chrono::Duration) {
+    let repo = state.sessions.lock().await;
+    let mut session = repo.get(session_id).expect("db").expect("session row");
+    let last = chrono::DateTime::parse_from_rfc3339(&session.last_activity).expect("rfc3339");
+    session.last_activity = (last - by).with_timezone(&Utc).to_rfc3339();
+    repo.update(&session).expect("backdate last_activity");
+}
+
+/// Poll until the server released `user`'s enrollment (`None` = every
+/// enrollment) for the session after a socket drop — the reaper's liveness
+/// signal must be settled before a sweep is asserted on.
+async fn wait_for_release(state: &Arc<AppState>, session_id: &str, user: Option<&str>) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let gone = {
+                let live = state.ws_enrollments.lock().await;
+                match (live.get(session_id), user) {
+                    (None, _) => true,
+                    (Some(per_user), Some(u)) => !per_user.contains_key(u),
+                    (Some(_), None) => false,
+                }
+            };
+            if gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("enrollment {session_id}/{user:?} not released within 3s of the drop"));
+}
+
+/// An Edit frame (`edit_frame`) whose TOTAL byte length is exactly `target`
+/// (content padded with 'x') — for asserting the frame cap at the boundary.
+fn edit_frame_with_len(target: usize) -> String {
+    let mut fill = target.saturating_sub(160);
+    for _ in 0..8 {
+        let frame = edit_frame("alice", 0, 0, &"x".repeat(fill));
+        match frame.len().cmp(&target) {
+            std::cmp::Ordering::Equal => return frame,
+            std::cmp::Ordering::Less => fill += target - frame.len(),
+            std::cmp::Ordering::Greater => fill = fill.saturating_sub(frame.len() - target),
+        }
+    }
+    panic!("could not build a {target}-byte frame");
+}
+
+/// The service's `document_op` wire frame for a text insert envelope.
+fn doc_op_frame(session_id: &str, user_id: &str, revision: u64, content: &str) -> String {
+    use wo_common::{ModelOp, Path};
+    let op = ModelOp::Insert {
+        at: Path::Text { para: 0, run: 0, char: 0 },
+        content: content.to_string(),
+    };
+    let envelope = ModelOpEnvelope::new(session_id.to_string(), user_id.to_string(), revision, op);
+    serde_json::to_string(&WsMessage::DocumentOp { envelope }).unwrap()
+}
+
+async fn ws_send_doc_op(ws: &mut WsConn, session_id: &str, user: &str, revision: u64, content: &str) {
+    ws.send_text(&doc_op_frame(session_id, user, revision, content)).await;
+}
+
+/// `(user_id, revision, content)` of every envelope in an ops-route body.
+fn summarize_ops(body: &str) -> Vec<(String, u64, String)> {
+    let v: Vec<serde_json::Value> = serde_json::from_str(body).expect("bare Json array of envelopes");
+    v.into_iter()
+        .map(|e| {
+            (
+                e["user_id"].as_str().unwrap().to_string(),
+                e["revision"].as_u64().unwrap(),
+                e["content"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Class 1 — unknown / malformed envelopes
 // ---------------------------------------------------------------------------
@@ -432,34 +563,81 @@ fn garbage_empty_payload_frame_no_panic_no_broadcast() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn oversize_huge_insert_frame_applied_without_any_size_limit() {
+fn oversize_frame_refused_by_cap_not_applied_not_broadcast_connection_survives() {
     block_on(async {
     let (base, state) = spawn_app().await;
     let sid = make_session(&state, "doc-huge").await;
     let mut rx = subscribe_edit(&state, &sid).await;
+    let cap = state.config.max_frame_bytes;
+    assert_eq!(cap, 256 * 1024, "default cap is 256 KiB");
+
+    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+    // A second participant: must see nothing of the refused frame.
+    let mut bob = connect_ws_ready(&base, &sid, "bob").await;
+    let bob_joined = next_text(&mut ws).await; // alice's socket: bob joined (drain)
+    assert!(bob_joined.contains("\"user_id\":\"bob\""));
+
+    // The finding's 1 MiB single-frame insert — 4x over the cap.
+    let content = "x".repeat(1024 * 1024);
+    let huge = edit_frame("alice", 0, 0, &content);
+    assert!(huge.len() > cap);
+    ws.send_text(&huge).await;
+
+    // The SENDER gets an error frame naming the cap and the measured size…
+    let err = next_text(&mut ws).await;
+    assert!(err.contains("\"error\":\"frame too large\""), "error frame: {err}");
+    let v: serde_json::Value = serde_json::from_str(&err).unwrap();
+    assert!(v["size_bytes"].as_u64().unwrap() > cap as u64, "{err}");
+    assert_eq!(v["max_frame_bytes"].as_u64().unwrap(), cap as u64);
+    assert_eq!(v["session_id"].as_str().unwrap(), sid);
+
+    // …nothing applied, nothing broadcast, the other participant unaffected.
+    expect_rx_silence(&mut rx, 150).await;
+    expect_ws_silence(&mut bob, 150).await;
+    assert_eq!(doc_text(&state, &sid).await, "", "oversize op NOT applied to the CRDT");
+
+    // Connection and session survive: the same socket's next op applies and
+    // reaches both participants.
+    ws_send_edit(&mut ws, "alice", 1, 0, "tiny").await;
+    let echo = next_text(&mut ws).await;
+    let at_bob = next_text(&mut bob).await;
+    assert!(echo.contains("\"tiny\"") && at_bob.contains("\"tiny\""));
+    assert_eq!(doc_text(&state, &sid).await, "tiny");
+    });
+}
+
+#[test]
+fn frame_size_cap_boundary_exact_cap_applied_one_byte_over_refused() {
+    block_on(async {
+    let cap = 1024usize;
+    let (base, state) = spawn_app_with(ServiceConfig { max_frame_bytes: cap, ..ServiceConfig::default() })
+        .await;
+    let sid = make_session(&state, "doc-cap-edge").await;
+    let mut rx = subscribe_edit(&state, &sid).await;
     let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // 1 MiB single-frame insert. FINDING(oversize-no-limit): the service has
-    // NO size guard on inbound WS frames — the whole payload is applied to
-    // the CRDT and rebroadcast verbatim to every subscriber. This test pins
-    // that measured behavior instead of inventing a limit.
-    let content = "x".repeat(1024 * 1024);
-    ws.send_text(&edit_frame("alice", 0, 0, &content)).await;
-
-    let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .expect("huge frame broadcast")
-        .expect("channel open");
-    assert!(frame.len() > 1024 * 1024, "broadcast carries the full payload");
-    assert_eq!(doc_text(&state, &sid).await.len(), 1024 * 1024);
-
-    // Channel still healthy afterwards.
-    ws.send_text(&edit_frame("alice", 1, 0, "tiny")).await;
+    // Exactly at the cap: parsed, applied and broadcast.
+    let at_cap = edit_frame_with_len(cap);
+    assert_eq!(at_cap.len(), cap);
+    ws.send_text(&at_cap).await;
+    let echo = next_text(&mut ws).await;
+    assert!(echo.contains("\"type\":\"edit\""), "at-cap frame is applied: {echo}");
     let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
-        .expect("channel usable after huge frame")
+        .expect("at-cap broadcast")
         .expect("channel open");
-    assert!(frame.contains("\"tiny\""));
+    assert!(frame.contains("\"type\":\"edit\""));
+    let applied_len = doc_text(&state, &sid).await.len();
+    assert!(applied_len > 0);
+
+    // One byte over: refused before parsing, nothing changes.
+    let over = edit_frame_with_len(cap + 1);
+    assert_eq!(over.len(), cap + 1);
+    ws.send_text(&over).await;
+    let err = next_text(&mut ws).await;
+    assert!(err.contains("\"error\":\"frame too large\""), "{err}");
+    expect_rx_silence(&mut rx, 150).await;
+    assert_eq!(doc_text(&state, &sid).await.len(), applied_len, "over-cap op NOT applied");
     });
 }
 
@@ -670,10 +848,11 @@ fn disconnect_drop_socket_without_leave_frame_session_survives_fresh_join_catche
     // Hard drop: no Close frame, just drop the socket (TCP FIN).
     drop(alice);
 
-    // The ONLY disconnect signal is the presence `Left` broadcast.
-    // FINDING(disconnect-no-gc): no roster cleanup runs on drop — the
-    // participant set in SQLite is never touched by the WS path at all, and
-    // the ephemeral channels/session keep living. Wire shape note:
+    // The disconnect signal is the presence `Left` broadcast; the WS path
+    // also releases the roster entry (X-COA-TRUST) and the idle reaper
+    // (X-COA-HYGIENE, see `stale_session_without_live_connections_is_reaped_by_idle_sweep`)
+    // only removes the session once its TTL passes with no socket — so a
+    // reconnect inside the window finds everything. Wire shape note:
     // ParticipantUpdate serializes its event field as `type`
     // (`{"type":"participant_update","update":{"type":"left",...}}`).
     let left = tokio::time::timeout(Duration::from_secs(3), async {
@@ -727,30 +906,127 @@ fn disconnect_drop_socket_without_leave_frame_session_survives_fresh_join_catche
 }
 
 #[test]
-fn stale_session_has_no_gc_and_lives_forever_documented() {
+fn stale_session_without_live_connections_is_reaped_by_idle_sweep() {
     block_on(async {
-    let (base, state) = spawn_app().await;
+    let config = ServiceConfig {
+        session_idle_ttl: Duration::from_secs(60),
+        ..ServiceConfig::default()
+    };
+    let (base, state) = spawn_app_with(config).await;
     let sid = make_session(&state, "doc-gc").await;
     {
         let mut ws = connect_ws_ready(&base, &sid, "ghost").await;
         ws_send_edit(&mut ws, "ghost", 0, 0, "left behind").await;
     } // ghost disconnects (socket dropped)
+    wait_for_release(&state, &sid, None).await;
 
-    // Wait past any conceivable cleanup tick (there is none in the code).
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // 48h idle on paper against a 60s TTL — no sleeping.
+    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+    // A fresh session nobody connected to yet is NOT a candidate.
+    let fresh = make_session(&state, "doc-fresh").await;
 
-    // FINDING(no-gc): the session, its CRDT document, every broadcast
-    // channel and the SQLite row all persist with no TTL/expiry mechanism —
-    // `main()` allocates nothing that ever removes them.
-    let repo = state.sessions.lock().await;
-    let sess = repo.get(&sid).expect("db read").expect("session still persisted");
-    assert_eq!(sess.session_id, sid);
-    drop(repo);
-    assert_eq!(doc_text(&state, &sid).await, "left behind");
-    let channels = state.edit_channels.lock().await;
-    assert!(channels.contains_key(&sid), "edit channel still allocated");
-    let docs = state.documents.lock().await;
-    assert!(docs.contains_key(&sid), "CRDT still allocated");
+    let reaped = sweep_idle_sessions(&state).await;
+    assert_eq!(reaped, 1, "exactly the stale session is reaped");
+
+    // Row, CRDT, every channel, the cursor tracker and the op-log are gone.
+    assert!(state.sessions.lock().await.get(&sid).expect("db").is_none(), "SQLite row deleted");
+    assert!(state.edit_channels.lock().await.get(&sid).is_none(), "edit channel freed");
+    assert!(state.presence_channels.lock().await.get(&sid).is_none());
+    assert!(state.documents.lock().await.get(&sid).is_none(), "CRDT freed");
+    assert!(state.presentation_state.lock().await.get(&sid).is_none());
+    assert!(state.presentation_channels.lock().await.get(&sid).is_none());
+    assert!(state.spreadsheet_channels.lock().await.get(&sid).is_none());
+    assert!(state.pdf_annotation_channels.lock().await.get(&sid).is_none());
+    assert!(state.visio_diagram_channels.lock().await.get(&sid).is_none());
+    assert!(state.document_op_channels.lock().await.get(&sid).is_none());
+    assert!(state.document_op_logs.lock().await.get(&sid).is_none());
+    assert!(state.cursor_trackers.lock().await.get(&sid).is_none());
+    assert!(state.cursor_channels.lock().await.get(&sid).is_none());
+    assert!(!state.ws_enrollments.lock().await.contains_key(&sid));
+
+    // The fresh session is untouched (row, channel, CRDT).
+    assert!(state.sessions.lock().await.get(&fresh).expect("db").is_some());
+    assert!(state.edit_channels.lock().await.contains_key(&fresh));
+    assert!(state.documents.lock().await.contains_key(&fresh));
+
+    // Idempotent: nothing left to reap.
+    assert_eq!(sweep_idle_sessions(&state).await, 0);
+
+    // A late join fails cleanly, exactly like an unknown session: GET 404,
+    // POST /join 404, WS upgrade → "not found" error frame, ops route 404.
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}"), None).await;
+    assert_eq!(status, 404);
+    assert!(body.contains("not found"), "{body}");
+    let (status, body) = http(
+        &base,
+        "POST",
+        &format!("/sessions/{sid}/join"),
+        Some(r#"{"user_id":"late","username":"late"}"#),
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert!(body.contains("not found"), "{body}");
+    let mut late = connect_ws(&base, &sid, "late").await;
+    let err = next_text(&mut late).await;
+    assert!(err.contains("not found"), "ws late join to a reaped session: {err}");
+    let (status, _) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
+    assert_eq!(status, 404);
+
+    // The document's next editor gets a FRESH session (list → no match → create).
+    let (status, body) = http(&base, "GET", "/sessions", None).await;
+    assert_eq!(status, 200);
+    assert!(!body.contains(&sid), "reaped session is not listed: {body}");
+    let (status, body) =
+        http(&base, "POST", "/sessions", Some(r#"{"document_id":"doc-gc"}"#)).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("session_id"), "{body}");
+    });
+}
+
+#[test]
+fn idle_sweep_never_reaps_a_session_with_live_connections() {
+    block_on(async {
+    let config = ServiceConfig {
+        session_idle_ttl: Duration::from_secs(60),
+        ..ServiceConfig::default()
+    };
+    let (base, state) = spawn_app_with(config).await;
+    let sid = make_session(&state, "doc-gc-live").await;
+
+    let mut alice = connect_ws_ready(&base, &sid, "alice").await;
+    // A twin connects and drops: the session still has alice's open socket.
+    {
+        let _bob = connect_ws_ready(&base, &sid, "bob").await;
+        let bob_joined = next_text(&mut alice).await; // drain bob's presence
+        assert!(bob_joined.contains("\"user_id\":\"bob\""));
+    }
+    wait_for_release(&state, &sid, Some("bob")).await;
+
+    // Far past the TTL on paper — still live, so kept whole.
+    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+    assert_eq!(sweep_idle_sessions(&state).await, 0, "a session with an open socket is never reaped");
+    assert!(state.sessions.lock().await.get(&sid).expect("db").is_some());
+    assert!(state.edit_channels.lock().await.contains_key(&sid));
+    assert!(state.documents.lock().await.contains_key(&sid));
+
+    // And the live socket keeps working.
+    let mut rx = subscribe_edit(&state, &sid).await;
+    ws_send_edit(&mut alice, "alice", 0, 0, "still live").await;
+    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("live op flows")
+        .expect("channel open");
+    assert!(frame.contains("still live"));
+    assert_eq!(doc_text(&state, &sid).await, "still live");
+
+    // Only once the LAST socket is gone does the (re-backdated) session go:
+    // the release touches `last_activity`, so the idle clock restarts at the
+    // last disconnect.
+    drop(alice);
+    wait_for_release(&state, &sid, None).await;
+    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+    assert_eq!(sweep_idle_sessions(&state).await, 1);
+    assert!(state.sessions.lock().await.get(&sid).expect("db").is_none());
     });
 }
 
@@ -1009,33 +1285,74 @@ fn since_future_rev_above_head_returns_empty() {
 }
 
 #[test]
-fn since_ops_http_route_absent_404_documented() {
+fn ops_http_route_returns_strict_suffix_of_document_op_log() {
     block_on(async {
     let (base, state) = spawn_app().await;
     let sid = make_session(&state, "doc-since-http").await;
+    let mut alice = connect_ws_ready(&base, &sid, "alice").await;
+    let _bob = connect_ws_ready(&base, &sid, "bob").await;
+    let bob_joined = next_text(&mut alice).await; // drain bob's presence
+    assert!(bob_joined.contains("\"user_id\":\"bob\""));
 
-    // FINDING(ops-http-route-missing): the acceptance brief describes
-    // `GET /sessions/{id}/ops?since=` as existing in main.rs — it does NOT.
-    // The router exposes /health, /metrics, /sessions, /sessions/{id},
-    // /sessions/{id}/join and /ws/{session_id} only, so the catch-up surface
-    // is the in-process `Document::ops_since` (tests above), not HTTP.
-    let mut stream = tokio::net::TcpStream::connect(base.trim_start_matches("http://"))
-        .await
-        .expect("connect");
-    stream
-        .write_all(
-            format!("GET /sessions/{sid}/ops?since=0 HTTP/1.1\r\nHost: {base}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .await
-        .expect("write request");
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).await.expect("read response");
-    let response = String::from_utf8_lossy(&buf).to_string();
-    assert!(
-        response.starts_with("HTTP/1.1 404"),
-        "expected 404 for the nonexistent ops route, got: {}",
-        response.lines().next().unwrap_or("<empty>")
+    // The log in arrival order — alice@1, alice@2, bob@1 — through the real
+    // WS dispatch (the sender's own echo is the "server applied it" sync point).
+    ws_send_doc_op(&mut alice, &sid, "alice", 1, "a1").await;
+    assert!(next_text(&mut alice).await.contains("\"document_op\""));
+    ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2").await;
+    assert!(next_text(&mut alice).await.contains("\"a2\""));
+    // A repeated (user_id, revision) is still broadcast…
+    ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2-dup").await;
+    assert!(next_text(&mut alice).await.contains("a2-dup"));
+    ws_send_doc_op(&mut alice, &sid, "bob", 1, "b1").await;
+    assert!(next_text(&mut alice).await.contains("\"b1\""));
+
+    // since=0 → the WHOLE log (3 ops: the duplicate was not logged twice),
+    // arrival order preserved.
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        summarize_ops(&body),
+        vec![
+            ("alice".to_string(), 1, "a1".to_string()),
+            ("alice".to_string(), 2, "a2".to_string()),
+            ("bob".to_string(), 1, "b1".to_string()),
+        ],
+        "since=0 returns the whole log in arrival order"
     );
+
+    // Wire shape: the flattened envelope — exactly the `document_op` payload
+    // the broadcasts carry (the shell's ModelOpEnvelope mirrors it field for
+    // field; the service's own type round-trips it).
+    let v: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(v[0]["version"], 1u64);
+    assert_eq!(v[0]["session_id"], sid.as_str());
+    assert_eq!(v[0]["op"], "insert");
+    assert!(v[0]["at"].is_object());
+    assert!(!v[0]["timestamp"].as_str().unwrap().is_empty());
+    let parsed: Vec<ModelOpEnvelope> = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed.len(), 3);
+
+    // since=1 → the strict suffix `revision > 1`: alice@2 only (bob@1 excluded).
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=1"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(summarize_ops(&body), vec![("alice".to_string(), 2, "a2".to_string())]);
+
+    // since = current head → `[]`; since > head → `[]`.
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=2"), None).await;
+    assert_eq!((status, body.as_str()), (200, "[]"));
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=999"), None).await;
+    assert_eq!((status, body.as_str()), (200, "[]"));
+
+    // Contract errors: missing / malformed `since` → 400 Json; unknown
+    // session → the same 404 body as get_session.
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops"), None).await;
+    assert_eq!(status, 400);
+    assert!(body.contains("since is required"), "{body}");
+    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=abc"), None).await;
+    assert_eq!(status, 400);
+    assert!(body.contains("revision number"), "{body}");
+    let (status, body) = http(&base, "GET", "/sessions/nope/ops?since=0", None).await;
+    assert_eq!(status, 404);
+    assert!(body.contains("not found"), "{body}");
     });
 }
