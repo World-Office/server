@@ -87,6 +87,48 @@ fn cursor_at(para: usize, char_idx: usize) -> CursorPos {
     }
 }
 
+// ── Double-click word selection ──────────────────────────────────
+
+#[test]
+fn dblclick_word_range_selects_the_whole_word() {
+    let t: Vec<char> = "hello world".chars().collect();
+    let chars = |c: usize| c;
+    let _ = chars; // keep the index math plain
+    assert_eq!(word_range(&t, 0), Some((0, 5))); // h
+    assert_eq!(word_range(&t, 2), Some((0, 5))); // l in hello
+    assert_eq!(word_range(&t, 6), Some((6, 11))); // w in world
+    assert_eq!(word_range(&t, 10), Some((6, 11))); // d
+}
+
+#[test]
+fn dblclick_on_whitespace_selects_nothing() {
+    let t: Vec<char> = "hello world".chars().collect();
+    assert_eq!(word_range(&t, 5), None); // the space
+    assert_eq!(word_range(&t, t.len()), None); // past the last glyph
+}
+
+#[test]
+fn dblclick_punctuation_is_its_own_word_like_word() {
+    let t: Vec<char> = "abc,def".chars().collect();
+    assert_eq!(word_range(&t, 1), Some((0, 3)));
+    assert_eq!(word_range(&t, 3), None); // the comma
+    assert_eq!(word_range(&t, 5), Some((4, 7)));
+}
+
+#[test]
+fn dblclick_underscore_binds_and_unicode_letters_bind() {
+    let t: Vec<char> = "user_name größe".chars().collect();
+    assert_eq!(word_range(&t, 3), Some((0, 9))); // user_name whole
+    assert_eq!(word_range(&t, 14), Some((10, 15))); // größe whole (ö, ß word chars)
+    assert_eq!(word_range(&t, 9), None); // the space
+}
+
+#[test]
+fn dblclick_word_touching_the_paragraph_end_stops_cleanly() {
+    let t: Vec<char> = "last".chars().collect();
+    assert_eq!(word_range(&t, 3), Some((0, 4)));
+}
+
 // ── Selection: text extraction ───────────────────────────────────
 
 #[test]

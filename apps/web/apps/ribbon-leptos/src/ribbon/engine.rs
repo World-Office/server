@@ -352,6 +352,14 @@ impl Doc {
             .and_then(|raw| serde_json::from_str::<Caret>(&raw).map_err(|e| e.to_string()))
     }
 
+    /// Double-click on a page (canvas px) → select the word under the pointer (anchor at its
+    /// first char, caret after its last). The engine re-layouts, so the selection
+    /// highlight repaints in the same gesture.
+    pub fn select_word(&self, page: u32, x: f32, y: f32) -> Result<String, String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::select_word(self.0, page, x, y, s, o, m)
+    }
+
     /// Extend the selection to `x,y` on `page` (mouse drag).
     pub fn drag(&self, page: u32, x: f32, y: f32) -> Result<(), String> {
         wo_renderer_wasm::handle_mouse_drag(self.0, page, x, y).map(|_| ())
@@ -562,6 +570,10 @@ fn toggle_off_if_pressed(cmd: &Cmd, fmt: String, pressed: &Pressed) -> String {
         return fmt;
     };
     if pressed.with(|p| p.contains(&cmd.id)) {
+        if key == "verticalAlignment" {
+            // The surprising flip: sub/superscript clear via a PROPERTY value, not a bool.
+            return r#"{"verticalAlignment":"baseline"}"#.to_string();
+        }
         format!(r#"{{"{}":false}}"#, key)
     } else {
         fmt
@@ -593,6 +605,7 @@ fn toggle_key(command: &str) -> Option<&'static str> {
         "bold" => Some("bold"),
         "italic" => Some("italic"),
         "strike" | "strikethrough" => Some("strikethrough"),
+        "subscript" | "superscript" => Some("verticalAlignment"),
         _ => None,
     }
 }
@@ -681,6 +694,35 @@ mod tests {
         assert_eq!(
             toggle_off_if_pressed(&cmd, r#"{"heading":1}"#.into(), &pressed),
             r#"{"heading":1}"#
+        );
+        // sub/superscript clear via the verticalAlignment property, not a bool (2026-12-16)
+        let cmd = Cmd {
+            id: "subscript",
+            command: "subscript",
+            value: None,
+        };
+        let pressed2 = Pressed::new(vec!["subscript"]);
+        assert_eq!(
+            toggle_off_if_pressed(
+                &cmd,
+                r#"{"verticalAlignment":"subscript"}"#.into(),
+                &pressed2,
+            ),
+            r#"{"verticalAlignment":"baseline"}"#
+        );
+        let cmd = Cmd {
+            id: "superscript",
+            command: "superscript",
+            value: None,
+        };
+        let pressed3 = Pressed::new(vec!["superscript"]);
+        assert_eq!(
+            toggle_off_if_pressed(
+                &cmd,
+                r#"{"verticalAlignment":"superscript"}"#.into(),
+                &pressed3,
+            ),
+            r#"{"verticalAlignment":"baseline"}"#
         );
     }
 }

@@ -373,6 +373,20 @@ impl Host {
         }
     }
 
+    /// Double-click: the layout re-paints (the engine store the anchor/caret), the ribbon
+    /// pressed state follows the word's formatting — same contract as a drag selection.
+    fn dblclick(self, page: usize, e: &MouseEvent, c: &HtmlCanvasElement) {
+        let (x, y) = Self::page_xy(e, c);
+        let d = Doc::from_handle(self.doc);
+        match d.select_word(page as u32, x, y) {
+            Ok(layout) => {
+                self.view.refresh(&self.pressed, &d, &layout);
+                self.status.set("word selected".to_string());
+            }
+            Err(err) => self.status.set(format!("select word failed — {err}")),
+        }
+    }
+
     fn copy(self, e: &ClipboardEvent) {
         let text = Doc::from_handle(self.doc).selected_text();
         if !text.is_empty() {
@@ -467,6 +481,10 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
             }
             on:mousemove=move |e: MouseEvent| {
                 host.drag(page, &e, &canvas.get().expect("page canvas"))
+            }
+            on:dblclick=move |e: MouseEvent| {
+                e.prevent_default();
+                host.dblclick(page, &e, &canvas.get().expect("page canvas"));
             }
         >
             <canvas node_ref=canvas width=w height=h></canvas>

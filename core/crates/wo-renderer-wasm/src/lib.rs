@@ -1986,6 +1986,83 @@ fn hit_test_position(
     ))
 }
 
+/// Double-click: select the word under the pointer — anchor at its first character, caret
+/// just after its last, the exact shape `delete_selection`/clipboard/copy expect (same as a
+/// drag select, one gesture). Before 2026-12-16 a double-click was just two plain clicks:
+/// a collapsed caret, so no more than ONE character could ever be grabbed by double-click.
+/// A double-click ON whitespace or punctuation collapses to the caret (a plain click); `_`
+/// binds so `user_name` selects whole.
+#[wasm_bindgen]
+pub fn select_word(
+    doc_handle: u32,
+    page_index: u32,
+    x: f32,
+    y: f32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<String, String> {
+    let (pos, _found) = {
+        let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
+        let layout_store = layout_store.lock().unwrap();
+        let pages = layout_store
+            .get(&doc_handle)
+            .ok_or_else(|| format!("Document handle {} not found", doc_handle))?;
+        hit_test_position(pages, page_index, x, y)?
+    };
+    let text: Vec<char> = para_text(&extract_body(doc_handle)?, pos.para).chars().collect();
+    let cx = pos.char_idx.min(text.len());
+    let Some((start, end)) = word_range(&text, cx) else {
+        // No word at the click (whitespace/punctuation): behave like a plain click.
+        clear_goal_x(doc_handle);
+        set_cursor(doc_handle, pos);
+        set_anchor(doc_handle, pos);
+        return layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt);
+    };
+    set_anchor(
+        doc_handle,
+        CursorPos {
+            page: page_index,
+            para: pos.para,
+            line: pos.line,
+            char_idx: start,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    set_cursor(
+        doc_handle,
+        CursorPos {
+            page: page_index,
+            para: pos.para,
+            line: pos.line,
+            char_idx: end,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+}
+
+/// The maximal `[start, end)` run of word characters containing `cx`, or `None` when `cx` is
+/// not ON a word char (whitespace/punctuation). `_` binds to the word; punctuation does not
+/// (a comma between words is its own "word", like Word). Pure: unit-tested directly.
+pub(crate) fn word_range(text: &[char], cx: usize) -> Option<(usize, usize)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if !text.get(cx).copied().map(is_word).unwrap_or(false) {
+        return None;
+    }
+    let mut start = cx;
+    while start > 0 && is_word(text[start - 1]) {
+        start -= 1;
+    }
+    let mut end = cx;
+    while end < text.len() && is_word(text[end]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
 /// Mouse click: move the cursor and collapse the selection onto it.
 ///
 /// Returns JSON: `{para, line, char_idx, x, y, found}` or error string.
