@@ -5750,12 +5750,11 @@ pub fn apply_op_ordered(handle: u32, op_json: &str, caret_after_remote: bool) ->
 /// follows the remote text so both sites' next ops ship consistent positions.
 fn move_cursor_for_remote_op(handle: u32, op: &wo_common::op::ModelOp, caret_after_remote: bool) {
     let (op_para, at_char, ins_len, del_hi) = match op {
-        wo_common::op::ModelOp::Insert { at, content } => match at {
-            wo_common::path::Path::Text { para, char, .. } => {
-                (Some(*para), Some(*char), content.chars().count(), None::<usize>)
-            }
-            _ => return,
-        },
+        wo_common::op::ModelOp::Insert {
+            at: wo_common::path::Path::Text { para, char, .. },
+            content,
+        } => (Some(*para), Some(*char), content.chars().count(), None::<usize>),
+        wo_common::op::ModelOp::Insert { .. } => return,
         wo_common::op::ModelOp::Delete { range } => {
             let (start, end) = (&range.start, &range.end);
             let (sp, sc) = match start {

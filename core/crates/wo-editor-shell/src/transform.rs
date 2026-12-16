@@ -322,11 +322,6 @@ impl TransformLog {
         }
     }
 
-    /// History depth (diagnostics/tests).
-    pub fn history_len(&self) -> usize {
-        self.history.len()
-    }
-
     /// Transform one incoming remote op's positions against every history entry
     /// CONCURRENT with it (chained, in application order, against each entry's current
     /// form). Causally ordered entries are skipped — their effect is already in the
