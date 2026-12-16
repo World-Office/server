@@ -32,6 +32,9 @@
 //! fully functional solo.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::transform::{Seen, TransformLog};
 
 /// The one HTTP/WebSocket transport of the shell (crate-private, mock-seamed on the host).
 use crate::docclient::{ensure_ok, send, send_json};
@@ -69,6 +72,13 @@ pub struct ModelOpEnvelope {
     pub revision: u64,
     /// ISO 8601 timestamp of when the client authored the op.
     pub timestamp: String,
+    /// The author's per-user receive heads at generation (#coa-same-position-diverges):
+    /// `seen[user]` = how many of `user`'s ops the author had received. The causal stamp
+    /// a receiver needs to tell CONCURRENT ops (transform) from CAUSAL ones (apply as
+    /// addressed). Additive wire field — the service ignores what it does not know and
+    /// relays the frame verbatim; absent stamps parse as an empty map.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: Seen,
     /// The underlying `ModelOp`, flattened (`{"op":"insert","at":{…},"content":"…"}`).
     #[serde(flatten)]
     pub op: serde_json::Value,
@@ -96,6 +106,7 @@ impl ModelOpEnvelope {
             user_id: user_id.to_string(),
             revision,
             timestamp: now_iso(),
+            seen: BTreeMap::new(),
             op,
         })
     }
@@ -199,8 +210,10 @@ pub struct SessionSummary {
 /// What a received WebSocket text frame means to the client.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
-    /// A remote participant's op — `op_json` is the exact `apply_op` payload.
-    RemoteOp { op_json: String, user_id: String, revision: u64 },
+    /// A remote participant's op — `op_json` is the exact `apply_op` payload, `seen` the
+    /// author's causal stamp (empty when the sender did not stamp — old clients, or the
+    /// service's `/ops` replay, which re-serializes its own envelope type).
+    RemoteOp { op_json: String, user_id: String, revision: u64, seen: Seen },
     /// A remote cursor/selection move.
     Cursor(CursorEvent),
     /// The connect-time state (participants et al).
@@ -226,6 +239,7 @@ pub fn parse_server_message(json: &str) -> Incoming {
                 op_json: e.op_json(),
                 user_id: e.user_id,
                 revision: e.revision,
+                seen: e.seen,
             })
             .unwrap_or(Incoming::Ignored),
         Some("cursor_update") => serde_json::from_value::<CursorEvent>(v["event"].clone())
@@ -444,6 +458,12 @@ pub struct CoEdit {
     /// The global revision watermark: the highest revision seen on ANY user's stream.
     /// The `since` argument of the catch-up fetch (`ops_since(last_rev)`).
     head: u64,
+    /// The transform history behind convergence (#coa-same-position-diverges): every
+    /// applied op with its stamps, in application order, spans kept at
+    /// current-document coordinates ([`TransformLog`] rebases on every apply). Own ops
+    /// enter at [`CoEdit::note_local_op`], remotes at
+    /// [`CoEdit::transform_remote`] + [`CoEdit::note_remote_applied`].
+    log: TransformLog,
 }
 
 impl CoEdit {
@@ -460,6 +480,7 @@ impl CoEdit {
             received: Default::default(),
             heads: Default::default(),
             head: 0,
+            log: TransformLog::new(),
         }
     }
 
@@ -541,6 +562,11 @@ impl CoEdit {
     /// `document_op` wire message. The client's OWN op is applied locally by
     /// definition, so the `(user_id, revision)` receipt is taken here — a later
     /// catch-up batch that still carries this op must not re-apply it.
+    ///
+    /// The envelope also carries the causal stamp (`seen` = the per-user receive heads
+    /// at this moment) and the op joins the transform history at its shipped path —
+    /// together these let every peer tell this op's CONCURRENT ops from its CAUSAL ones
+    /// and converge under interleaved typing (#coa-same-position-diverges).
     /// `Err` carries the sentence for the status line.
     pub fn note_local_op(&mut self, op_json: &str) -> Result<String, String> {
         let session_id = match self.state {
@@ -551,15 +577,65 @@ impl CoEdit {
             ref other => return Err(format!("not sending ops while {other:?}")),
         };
         self.revision += 1;
-        let envelope = ModelOpEnvelope::build(
-            &session_id,
-            &self.user_id,
-            self.revision,
-            op_json,
-        )?;
+        let op: serde_json::Value = serde_json::from_str(op_json)
+            .map_err(|e| format!("op is not Json: {e}"))?;
+        // The op is already applied to the document at the local caret: rebase the
+        // history's stored spans against it and record it at its shipped path.
+        self.log.note_own(&self.user_id, self.revision, self.heads.clone(), op.clone());
+        let envelope = ModelOpEnvelope {
+            version: WIRE_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            user_id: self.user_id.clone(),
+            revision: self.revision,
+            timestamp: now_iso(),
+            seen: self.heads.clone(),
+            op,
+        };
         let (user, rev) = (self.user_id.clone(), self.revision);
         self.take_received(&user, rev);
         envelope.to_document_op()
+    }
+
+    /// Transform one incoming remote op's positions against every CONCURRENT op this
+    /// client has applied (exact vector-clock test on the `seen` stamps), so it lands
+    /// where its author meant it despite this client's own concurrent typing. The
+    /// result is the payload for the engine's `apply_op` — after applying it, hand it
+    /// to [`CoEdit::note_remote_applied`] so the history stays in step with the model.
+    pub fn transform_remote(
+        &self,
+        author: &str,
+        revision: u64,
+        seen: &Seen,
+        op_json: &str,
+    ) -> String {
+        match serde_json::from_str::<serde_json::Value>(op_json) {
+            Ok(op) => self
+                .log
+                .transform_remote(author, revision, seen, &op)
+                .to_string(),
+            // Not Json (never produced by this client): pass through and let the
+            // engine's apply_op report it.
+            Err(_) => op_json.to_string(),
+        }
+    }
+
+    /// An applied remote op joins the transform history (in its TRANSFORMED form) and
+    /// every stored span is rebased against it — the bookkeeping that keeps the
+    /// history's coordinates equal to the document's.
+    pub fn note_remote_applied(&mut self, author: &str, revision: u64, seen: Seen, op_json: &str) {
+        if let Ok(op) = serde_json::from_str::<serde_json::Value>(op_json) {
+            self.log
+                .note_remote_applied(author, revision, seen, op);
+        }
+    }
+
+    /// Whether the LOCAL user's NEXT op merges after the remote op `(author, revision)`
+    /// — the comparator answer the engine's caret rule needs when a remote insert
+    /// lands exactly on the caret (`(self, next gen)` vs the remote key). The next
+    /// generation is the revision [`CoEdit::note_local_op`] will hand out.
+    pub fn self_merges_after(&self, author: &str, revision: u64) -> bool {
+        self.log
+            .self_merges_after(&self.user_id, self.revision + 1, author, revision)
     }
 
     /// A local cursor move: the `cursor_update` wire message (and whether it differs
@@ -589,13 +665,13 @@ impl CoEdit {
     /// so the convergence loop can dedup it against a later catch-up batch.
     pub fn handle_message(&mut self, json: &str) -> Incoming {
         match parse_server_message(json) {
-            Incoming::RemoteOp { op_json: _, user_id, revision } if user_id == self.user_id => {
+            Incoming::RemoteOp { op_json: _, user_id, revision, .. } if user_id == self.user_id => {
                 self.take_received(&user_id, revision);
                 Incoming::SelfEcho
             }
-            Incoming::RemoteOp { op_json, user_id, revision } => {
+            Incoming::RemoteOp { op_json, user_id, revision, seen } => {
                 self.take_received(&user_id, revision);
-                Incoming::RemoteOp { op_json, user_id, revision }
+                Incoming::RemoteOp { op_json, user_id, revision, seen }
             }
             Incoming::Cursor(c) if c.user_id == self.user_id => Incoming::SelfEcho,
             Incoming::Cursor(c) => {
@@ -902,7 +978,7 @@ mod tests {
     fn server_envelope_parses_and_yields_the_apply_payload() {
         let incoming = r#"{"type":"document_op","envelope":{"version":1,"session_id":"s1","user_id":"bob","revision":7,"timestamp":"2026-07-25T10:30:00+00:00","op":"insert","at":{"kind":"text","para":0,"run":0,"char":0},"content":"Hi"}}"#;
         match parse_server_message(incoming) {
-            Incoming::RemoteOp { op_json, user_id, revision } => {
+            Incoming::RemoteOp { op_json, user_id, revision, .. } => {
                 assert_eq!(user_id, "bob");
                 assert_eq!(revision, 7);
                 let op: serde_json::Value = serde_json::from_str(&op_json).unwrap();

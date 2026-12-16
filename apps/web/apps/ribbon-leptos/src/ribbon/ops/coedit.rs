@@ -181,8 +181,8 @@ pub fn maybe_join(base: &str, doc_id: &str) {
 fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
     let incoming = state.borrow_mut().handle_message(text);
     match incoming {
-        Incoming::RemoteOp { op_json, user_id, revision } => {
-            apply_remote_op(&user_id, revision, &op_json)
+        Incoming::RemoteOp { op_json, user_id, revision, seen } => {
+            apply_converged_op(state, &user_id, revision, seen, &op_json)
         }
         Incoming::Cursor(c) => sync_cursors(state, &c),
         Incoming::Participant(p) => match p.event {
@@ -200,6 +200,14 @@ fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
             }
             coedit::ParticipantEvent::Left => {
                 note_count(state);
+                // #coa-stale-flag-after-left: the state machine dropped the cursor with
+                // the participant — push the (now smaller) store into the render seam,
+                // or the departed peer's flag stays mounted.
+                sync_cursors(state, &coedit::CursorEvent {
+                    user_id: p.user_id.clone(),
+                    anchor: serde_json::Value::Null,
+                    focus: None,
+                });
                 let who = if p.username.is_empty() {
                     p.user_id
                 } else {
@@ -216,17 +224,47 @@ fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
     }
 }
 
-/// A remote op lands in the model through the EXISTING engine op path (`apply_op` — the
-/// engine invalidates undo/selection itself for collab edits), then the view re-lays out.
-/// A handle of 0 (remote frame before the document opened) is dropped silently. The bound
-/// seam is taken by COPY before the refresh: the refresh re-enters the link (the overlay
+/// One received remote op, made convergent (#coa-same-position-diverges). The op's path
+/// is in its AUTHOR's coordinate space; this client may have typed concurrently — so
+/// first transform the op against every op of ours it is CONCURRENT with (exact
+/// vector-clock test on the envelope's `seen` stamp; causal ops pass through untouched),
+/// then apply the transformed payload through the engine's op path, then record it —
+/// the history must describe the document as it now is, or later transforms drift.
+/// The engine caret moves with the applied text (ordered by the same comparator), so
+/// the next local keystroke still ships a path naming the same logical spot. A handle
+/// of 0 (remote frame before the document opened) is dropped silently. The bound seam
+/// is taken by COPY before the refresh: the refresh re-enters the link (the overlay
 /// sync publishes the caret), and the LINK borrow must never be held across it.
-fn apply_remote_op(user: &str, revision: u64, op_json: &str) {
+fn apply_converged_op(
+    state: &Rc<RefCell<CoEdit>>,
+    user: &str,
+    revision: u64,
+    seen: std::collections::BTreeMap<String, u64>,
+    op_json: &str,
+) {
+    let (transformed, caret_after) = {
+        let mut st = state.borrow_mut();
+        let transformed = st.transform_remote(user, revision, &seen, op_json);
+        let caret_after = st.self_merges_after(user, revision);
+        (transformed, caret_after)
+    };
+    if apply_remote_op(user, revision, &transformed, caret_after) {
+        state
+            .borrow_mut()
+            .note_remote_applied(user, revision, seen, &transformed);
+    }
+}
+
+/// The transformed payload lands in the model through the EXISTING engine op path
+/// (`apply_op_ordered` — the engine invalidates undo/selection and moves the caret
+/// itself for collab edits), then the view re-lays out. `Ok` whether the op actually
+/// applied (the caller records it only then).
+fn apply_remote_op(user: &str, revision: u64, op_json: &str, caret_after_remote: bool) -> bool {
     let handle = crate::app_handle();
     if handle == 0 {
-        return;
+        return false;
     }
-    match wo_renderer_wasm::apply_op(handle, op_json) {
+    match wo_renderer_wasm::apply_op_ordered(handle, op_json, caret_after_remote) {
         Ok(()) => {
             let d = Doc::from_handle(handle);
             if let Ok(layout) = d.relayout() {
@@ -234,8 +272,12 @@ fn apply_remote_op(user: &str, revision: u64, op_json: &str) {
                     bound.view.refresh(&bound.pressed, &d, &layout);
                 }            }
             note_status(format!("co-edit: applied {user}'s edit (rev {revision})"));
+            true
         }
-        Err(e) => note_status(format!("co-edit: {user}'s edit failed — {e}")),
+        Err(e) => {
+            note_status(format!("co-edit: {user}'s edit failed — {e}"));
+            false
+        }
     }
 }
 
@@ -594,11 +636,11 @@ mod tests {
         let handle = d.handle();
         crate::set_app_handle(handle);
         let op = wo_editor_shell::coedit::insert_op_json(text_path(0, 0, 0), "Co-edited ");
-        apply_remote_op("bob", 1, &op);
+        apply_remote_op("bob", 1, &op, false);
         let model = d.model().expect("the model dumps");
         assert!(model.contains("Co-edited"), "the remote insert landed: {model}");
         // A malformed op is a status sentence, never a crash.
-        apply_remote_op("bob", 2, "{not json");
+        apply_remote_op("bob", 2, "{not json", false);
         crate::set_app_handle(0);
         let _ = wo_renderer_wasm::release_document(handle);
     }
