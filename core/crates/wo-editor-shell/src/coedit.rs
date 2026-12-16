@@ -705,9 +705,13 @@ pub fn parse_ops_since(body: &[u8]) -> Result<Vec<ModelOpEnvelope>, String> {
 }
 
 /// The catch-up fetch: `GET {base}/sessions/{id}/ops?since={rev}` — the ops the
-/// client is missing, in the service's causal (op-log) order. `Err` is a sentence for
-/// the status line; a failed catch-up leaves the editor functional solo on what it
-/// already has (the degrade contract).
+/// client is missing, in the service's causal (op-log) order. The coauthoring-service
+/// serves it since X-COA-HYGIENE (`get_session_ops`): `since=0` returns the whole
+/// `document_op` log, `since>=1` the strict suffix `revision > since` (revisions are
+/// per-user; the `(user_id, revision)` receipts taken in [`catch_up`] drop what also
+/// arrived live). A 404 (session gone — reaped) or a 400 (no `since`) is an `Err`
+/// sentence for the status line; a failed catch-up leaves the editor functional solo on
+/// what it already has (the degrade contract).
 pub async fn fetch_ops_since(
     base: &str,
     session_id: &str,

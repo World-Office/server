@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 static METRICS: LazyLock<PrometheusHandle> = LazyLock::new(|| {
     PrometheusBuilder::new()
@@ -44,6 +45,14 @@ fn describe_metrics() {
     metrics::describe_gauge!(
         "sessions_active",
         "Current number of active collaboration sessions"
+    );
+    metrics::describe_counter!(
+        "oversize_frames_total",
+        "Total number of inbound WebSocket frames refused for exceeding the maximum frame size"
+    );
+    metrics::describe_counter!(
+        "sessions_reaped_total",
+        "Total number of idle collaboration sessions removed by the idle reaper"
     );
 }
 
@@ -662,6 +671,96 @@ struct AppState {
     /// disconnect, and backs unenrolled-author enforcement
     /// (#coa-spoof-unjoined-author) via the persisted roster.
     ws_enrollments: Arc<Mutex<HashMap<String, HashMap<String, usize>>>>,
+    /// Per-session op-log of every `document_op` envelope the session has
+    /// broadcast, in arrival (causal) order — the store behind
+    /// `GET /sessions/{id}/ops?since=` (#coa-ops-http-route-missing). Ephemeral
+    /// like the channels; reaped with the session.
+    document_op_logs: Arc<Mutex<HashMap<String, coauthoring_service::document::Document>>>,
+    /// Resource caps and lifecycle settings (#coa-oversize-no-limit,
+    /// #coa-no-gc). Env-configurable in `main()`, injectable in tests.
+    config: ServiceConfig,
+}
+
+/// Default maximum inbound WS text frame size: 256 KiB (#coa-oversize-no-limit).
+/// Editor ops are tiny (hundreds of bytes); this leaves generous room for
+/// pasted paragraphs without letting a single frame balloon the CRDT or the
+/// broadcast fan-out.
+const DEFAULT_MAX_FRAME_BYTES: usize = 256 * 1024;
+/// Default idle TTL before a session with NO live connections is reaped
+/// (#coa-no-gc): 24 hours.
+const DEFAULT_SESSION_IDLE_TTL_SECS: u64 = 24 * 60 * 60;
+/// Env var overriding [`DEFAULT_MAX_FRAME_BYTES`] (bytes).
+const MAX_FRAME_BYTES_ENV: &str = "COAUTHORING_MAX_FRAME_BYTES";
+/// Env var overriding [`DEFAULT_SESSION_IDLE_TTL_SECS`] (seconds).
+const SESSION_IDLE_TTL_ENV: &str = "COAUTHORING_SESSION_IDLE_TTL_SECS";
+
+/// Resource caps and lifecycle settings, read once at startup.
+#[derive(Clone, Copy, Debug)]
+struct ServiceConfig {
+    /// Maximum accepted inbound WS text frame size in bytes. A larger frame
+    /// gets an error frame back and is neither applied nor broadcast; the
+    /// connection and the session survive.
+    max_frame_bytes: usize,
+    /// A session with no live WebSocket connection whose last activity is
+    /// older than this is removed (row, CRDT, channels, op-log) by the sweep.
+    session_idle_ttl: Duration,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            session_idle_ttl: Duration::from_secs(DEFAULT_SESSION_IDLE_TTL_SECS),
+        }
+    }
+}
+
+impl ServiceConfig {
+    /// Read the overrides from the environment, exactly like the other
+    /// settings (`SERVICE_HOST`, `SERVICE_PORT`, `DATABASE_PATH`): a missing
+    /// or unparsable value falls back to the default; the fallback is logged.
+    fn from_env() -> Self {
+        let max_frame_bytes = match std::env::var(MAX_FRAME_BYTES_ENV) {
+            Ok(raw) => match raw.trim().parse::<usize>() {
+                Ok(n) if n > 0 => n,
+                other => {
+                    tracing::warn!(
+                        env = MAX_FRAME_BYTES_ENV,
+                        value = %raw,
+                        parsed = ?other,
+                        "ignoring invalid value, using default"
+                    );
+                    DEFAULT_MAX_FRAME_BYTES
+                }
+            },
+            Err(_) => DEFAULT_MAX_FRAME_BYTES,
+        };
+        let session_idle_ttl = match std::env::var(SESSION_IDLE_TTL_ENV) {
+            Ok(raw) => match raw.trim().parse::<u64>() {
+                Ok(secs) => Duration::from_secs(secs),
+                Err(e) => {
+                    tracing::warn!(
+                        env = SESSION_IDLE_TTL_ENV,
+                        value = %raw,
+                        error = %e,
+                        "ignoring invalid value, using default"
+                    );
+                    Duration::from_secs(DEFAULT_SESSION_IDLE_TTL_SECS)
+                }
+            },
+            Err(_) => Duration::from_secs(DEFAULT_SESSION_IDLE_TTL_SECS),
+        };
+        Self {
+            max_frame_bytes,
+            session_idle_ttl,
+        }
+    }
+
+    /// How often the idle sweep runs: four sweeps per TTL, at least once a
+    /// second, so a reaped session is at most ~1.25 TTL idle.
+    fn sweep_interval(&self) -> Duration {
+        (self.session_idle_ttl / 4).max(Duration::from_secs(1))
+    }
 }
 
 /// Health check response.
@@ -808,6 +907,13 @@ async fn create_session(
         dochannels.insert(session_id.clone(), document_op_tx);
     }
 
+    // Op-log for the catch-up route (#coa-ops-http-route-missing): every
+    // `document_op` this session broadcasts is appended here, in order.
+    {
+        let mut logs = state.document_op_logs.lock().await;
+        logs.insert(session_id.clone(), coauthoring_service::document::Document::new());
+    }
+
     metrics::gauge!("sessions_active").set(1.0);
 
     // Initialize cursor tracker for this session
@@ -946,6 +1052,92 @@ async fn get_session(
     }
 }
 
+/// GET /sessions/{id}/ops?since={rev} — the catch-up fetch.
+///
+/// FIX(#coa-ops-http-route-missing): the shell client's `fetch_ops_since` /
+/// `converge_once` (core/crates/wo-editor-shell/src/coedit.rs) build exactly
+/// this URL, but the service never routed it (404). It now serves the
+/// session's `document_op` log — the ops the client is missing, in the
+/// service's arrival (causal) order:
+///
+/// * `since=0` → the whole log (a watermark of 0 means "nothing seen yet";
+///   same contract as `ReplayRequest::from_revision(0)` — NOT the lossy
+///   `Document::ops_since(0)`, see #coa-since-zero-skips-rev-0).
+/// * `since≥1` → the strict suffix: every envelope with `revision > since`
+///   from ANY user (`Document::ops_since`; a client passing `since=r` already
+///   has `r`). Revisions are per-user, so the client's `(user_id, revision)`
+///   receipts dedup what it also received live.
+///
+/// Body: a bare Json array of envelopes (flattened op fields at the top
+/// level, exactly the `document_op` wire shape the broadcasts carry), `[]`
+/// when nothing is missing. 404 when the session does not exist (never
+/// created, or reaped by the idle sweep); 400 when `since` is missing or not
+/// a revision number.
+async fn get_session_ops(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<Vec<ModelOpEnvelope>>, (StatusCode, Json<ErrorResponse>)> {
+    let since = match params.get("since").map(|s| s.trim()) {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(rev) => rev,
+            Err(e) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorResponse {
+                        error: format!("since must be a revision number, got \"{raw}\": {e}"),
+                        code: 400,
+                    }),
+                ));
+            }
+        },
+        None => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    error: "since is required (?since=<revision>; ops with revision > since are returned, since=0 returns the whole log)".into(),
+                    code: 400,
+                }),
+            ));
+        }
+    };
+
+    // Same not-found semantics as get_session / join_session.
+    {
+        let repo = state.sessions.lock().await;
+        match repo.get(&session_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(ErrorResponse {
+                        error: format!("Session {session_id} not found"),
+                        code: 404,
+                    }),
+                ));
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "database error getting session");
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: "Internal server error".into(),
+                        code: 500,
+                    }),
+                ));
+            }
+        }
+    }
+
+    let logs = state.document_op_logs.lock().await;
+    let ops: Vec<ModelOpEnvelope> = match logs.get(&session_id) {
+        Some(log) if since == 0 => log.ops().to_vec(),
+        Some(log) => log.ops_since(since).into_iter().cloned().collect(),
+        None => Vec::new(),
+    };
+    Ok(Json(ops))
+}
+
 /// GET /sessions — list all active sessions.
 async fn list_sessions(
     State(state): State<Arc<AppState>>,
@@ -965,6 +1157,114 @@ async fn list_sessions(
             ))
         }
     }
+}
+
+/// FIX(#coa-no-gc): one idle-sweep pass. Removes every session that has NO
+/// live WebSocket connection AND whose last activity is older than
+/// `config.session_idle_ttl`. Returns the number of sessions reaped.
+///
+/// Liveness is `ws_enrollments` — the per-(session, user) connection refcount
+/// `enroll_ws_participant`/`release_ws_participant` maintain — so a session
+/// with any open socket is never a candidate, whatever its `last_activity`
+/// says. Idleness is the persisted `last_activity` (touched by create, join,
+/// enroll and the last disconnect). `main()` runs this every
+/// [`ServiceConfig::sweep_interval`]; tests call it directly with an
+/// injected TTL and a backdated `last_activity`.
+async fn sweep_idle_sessions(state: &Arc<AppState>) -> usize {
+    let ttl = state.config.session_idle_ttl;
+    let now = Utc::now();
+
+    // Snapshot the live set first (ws_enrollments is always locked before
+    // `sessions`, never the other way round).
+    let live: std::collections::HashSet<String> =
+        state.ws_enrollments.lock().await.keys().cloned().collect();
+
+    let stale: Vec<String> = {
+        let repo = state.sessions.lock().await;
+        match repo.get_all() {
+            Ok(all) => all
+                .into_iter()
+                .filter(|s| !live.contains(&s.session_id) && session_is_idle(s, now, ttl))
+                .map(|s| s.session_id)
+                .collect(),
+            Err(e) => {
+                tracing::error!(error = %e, "idle sweep: cannot list sessions");
+                Vec::new()
+            }
+        }
+    };
+
+    let mut reaped = 0usize;
+    for session_id in &stale {
+        if reap_session(state, session_id).await {
+            metrics::counter!("sessions_reaped_total").increment(1);
+            reaped += 1;
+        }
+    }
+    if reaped > 0 {
+        let remaining = state
+            .sessions
+            .lock()
+            .await
+            .get_all()
+            .map(|all| all.len())
+            .unwrap_or(0);
+        metrics::gauge!("sessions_active").set(remaining as f64);
+    }
+    reaped
+}
+
+/// Idle = `last_activity` older than `ttl`. An unreadable timestamp is never
+/// idle (fail safe: no state is destroyed on a parse hiccup).
+fn session_is_idle(session: &EditorSession, now: chrono::DateTime<Utc>, ttl: Duration) -> bool {
+    match chrono::DateTime::parse_from_rfc3339(&session.last_activity) {
+        Ok(last) => {
+            let idle_for = now.signed_duration_since(last.with_timezone(&Utc));
+            idle_for > chrono::Duration::from_std(ttl).unwrap_or(chrono::Duration::MAX)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Remove one session: the SQLite row and every in-memory structure
+/// `create_session` allocated. Serialized against enrollment by holding the
+/// `ws_enrollments` lock: a connection arriving mid-reap waits here, then
+/// finds no row in `enroll_ws_participant` and gets the same clean "Session
+/// not found" error frame as any unknown session. Returns false (and leaves
+/// everything in place) if the session is live or the row cannot be deleted.
+async fn reap_session(state: &Arc<AppState>, session_id: &str) -> bool {
+    let live = state.ws_enrollments.lock().await;
+    if live.contains_key(session_id) {
+        tracing::info!(session_id = %session_id, "idle sweep: session went live, keeping it");
+        return false;
+    }
+
+    {
+        let repo = state.sessions.lock().await;
+        match repo.delete(session_id) {
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(session_id = %session_id, error = %e, "idle sweep: delete failed, keeping session");
+                return false;
+            }
+        }
+    }
+
+    state.edit_channels.lock().await.remove(session_id);
+    state.presence_channels.lock().await.remove(session_id);
+    state.documents.lock().await.remove(session_id);
+    state.presentation_state.lock().await.remove(session_id);
+    state.presentation_channels.lock().await.remove(session_id);
+    state.spreadsheet_channels.lock().await.remove(session_id);
+    state.pdf_annotation_channels.lock().await.remove(session_id);
+    state.visio_diagram_channels.lock().await.remove(session_id);
+    state.document_op_channels.lock().await.remove(session_id);
+    state.document_op_logs.lock().await.remove(session_id);
+    state.cursor_trackers.lock().await.remove(session_id);
+    state.cursor_channels.lock().await.remove(session_id);
+
+    tracing::info!(session_id = %session_id, "idle session reaped");
+    true
 }
 
 /// GET /ws/{session_id} — WebSocket upgrade for real-time editing.
@@ -1057,6 +1357,53 @@ fn refuse_unenrolled_author(
     }
 }
 
+/// Error frame sent to the SENDER of a frame larger than
+/// `config.max_frame_bytes` (#coa-oversize-no-limit). Never applied, never
+/// broadcast; the connection stays open.
+#[derive(Serialize)]
+struct OversizeFrame<'a> {
+    error: &'static str,
+    reason: String,
+    session_id: &'a str,
+    size_bytes: usize,
+    max_frame_bytes: usize,
+}
+
+/// FIX(#coa-oversize-no-limit): refuse an oversized frame. Replies to the
+/// sending connection with an error frame naming the cap; the frame is not
+/// parsed, not applied and not broadcast — the CRDT, every other
+/// participant and the session are untouched, and later (smaller) frames
+/// from the same socket still flow.
+fn refuse_oversize_frame(
+    reply_tx: Option<&tokio::sync::mpsc::Sender<String>>,
+    session_id: &str,
+    size_bytes: usize,
+    max_frame_bytes: usize,
+) {
+    metrics::counter!("oversize_frames_total").increment(1);
+    tracing::warn!(
+        session_id = %session_id,
+        size_bytes,
+        max_frame_bytes,
+        "refusing oversized frame"
+    );
+    let frame = OversizeFrame {
+        error: "frame too large",
+        reason: format!(
+            "frame refused: {size_bytes} bytes exceeds the maximum frame size of {max_frame_bytes} bytes; not applied, not broadcast"
+        ),
+        session_id,
+        size_bytes,
+        max_frame_bytes,
+    };
+    if let Some(reply) = reply_tx
+        && let Ok(json) = serde_json::to_string(&frame)
+    {
+        // try_send: the dispatch loop must never block on a slow sender.
+        let _ = reply.try_send(json);
+    }
+}
+
 /// The identity a frame CLAIMS for its author, if it carries one. Used for
 /// roster enforcement (#coa-spoof-unjoined-author): the claimed author must
 /// have an enrollment in the session, no matter which socket forwards the
@@ -1096,6 +1443,11 @@ async fn author_enrolled(state: &Arc<AppState>, session_id: &str, user_id: &str)
 /// drop) keeps the existing entry and color instead of duplicating it, and
 /// bumps the live-connection count backing `release_ws_participant`. Returns
 /// the participant color for presence frames.
+///
+/// The live-connection count is bumped FIRST — it is the idle reaper's
+/// liveness signal (`sweep_idle_sessions`), so a session mid-enrollment is
+/// already "live" — and undone through `release_ws_participant` when the
+/// roster write fails, so a refused enrollment leaves no phantom live session.
 async fn enroll_ws_participant(
     state: &Arc<AppState>,
     session_id: &str,
@@ -1109,10 +1461,18 @@ async fn enroll_ws_participant(
     }
 
     let repo = state.sessions.lock().await;
-    let mut session = repo
+    let found = repo
         .get(session_id)
-        .map_err(|e| format!("database error: {e}"))?
-        .ok_or_else(|| format!("session {session_id} not found"))?;
+        .map_err(|e| format!("database error: {e}"))
+        .and_then(|s| s.ok_or_else(|| format!("session {session_id} not found")));
+    let mut session = match found {
+        Ok(s) => s,
+        Err(e) => {
+            drop(repo);
+            release_ws_participant(state, session_id, user_id).await;
+            return Err(e);
+        }
+    };
 
     let color = match session.participants.iter_mut().find(|p| p.user_id == user_id) {
         Some(p) => p.color.clone(),
@@ -1131,7 +1491,12 @@ async fn enroll_ws_participant(
         }
     };
 
-    repo.update(&session).map_err(|e| format!("database error: {e}"))?;
+    if let Err(e) = repo.update(&session) {
+        drop(repo);
+        release_ws_participant(state, session_id, user_id).await;
+        return Err(format!("database error: {e}"));
+    }
+
     tracing::info!(session_id = %session_id, user_id = %user_id, "participant enrolled from ws upgrade");
     Ok(color)
 }
@@ -1538,6 +1903,12 @@ async fn handle_ws(
 /// (`reply_tx`), the op is not applied and not broadcast, and other
 /// participants are unaffected. Legit authors are enrolled by the WS upgrade
 /// itself (`enroll_ws_participant`) or by POST /join.
+///
+/// FIX(#coa-oversize-no-limit): a frame larger than
+/// `config.max_frame_bytes` (default 256 KiB, env
+/// `COAUTHORING_MAX_FRAME_BYTES`) is refused BEFORE it is parsed —
+/// `refuse_oversize_frame` sends the sender an error frame, nothing is
+/// applied or broadcast, and the socket stays open for smaller frames.
 async fn handle_ws_text(
     state: &Arc<AppState>,
     session_id: &str,
@@ -1545,6 +1916,13 @@ async fn handle_ws_text(
     reply_tx: Option<&tokio::sync::mpsc::Sender<String>>,
     text: &str,
 ) {
+    // Frame size cap — before any parsing, applying or broadcasting.
+    let max_frame_bytes = state.config.max_frame_bytes;
+    if text.len() > max_frame_bytes {
+        refuse_oversize_frame(reply_tx, session_id, text.len(), max_frame_bytes);
+        return;
+    }
+
     let ws_msg = serde_json::from_str::<WsMessage>(text).ok();
 
     // Roster enforcement gate for every envelope that carries an author.
@@ -1641,8 +2019,20 @@ async fn handle_ws_text(
                     let _ = tx.send(text.to_string());
                 }
             }
-            // DocumentOp (ModelOp) — broadcast to all session participants as-is
-            WsMessage::DocumentOp { envelope: _ } => {
+            // DocumentOp (ModelOp) — append to the session's op-log, then
+            // broadcast to all session participants as-is.
+            WsMessage::DocumentOp { envelope } => {
+                // FIX(#coa-ops-http-route-missing): the log backs
+                // GET /sessions/{id}/ops?since=. `push_op` validates the wire
+                // version and skips a repeated (user_id, revision); the
+                // broadcast semantics below are unchanged (as-is, always).
+                {
+                    let mut logs = state.document_op_logs.lock().await;
+                    let log = logs.entry(session_id.to_string()).or_default();
+                    if let Err(e) = log.push_op(envelope) {
+                        tracing::debug!(session_id = %session_id, error = %e, "document_op not logged");
+                    }
+                }
                 let channels = state.document_op_channels.lock().await;
                 if let Some(tx) = channels.get(session_id) {
                     let _ = tx.send(text.to_string());
@@ -1699,6 +2089,7 @@ fn app(state: Arc<AppState>) -> Router {
         .route("/metrics", get(metrics_handler))
         .route("/sessions", post(create_session).get(list_sessions))
         .route("/sessions/{id}", get(get_session))
+        .route("/sessions/{id}/ops", get(get_session_ops))
         .route("/sessions/{id}/join", post(join_session))
         .route("/ws/{session_id}", get(ws_upgrade))
         .with_state(state)
@@ -1717,7 +2108,16 @@ async fn main() {
         std::env::var("DATABASE_PATH").unwrap_or_else(|_| "coauthoring_sessions.db".into());
     let repo = SessionRepository::new_file(&db_path).expect("failed to open coauthoring database");
 
+    let config = ServiceConfig::from_env();
+    tracing::info!(
+        max_frame_bytes = config.max_frame_bytes,
+        session_idle_ttl_secs = config.session_idle_ttl.as_secs(),
+        sweep_interval_secs = config.sweep_interval().as_secs(),
+        "resource caps"
+    );
+
     let state = Arc::new(AppState {
+        config,
         sessions: Arc::new(Mutex::new(repo)),
         edit_channels: Arc::new(Mutex::new(HashMap::new())),
         presence_channels: Arc::new(Mutex::new(HashMap::new())),
@@ -1731,8 +2131,25 @@ async fn main() {
         cursor_trackers: Arc::new(Mutex::new(HashMap::new())),
         cursor_channels: Arc::new(Mutex::new(HashMap::new())),
         ws_enrollments: Arc::new(Mutex::new(HashMap::new())),
+        document_op_logs: Arc::new(Mutex::new(HashMap::new())),
     });
-    let app = app(state);
+    let app = app(state.clone());
+
+    // FIX(#coa-no-gc): background idle sweep — reaps sessions with no live
+    // connections once their last activity is older than the TTL.
+    {
+        let sweeper = state.clone();
+        tokio::spawn(async move {
+            let interval = sweeper.config.sweep_interval();
+            loop {
+                tokio::time::sleep(interval).await;
+                let reaped = sweep_idle_sessions(&sweeper).await;
+                if reaped > 0 {
+                    tracing::info!(reaped, "idle sweep removed sessions");
+                }
+            }
+        });
+    }
 
     let addr = std::env::var("SERVICE_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port: u16 = std::env::var("SERVICE_PORT")
