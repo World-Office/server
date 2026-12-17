@@ -87,6 +87,48 @@ fn cursor_at(para: usize, char_idx: usize) -> CursorPos {
     }
 }
 
+// ── Double-click word selection ──────────────────────────────────
+
+#[test]
+fn dblclick_word_range_selects_the_whole_word() {
+    let t: Vec<char> = "hello world".chars().collect();
+    let chars = |c: usize| c;
+    let _ = chars; // keep the index math plain
+    assert_eq!(word_range(&t, 0), Some((0, 5))); // h
+    assert_eq!(word_range(&t, 2), Some((0, 5))); // l in hello
+    assert_eq!(word_range(&t, 6), Some((6, 11))); // w in world
+    assert_eq!(word_range(&t, 10), Some((6, 11))); // d
+}
+
+#[test]
+fn dblclick_on_whitespace_selects_nothing() {
+    let t: Vec<char> = "hello world".chars().collect();
+    assert_eq!(word_range(&t, 5), None); // the space
+    assert_eq!(word_range(&t, t.len()), None); // past the last glyph
+}
+
+#[test]
+fn dblclick_punctuation_is_its_own_word_like_word() {
+    let t: Vec<char> = "abc,def".chars().collect();
+    assert_eq!(word_range(&t, 1), Some((0, 3)));
+    assert_eq!(word_range(&t, 3), None); // the comma
+    assert_eq!(word_range(&t, 5), Some((4, 7)));
+}
+
+#[test]
+fn dblclick_underscore_binds_and_unicode_letters_bind() {
+    let t: Vec<char> = "user_name größe".chars().collect();
+    assert_eq!(word_range(&t, 3), Some((0, 9))); // user_name whole
+    assert_eq!(word_range(&t, 14), Some((10, 15))); // größe whole (ö, ß word chars)
+    assert_eq!(word_range(&t, 9), None); // the space
+}
+
+#[test]
+fn dblclick_word_touching_the_paragraph_end_stops_cleanly() {
+    let t: Vec<char> = "last".chars().collect();
+    assert_eq!(word_range(&t, 3), Some((0, 4)));
+}
+
 // ── Selection: text extraction ───────────────────────────────────
 
 #[test]
@@ -541,3 +583,80 @@ fn apply_formatting_paragraph_alignment_with_selection() {
 
     release_document(h).ok();
 }
+
+#[test]
+fn subscript_toggle_sets_run_alignment_and_odt_writer_emits_text_position() {
+    // Mirrors the live flow end-to-end at engine level: select a word (as
+    // `select_word` does), apply the ribbon's verticalAlignment toggle, then
+    // serialize to ODT — the writer must carry `style:text-position`.
+    let h = fixture_doc(7250, &["hello world"]);
+    set_selection_anchor(h, 0, 6);
+    set_cursor(h, cursor_at(0, 11));
+
+    apply_formatting(h, r#"{"verticalAlignment":"subscript"}"#, "A4", "portrait", 72.0).unwrap();
+
+    let body = body_of(h);
+    let sub_runs: Vec<&DocxRun> = body
+        .paragraphs()[0]
+        .runs
+        .iter()
+        .filter(|r| !r.text.is_empty())
+        .filter(|r| r.vertical_alignment == Some(wo_ooxml::model::VerticalAlignment::Subscript))
+        .collect();
+    assert_eq!(
+        sub_runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        "world",
+        "the selected range must carry Subscript in the document model"
+    );
+
+    let odt = serialize_document_to_odt(h).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&odt)).expect("odt zip");
+    use std::io::Read;
+    let mut read = |name: &str| -> String {
+        let mut s = String::new();
+        archive.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    // The carrier style lives in styles.xml (office:styles); content.xml's span
+    // references it by name. 2026-12-16: the live probe read only content.xml and
+    // falsely concluded the marker was lost — this asserts the real contract.
+    let styles = read("styles.xml");
+    let content = read("content.xml");
+    assert!(
+        styles.contains("text-position") && styles.contains("-33% 33%"),
+        "styles.xml must carry the ODF subscript marker, got: {}\n{}\n",
+        styles,
+        content
+    );
+    assert!(
+        content.contains("text:style-name"),
+        "content.xml span must reference the carrier style: {}",
+        content
+    );
+
+    release_document(h).ok();
+}
+
+#[test]
+fn subscript_toggle_off_restores_baseline_run() {
+    let h = fixture_doc(7251, &["hello world"]);
+    set_selection_anchor(h, 0, 6);
+    set_cursor(h, cursor_at(0, 11));
+    apply_formatting(h, r#"{"verticalAlignment":"subscript"}"#, "A4", "portrait", 72.0).unwrap();
+    // Second toggle: back to baseline (the ribbon sends the baseline arm).
+    apply_formatting(h, r#"{"verticalAlignment":"baseline"}"#, "A4", "portrait", 72.0).unwrap();
+    let body = body_of(h);
+    for run in &body.paragraphs()[0].runs {
+        if !run.text.is_empty() {
+            assert_ne!(
+                run.vertical_alignment,
+                Some(wo_ooxml::model::VerticalAlignment::Subscript),
+                "toggle-off must clear subscript"
+            );
+            assert_ne!(
+                run.vertical_alignment,
+                Some(wo_ooxml::model::VerticalAlignment::Superscript),
+                "toggle-off must clear superscript"
+            );
+        }
+    }

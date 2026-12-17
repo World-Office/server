@@ -66,23 +66,16 @@ const url = process.argv[2];
     JSON.stringify((rt.blocks[0].runs || []).map((r) => [r.text, r.vertical_alignment])),
   );
 
-  // ── 4. the measured rendering limit, declared ─────────────────────────────────────────────
+  // ── 4. the rendering limit, now CLOSED: subscript paints LOWER and smaller ─────────────
+  // Before 2026-12-16 the layout had no subscript lowering (only a superscript raise existed)
+  // and this probe pinned the same-baseline lag with a DECLARED GAP line; layout.rs now lowers
+  // subscript glyphs (SUBSCRIPT_RAISE), so the probe asserts the shifted y like superscript.
   const yAfter = await yOf();
   check(
-    'the layout lays the subscript run on the same baseline (measured)',
-    yAfter['2'] === yBefore['2'],
+    'the layout lowers the subscript run below the baseline (measured)',
+    yAfter['2'] !== yBefore['2'] && yAfter['2'] > yBefore['2'],
     `y(2) ${yBefore['2']} → ${yAfter['2']}`,
   );
-  if (yAfter['2'] === yBefore['2']) {
-    console.log(
-      `DECLARED GAP subscript rendering: the model and the saved file carry the subscript ` +
-        `(proven above), but the layout has no subscript lowering — only the superscript ` +
-        `raise exists (layout.rs reads VerticalAlignment::Superscript alone), so the "2" ` +
-        `paints at the same baseline (y ${yBefore['2']} → ${yAfter['2']}). The row's parity ` +
-        `truth is model+file, not pixels; when the painter lowers a subscript, this probe ` +
-        `fails loudly on purpose — update it to assert the shifted y and retire this line.`,
-    );
-  }
 
   check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
   await browser.close();

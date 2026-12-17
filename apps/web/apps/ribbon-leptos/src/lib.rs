@@ -332,9 +332,18 @@ pub fn App() -> impl IntoView {
     // The page view. Fed by the ribbon's Effect below and by the editor's own input handlers.
     let view = editor::PageView::new();
     // The document to open: the one `?doc=<url>` named (fetched before mount), else the blank one.
+    // A freshly minted empty WOPI document (0 bytes — "New", "Neue Datei" in the host) must
+    // boot as a blank editable document, not fail: the engine refuses empty bytes
+    // ("Document bytes are empty"), so an empty file would never open. The first Save then
+    // PUTs real serialized bytes back into the host's 0-byte file — exactly the New-file flow.
     let boot = BOOT.with(|b| b.borrow().clone());
-    let opened = Doc::open(boot.bytes.as_deref().unwrap_or(BLANK_DOCX))
-        .and_then(|d| d.layout().map(|l| (d, l)));
+    let opened = Doc::open(
+        boot.bytes
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .unwrap_or(BLANK_DOCX),
+    )
+    .and_then(|d| d.layout().map(|l| (d, l)));
     match opened {
         Ok((d, l)) => {
             view.refresh(&pressed, &d, &l);

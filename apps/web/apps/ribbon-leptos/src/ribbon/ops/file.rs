@@ -89,8 +89,9 @@ fn doc_to_odt(ui: &Ui) -> Result<Vec<u8>, String> {
 /// True when the bytes are an ODF package (a ZIP whose spec-mandated first
 /// entry `mimetype` carries an opendocument.text type — mirrors wo-odf's
 /// `is_odf_file`, without a wo-odf dependency here). The OPEN path sniffs so
-/// an ODT-saved document re-opens as ODT.
-fn is_odt_bytes(data: &[u8]) -> bool {
+/// an ODT-saved document re-opens as ODT. `pub(crate)` because `Doc::open`
+/// (the `?doc_id=` boot) sniffs the same way — both arms must agree.
+pub(crate) fn is_odt_bytes(data: &[u8]) -> bool {
     data.len() > 38
         && data[0] == 0x50
         && data[1] == 0x4B

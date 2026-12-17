@@ -162,6 +162,11 @@ const NOTES_RULE_GAP_PX: f32 = 6.0;
 /// reference mark and an endnote's display mark are exactly this, what Word renders there.
 const SUPERSCRIPT_SCALE: f32 = 0.65;
 const SUPERSCRIPT_RAISE: f32 = 0.25;
+/// Subscript mirrors Word's `w:vertAlign=subscript`: same small scale, but the
+/// glyphs LOWER below the line box — a negative raise (with `raise_px` consumed as
+/// `cursor_y - raise_px`, the minus sign pushes their y DOWN). Was a declared
+/// rendering gap until 2026-12-16 (gate/subscript.cjs pinned the non-lowering).
+const SUBSCRIPT_RAISE: f32 = -0.25;
 
 /// A single laid-out character with position and formatting.
 #[derive(Debug, Clone)]
@@ -2575,12 +2580,23 @@ impl LayoutEngine {
                             "#000000".into()
                         }
                     });
-                // Superscript (Word's `w:vertAlign`): the glyphs draw at a fraction of their
-                // size, raised a fraction of the paragraph's size.
-                let superscript = r.vertical_alignment == Some(VerticalAlignment::Superscript);
+                // Vertical alignment (Word's `w:vertAlign`): sub/superscript glyphs draw at a
+                // fraction of the run size, shifted below (subscript) or above (superscript)
+                // the line box by the same fraction of the paragraph's size. Baseline/None
+                // paint at full size on the line.
+                let vertical = r.vertical_alignment;
+                let vert_scale = matches!(
+                    vertical,
+                    Some(VerticalAlignment::Superscript) | Some(VerticalAlignment::Subscript)
+                );
+                let vert_raise = match vertical {
+                    Some(VerticalAlignment::Superscript) => fs * PT_TO_PX * SUPERSCRIPT_RAISE,
+                    Some(VerticalAlignment::Subscript) => fs * PT_TO_PX * SUBSCRIPT_RAISE,
+                    _ => 0.0,
+                };
                 FormattedChunk {
                     text: &r.text,
-                    font_size_pt: if superscript {
+                    font_size_pt: if vert_scale {
                         fs * SUPERSCRIPT_SCALE
                     } else {
                         fs
@@ -2590,11 +2606,7 @@ impl LayoutEngine {
                     italic: r.italic,
                     underline: r.underline.is_some() || link,
                     highlight: r.highlight.as_deref().and_then(highlight_color),
-                    raise_px: if superscript {
-                        fs * PT_TO_PX * SUPERSCRIPT_RAISE
-                    } else {
-                        0.0
-                    },
+                    raise_px: vert_raise,
                 }
             })
             .collect();
@@ -4971,6 +4983,55 @@ mod tests {
         assert!(
             mark_top < plain_top,
             "the raised mark's ink starts higher: {mark_top} vs {plain_top}"
+        );
+    }
+
+    /// A subscript run (Word's `w:vertAlign=subscript`): the glyphs draw small AND below
+    /// the line box — the declared gap (gate/subscript.cjs pinned the same-baseline lag,
+    /// "only the superscript raise exists") closed 2026-12-16. The plain neighbors stay put,
+    /// the subscript mark's ink starts LOWER than theirs.
+    #[test]
+    fn a_subscript_run_lowers_and_shrinks_its_glyphs() {
+        use wo_ooxml::model::DocxRun;
+
+        let (mut engine, _lib) = test_fonts();
+        let mut para = DocxParagraph::default();
+        let plain = DocxRun {
+            text: "abc".into(),
+            ..DocxRun::default()
+        };
+        para.runs.push(plain);
+        let mark = DocxRun {
+            text: "2".into(),
+            vertical_alignment: Some(VerticalAlignment::Subscript),
+            ..DocxRun::default()
+        };
+        para.runs.push(mark);
+        let mut body = DocxBody::default();
+        body.blocks.push(DocxBlock::Paragraph(para));
+        let pages = engine.layout_document(&body, "A4", "portrait", 72.0);
+        let line = &pages[0].paragraphs[0].lines[0];
+        let plain_c = &line.chars[0];
+        let mark_c = line.chars.last().expect("the mark is laid");
+        assert_eq!(mark_c.ch, '2');
+        assert!(
+            (mark_c.font_size_pt - plain_c.font_size_pt * SUPERSCRIPT_SCALE).abs() < 0.01,
+            "the subscript draws smaller: {} vs {}",
+            mark_c.font_size_pt,
+            plain_c.font_size_pt
+        );
+        assert!(
+            (mark_c.y - (plain_c.y - plain_c.font_size_pt * PT_TO_PX * SUBSCRIPT_RAISE)).abs()
+                < 0.01,
+            "the subscript lowers below the line box: {} vs {}",
+            mark_c.y,
+            plain_c.y
+        );
+        assert!(
+            mark_c.y > plain_c.y,
+            "the lowered mark's y sits BELOW the plain glyphs: {} vs {}",
+            mark_c.y,
+            plain_c.y
         );
     }
 
