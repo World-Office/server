@@ -113,7 +113,9 @@ pub fn maybe_join(base: &str, doc_id: &str) {
 fn on_frame(state: &Rc<RefCell<CoEdit>>, text: &str) {
     let incoming = state.borrow_mut().handle_message(text);
     match incoming {
-        Incoming::RemoteOp { op_json, user_id, revision } => {
+        // `seen` is the vector-stamp counter wo_editor_shell uses for convergence;
+        // the sheet applies ops through its own op path and does not track it.
+        Incoming::RemoteOp { op_json, user_id, revision, .. } => {
             apply_remote_op(&user_id, revision, &op_json)
         }
         Incoming::Participant(p) => match p.event {
