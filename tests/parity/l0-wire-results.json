@@ -1,0 +1,107 @@
+{
+ "probe": "apps/web/apps/ribbon-leptos/gate/l0-wire-probe.cjs",
+ "via": "wo-l0-gaps L0 wire phase (local build)",
+ "build": {
+  "sha": "v1.0.0-376-g7ebc9fee1",
+  "base_url": "http://127.0.0.1:8772/",
+  "wasm_bytes": 7800843,
+  "js_bytes": 188978
+ },
+ "statusbar_items": [
+  "status-page:Seite 1 von 1",
+  "status-words[btn]:Wörter zählen",
+  "status:key z ok",
+  ":",
+  "status-btn-multiple-pages[btn]:Mehrere Seiten",
+  "status-fit-page[btn]:Seite einpassen",
+  "status-fit-width[btn]:An Breite anpassen",
+  "status-zoom-out[btn]:Verkleinern",
+  "status-zoom:100%",
+  "status-zoom-in[btn]:Vergrößern"
+ ],
+ "rows": {
+  "table.convert-text-to-table": [
+   {
+    "act": "selected semicolon paragraph → #convert-text-to-table → OK",
+    "control": [
+     "convert-text-to-table:Convert Text to Table ..."
+    ],
+    "dialog": true,
+    "prefill": {
+     "columns": "2",
+     "rows": "1",
+     "sep": "semicolons",
+     "note": "1 paragraph(s) will convert"
+    },
+    "mutated": true,
+    "model": "T[1×2]{alpha|beta} P(\"\")",
+    "status": "convertTextToTable ok (1×2 table from 1 paragraph(s), semicolons)",
+    "dialogClosed": true,
+    "undo": {
+     "presses": 1,
+     "body": "P(\"alpha;beta\")",
+     "restored": true
+    }
+   },
+   {
+    "act": "bare caret → #convert-text-to-table → \"Autofit to contents\" → OK",
+    "dialog": true,
+    "note": "1 paragraph(s) will convert — nothing is selected, so the caret's paragraph",
+    "mutated": false,
+    "status": "convertTextToTable failed — the engine's table layout sizes every column equally — autofit to contents is not available",
+    "dialogStaysOpen": true
+   },
+   {
+    "act": "bare caret → Other \";\" + Columns 1 → OK",
+    "fields": {
+     "columns": "1",
+     "rows": "1",
+     "custom": ";"
+    },
+    "mutated": true,
+    "model": "T[1×1]{alpha;beta} P(\"\")",
+    "status": "convertTextToTable ok (1×1 table from 1 paragraph(s), other)",
+    "undo": {
+     "presses": 1,
+     "body": "P(\"alpha;beta\")",
+     "restored": true
+    }
+   }
+  ],
+  "statusbar.status-btn-multiple-pages": [
+   {
+    "act": "click #status-btn-multiple-pages (on)",
+    "mutated": false,
+    "acked": true,
+    "status": "toggleMultiplePages ok (2 columns — the document has one page)",
+    "view": {
+     "ariaBefore": "false",
+     "ariaAfter": "true",
+     "pagesClassMulti": true,
+     "zoomBefore": "100%",
+     "zoomAfter": "100%"
+    }
+   },
+   {
+    "act": "click #status-btn-multiple-pages again (off)",
+    "mutated": false,
+    "acked": true,
+    "status": "toggleMultiplePages ok (1 column)",
+    "view": {
+     "ariaBefore": "true",
+     "ariaAfter": "false",
+     "pagesClassMulti": false,
+     "zoomAfter": "100%"
+    }
+   }
+  ]
+ },
+ "restore": {
+  "boot_model_bytes": 23104,
+  "final_reload_identical": true,
+  "seed": "alpha;beta (typed, not persisted)"
+ },
+ "page_errors": [],
+ "verdict": "PASS",
+ "failures": []
+}
