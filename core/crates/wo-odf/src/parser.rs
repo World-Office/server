@@ -435,6 +435,23 @@ impl OdfParser {
         parts.join("").trim().to_string()
     }
 
+    /// Styled-span text: whitespace is SIGNIFICANT (a span's trailing space
+    /// keeps the following word apart — the live multi-word ODT round-trip
+    /// lost the run-boundary spaces while `collect_text`'s trim ate them).
+    /// Only the serializer's layout newlines collapse, like
+    /// [`Self::significant_inline_text`].
+    fn collect_span_text(node: roxmltree::Node) -> String {
+        let mut parts = Vec::new();
+        for desc in node.descendants() {
+            if desc.is_text() {
+                if let Some(t) = desc.text() {
+                    parts.push(t.to_string());
+                }
+            }
+        }
+        parts.join("").replace(['\n', '\r'], " ")
+    }
+
     /// Inline elements that carry no content for the span walk (bookmarks
     /// and friends): they do not force the mixed-content span form.
     fn is_insignificant_inline(node: roxmltree::Node) -> bool {
@@ -509,7 +526,7 @@ impl OdfParser {
                     field: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "span")) {
-                let text = Self::collect_text(child);
+                let text = Self::collect_span_text(child);
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
