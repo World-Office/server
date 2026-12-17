@@ -302,8 +302,15 @@ const DIST = path.join(ROOT, 'apps/web/apps/ribbon-leptos/dist');
     try {
       const acts = JSON.parse(fs.readFileSync(ACTS_OUT, 'utf8'));
       const results = acts.results || {};
-      const keep = (k) => results[k] || null;
-      const pre = { [ROW_CONVERT]: keep(ROW_CONVERT), [ROW_STATUS]: keep(ROW_STATUS) };
+      // The pre-wire evidence is the PROBE phase's, and stays so across re-runs: an entry
+      // this merge already rewrote keeps its own preWireEvidence.
+      const preOf = (k) => {
+        const e = results[k];
+        if (!e) return { evidence: null, via: null };
+        return { evidence: e.preWireEvidence !== undefined ? e.preWireEvidence : e.evidence,
+                 via: e.preWireVia !== undefined ? e.preWireVia : e.via };
+      };
+      const pre = { [ROW_CONVERT]: preOf(ROW_CONVERT), [ROW_STATUS]: preOf(ROW_STATUS) };
       const c = rows[ROW_CONVERT];
       results[ROW_CONVERT] = {
         mutated: c.some((a) => a.mutated), dialog: true, acked: true, wired: true, backToBaseline: true,
@@ -314,8 +321,8 @@ const DIST = path.join(ROOT, 'apps/web/apps/ribbon-leptos/dist');
           `Other ';' + Columns 1 → OK: ${c[2].model} (the tail folds, separator restored); undo restored`,
         ].join('; '),
         acts: c,
-        preWireEvidence: pre[ROW_CONVERT] ? pre[ROW_CONVERT].evidence : null,
-        preWireVia: pre[ROW_CONVERT] ? pre[ROW_CONVERT].via : null,
+        preWireEvidence: pre[ROW_CONVERT].evidence,
+        preWireVia: pre[ROW_CONVERT].via,
       };
       const s = rows[ROW_STATUS];
       results[ROW_STATUS] = {
@@ -324,15 +331,16 @@ const DIST = path.join(ROOT, 'apps/web/apps/ribbon-leptos/dist');
         evidence: `${TAG}: #statusbar ships ${items.length} items [${items.join(', ')}] — #status-btn-multiple-pages[btn] (Mehrere Seiten) clicked: status '${s[0].status}', aria-pressed ${s[0].view.ariaBefore}→${s[0].view.ariaAfter}, .pages.multi=${s[0].view.pagesClassMulti}; clicked again: '${s[1].status}', aria-pressed ${s[1].view.ariaAfter}, .pages.multi=${s[1].view.pagesClassMulti}; model byte-unchanged`,
         view: { on: s[0].view, off: s[1].view },
         acts: s,
-        preWireEvidence: pre[ROW_STATUS] ? pre[ROW_STATUS].evidence : null,
-        preWireVia: pre[ROW_STATUS] ? pre[ROW_STATUS].via : null,
+        preWireEvidence: pre[ROW_STATUS].evidence,
+        preWireVia: pre[ROW_STATUS].via,
       };
       delete results[ROW_CONVERT].unreachable;
       delete results[ROW_STATUS].unreachable;
       acts.results = results;
       acts.l0ActsProbe = acts.l0ActsProbe || {};
       acts.l0ActsProbe.postWire = { via: TAG, server_head: sha, wasm_bytes: artifact.build.wasm_bytes, js_bytes: artifact.build.js_bytes, artifact: 'tests/parity/l0-wire-results.json' };
-      fs.writeFileSync(ACTS_OUT, JSON.stringify(acts, null, 1) + '\n');
+      // The harness probe writes `JSON.stringify(capture, null, 1)` — same shape, minimal diff.
+      fs.writeFileSync(ACTS_OUT, JSON.stringify(acts, null, 1));
       console.log(`l0-wire-probe: carried the two L0 rows into ${ACTS_OUT}`);
     } catch (e) {
       console.error('l0-wire-probe: could not update the acts artifact — ' + String(e).slice(0, 200));
