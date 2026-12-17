@@ -12,6 +12,17 @@
 //! register (`"(not available — <reason>)"`), exactly what their ribbon twins say. No fake
 //! success.
 //!
+//! X-CTX-WIRE adds the ledger rows whose command the bus ALREADY carries — the OO captions
+//! `Align left` / `Align center` / `Align right` (textShapeAlignLeft/Center/Right) and
+//! `Bring forward` / `Send backward` (textArrangeForward/Backward) — as plain `CtxItem::Cmd`
+//! rows wired to the ribbon's own `alignLeft` / `alignCenter` / `alignRight` (the Home tab's
+//! paragraph alignment, Ctrl+L's twin: an engine format op) and `bringForward` /
+//! `sendBackward` (the Layout tab's Arrange controls: `ops::shapes`). They act on what the
+//! editor has — the caret's paragraph, the selected shape — and a selection the real
+//! right-click collapses is the measured backlog of the opener, not of these rows. A caption
+//! whose op the bus lacks is NOT shipped and NOT answered with a no-op: every row left out
+//! and its mechanism is named in `docs/ctx-menu-wiring.md`.
+//!
 //! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
 //! in the document area (OO shows it there only) and suppresses the native menu; any left
 //! click, Escape, or a right-click on the chrome closes it. Open/close and position live in
@@ -40,7 +51,9 @@ pub enum CtxItem {
     },
 }
 
-/// The OO text-doc menu, item for item in OO order with OO's group separators.
+/// The OO text-doc menu, item for item in OO order with OO's group separators, plus the
+/// X-CTX-WIRE rows (the align trio after the paragraph block it belongs to; the z-order pair
+/// as its own object group, as OO's picture menu groups them).
 pub const ITEMS: &[CtxItem] = &[
     CtxItem::Cmd {
         label: "Cut",
@@ -70,6 +83,33 @@ pub const ITEMS: &[CtxItem] = &[
     CtxItem::Cmd {
         label: "Paragraph advanced settings",
         command: "paragraphSettings",
+    },
+    CtxItem::Sep,
+    // X-CTX-WIRE: OO's `Align left` / `Align center` / `Align right` on the ribbon's own
+    // paragraph alignment (the Home tab's controls — engine format ops, so the caret's
+    // paragraph really moves in the model and the file).
+    CtxItem::Cmd {
+        label: "Align left",
+        command: "alignLeft",
+    },
+    CtxItem::Cmd {
+        label: "Align center",
+        command: "alignCenter",
+    },
+    CtxItem::Cmd {
+        label: "Align right",
+        command: "alignRight",
+    },
+    CtxItem::Sep,
+    // X-CTX-WIRE: OO's Arrange pair on the Layout tab's z-order controls (`ops::shapes` →
+    // the engine's `bring-forward` / `send-backward`), acting on the selected shape.
+    CtxItem::Cmd {
+        label: "Bring forward",
+        command: "bringForward",
+    },
+    CtxItem::Cmd {
+        label: "Send backward",
+        command: "sendBackward",
     },
     CtxItem::Sep,
     CtxItem::Cmd {
