@@ -25,10 +25,9 @@
 //! observable from the web-apps source — none is invented.
 use super::Ui;
 use crate::ribbon::control::Cmd;
-use crate::ribbon::dialog::{self, cm_to_twips, DialogSpec};
+use crate::ribbon::dialog::{self, cm_to_twips};
 use leptos::prelude::*;
 use std::cell::RefCell;
-use wasm_bindgen::JsCast;
 use web_sys::Event;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
@@ -68,6 +67,11 @@ fn sig(cell: &'static std::thread::LocalKey<RefCell<Option<SigStr>>>) -> SigStr 
     cell.with(|c| c.borrow().expect("text-to-table signals created by Panel"))
 }
 
+/// The computed Rows signal (the one non-string field).
+fn rows_sig() -> RwSignal<u32> {
+    ROWS.with(|c| c.borrow().expect("text-to-table signals created by Panel"))
+}
+
 pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     if !OWNED.contains(&cmd.command) {
         return None;
@@ -78,13 +82,23 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 /// The ribbon button: prefill from the current selection and open the dialog.
 fn open_dialog(ui: &Ui) -> Result<String, String> {
     prefill(ui).map_err(|e| format!("the selection cannot be converted: {e}"))?;
-    dialog::open(DialogSpec {
+    show_shell();
+    Ok("convertTextToTable ok (dialog open)".into())
+}
+
+/// The open's DOM half: the ONE shell, titled like OO's dialog. (Host twin below — the
+/// shell's listeners are web_sys; host tests exercise the prefill and the engine.)
+#[cfg(target_arch = "wasm32")]
+fn show_shell() {
+    dialog::open(dialog::DialogSpec {
         id: ID,
         title: "Convert Text to Table",
         tabs: &[],
     });
-    Ok("convertTextToTable ok (dialog open)".into())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn show_shell() {}
 
 /// The open's read half (host tests exercise exactly this): the separator the selection
 /// suggests (a tab beats a semicolon beats paragraphs — the React-era dialog's
@@ -203,7 +217,7 @@ fn refresh_shape(ui: &Ui) -> Result<Shape, String> {
     if sig(&COLUMNS).get_untracked().trim().is_empty() {
         sig(&COLUMNS).set(detected.cols.to_string());
     }
-    sig(&ROWS).set(detected.rows);
+    rows_sig().set(detected.rows);
     sig(&NOTE).set(format!(
         "{} paragraph(s) will convert",
         detected.paragraphs
@@ -294,7 +308,7 @@ fn text_to_table_body(ui: Ui) -> AnyView {
     let sep = sig(&SEP);
     let custom = sig(&CUSTOM);
     let columns = sig(&COLUMNS);
-    let rows = sig(&ROWS);
+    let rows = rows_sig();
     let autofit = sig(&AUTOFIT);
     let width = sig(&WIDTH);
     let note = sig(&NOTE);
@@ -548,7 +562,7 @@ mod tests {
         assert_eq!(opened, "convertTextToTable ok (dialog open)");
         assert_eq!(sig(&SEP).get_untracked(), "semicolons", "the selection suggests the separator");
         assert_eq!(sig(&COLUMNS).get_untracked(), "2");
-        assert_eq!(sig(&ROWS).get_untracked(), 1);
+        assert_eq!(rows_sig().get_untracked(), 1);
         assert!(sig(&NOTE).get_untracked().starts_with("1 paragraph(s) will convert"));
 
         on_ok(&ui);
@@ -587,7 +601,7 @@ mod tests {
             .expect("opens");
         assert_eq!(sig(&SEP).get_untracked(), "paragraphs");
         assert_eq!(sig(&COLUMNS).get_untracked(), "1");
-        assert_eq!(sig(&ROWS).get_untracked(), "1");
+        assert_eq!(rows_sig().get_untracked(), 1);
         assert!(sig(&NOTE).get_untracked().contains("nothing is selected"));
         on_ok(&ui);
         assert_eq!(
@@ -610,7 +624,7 @@ mod tests {
             .expect("owned")
             .expect("opens");
         assert_eq!(sig(&SEP).get_untracked(), "tabs");
-        assert_eq!(sig(&ROWS).get_untracked(), 1);
+        assert_eq!(rows_sig().get_untracked(), 1);
         assert_eq!(sig(&COLUMNS).get_untracked(), "3");
         // the user picks Other ':' and two columns: the third cell folds into the second
         sig(&SEP).set("other".into());

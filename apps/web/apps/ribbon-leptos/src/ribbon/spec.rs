@@ -1,5 +1,5 @@
 //! GENERATED FILE — do not edit. Source of truth: packages/editor-common/src/ribbon/specs/word-ribbon.ts
-//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 216 controls.
+//! Regenerate: `node tools/gen-ribbon-spec.mjs` (CI: `--check`). 12 tabs, 56 groups, 217 controls.
 use crate::types::*;
 use Cond::*;
 
@@ -1010,9 +1010,6 @@ pub fn tabs() -> Vec<Tab> {
                                 toggleable: false,
                             },
                         },
-                        // OO's Table ▾ menu item "Convert Text to Table" (TextToTableDialog),
-                        // the ledger's table.convert-text-to-table row: the dialog launcher
-                        // next to the picker, like the References tab's Caption ... launchers.
                         Control {
                             id: "convert-text-to-table",
                             label: Some("Convert Text to Table ..."),
@@ -3551,7 +3548,7 @@ mod tests {
             .flat_map(|x| x.groups.iter())
             .map(|g| g.controls.len())
             .sum();
-        assert_eq!(controls, 216);
+        assert_eq!(controls, 217);
         // ids are unique within a GROUP (React keyed per group). The spec reuses ids across
         // groups (chart-design has chart-type in two groups), so DOM ids must be group-qualified.
         for tab in &t {

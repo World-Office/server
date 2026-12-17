@@ -24,6 +24,7 @@ mod toc_pages;
 // The wasm exports live in their feature modules; the root re-exports keep the one call
 // shape (`wo_renderer_wasm::<name>` — engine.rs and the gates).
 pub use list_settings::{apply_list_settings, get_list_settings};
+pub use ops::text_to_table::text_to_table_shape;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

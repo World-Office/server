@@ -347,8 +347,10 @@ fn cell_rows(paras: Vec<DocxParagraph>, spec: &Spec) -> Vec<Vec<DocxParagraph>> 
                         let mut tail = kept.split_off(n - 1);
                         let mut last = tail.remove(0);
                         for cell in tail {
-                            let mut sep_run = DocxRun::default();
-                            sep_run.text = c.to_string();
+                            let sep_run = DocxRun {
+                                text: c.to_string(),
+                                ..Default::default()
+                            };
                             last.runs.push(sep_run);
                             let mut cell = cell;
                             if cell.runs.len() == 1 && cell.runs[0].text.is_empty() {

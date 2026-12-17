@@ -610,6 +610,16 @@ export const wordRibbonSpec: RibbonSpec = {
               label: "Table",
               command: "insertTable",
             },
+            // OO's Table ▾ menu item "Convert Text to Table" (TextToTableDialog), the ledger's
+            // table.convert-text-to-table row: the dialog launcher next to the picker, like the
+            // References tab's Caption ... launchers.
+            {
+              id: "convert-text-to-table",
+              type: "button",
+              icon: "Settings",
+              label: "Convert Text to Table ...",
+              command: "convertTextToTable",
+            },
           ],
         },
         {

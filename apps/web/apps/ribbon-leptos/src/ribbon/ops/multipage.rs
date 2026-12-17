@@ -4,7 +4,7 @@
 //! `justify-content: safe center`, `align-items: safe start`. The zoom is re-fitted
 //! so two pages fit the container width.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::Ui;
 use crate::ribbon::control::Cmd;
@@ -27,6 +27,22 @@ const MULTI_CLASS: &str = "multi";
 thread_local! {
     /// The live multi-page state, created by [`Panel`] at mount.
     static MULTI: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// Bumped on every multi-page state change — the status bar's Multiple pages button
+    /// (`ribbon::statusbar`) reads its pressed state off it, the `sidebar::zoom_revision`
+    /// pattern: created by whoever asks first, so a reader that mounts before [`Panel`]
+    /// still tracks.
+    static MULTI_REVISION: RefCell<Option<RwSignal<u32>>> = const { RefCell::new(None) };
+}
+
+/// The multi-page state signal, once [`Panel`] mounted it (`ops::view::zoom_signal_opt`'s
+/// pattern); `None` = not mounted, which is off.
+pub(crate) fn multi_signal_opt() -> Option<RwSignal<bool>> {
+    MULTI.with(Cell::get)
+}
+
+/// The revision signal every multi-page state change bumps (the status bar tracks it).
+pub fn multi_revision() -> RwSignal<u32> {
+    MULTI_REVISION.with(|r| *r.borrow_mut().get_or_insert_with(|| RwSignal::new(0)))
 }
 
 /// Set the multi-page state signal.
@@ -53,6 +69,7 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
 
     // Set the state
     multi_signal.set(mode);
+    multi_revision().try_update(|n| *n += 1);
 
     // Update the DOM class
     if let Err(e) = set_pages_class(mode) {

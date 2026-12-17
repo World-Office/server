@@ -1,9 +1,11 @@
 //! The OO status bar (`#status`, PARITY-STATUSBAR). Measured on DocumentServer 9.4 at
 //! 1600x1000: a 32px bar at the window's bottom, 1px top border, light gradient; LEFT a page
-//! counter ("Seite 1 von 1") and a word-count button; RIGHT a row of 24x24 buttons — fit page,
-//! fit width, zoom out, the zoom % , zoom in. Everything that is a button dispatches the
-//! SAME command the ribbon does (`fitToWidth`, `zoomIn`, …) through the command bus, so the
-//! status line and the ribbon agree by construction.
+//! counter ("Seite 1 von 1") and a word-count button; RIGHT a row of 24x24 buttons — multiple
+//! pages (`#status-btn-multiple-pages`, the ledger's statusbar.status-btn-multiple-pages row:
+//! OO's "Multiple pages" toggle left of the zoom group), fit page, fit width, zoom out, the
+//! zoom % , zoom in. Everything that is a button dispatches the SAME command the ribbon does
+//! (`toggleMultiplePages`, `fitToWidth`, `zoomIn`, …) through the command bus, so the status
+//! line and the ribbon agree by construction.
 //!
 //! `#status` stays the ONE status LINE the gates and the host read (`textContent === 'ready'`,
 //! the live op strings): the counters and buttons are SIBLINGS inside the bar, not children of
@@ -61,7 +63,14 @@ fn body_words(model: &serde_json::Value) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::body_words;
+    use super::{body_words, multi_on};
+
+    /// The Multiple pages button reads `ops::multipage`'s state, never its own: without that
+    /// panel the state is off (the button renders unpressed — no pressed state is invented).
+    #[test]
+    fn multiple_pages_button_is_unpressed_without_the_multipage_panel() {
+        assert!(!multi_on());
+    }
 
     #[test]
     fn body_words_counts_body_text_only() {
@@ -96,16 +105,27 @@ fn current_page(ui: &Ui) -> usize {
     ui.view.overlay.try_with(|o| o.caret.map_or(0, |c| c.0)).unwrap_or(0) + 1
 }
 
+/// Is the two-page grid on? `ops::multipage`'s own state (the Draw tab's toggle and the
+/// status bar button share it); its panel not mounted = off.
+fn multi_on() -> bool {
+    crate::ribbon::ops::multipage::multi_signal_opt()
+        .and_then(|s| s.try_get())
+        .unwrap_or(false)
+}
+
 #[component]
 pub fn StatusBar(ui: Ui, cmd: RwSignal<Option<Cmd>>, status: RwSignal<String>) -> impl IntoView {
     let pages = RwSignal::new(0usize);
     let page = RwSignal::new(1usize);
     let words = RwSignal::new(0usize);
     let zoom = RwSignal::new(dom_zoom());
+    let multi = RwSignal::new(multi_on());
     let revision = crate::ribbon::sidebar::zoom_revision();
+    let multi_revision = crate::ribbon::ops::multipage::multi_revision();
 
     // The counters re-read the engine once a second; the zoom % updates at once because
-    // `ops::view::write_dom_zoom` bumps `revision` on every zoom write. Reading only — nothing
+    // `ops::view::write_dom_zoom` bumps `revision` on every zoom write, and so does the
+    // Multiple pages button's pressed state off `multi_revision`. Reading only — nothing
     // here writes the document.
     let tick = {
         move || {
@@ -113,6 +133,7 @@ pub fn StatusBar(ui: Ui, cmd: RwSignal<Option<Cmd>>, status: RwSignal<String>) -
             page.set(current_page(&ui));
             words.set(count_words(&ui.doc()));
             zoom.set(dom_zoom());
+            multi.set(multi_on());
         }
     };
     tick();
@@ -127,6 +148,10 @@ pub fn StatusBar(ui: Ui, cmd: RwSignal<Option<Cmd>>, status: RwSignal<String>) -
     Effect::new(move |_| {
         revision.track();
         zoom.set(dom_zoom());
+    });
+    Effect::new(move |_| {
+        multi_revision.track();
+        multi.set(multi_on());
     });
 
     // Every button is the ribbon's own command: same bus, same engine path, same status line.
@@ -143,6 +168,8 @@ pub fn StatusBar(ui: Ui, cmd: RwSignal<Option<Cmd>>, status: RwSignal<String>) -
                 on:click=fire("wordCount")>{move || format!("{} Wörter", words.get())}</button>
             <p id="status">{status}</p>
             <span class="sb-spacer"></span>
+            <button id="status-btn-multiple-pages" class="sb-btn" title="Mehrere Seiten" aria-label="Mehrere Seiten"
+                aria-pressed=move || multi.get().to_string() on:click=fire("toggleMultiplePages")>"◫"</button>
             <button id="status-fit-page" class="sb-btn" title="Seite einpassen" aria-label="Seite einpassen" on:click=fire("fitToPage")>"⤢"</button>
             <button id="status-fit-width" class="sb-btn" title="An Breite anpassen" aria-label="An Breite anpassen" on:click=fire("fitToWidth")>"⤡"</button>
             <button id="status-zoom-out" class="sb-btn" title="Verkleinern" aria-label="Verkleinern" on:click=fire("zoomOut")>"−"</button>
