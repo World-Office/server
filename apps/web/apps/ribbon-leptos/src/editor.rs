@@ -512,7 +512,7 @@ fn PageCanvas(page: usize, w: u32, h: u32, host: Host) -> impl IntoView {
                         .enumerate()
                         .collect::<Vec<_>>()
                 }
-                key=|(i, _)| *i
+                key=|(i, r)| (*i, rect_style(*r))
                 children=move |(_, r)| view! {
                     <div class="sel" style=rect_style(r)></div>
                 }
