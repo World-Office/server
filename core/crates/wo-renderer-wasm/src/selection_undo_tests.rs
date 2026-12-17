@@ -660,3 +660,126 @@ fn subscript_toggle_off_restores_baseline_run() {
             );
         }
     }
+    release_document(h).ok();
+}
+
+#[test]
+fn get_selected_text_keeps_inter_word_spaces() {
+    // Drag-select equivalent, engine level: anchor at 0, caret at paragraph end.
+    // A live drag over "alpha beta gamma delta epsilon" must copy the text WITH
+    // the spaces (2026-12-16 probe saw spaces vanish after beta/gamma/delta).
+    let h = fixture_doc(7252, &["alpha beta gamma delta epsilon"]);
+    let text = para_of_text(h);
+    let len = text.chars().count();
+    set_selection_anchor(h, 0, 0);
+    set_cursor(h, cursor_at(0, len));
+    let sel = get_selected_text(h).unwrap();
+    assert_eq!(
+        sel,
+        "alpha beta gamma delta epsilon",
+        "selection must include inter-word spaces"
+    );
+    release_document(h).ok();
+}
+
+#[test]
+fn odt_reopen_keeps_boundary_spaces() {
+    // The live file is a 3-span ODT ("alpha beta " | "gamma" | " delta epsilon").
+    // Live drag/Shift+End copies come back "alpha betagammadelta epsilon" — the two
+    // run-boundary spaces vanish. Reproduce the EXACT live open path: save the 3-run
+    // model to ODT, re-open via create_document(.., "odt"), and inspect the model text.
+    let make_para = || DocxParagraph {
+        fields: Vec::new(),
+        style_id: None,
+        properties: DocxParagraphProperties::default(),
+        runs: vec![
+            DocxRun { text: "alpha beta ".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
+            DocxRun { text: "gamma".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
+            DocxRun { text: " delta epsilon".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
+        ],
+        section_properties: None,
+        raw_ppr: None,
+        raw_flds: Vec::new(),
+    };
+    let h = 7254;
+    let mut body = DocxBody::default();
+    body.blocks.push(DocxBlock::Paragraph(make_para()));
+    let doc = OoxmlDocument {
+        format: wo_ooxml::model::OoxmlFormat::Unknown,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: None,
+        shared_strings: Vec::new(),
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: Vec::new(),
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+    DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(h, doc);
+    let odt_bytes = serialize_document_to_odt(h).unwrap();
+    release_document(h).ok();
+    // Re-open through the canonical ODT arm (the wasm boot / openFile path).
+    let h2 = create_document(&odt_bytes, "odt").unwrap();
+    let txt = para_of_text(h2);
+    assert_eq!(
+        txt,
+        "alpha beta gamma delta epsilon",
+        "ODT reopen must not trim run-boundary spaces (model had them before save)"
+    );
+    release_document(h2).ok();
+}
+
+fn para_of_text(h: u32) -> String {
+    body_of(h)
+        .paragraphs()
+        .first()
+        .map(|p| p.runs.iter().flat_map(|r| r.text.chars()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn multi_run_selection_keeps_boundary_spaces() {
+    // The live doc is THREE runs ("alpha beta " | "gamma" | " delta epsilon") — selection
+    // across the run boundaries must keep the spaces (2026-12-16: live Shift+End and drag
+    // copies came back "alpha betagammadelta epsilon").
+    let make_para = || DocxParagraph {
+        fields: Vec::new(),
+        style_id: None,
+        properties: DocxParagraphProperties::default(),
+        runs: vec![
+            DocxRun { text: "alpha beta ".to_string(), ..Default::default() },
+            DocxRun { text: "gamma".to_string(), ..Default::default() },
+            DocxRun { text: " delta epsilon".to_string(), ..Default::default() },
+        ],
+        section_properties: None,
+        raw_ppr: None,
+        raw_flds: Vec::new(),
+    };
+    let h = 7253;
+    let mut body = DocxBody::default();
+    body.blocks.push(DocxBlock::Paragraph(make_para()));
+    let doc = OoxmlDocument {
+        format: wo_ooxml::model::OoxmlFormat::Unknown,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: None,
+        shared_strings: Vec::new(),
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: Vec::new(),
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+    DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(h, doc);
+    set_cursor(h, CursorPos { page: 0, para: 0, line: 0, char_idx: 0, x: 0.0, y: 0.0 });
+    set_selection_anchor(h, 0, 0);
+    set_cursor(h, cursor_at(0, 30));
+    let sel = get_selected_text(h).unwrap();
+    assert_eq!(
+        sel,
+        "alpha beta gamma delta epsilon",
+        "selection across run boundaries must keep the spaces"
+    );
+    release_document(h).ok();
+}
