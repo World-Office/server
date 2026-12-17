@@ -25,6 +25,7 @@ pub mod chart_model;
 pub mod plugins;
 pub mod revisions;
 pub mod shapes;
+pub mod text_to_table;
 // The plugin registry + lifecycle lives OUTSIDE `ops/` at `src/plugins/`; the `#[path]`
 // alias wires it into this tree (the crate root is pre-wired only for the families). The
 // ribbon reads it straight as `wo_renderer_wasm::ops::plugin_registry`.
@@ -54,6 +55,7 @@ pub const FAMILIES: &[(&str, &[&str])] = &[
     ("shapes", shapes::OPS),
     ("chart", chart::OPS),
     ("plugins", plugins::OPS),
+    ("text_to_table", text_to_table::OPS),
 ];
 
 /// Does any family answer `op`?
@@ -75,6 +77,7 @@ pub fn dispatch(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         op if shapes::OPS.contains(&op) => shapes::apply(op, value, ctx),
         op if chart::OPS.contains(&op) => chart::apply(op, value, ctx),
         op if plugins::OPS.contains(&op) => plugins::apply(op, value, ctx),
+        op if text_to_table::OPS.contains(&op) => text_to_table::apply(op, value, ctx),
 
         _ => Err(format!("Unknown structure op: {}", op)),
     }

@@ -317,6 +317,14 @@ impl Doc {
         wo_renderer_wasm::apply_structure_op_with_value(self.0, op, value, s, o, m)
     }
 
+    /// The Convert Text to Table dialog's preview (ops::text_to_table): the table shape
+    /// `{"rows","cols","paragraphs"}` the `convert-text-to-table` op WOULD build from the
+    /// current selection with the dialog's JSON — the engine's own parser and plan, read
+    /// only. Its Err is the engine's reason the selection cannot convert.
+    pub fn text_to_table_shape(&self, json: &str) -> Result<String, String> {
+        wo_renderer_wasm::text_to_table_shape(self.0, json)
+    }
+
     // ── Editing: the canvas host's input path (same flow as the React CanvasEditor) ────────
 
     /// A navigation/edit key: arrows, Home/End, Enter, Backspace, Delete — and Ctrl+A/Z/Y/B/I/U,

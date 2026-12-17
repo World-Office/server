@@ -51,6 +51,7 @@ pub mod ruler;
 pub mod shapes;
 pub mod spell;
 pub mod structure;
+pub mod text_to_table;
 pub mod theme;
 pub mod toc;
 pub mod tools;
@@ -132,6 +133,7 @@ pub static MODULES: &[(&[&str], fn(&Cmd, &Ui) -> Option<Result<String, String>>)
     (spell::OWNED, spell::exec),
     (file::OWNED, file::exec),
     (cloud::OWNED, cloud::exec),
+    (text_to_table::OWNED, text_to_table::exec),
 ];
 
 /// First module whose OWNED lists the command wins — a lookup over [`MODULES`] in table order.
@@ -222,6 +224,7 @@ pub fn Panels(ui: Ui) -> impl IntoView {
         <spell::Panel ui/>
         <file::Panel ui/>
         <cloud::Panel ui/>
+        <text_to_table::Panel ui/>
         // The OO-equivalent surfaces (PARITY-CONTEXT-SIDEBAR): the document right-click menu
         // and the comments/stats sidebar, both fixed-position — DOM order is irrelevant.
         <context_menu::ContextMenu ui/>
@@ -297,6 +300,7 @@ mod tests {
             ("spell", spell::OWNED),
             ("file", file::OWNED),
             ("cloud", cloud::OWNED),
+            ("text_to_table", text_to_table::OWNED),
         ]
     }
 

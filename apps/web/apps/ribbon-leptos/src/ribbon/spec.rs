@@ -996,19 +996,37 @@ pub fn tabs() -> Vec<Tab> {
                     id: "table",
                     label: "Table",
                     when: None,
-                    controls: vec![Control {
-                        id: "insert-table",
-                        label: Some("Table"),
-                        tooltip: Some("Table"),
-                        when: None,
-                        kind: Kind::Button {
-                            command: "insertTable",
-                            icon: "Table2",
-                            shortcut: None,
-                            value: None,
-                            toggleable: false,
+                    controls: vec![
+                        Control {
+                            id: "insert-table",
+                            label: Some("Table"),
+                            tooltip: Some("Table"),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "insertTable",
+                                icon: "Table2",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
                         },
-                    }],
+                        // OO's Table ▾ menu item "Convert Text to Table" (TextToTableDialog),
+                        // the ledger's table.convert-text-to-table row: the dialog launcher
+                        // next to the picker, like the References tab's Caption ... launchers.
+                        Control {
+                            id: "convert-text-to-table",
+                            label: Some("Convert Text to Table ..."),
+                            tooltip: Some("Convert Text to Table ..."),
+                            when: None,
+                            kind: Kind::Button {
+                                command: "convertTextToTable",
+                                icon: "Settings",
+                                shortcut: None,
+                                value: None,
+                                toggleable: false,
+                            },
+                        },
+                    ],
                 },
                 Group {
                     id: "media",
