@@ -6,8 +6,9 @@
 //!
 //! The three ribbon controls are Buttons without a value, so:
 //! * `page-size` / `page-margins` open the panel below the toolbar — the choices are made there
-//!   (the engine lays out A4/A3/Letter/Legal only; an unknown name silently renders as A4, so
-//!   nothing outside [`SIZES`] is offered and nothing outside [`MARGINS`] is applied);
+//!   (the engine lays out every [`SIZES`] name — the four boot presets plus the nine OO
+//!   Size-menu presets; an unknown name silently renders as A4, so nothing outside
+//!   [`SIZES`] is offered and nothing outside [`MARGINS`] is applied);
 //! * `page-orientation` TOGGLES portrait ⇄ landscape directly (a two-value flip needs no panel).
 //!
 //! A choice made in the panel applies through the same [`exec_change`] path `exec` uses, so
@@ -42,10 +43,25 @@ use web_sys::Event;
 pub const OWNED: &[&str] = &["pageSize", "pageOrientation", "pageMargins", "marginsDialog", "sizeDialog"];
 
 /// Paper sizes the ENGINE actually lays out (`wo-renderer-wasm/src/layout.rs`
-/// `PAGE_SIZES_PT`): A4, A3, Letter, Legal — case-insensitive. There is NO A5 in the engine
-/// (an unknown name falls back to A4), so the panel offers none: a size the engine does not
-/// have is never faked.
-pub const SIZES: &[&str] = &["A4", "A3", "Letter", "Legal"];
+/// `PAGE_SIZES_PT` — case-insensitive): the four boot presets plus the nine OO Size-menu
+/// presets (page.a5 … page.super-b-a3, the probes' absence rows, wired X-PAGE-WIRE). An
+/// unknown name falls back to A4, so nothing outside this table is offered: a size the
+/// engine does not have is never faked.
+pub const SIZES: &[&str] = &[
+    "A4",
+    "A3",
+    "Letter",
+    "Legal",
+    "A5",
+    "B5",
+    "Envelope #10",
+    "Envelope DL",
+    "Tabloid",
+    "Tabloid Oversize",
+    "ROC 16K",
+    "Envelope Choukei 3",
+    "Super B/A3",
+];
 
 /// Orientations the engine accepts (`page_dimensions_pt`: anything else is portrait).
 pub const ORIENTATIONS: &[&str] = &["portrait", "landscape"];
@@ -60,12 +76,23 @@ pub const MARGINS: &[(&str, f32)] = &[
 
 /// The engine's paper table (`wo-renderer-wasm/src/layout.rs` `PAGE_SIZES_PT`, points) —
 /// the one ribbon-side copy, so a geometry record can be named back (`page_setup_for`)
-/// and the Size dialog's presets are the engine's own numbers.
+/// and the Size dialog's presets are the engine's own numbers. The nine OO presets carry
+/// their Word-canonical twips ÷ 20, so the geometry record persists exactly the `w:pgSz`
+/// twips Word/OO write for the name (the engine test pins the round trip).
 pub const SIZES_PT: &[(&str, f32, f32)] = &[
     ("A4", 595.0, 842.0),
     ("A3", 842.0, 1191.0),
     ("Letter", 612.0, 792.0),
     ("Legal", 612.0, 1008.0),
+    ("A5", 419.55, 595.3), // 8391 × 11906 tw (148 × 210 mm)
+    ("B5", 515.9, 728.5),  // 10318 × 14570 tw (182 × 257 mm)
+    ("Envelope #10", 297.0, 684.0), // 5940 × 13680 tw (4 1/8 × 9 1/2 in)
+    ("Envelope DL", 311.8, 623.6),  // 6236 × 12472 tw (110 × 220 mm)
+    ("Tabloid", 792.0, 1224.0),     // 15840 × 24480 tw (11 × 17 in)
+    ("Tabloid Oversize", 792.0, 1296.0), // 15840 × 25920 tw (11 × 18 in)
+    ("ROC 16K", 558.5, 779.55),     // 11170 × 15591 tw (197 × 273 mm)
+    ("Envelope Choukei 3", 340.15, 666.15), // 6803 × 13323 tw (120 × 235 mm)
+    ("Super B/A3", 936.0, 1368.0),  // 18720 × 27360 tw (13 × 19 in)
 ];
 
 /// The legacy [`crate::ribbon::engine::PageSetup`] a geometry record corresponds to: the
@@ -634,6 +661,13 @@ fn size_body(_ui: Ui) -> AnyView {
     let preset = sig(&S_PRESET);
     let width = sig(&S_WIDTH);
     let height = sig(&S_HEIGHT);
+    // The presets ARE the engine's paper table (one truth with the panel's buttons) — a
+    // hand-written list here would drift from it.
+    let preset_options: Vec<(&'static str, &'static str)> = SIZES_PT
+        .iter()
+        .map(|(n, _, _)| (*n, *n))
+        .chain(std::iter::once(("custom", "Custom")))
+        .collect();
     let on_width = move |e: web_sys::Event| {
         width.set(event_target_value(&e));
         rematch_preset(&preset, &width, &height);
@@ -651,19 +685,7 @@ fn size_body(_ui: Ui) -> AnyView {
     view! {
         <style>{DIALOG_CSS}</style>
         <div class="dlg-row">
-            {select_field(
-                "size-preset",
-                "Preset",
-                preset,
-                &[
-                    ("A4", "A4"),
-                    ("A3", "A3"),
-                    ("Letter", "Letter"),
-                    ("Legal", "Legal"),
-                    ("custom", "Custom"),
-                ],
-                on_preset,
-            )}
+            {select_field("size-preset", "Preset", preset, &preset_options, on_preset)}
         </div>
         <div class="dlg-row">
             <label for="size-width">"Width"</label>
@@ -905,10 +927,50 @@ mod tests {
         assert_eq!(size_named("A3"), Some("A3"));
         assert_eq!(size_named("letter"), Some("Letter"));
         assert_eq!(size_named("LEGAL"), Some("Legal"));
-        assert_eq!(size_named("A5"), None, "the engine has no A5");
-        assert_eq!(size_named("B5"), None);
+        // The nine OO Size-menu presets (page.a5 … page.super-b-a3) ARE engine names now —
+        // wired X-PAGE-WIRE — offered under the exact captions OO's menu uses.
+        for name in SIZES {
+            assert_eq!(size_named(name), Some(*name), "every SIZES entry resolves");
+        }
+        assert_eq!(size_named("A5"), Some("A5"));
+        assert_eq!(size_named("b5"), Some("B5"));
+        assert_eq!(size_named("Envelope #10"), Some("Envelope #10"));
+        assert_eq!(size_named("super b/a3"), Some("Super B/A3"));
+        // Names OUTSIDE the engine table still do not pass.
         assert_eq!(size_named(""), None);
         assert_eq!(size_named("A41"), None);
+        assert_eq!(size_named("C9"), None);
+    }
+
+    /// SIZES and SIZES_PT are one list: the panel's buttons and the Size dialog's presets
+    /// cannot drift apart (the dialog's options are built FROM SIZES_PT).
+    #[test]
+    fn sizes_and_sizes_pt_are_one_table() {
+        assert_eq!(SIZES.len(), SIZES_PT.len());
+        for (name, (pt_name, _, _)) in SIZES.iter().zip(SIZES_PT.iter()) {
+            assert_eq!(name, pt_name);
+        }
+        // Every pt pair re-derives Word's canonical twips (×20, round — the engine
+        // persists exactly these via set_page_geometry_for_size).
+        const TWIPS: &[(&str, i32, i32)] = &[
+            ("A5", 8391, 11906),
+            ("B5", 10318, 14570),
+            ("Envelope #10", 5940, 13680),
+            ("Envelope DL", 6236, 12472),
+            ("Tabloid", 15840, 24480),
+            ("Tabloid Oversize", 15840, 25920),
+            ("ROC 16K", 11170, 15591),
+            ("Envelope Choukei 3", 6803, 13323),
+            ("Super B/A3", 18720, 27360),
+        ];
+        for (name, w_tw, h_tw) in TWIPS {
+            let (_, w, h) = SIZES_PT
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} must be in SIZES_PT"));
+            assert_eq!(((w * 20.0).round() as i32, (h * 20.0).round() as i32), (*w_tw, *h_tw),
+                "{name}: points must re-derive Word's canonical twips");
+        }
     }
 
     #[test]
@@ -1037,13 +1099,22 @@ mod host_tests {
             "Letter replaces A4 on the canvas"
         );
         assert_eq!(Doc::from_handle(h).page_setup().size, "Letter");
-        // An unknown size is NOT silently applied as A4 — it opens the panel instead (unmounted
-        // under `cargo test`, so an Err) and nothing changes.
+        // One of the wired OO presets applies for real too: A5 (419.55 × 595.3 pt) is
+        // 559×794 at 96 dpi (round) — the probe's page.a5 row.
         let out = exec(&cmd("pageSize", Some("A5")), &ui).expect("owned");
-        assert!(out.is_err(), "A5 opens the panel — never a fake apply");
+        assert_eq!(out.as_ref().unwrap(), "pageSize ok (A5)");
         assert_eq!(
             canvas(&ui),
-            vec![(816, 1056)],
+            vec![(559, 794)],
+            "A5 replaces Letter on the canvas"
+        );
+        // An unknown size is NOT silently applied as A4 — it opens the panel instead (unmounted
+        // under `cargo test`, so an Err) and nothing changes.
+        let out = exec(&cmd("pageSize", Some("C9")), &ui).expect("owned");
+        assert!(out.is_err(), "an unknown size opens the panel — never a fake apply");
+        assert_eq!(
+            canvas(&ui),
+            vec![(559, 794)],
             "canvas unchanged by an unknown size"
         );
     }

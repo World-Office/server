@@ -53,6 +53,8 @@
     align-items: center;
     gap: 6px;
     margin: 6px 0;
+    /* Thirteen size presets wrap (the OO Size menu's full list) — the panel is 340 px. */
+    flex-wrap: wrap;
 }
 .ps-label {
     flex: 0 0 76px;

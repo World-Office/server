@@ -1,0 +1,401 @@
+{
+ "via": "wo-page-wire wire phase (local build)",
+ "build": {
+  "head": "v1.0.0-379-g14e46a1db",
+  "wasm_bytes": 7803719,
+  "js_bytes": 188978
+ },
+ "panel_sizes": [
+  "A4",
+  "A3",
+  "Letter",
+  "Legal",
+  "A5",
+  "B5",
+  "Envelope #10",
+  "Envelope DL",
+  "Tabloid",
+  "Tabloid Oversize",
+  "ROC 16K",
+  "Envelope Choukei 3",
+  "Super B/A3"
+ ],
+ "dialog_presets": [
+  "A4",
+  "A3",
+  "Letter",
+  "Legal",
+  "A5",
+  "B5",
+  "Envelope #10",
+  "Envelope DL",
+  "Tabloid",
+  "Tabloid Oversize",
+  "ROC 16K",
+  "Envelope Choukei 3",
+  "Super B/A3",
+  "custom"
+ ],
+ "rows": {
+  "page.a5": [
+   {
+    "preset": "A5",
+    "key": "page.a5",
+    "from": {
+     "b": 72,
+     "h": 792,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 612
+    },
+    "baselineBytes": 23104,
+    "statusBefore": "ready",
+    "panelOpened": true,
+    "panelSizeButtons": [
+     "A4",
+     "A3",
+     "Letter",
+     "Legal",
+     "A5",
+     "B5",
+     "Envelope #10",
+     "Envelope DL",
+     "Tabloid",
+     "Tabloid Oversize",
+     "ROC 16K",
+     "Envelope Choukei 3",
+     "Super B/A3"
+    ],
+    "status": "pageSize ok (A5)",
+    "geometry": {
+     "b": 72,
+     "h": 595.3,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 419.55
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 559,
+     "h": 794
+    }
+   }
+  ],
+  "page.b5": [
+   {
+    "preset": "B5",
+    "key": "page.b5",
+    "from": {
+     "b": 72,
+     "h": 595.3,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 419.55
+    },
+    "baselineBytes": 23125,
+    "statusBefore": "pageSize ok (A5)",
+    "panelOpened": true,
+    "status": "pageSize ok (B5)",
+    "geometry": {
+     "b": 72,
+     "h": 728.5,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 515.9
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 688,
+     "h": 971
+    }
+   }
+  ],
+  "page.envelope-10": [
+   {
+    "preset": "Envelope #10",
+    "key": "page.envelope-10",
+    "from": {
+     "b": 72,
+     "h": 728.5,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 515.9
+    },
+    "baselineBytes": 23126,
+    "statusBefore": "pageSize ok (B5)",
+    "panelOpened": true,
+    "status": "pageSize ok (Envelope #10)",
+    "geometry": {
+     "b": 72,
+     "h": 684,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 297
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 396,
+     "h": 912
+    }
+   }
+  ],
+  "page.envelope-dl": [
+   {
+    "preset": "Envelope DL",
+    "key": "page.envelope-dl",
+    "from": {
+     "b": 72,
+     "h": 684,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 297
+    },
+    "baselineBytes": 23125,
+    "statusBefore": "pageSize ok (Envelope #10)",
+    "panelOpened": true,
+    "status": "pageSize ok (Envelope DL)",
+    "geometry": {
+     "b": 72,
+     "h": 623.6,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 311.8
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 416,
+     "h": 831
+    }
+   }
+  ],
+  "page.tabloid": [
+   {
+    "preset": "Tabloid",
+    "key": "page.tabloid",
+    "from": {
+     "b": 72,
+     "h": 623.6,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 311.8
+    },
+    "baselineBytes": 23125,
+    "statusBefore": "pageSize ok (Envelope DL)",
+    "panelOpened": true,
+    "status": "pageSize ok (Tabloid)",
+    "geometry": {
+     "b": 72,
+     "h": 1224,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 792
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 1056,
+     "h": 1632
+    }
+   }
+  ],
+  "page.tabloid-oversize": [
+   {
+    "preset": "Tabloid Oversize",
+    "key": "page.tabloid-oversize",
+    "from": {
+     "b": 72,
+     "h": 1224,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 792
+    },
+    "baselineBytes": 23126,
+    "statusBefore": "pageSize ok (Tabloid)",
+    "panelOpened": true,
+    "status": "pageSize ok (Tabloid Oversize)",
+    "geometry": {
+     "b": 72,
+     "h": 1296,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 792
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 1056,
+     "h": 1728
+    }
+   }
+  ],
+  "page.roc-16k": [
+   {
+    "preset": "ROC 16K",
+    "key": "page.roc-16k",
+    "from": {
+     "b": 72,
+     "h": 1296,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 792
+    },
+    "baselineBytes": 23126,
+    "statusBefore": "pageSize ok (Tabloid Oversize)",
+    "panelOpened": true,
+    "status": "pageSize ok (ROC 16K)",
+    "geometry": {
+     "b": 72,
+     "h": 779.55,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 558.5
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 745,
+     "h": 1039
+    }
+   }
+  ],
+  "page.envelope-choukei-3": [
+   {
+    "preset": "Envelope Choukei 3",
+    "key": "page.envelope-choukei-3",
+    "from": {
+     "b": 72,
+     "h": 779.55,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 558.5
+    },
+    "baselineBytes": 23126,
+    "statusBefore": "pageSize ok (ROC 16K)",
+    "panelOpened": true,
+    "status": "pageSize ok (Envelope Choukei 3)",
+    "geometry": {
+     "b": 72,
+     "h": 666.15,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 340.15
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 454,
+     "h": 888
+    }
+   }
+  ],
+  "page.super-b-a3": [
+   {
+    "preset": "Super B/A3",
+    "key": "page.super-b-a3",
+    "from": {
+     "b": 72,
+     "h": 666.15,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 340.15
+    },
+    "baselineBytes": 23125,
+    "statusBefore": "pageSize ok (Envelope Choukei 3)",
+    "panelOpened": true,
+    "status": "pageSize ok (Super B/A3)",
+    "geometry": {
+     "b": 72,
+     "h": 1368,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 936
+    },
+    "mutated": true,
+    "canvas": {
+     "w": 1248,
+     "h": 1824
+    }
+   }
+  ],
+  "page.custom-page-size": [
+   {
+    "preset": "Size dialog (Tabloid via #size-preset)",
+    "key": "page.custom-page-size",
+    "dialogPresetOptions": [
+     "A4",
+     "A3",
+     "Letter",
+     "Legal",
+     "A5",
+     "B5",
+     "Envelope #10",
+     "Envelope DL",
+     "Tabloid",
+     "Tabloid Oversize",
+     "ROC 16K",
+     "Envelope Choukei 3",
+     "Super B/A3",
+     "custom"
+    ],
+    "widthCm": "27.94",
+    "heightCm": "43.18",
+    "status": "sizeDialog ok (792 × 1224 pt)",
+    "geometry": {
+     "b": 72,
+     "h": 1224,
+     "l": 72,
+     "orient": "portrait",
+     "r": 72,
+     "t": 72,
+     "w": 792
+    },
+    "mutated": true
+   }
+  ]
+ },
+ "restore": {
+  "geometry": {
+   "b": 72,
+   "h": 792,
+   "l": 72,
+   "orient": "portrait",
+   "r": 72,
+   "t": 72,
+   "w": 612
+  },
+  "backToBaseline": true
+ },
+ "page_errors": []
+}

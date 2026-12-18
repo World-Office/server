@@ -72,11 +72,25 @@ use wo_renderer::color::Color;
 use wo_renderer::fonts::FontLibrary;
 
 /// Page dimensions for common paper sizes (in points).
+/// Paper sizes the engine lays out by NAME (`page_size_dimensions_pt`; case-insensitive,
+/// an unknown name falls back to A4): the four boot presets plus the nine OO Size-menu
+/// presets the ledger carries (page.a5 … page.super-b-a3), each at its Word-canonical
+/// twips ÷ 20 — the same twips Word/OO write for the name, so `pt_to_twips` (×20, round)
+/// re-derives them exactly (see the `page_size_table_matches_word_twips` test).
 const PAGE_SIZES_PT: &[(&str, f32, f32)] = &[
     ("A4", 595.0, 842.0),
     ("A3", 842.0, 1191.0),
     ("Letter", 612.0, 792.0),
     ("Legal", 612.0, 1008.0),
+    ("A5", 419.55, 595.3), // 8391 × 11906 tw (148 × 210 mm)
+    ("B5", 515.9, 728.5),  // 10318 × 14570 tw (182 × 257 mm)
+    ("Envelope #10", 297.0, 684.0), // 5940 × 13680 tw (4 1/8 × 9 1/2 in)
+    ("Envelope DL", 311.8, 623.6),  // 6236 × 12472 tw (110 × 220 mm)
+    ("Tabloid", 792.0, 1224.0),     // 15840 × 24480 tw (11 × 17 in)
+    ("Tabloid Oversize", 792.0, 1296.0), // 15840 × 25920 tw (11 × 18 in)
+    ("ROC 16K", 558.5, 779.55),     // 11170 × 15591 tw (197 × 273 mm)
+    ("Envelope Choukei 3", 340.15, 666.15), // 6803 × 13323 tw (120 × 235 mm)
+    ("Super B/A3", 936.0, 1368.0),  // 18720 × 27360 tw (13 × 19 in)
 ];
 
 /// A per-document page-geometry record (points): the page box AND the four margins,
@@ -3701,6 +3715,39 @@ mod tests {
             (612.0, 792.0)
         );
     }
+
+    /// The nine OO Size-menu presets the paper table carries (page.a5 … page.super-b-a3):
+    /// each name resolves, and its points are Word's canonical twips ÷ 20 EXACTLY —
+    /// `pt_to_twips` (×20, round) must re-derive the twips Word/OO write for the name, or
+    /// the persisted `w:pgSz` would not be the document's canonical one (the ribbon's
+    /// geometry record and the sectPr are one truth).
+    #[test]
+    fn page_size_table_matches_word_twips() {
+        // name → (w_tw, h_tw), Word's canonical `w:pgSz` values.
+        const TWIPS: &[(&str, i32, i32)] = &[
+            ("A5", 8391, 11906),
+            ("B5", 10318, 14570),
+            ("Envelope #10", 5940, 13680),
+            ("Envelope DL", 6236, 12472),
+            ("Tabloid", 15840, 24480),
+            ("Tabloid Oversize", 15840, 25920),
+            ("ROC 16K", 11170, 15591),
+            ("Envelope Choukei 3", 6803, 13323),
+            ("Super B/A3", 18720, 27360),
+        ];
+        for (name, w_tw, h_tw) in TWIPS {
+            let (w, h) = page_size_dimensions_pt(name, "portrait");
+            assert_eq!(
+                (crate::pt_to_twips(w), crate::pt_to_twips(h)),
+                (*w_tw, *h_tw),
+                "{name}: the table's points must re-derive Word's twips"
+            );
+        }
+        // An unknown name still falls back to A4 — the fallback the dialogs' custom
+        // fields rely on being honest about.
+        assert_eq!(page_size_dimensions_pt("C9", "portrait"), (595.0, 842.0));
+    }
+
 
     #[test]
     fn test_measure_text() {

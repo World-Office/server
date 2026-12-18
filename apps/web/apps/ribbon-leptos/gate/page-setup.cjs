@@ -2,12 +2,13 @@
 // pageMargins) wired through the host. The gate judges the CANVAS (the pages container sizes
 // from the layout), the panel DOM and the #status text — not claims.
 //
-// Sizes: the engine lays out A4/A3/Letter/Legal ONLY (wo-renderer-wasm `PAGE_SIZES_PT`; an
-// unknown name silently renders as A4), so the "select a smaller page" check uses Letter
-// (1056 px < A4's 1123 px) instead of a fake A5 — and the panel must NOT offer A5.
-// Margins: the engine applies the page margin to the text block's top offset (content_y) and
-// the wrap width, NOT to the line x (body text starts at the paragraph indent) — so the
-// honest margin proof is the first line moving DOWN exactly one inch (96 px at 96 dpi).
+// Sizes: the engine lays out every `PAGE_SIZES_PT` name — the four boot presets plus the
+// nine OO Size-menu presets wired X-PAGE-WIRE (A5, B5, Envelope #10/DL/Choukei 3, Tabloid,
+// Tabloid Oversize, ROC 16K, Super B/A3; an unknown name still silently renders as A4, so
+// the panel offers EXACTLY those thirteen and nothing else). Margins: the engine applies
+// the page margin to the text block's top offset (content_y) and the wrap width, NOT to
+// the line x (body text starts at the paragraph indent) — so the honest margin proof is
+// the first line moving DOWN exactly one inch (96 px at 96 dpi).
 const { chromium } = require('@playwright/test');
 const url = process.argv[2];
 
@@ -72,11 +73,17 @@ const log = (m) => {
   await expectStatus('page-size click opens the panel', 'pick a page size');
   await check('panel is open', (await panelOpen()) === true);
   await check('panel visible (display block)', (await panelDisplay()) === 'block');
-  await check('panel offers 4 sizes', (await page.locator('#ops-page-setup [data-size]').count()) === 4);
+  await check(`panel offers ${13} sizes (the engine's full paper table)`,
+    (await page.locator('#ops-page-setup [data-size]').count()) === 13);
   await check('panel offers 2 orientations', (await page.locator('#ops-page-setup [data-orient]').count()) === 2);
   await check('panel offers 4 margin presets', (await page.locator('#ops-page-setup [data-margin]').count()) === 4);
-  await check('panel does NOT offer A5 (the engine has no A5)',
-    (await page.locator('#ops-page-setup [data-size="A5"]').count()) === 0);
+  for (const s of ['A5', 'B5', 'Envelope #10', 'Envelope DL', 'Tabloid', 'Tabloid Oversize',
+    'ROC 16K', 'Envelope Choukei 3', 'Super B/A3']) {
+    await check(`panel offers ${s} (the wired OO preset)`,
+      (await page.locator(`#ops-page-setup [data-size="${s}"]`).count()) === 1);
+  }
+  await check('panel does NOT offer an unknown size (C9)',
+    (await page.locator('#ops-page-setup [data-size="C9"]').count()) === 0);
 
   await page.click('#ops-page-setup [data-size="Letter"]');
   await page.waitForTimeout(150);
@@ -84,6 +91,21 @@ const log = (m) => {
   cv = await canvas();
   await check('Letter canvas is 816×1056', cv.w === 816 && cv.h === 1056, `${cv.w}×${cv.h}`);
   await check('Letter is SHORTER than A4 (1056 < 1123)', cv.h < 1123, `h=${cv.h}`);
+
+  // A wired OO preset through the SAME panel path: A5 = 419.55 × 595.3 pt → 559×794 px.
+  await page.click('#ops-page-setup [data-size="A5"]');
+  await page.waitForTimeout(150);
+  await expectStatus('selecting A5 says pageSize ok (A5)', 'pageSize ok (A5)');
+  cv = await canvas();
+  await check('A5 canvas is 559×794 (Word\'s canonical twips ÷ 20)', cv.w === 559 && cv.h === 794,
+    `${cv.w}×${cv.h}`);
+  await check('A5 is SMALLER than A4 (794 < 1123)', cv.h < 1123, `h=${cv.h}`);
+  // An envelope too — Envelope DL (110 × 220 mm = 311.8 × 623.6 pt → 416×831 px).
+  await page.click('#ops-page-setup [data-size="Envelope DL"]');
+  await page.waitForTimeout(150);
+  await expectStatus('selecting Envelope DL says pageSize ok (Envelope DL)', 'pageSize ok (Envelope DL)');
+  cv = await canvas();
+  await check('Envelope DL canvas is 416×831', cv.w === 416 && cv.h === 831, `${cv.w}×${cv.h}`);
 
   await page.click('#ops-page-setup [data-size="A3"]');
   await page.waitForTimeout(150);
