@@ -195,6 +195,12 @@ impl Host {
         true
     }
 
+    /// The Chart Design tab's context (X-CHART-WIRE): the click gesture's answer — a chart
+    /// hit selects the chart (the tab appears), any other click clears it (the tab is gone).
+    fn set_chart_selected(self, on: bool) {
+        crate::set_chart_selected(on);
+    }
+
     /// Keydown: the OO shortcut table first (a bound combo is its button's command on the bus),
     /// then navigation/edit keys and engine Ctrl combos only. Printable characters are NOT
     /// handled here — the browser types them into the textarea and `input` delivers them, which
@@ -310,9 +316,47 @@ impl Host {
         )
     }
 
+    /// Whether any chart is selected in a layout JSON (the engine's per-page `charts` entries
+    /// — X-CHART-WIRE): the click gesture's answer, read from the repaint the gesture
+    /// returned.
+    fn chart_selected_in(layout: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(layout)
+            .ok()
+            .and_then(|v| {
+                v.as_array().map(|pages| {
+                    pages.iter().any(|p| {
+                        p["charts"]
+                            .as_array()
+                            .map(|cs| cs.iter().any(|c| c["selected"].as_bool().unwrap_or(false)))
+                            .unwrap_or(false)
+                    })
+                })
+            })
+            .unwrap_or(false)
+    }
+
     fn click(self, page: usize, e: &MouseEvent, c: &HtmlCanvasElement) {
         let (x, y) = Self::page_xy(e, c);
         let d = Doc::from_handle(self.doc);
+        // The chart click gesture (X-CHART-WIRE): a hit on a chart's painted rect selects the
+        // chart — the repaint carries its selection ring — and the Chart Design tab's
+        // `chartSelected` context flips on. A miss clears the selection (the context flips
+        // off when it was on) and falls through to the text-caret path, like Word's click on
+        // empty canvas.
+        match d.select_chart(x, y) {
+            Some(layout) => {
+                self.view.refresh(&self.pressed, &d, &layout);
+                let selected = Self::chart_selected_in(&layout);
+                self.set_chart_selected(selected);
+                self.status.set(if selected {
+                    "chart selected".to_string()
+                } else {
+                    "chart deselected".to_string()
+                });
+                return;
+            }
+            None => self.set_chart_selected(false),
+        }
         // The select tool is armed: hit-test the shapes (the engine's draw-select op
         // paints the selection ring in the next layout) — the text caret stays put. The
         // op succeeds on a miss too (it clears the selection), so the answer is read from

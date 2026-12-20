@@ -195,6 +195,14 @@ pub fn render_3d(
         canvas.restore();
         return Ok(());
     }
+    // No room for the plot (a degenerate rect — a chart shrunk below its own title +
+    // legend chrome): nothing to project, and drawing nothing is the honest render. The
+    // plot math below clamps column heights against `inner.height` — a negative inner
+    // would panic the clamp, so this guard is the render's contract for tiny rects.
+    if inner.width <= 1.0 || inner.height <= 1.0 {
+        canvas.restore();
+        return Ok(());
+    }
     let max_value = find_max_value(chart);
     if max_value <= 0.0 {
         canvas.restore();
@@ -267,6 +275,14 @@ pub fn render(chart: &Chart, canvas: &mut Canvas, rect: Rect) -> Result<(), Char
     canvas.fill_rect(rect.x, rect.y, rect.width, rect.height);
     let inner_rect = calculate_inner_rect(chart, rect);
     render_title(chart, canvas, rect)?;
+    // No room for the plot (a degenerate rect — a chart shrunk below its own title +
+    // legend chrome): the title is drawn, the plot is not. The plot math clamps bar /
+    // column extents against `inner_rect.width` / `height` — a negative inner would
+    // panic the clamp, so this guard is the render's contract for tiny rects.
+    if inner_rect.width <= 1.0 || inner_rect.height <= 1.0 {
+        canvas.restore();
+        return Ok(());
+    }
     render_axes(chart, canvas, inner_rect)?;
     render_gridlines(chart, canvas, inner_rect)?;
     match chart.kind {

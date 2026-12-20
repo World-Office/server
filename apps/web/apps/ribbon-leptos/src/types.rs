@@ -24,6 +24,7 @@ impl Cond {
                 "darkDocument" => ctx.dark_document.unwrap_or(*default),
                 "differentFirstPage" => ctx.different_first_page.unwrap_or(*default),
                 "differentOddEven" => ctx.different_odd_even.unwrap_or(*default),
+                "chartSelected" => ctx.chart_selected,
                 _ => false,
             },
         }
@@ -48,6 +49,12 @@ pub struct RibbonContext {
     pub dark_document: Option<bool>,
     pub different_first_page: Option<bool>,
     pub different_odd_even: Option<bool>,
+    /// True while a chart is the selected object (X-CHART-WIRE): the canvas click gesture
+    /// (`select_chart_at` — the hit on the chart's painted rect) sets it, any other click
+    /// clears it. The Chart Design tab is the chart's contextual tab — its spec
+    /// (`when: ctx.chartSelected`) shows it for exactly that state, as OO's golden tabbar
+    /// does.
+    pub chart_selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +181,22 @@ mod tests {
             .eval(&on),
             "unknown field is falsy, never panics"
         );
+        // chartSelected (X-CHART-WIRE): the chart click gesture's context — the Chart Design
+        // tab's `when`. A required bool like isEditMode (the default must not apply).
+        let chart = RibbonContext {
+            chart_selected: true,
+            ..Default::default()
+        };
+        assert!(Cond::Ctx {
+            field: "chartSelected",
+            default: false
+        }
+        .eval(&chart));
+        assert!(!Cond::Ctx {
+            field: "chartSelected",
+            default: false
+        }
+        .eval(&off));
     }
 
     #[test]

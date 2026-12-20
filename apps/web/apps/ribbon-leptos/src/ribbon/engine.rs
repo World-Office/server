@@ -370,6 +370,19 @@ impl Doc {
         self.structure_value("draw-select", &value).ok()
     }
 
+    /// The chart click gesture (X-CHART-WIRE): the engine's `select_chart_at` hit-test — the
+    /// chart whose painted rect holds the page point becomes the only selected chart; a miss
+    /// clears the selection, like Word's click on empty canvas. `None` when nothing changed
+    /// (a miss on an unselected chart): the caller keeps its text-caret path and the
+    /// `chartSelected` context stays false. `Some(layout)` is the repaint — its per-page
+    /// `charts` entries carry the new `selected` flags.
+    pub fn select_chart(&self, x: f32, y: f32) -> Option<String> {
+        let (s, o, m) = self.page();
+        wo_renderer_wasm::select_chart_at(self.0, x, y, s, o, m)
+            .ok()
+            .flatten()
+    }
+
     pub fn caret_xy(&self) -> Option<(f32, f32)> {
         serde_json::from_str::<Caret>(&wo_renderer_wasm::get_cursor_position(self.0))
             .ok()

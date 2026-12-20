@@ -207,6 +207,53 @@ mod tests {
         );
     }
 
+    /// THE FLIP (X-CHART-WIRE): the canvas click gesture sets `chartSelected` — the Chart
+    /// Design tab appears exactly as OO's golden tabbar shows Diagrammdesign — and any other
+    /// click clears it, so the tab is gone again. `visible_tabs_for`'s rule (lib.rs) is the
+    /// spec filtered on each tab's `when`; this pins both directions through it.
+    #[test]
+    fn a_chart_click_flips_the_chart_design_tab_on_and_off() {
+        let tab_ids = |c: RibbonContext| -> Vec<&'static str> {
+            spec::tabs()
+                .into_iter()
+                .filter(|t| t.when.is_none_or(|w| w.eval(&c)))
+                .map(|t| t.id)
+                .collect()
+        };
+        let editing = RibbonContext {
+            is_edit_mode: true,
+            ..Default::default()
+        };
+        assert!(
+            !tab_ids(editing).contains(&"chart-design"),
+            "no chart selected: no Chart Design tab"
+        );
+        let with_chart = RibbonContext {
+            chart_selected: true,
+            ..editing
+        };
+        let tabs = tab_ids(with_chart);
+        assert!(
+            tabs.contains(&"chart-design"),
+            "a chart click selects the chart: Chart Design appears — {tabs:?}"
+        );
+        // And the tab carries the Chart Design controls (the gallery, the data, the layout).
+        let chart = spec::tabs()
+            .into_iter()
+            .find(|t| t.id == "chart-design")
+            .expect("chart-design stays in the spec");
+        let n_controls: usize = chart.groups.iter().map(|g| g.controls.len()).sum();
+        assert!(
+            n_controls >= 10,
+            "the Chart Design tab is the specced surface, not a stub: {n_controls} controls"
+        );
+        // The deselect clears it again.
+        assert!(
+            !tab_ids(editing).contains(&"chart-design"),
+            "a click elsewhere deselects: Chart Design is gone again"
+        );
+    }
+
     /// The capture's chrome filter, verbatim alternatives from wo-local-capture.cjs
     /// (lowercased): `^(Back|Save|Download As|Print|Protect|Info|Help|S)` — written for the
     /// OLD vanilla app's toolbar, but it filters THIS capture too, and any label starting

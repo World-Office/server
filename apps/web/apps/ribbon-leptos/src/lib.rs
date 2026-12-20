@@ -487,6 +487,28 @@ pub fn woSetEditMode(on: bool) {
     set_edit_mode(on);
 }
 
+/// Flip chart selection — from the editor's click gesture (editor.rs, the engine's
+/// `select_chart_at`) and from the host hook alike.
+pub(crate) fn set_chart_selected(on: bool) {
+    CTX.with(|c| {
+        if let Some(ctx) = c.borrow().as_ref() {
+            // Only a real flip re-renders: every plain text click lands here.
+            if ctx.try_get_untracked().map(|c| c.chart_selected) != Some(on) {
+                ctx.update(|c| c.chart_selected = on);
+            }
+        }
+    });
+}
+
+/// Host hook: flip chart selection (X-CHART-WIRE). Shows the Chart Design tab — the chart's
+/// contextual tab (`when: ctx.chartSelected`) — while a chart is selected; hides it again on
+/// the deselect (any click that is not on the chart).
+#[allow(non_snake_case)]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn woSetChartSelected(on: bool) {
+    set_chart_selected(on);
+}
+
 /// Lines in a layout JSON document ({pages:[{paragraphs:[{lines:[…]}]}]}) — `woProbe("lines")`.
 fn line_count(layout_json: &str) -> Option<usize> {
     let v = serde_json::from_str::<serde_json::Value>(layout_json).ok()?;
