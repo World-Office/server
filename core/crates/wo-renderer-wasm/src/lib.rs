@@ -1916,7 +1916,7 @@ pub fn select_chart_at(
         ranged,
     };
     let changed = ops::chart::select_chart(&mut ctx, hit);
-    drop(ctx);
+    // `ctx` borrows `body` — out of scope here, so the store below sees the mutated body.
     if !changed {
         return Ok(None);
     }
