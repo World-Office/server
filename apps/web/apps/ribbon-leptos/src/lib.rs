@@ -611,6 +611,12 @@ pub fn start() {
             &"woSetEditMode".into(),
             &wasm_bindgen::closure::Closure::<dyn Fn(bool)>::new(woSetEditMode).into_js_value(),
         );
+        let _ = js_sys::Reflect::set(
+            &w,
+            &"woSetChartSelected".into(),
+            &wasm_bindgen::closure::Closure::<dyn Fn(bool)>::new(woSetChartSelected)
+                .into_js_value(),
+        );
     }
     // The document to boot: `?doc=<url>` raw bytes first (the static-serve gates' contract,
     // unchanged), else `?doc_id=<id>` — the DOCserver document, fetched via the docclient.
