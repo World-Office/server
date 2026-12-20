@@ -1404,6 +1404,7 @@ impl DocxBody {
             unmanaged_parts: Vec::new(),
             settings: None,
             shapes: Vec::new(),
+            charts: Vec::new(),
         }
     }
 

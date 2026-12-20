@@ -36,7 +36,9 @@
 //! Every op but `insert-chart` needs the document's chart — without one they answer the
 //! honest "insert a chart first" (never the op name first). Parsing a document's existing
 //! `<c:chart>` into the carrier is a follow-up (a loaded document starts with no chart).
-use super::chart_model::ChartModel;
+use super::chart_model::{
+    ChartAdvanced, ChartModel, ChartRotation, ChartSeries, ChartType, ChartWrapping,
+};
 use super::OpCtx;
 
 /// The op names this family answers through [`super::dispatch`].
@@ -116,6 +118,278 @@ fn insert_chart(title: &str, ctx: &mut OpCtx) -> Result<(), String> {
 /// The honest refusal every non-insert op shares — never the op name first.
 fn no_chart() -> String {
     "insert a chart first (insert-chart) — the document has no current chart".into()
+}
+
+/// `chart-type <type>`: the gallery — column, bar, line, pie, area, scatter or combo.
+fn set_chart_type(name: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let ty = ChartType::parse(name).ok_or_else(|| {
+        "name the chart type from the gallery: column, bar, line, pie, area, scatter or combo"
+            .to_string()
+    })?;
+    chart.chart_type = ty;
+    Ok(())
+}
+
+/// `chart-elements <set>`: the elements dropdown. `none` hides everything, `all` shows every
+/// element, otherwise each token names an element (`title legend axes data-labels`), with an
+/// optional `=off` suffix to hide just that one.
+fn set_chart_elements(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Err(
+            "which elements? (title, legend, axes, data-labels; `none` or `all` to set every one)"
+                .into(),
+        );
+    }
+    if tokens == ["none"] {
+        chart.elements.title = false;
+        chart.elements.legend = false;
+        chart.elements.axes = false;
+        chart.elements.data_labels = false;
+        return Ok(());
+    }
+    if tokens == ["all"] {
+        chart.elements.title = true;
+        chart.elements.legend = true;
+        chart.elements.axes = true;
+        chart.elements.data_labels = true;
+        return Ok(());
+    }
+    for token in tokens {
+        let (name, on) = match token.split_once('=') {
+            Some((n, "off")) => (n, false),
+            Some((n, "on")) => (n, true),
+            Some(_) => {
+                return Err(format!(
+                    "`{token}` is not an element state — write `name`, `name=on` or `name=off`"
+                ))
+            }
+            None => (token, true),
+        };
+        if chart.elements.set(name, on).is_none() {
+            return Err(format!(
+                "no chart element named `{name}` (the elements are {})",
+                super::chart_model::ChartElements::NAMES.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse `value` as a CSV data table: row 1 heads the categories (its first cell — the corner
+/// header — is ignored), every later row is `name, v1, v2, …` with one value per category.
+fn parse_data_table(value: &str) -> Result<(Vec<String>, Vec<ChartSeries>), String> {
+    let mut rows: Vec<Vec<&str>> = Vec::new();
+    for line in value.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = trimmed.split(',').map(|c| c.trim()).collect();
+        if !cells.is_empty() {
+            rows.push(cells);
+        }
+    }
+    if rows.len() < 2 {
+        return Err(
+            "the chart needs a data table: a category row then a series row (name, value, value…)"
+                .into(),
+        );
+    }
+    let header = &rows[0];
+    let categories: Vec<String> = header.iter().skip(1).map(|c| c.to_string()).collect();
+    if categories.is_empty() {
+        return Err("the data header names no categories (write ,Category1,Category2…)".into());
+    }
+    // A completely blank corner cell means the header really is a category row.
+    if categories.iter().all(|c| c.is_empty()) {
+        return Err("the data header names no categories (write ,Category1,Category2…)".into());
+    }
+    let mut series = Vec::with_capacity(rows.len() - 1);
+    for row in rows.iter().skip(1) {
+        let name = if row[0].is_empty() {
+            format!("Series {}", series.len() + 1)
+        } else {
+            row[0].to_string()
+        };
+        let mut values = Vec::with_capacity(categories.len());
+        for cell in row.iter().skip(1) {
+            values.push(
+                cell.parse::<f64>()
+                    .map_err(|_| format!("`{cell}` is not a number in the data table"))?,
+            );
+        }
+        series.push(ChartSeries { name, values });
+    }
+    Ok((categories, series))
+}
+
+/// `edit-chart-data <csv>`: replace the chart's whole data table (the "edit data in Excel"
+/// flow's engine side). Every series must fill every category slot.
+fn edit_chart_data(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let (categories, series) = parse_data_table(value)?;
+    chart.replace_data(categories, series)
+}
+
+/// `update-chart-data <csv>`: refresh the values in place — existing series keep their slot
+/// and get the new values, brand-new series are appended. The chart's categories must match
+/// the table's (a changed axis belongs to `edit-chart-data`).
+fn update_chart_data(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let (categories, series) = parse_data_table(value)?;
+    if categories != chart.categories {
+        return Err(format!(
+            "the update's categories ({}: {}) don't match the chart's ({}) — edit-chart-data replaces the axis, update-chart-data only refreshes values",
+            categories.len(),
+            categories.join(", "),
+            chart.categories.join(", ")
+        ));
+    }
+    for s in series {
+        chart.update_series(&s.name, s.values)?;
+    }
+    Ok(())
+}
+
+/// `chart-wrapping <mode>`: how the text wraps the chart — `square`, `top-and-bottom` or
+/// `none` (no wrap). The mode is what the float layout keys the text pool on.
+fn set_chart_wrapping(mode: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let wrapping = ChartWrapping::parse(mode).ok_or_else(|| {
+        "name the wrap mode from the chart-wrapping list: square, top-and-bottom or none"
+            .to_string()
+    })?;
+    chart.wrapping = wrapping;
+    Ok(())
+}
+
+/// `chart-advanced-settings <key=value …>`: the extras panel — `axis-title`, `legend-position`
+/// (`right`/`top`/`bottom`/`left`), `show-percent` (`on`/`off`) and `gap-width` (0–500 %).
+fn set_chart_advanced(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Err("which advanced setting? (axis-title=…, legend-position=…, show-percent=on|off, gap-width=0–500)".into());
+    }
+    let mut advanced = ChartAdvanced::default();
+    for token in tokens {
+        let (key, val) = token
+            .split_once('=')
+            .ok_or_else(|| format!("`{token}` is not a key=value setting"))?;
+        match key.trim().to_ascii_lowercase().as_str() {
+            "axis-title" => advanced.axis_title = val.trim().to_string(),
+            "legend-position" => {
+                let pos = val.trim().to_ascii_lowercase();
+                if !["right", "top", "bottom", "left"].contains(&pos.as_str()) {
+                    return Err(format!(
+                        "legend-position is `{pos}` — choose right, top, bottom or left"
+                    ));
+                }
+                advanced.legend_position = pos;
+            }
+            "show-percent" => {
+                advanced.show_percent = match val.trim().to_ascii_lowercase().as_str() {
+                    "on" | "true" | "yes" => true,
+                    "off" | "false" | "no" => false,
+                    other => return Err(format!("show-percent is `{other}` — say on or off")),
+                };
+            }
+            "gap-width" => {
+                let gap = val
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("gap-width is `{}` — a 0–500 percent", val.trim()))?;
+                if gap > 500 {
+                    return Err(format!("gap-width is {gap}% — the slider goes to 500"));
+                }
+                advanced.gap_width = gap;
+            }
+            other => {
+                return Err(format!(
+                    "no advanced setting named `{other}` (axis-title, legend-position, show-percent, gap-width)"
+                ))
+            }
+        }
+    }
+    chart.advanced = advanced;
+    Ok(())
+}
+
+/// `chart-3d-rotation <x> <y> [z] [perspective]`: the 3-D view, degrees. Two angles (rotX,
+/// rotY) is the common 3-D chart case; a third and a perspective follow.
+fn set_chart_rotation(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let nums: Vec<&str> = value.split([' ', ',']).collect();
+    let nums: Vec<&str> = nums.into_iter().filter(|s| !s.is_empty()).collect();
+    if nums.len() < 2 {
+        return Err("give the 3-D view at least two angles: `rot-x rot-y [rot-z] [perspective]`, in degrees".into());
+    }
+    if nums.len() > 4 {
+        return Err("the 3-D view takes at most four angles: rot-x rot-y rot-z perspective".into());
+    }
+    let parse = |s: &str| {
+        s.parse::<i32>()
+            .map_err(|_| format!("`{s}` is not a whole number of degrees"))
+    };
+    let rot_x = parse(nums[0])?;
+    let rot_y = parse(nums[1])?;
+    let rot_z = if nums.len() > 2 { parse(nums[2])? } else { 0 };
+    let perspective = if nums.len() > 3 { parse(nums[3])? } else { 0 };
+    if !(-180..=180).contains(&rot_x)
+        || !(-180..=180).contains(&rot_y)
+        || !(-180..=180).contains(&rot_z)
+    {
+        return Err("rotation angles are degrees between -180 and 180".into());
+    }
+    if !(0..=360).contains(&perspective) {
+        return Err("the 3-D perspective is a degree between 0 and 360".into());
+    }
+    chart.rotation = ChartRotation {
+        rot_x,
+        rot_y,
+        rot_z,
+        perspective,
+    };
+    Ok(())
+}
+
+/// `chart-width <emu|Npx>`: the chart's width. A plain number is EMU; an `Npx` suffix is
+/// pixels at 96 dpi (9525 EMU per px) — the ribbon's size spinners' unit.
+fn set_chart_width(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let emu = parse_extent(value, "width")?;
+    chart.width_emu = emu;
+    Ok(())
+}
+
+/// `chart-height <emu|Npx>`: the chart's height (same units as [`set_chart_width`]).
+fn set_chart_height(value: &str, chart: &mut ChartModel) -> Result<(), String> {
+    let emu = parse_extent(value, "height")?;
+    chart.height_emu = emu;
+    Ok(())
+}
+
+/// The EMU an extent control's value means: a plain number is EMU, `Npx` is pixels.
+fn parse_extent(value: &str, dim: &str) -> Result<u32, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!(
+            "give the chart {dim} (EMU or pixels, e.g. 914400 or 300px)"
+        ));
+    }
+    if let Some(px) = value.strip_suffix("px") {
+        let n: f32 = px
+            .trim()
+            .parse()
+            .map_err(|_| format!("`{value}` is not a pixel size"))?;
+        if n <= 0.0 {
+            return Err(format!("the chart {dim} must be more than 0"));
+        }
+        Ok((n * EMU_PER_PX as f32).round() as u32)
+    } else {
+        let n: u32 = value
+            .parse()
+            .map_err(|_| format!("`{value}` is not a size (a number of EMU, or Npx)"))?;
+        if n == 0 {
+            return Err(format!("the chart {dim} must be more than 0"));
+        }
+        Ok(n)
+    }
 }
 
 /// Does the point `(x, y)` (page px) land on a chart? The click gesture's hit-test
@@ -266,11 +540,13 @@ mod chart_tests {
         assert_eq!(chart_at(&c, cx, cy), Some(0), "the chart's centre hits");
         assert_eq!(chart_at(&c, 0.0, 0.0), None, "the page margin misses");
         // A click elsewhere clears the selection (Word's click on empty canvas).
-        assert!(select_chart(&mut c, chart_at(&c, 0.0, 0.0)));
+        let miss = chart_at(&c, 0.0, 0.0);
+        assert!(select_chart(&mut c, miss));
         assert!(!c.body.charts[0].selected);
         assert!(!select_chart(&mut c, None), "already clear — no change");
         // A click on the chart selects it again.
-        assert!(select_chart(&mut c, chart_at(&c, cx, cy)));
+        let hit = chart_at(&c, cx, cy);
+        assert!(select_chart(&mut c, hit));
         assert!(c.body.charts[0].selected);
     }
 
