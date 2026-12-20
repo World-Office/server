@@ -1613,6 +1613,11 @@ pub fn layout_document(
         orientation,
         margin_pt,
     );
+    // The pages' laid-out charts (X-CHART-WIRE), collected before the engine moves into the
+    // store — the layout JSON's per-page `charts` entries.
+    let charts_per_page: Vec<Vec<crate::layout::LaidOutChart>> = (0..pages.len())
+        .map(|i| engine.charts(i).to_vec())
+        .collect();
 
     // Cache layout and engine
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1624,7 +1629,7 @@ pub fn layout_document(
     engine_store.insert(doc_handle, engine);
 
     // Serialize to JSON for the frontend (includes per-page selection_rects)
-    pages_to_layout_json(&pages, doc_handle)
+    pages_to_layout_json(&pages, &charts_per_page, doc_handle)
 }
 
 /// Serialize one page's selection rects to JSON values (pixel-space, rounded).
@@ -1648,7 +1653,11 @@ fn selection_rects_json(rects: &[SelectionRect]) -> Vec<serde_json::Value> {
 /// When the document has an active selection (anchor ≠ cursor), per-line
 /// highlight rects are computed from anchor/head via the laid-out lines and
 /// embedded per page; otherwise every page gets an empty `selection_rects`.
-fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String, String> {
+fn pages_to_layout_json(
+    pages: &[LaidOutPage],
+    charts_per_page: &[Vec<crate::layout::LaidOutChart>],
+    doc_handle: u32,
+) -> Result<String, String> {
     let rects_per_page: Vec<Vec<SelectionRect>> = if selection_active(doc_handle) {
         let anchor = get_anchor(doc_handle).expect("selection_active implies an anchor");
         let head = get_cursor(doc_handle);
@@ -1724,6 +1733,31 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                     })
                     .collect();
             let selection_rects: Vec<serde_json::Value> = selection_rects_json(&rects_per_page[pi]);
+            // The page's laid-out charts (X-CHART-WIRE): each `DocxBody::charts` entry at its
+            // page rect (px), what it is (title / gallery type / EMU extent) and its
+            // selection — the Chart Design tab's `chartSelected` context. Empty for a page
+            // without charts.
+            let charts: Vec<serde_json::Value> = charts_per_page
+                .get(pi)
+                .map(|cs| {
+                    cs.iter()
+                        .map(|c| {
+                            serde_json::json!({
+                                "index": c.index,
+                                "x": (c.x * 100.0).round() / 100.0,
+                                "y": (c.y * 100.0).round() / 100.0,
+                                "width": (c.width * 100.0).round() / 100.0,
+                                "height": (c.height * 100.0).round() / 100.0,
+                                "selected": c.selected,
+                                "title": c.title,
+                                "type": c.chart_type,
+                                "widthEmu": c.width_emu,
+                                "heightEmu": c.height_emu,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             // DD-COLUMNS: the page's column flow (`{num,widths,gap,sep}`, px) — what the
             // Columns dialog applied and the painter draws the dividers from; `null` for
             // the single-column flow.
@@ -1741,6 +1775,7 @@ fn pages_to_layout_json(pages: &[LaidOutPage], doc_handle: u32) -> Result<String
                 "marginPx": (page.layout.margin_px * 100.0).round() / 100.0,
                 "paragraphs": paras,
                 "selection_rects": selection_rects,
+                "charts": charts,
                 "cols": cols,
                 // The document theme (crate::theme) — what the `set-document-colors` /
                 // `open-theme` ops set, or `null` when the document was never themed.
@@ -1841,6 +1876,53 @@ pub fn render_laid_out_page(
     engine.render_page_to_canvas(page, marks, revisions, fields, notes, furniture, canvas);
 
     Ok(())
+}
+
+/// The chart click gesture (X-CHART-WIRE): hit-test the document's charts at the page point
+/// (`ops::chart::chart_at` — the layout's own placement rule, so a click can never select a
+/// rect the page does not show) and make the hit the ONLY selected chart
+/// (`ops::chart::select_chart`); a miss clears the selection, like Word's click on empty
+/// canvas. Answers `None` when nothing changed (a miss on an unselected chart — the host
+/// keeps its text-caret path and its `chartSelected` context is false); `Some(layout)` when
+/// the selection flipped, the layout JSON being the repaint (its per-page `charts` entries
+/// carry the new `selected` flags — and the rects the host hit-tests against).
+#[wasm_bindgen]
+pub fn select_chart_at(
+    doc_handle: u32,
+    x: f32,
+    y: f32,
+    page_size: &str,
+    orientation: &str,
+    margin_pt: f32,
+) -> Result<Option<String>, String> {
+    let mut body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let ranged =
+        get_anchor(doc_handle).filter(|a| (a.para, a.char_idx) != (cursor.para, cursor.char_idx));
+    let hit = ops::chart::chart_at(
+        &ops::OpCtx {
+            doc_handle,
+            body: &mut body,
+            cursor,
+            ranged,
+        },
+        x,
+        y,
+    );
+    let mut ctx = ops::OpCtx {
+        doc_handle,
+        body: &mut body,
+        cursor,
+        ranged,
+    };
+    let changed = ops::chart::select_chart(&mut ctx, hit);
+    drop(ctx);
+    if !changed {
+        return Ok(None);
+    }
+    store_body(doc_handle, body)?;
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
+        .map(Some)
 }
 
 /// Release a document and all its cached data.
@@ -3694,6 +3776,11 @@ pub(crate) fn layout_document_and_return_json(
         orientation,
         margin_pt,
     );
+    // The pages' laid-out charts (X-CHART-WIRE), collected before the engine moves into the
+    // store — the layout JSON's per-page `charts` entries.
+    let charts_per_page: Vec<Vec<crate::layout::LaidOutChart>> = (0..pages.len())
+        .map(|i| engine.charts(i).to_vec())
+        .collect();
 
     // Update layout cache
     let layout_store = LAYOUT_STORE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -3710,7 +3797,7 @@ pub(crate) fn layout_document_and_return_json(
     snap_cursor_to_layout(doc_handle);
 
     // Serialize to JSON (includes per-page selection_rects)
-    pages_to_layout_json(&pages, doc_handle)
+    pages_to_layout_json(&pages, &charts_per_page, doc_handle)
 }
 
 /// Re-derive the caret's pixel position from the laid-out line that owns it. The
@@ -7064,6 +7151,8 @@ pub fn asc_get_signers(doc_handle: u32) -> Result<String, String> {
 
 #[cfg(test)]
 mod collab_tests;
+#[cfg(test)]
+mod chart_wire_tests;
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]
