@@ -66,7 +66,17 @@ fn engine_op(command: &str) -> &'static str {
 /// its click means) and `ok` is what the status says when the engine really applied the op.
 fn apply(ui: &Ui, command: &str, value: &str, ok: String) -> Result<String, String> {
     let op = engine_op(command);
-    ui.doc().structure_value(op, value)?;
+    let layout = ui.doc().structure_value(op, value)?;
+    // The chart is a real object (X-CHART-WIRE): the op's layout is what lands the change —
+    // `ui.refresh` repaints the page (the chart's raster, its selection ring) and syncs the
+    // Chart Design tab's `chartSelected` context (a fresh insert selects its chart, the tab
+    // appears — Word's fresh-insert selection). Browser only: the view is DOM state (the
+    // host tests run the engine op and judge its layout-free contract, exactly how the
+    // module's `focus_after_click` below splits).
+    #[cfg(target_arch = "wasm32")]
+    ui.refresh(&layout);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ui;
     Ok(ok)
 }
 
