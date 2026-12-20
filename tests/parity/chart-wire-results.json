@@ -1,0 +1,109 @@
+{
+ "probe": "apps/web/apps/ribbon-leptos/gate/chart-wire-probe.cjs",
+ "via": "wo-chart-plane X-CHART-WIRE (local build)",
+ "build": {
+  "sha": "v1.0.0-390-g6c16ce7a1",
+  "base_url": "http://127.0.0.1:8760/"
+ },
+ "rows": {
+  "chart.insert-chart": [
+   {
+    "act": "Insert ▸ Chart (#insert-chart) on the typed line",
+    "control": [
+     "insert-chart:Chart"
+    ],
+    "status": "insertChart ok (inserted the document's chart — a default column chart)",
+    "layout_chart": {
+     "height": 336,
+     "heightEmu": 3200400,
+     "index": 0,
+     "selected": true,
+     "title": "Chart",
+     "type": "column",
+     "width": 576,
+     "widthEmu": 5486400,
+     "x": 96,
+     "y": 96
+    },
+    "model_chart": {
+     "title": "Chart",
+     "selected": true,
+     "series": 1
+    },
+    "painted": true,
+    "mutated": true,
+    "tabAppeared": true
+   }
+  ],
+  "chart.tab-surface": [
+   {
+    "act": "Chart Design tab: #chart-3d-rotation + #chart-advanced-settings on the live chart",
+    "controls": [
+     "chart-elements",
+     "edit-chart-data",
+     "update-chart-data",
+     "chart-advanced-settings",
+     "chart-3d-rotation",
+     "chart-advanced-settings"
+    ],
+    "missing": [
+     "chart-type",
+     "chart-wrapping",
+     "chart-width",
+     "chart-height"
+    ],
+    "rotation": {
+     "status": "chart3DRotation ok (projected the 3-D view at rot-x/rot-y 30 20°)",
+     "painted": true,
+     "selected": true
+    },
+    "advanced": {
+     "status": "chart3DRotation ok (projected the 3-D view at rot-x/rot-y 30 20°)",
+     "selected": true
+    }
+   }
+  ],
+  "chart.select-flip": [
+   {
+    "act": "canvas clicks: chart rect (384,264) → text (120,220) → chart rect",
+    "hit": {
+     "status": "click ok",
+     "tab": true,
+     "selected": true
+    },
+    "miss": {
+     "status": "click ok",
+     "tab": true,
+     "selected": false
+    },
+    "reselect": {
+     "status": "click ok",
+     "tab": true
+    }
+   }
+  ],
+  "chart.chartSelected-hook": [
+   {
+    "act": "woSetChartSelected(false) then (true) — the host hook the gate flips",
+    "off": false,
+    "on": true
+   }
+  ]
+ },
+ "restore": {
+  "reloadByteIdentical": false
+ },
+ "page_errors": [],
+ "ok": false,
+ "fail": [
+  "insert: model chart undefined/true",
+  "tab-surface: Chart Design is missing chart-type, chart-wrapping, chart-width, chart-height (has chart-elements, edit-chart-data, update-chart-data, chart-advanced-settings, chart-3d-rotation, chart-advanced-settings)",
+  "tab-surface: #chart-advanced-settings not clickable",
+  "tab-surface: advanced status \"chart3DRotation ok (projected the 3-D view at rot-x/rot-y 30 20°)\"",
+  "select-flip: hit status \"click ok\"",
+  "select-flip: the Chart Design tab stayed after the text click",
+  "select-flip: the engine did not clear the selection",
+  "select-flip: re-select \"click ok\" tab=true",
+  "restore: the reload is not byte-identical to the boot model"
+ ]
+}

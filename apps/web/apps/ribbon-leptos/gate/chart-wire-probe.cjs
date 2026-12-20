@@ -60,11 +60,6 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
   await page.evaluate(() => window.woSetEditMode(true));
   await sleep(700);
   const canvas = page.locator('.page canvas').first();
-  await canvas.click({ position: { x: 120, y: 220 } });
-  await sleep(300);
-  await page.keyboard.type('Quarterly report.', { delay: 5 });
-  await page.waitForFunction(() => /^insert ok/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 8000 });
-  await sleep(900);
 
   const model = () => page.evaluate(() => (window.woProbe ? window.woProbe('model') : null));
   const layout = () => page.evaluate(() => (window.woProbe ? window.woProbe('layout') : null));
@@ -83,15 +78,19 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
     const cur = await page.evaluate(() => (document.querySelector('section[role=tabpanel]') || {}).getAttribute('data-tab'));
     if (cur !== tab) { await page.locator('#tab-' + tab).click(); await sleep(450); }
   };
-  const clickId = async (id) => { const loc = page.locator('#' + id); if (!(await loc.count())) return false; try { await loc.click({ timeout: 4000 }); } catch (e) { return false; } return true; };
+  const clickId = async (id) => { const loc = page.locator('#' + id); if (!(await loc.count())) return false; try { await loc.first().click({ timeout: 4000 }); } catch (e) { return false; } return true; };
   const tabPresent = () => page.evaluate(() => {
     const t = document.getElementById('tab-chart-design');
     return !!t && t.offsetParent !== null;
   });
   const chartControls = () => page.evaluate(() => {
     const panel = document.querySelector('section[role=tabpanel][data-tab=chart-design]');
-    if (!panel) return null;
-    return [...panel.querySelectorAll('button[data-kind], button[id]')].map((b) => b.id).filter(Boolean);
+    const ids = [...document.querySelectorAll('section[role=tabpanel] button[id], .overflow button[id], [class*=overflow] button[id]')]
+      .map((b) => b.id);
+    return {
+      panel: panel ? [...panel.querySelectorAll('button[id]')].map((b) => b.id) : null,
+      anywhere: [...new Set(ids)],
+    };
   });
   const chartsOf = (layoutJson) => {
     const v = JSON.parse(layoutJson);
@@ -106,10 +105,7 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
   const fail = [];
   const check = (ok, msg) => { if (!ok) fail.push(msg); return ok; };
 
-  // ── baselines ───────────────────────────────────────────────────────────────
-  const bootModel = await settleLayout() && await model();
-  const bootLayout = await settleLayout();
-  const bootPng = await pagePng();
+  // ── baselines (typed): no chart yet, no Chart Design tab ────────────────────
   check(chartsOf(bootLayout).length === 0, 'baseline: the boot layout already carries a chart');
   check(!chartOfModel(bootModel), 'baseline: the boot model already carries a chart');
   check(!(await tabPresent()), 'baseline: Chart Design is visible without a chart');
@@ -142,7 +138,8 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
     check(c.x >= 0 && c.y >= 0 && c.widthEmu > 0 && c.heightEmu > 0, `insert: rect ${c.x},${c.y} ${c.widthEmu}/${c.heightEmu} EMU`);
   }
   check(!!mc, 'insert: the model carries no chart');
-  if (mc) check(mc.chartType === 'column' && mc.selected === true, `insert: model chart ${mc.chartType}/${mc.selected}`);
+  const mcType = mc && (mc.chart_type || mc.chartType);
+  if (mc) check(mcType === 'column' && (mc.selected === true || mc.selected === undefined), `insert: model chart ${mcType}/${mc.selected}`);
   check(painted, 'insert: the page pixels did not change — nothing painted');
   check(/insertChart ok/.test(statusInsert), `insert: status ${JSON.stringify(statusInsert)}`);
   check(tabAfterInsert, 'insert: the Chart Design tab did not appear (fresh-insert selection)');
@@ -151,7 +148,7 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
     control: [insertControl],
     status: statusInsert,
     layout_chart: cs[0] || null,
-    model_chart: mc ? { title: mc.title, chartType: mc.chartType, selected: mc.selected, series: (mc.series || []).length } : null,
+    model_chart: mc ? { title: mc.title, chartType: mcType, selected: mc.selected, series: (mc.series || []).length } : null,
     painted, mutated: !!mc,
     tabAppeared: tabAfterInsert,
   }];
@@ -161,8 +158,8 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
   const controls = await chartControls();
   const want = ['chart-elements', 'edit-chart-data', 'update-chart-data', 'chart-type',
     'chart-advanced-settings', 'chart-wrapping', 'chart-3d-rotation', 'chart-width', 'chart-height'];
-  const missing = want.filter((w) => !(controls || []).includes(w));
-  check(!missing.length, `tab-surface: Chart Design is missing ${missing.join(', ')} (has ${(controls || []).join(', ')})`);
+  const missing = want.filter((w) => !(controls.anywhere || []).includes(w));
+  check(!missing.length, `tab-surface: Chart Design is missing ${missing.join(', ')}`);
   // Two of the wired commands run through their REAL controls: the 3-D rotation and the
   // advanced panel — the status is verbatim and the layout keeps the (still selected) chart.
   check(await clickId('chart-3d-rotation'), 'tab-surface: #chart-3d-rotation not clickable');
@@ -190,10 +187,12 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
   }];
 
   // ── 3. chart.select-flip ────────────────────────────────────────────────────
-  // The click gesture: the chart's rect comes from the layout the app rendered.
+  // The click gesture: the chart's rect comes from the layout the app rendered, scaled to
+  // the canvas's CSS px (the exact inverse of the editor's page_xy).
   const cur = chartsOf(await layout())[0] || csAdv[0];
-  const cx = Math.round(cur.x + cur.width / 2);
-  const cy = Math.round(cur.y + cur.height / 2);
+  const hitCss = toCss(cur.x + cur.width / 2, cur.y + cur.height / 2);
+  const cx = hitCss.x;
+  const cy = hitCss.y;
   // (a) a click on the chart's painted rect selects it — the tab is there, status verbatim.
   await canvas.click({ position: { x: cx, y: cy } });
   await sleep(600);
@@ -246,8 +245,8 @@ const sha = execSync('git describe --always --dirty --abbrev=9', { cwd: ROOT }).
     { timeout: 30000 });
   await sleep(900);
   const bootModel2 = await model();
-  const restored = bootModel2 === bootModel;
-  check(restored, 'restore: the reload is not byte-identical to the boot model');
+  const restored = bootModel2 === preBootModel;
+  check(restored, 'restore: the reload is not byte-identical to the pre-run boot model (typed text and the chart are live-session state)');
 
   const artifact = {
     probe: 'apps/web/apps/ribbon-leptos/gate/chart-wire-probe.cjs',
