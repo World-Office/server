@@ -1,8 +1,13 @@
 [package]
 name = "wo-chart"
-version.workspace = true
+# `version` / `license` are pinned, NOT inherited (`workspace = true`): the editors' standalone
+# trunk workspaces (apps/web/apps/*-leptos) reach this crate as a path dependency through
+# wo-renderer-wasm, and the walk-up from here stops at core/Cargo.toml, which has no
+# `[workspace.package]` to inherit from (the sheet app compiles the model file via #[path]
+# for the same reason). The values equal the server root's `[workspace.package]` — bump both.
+version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "AGPL-3.0-or-later"
 description = "Chart model, serde, and rendering for the World-Office document editing suite"
 repository = "https://codeberg.org/World-Office/server"
 keywords = ["chart", "bar", "line", "pie", "office"]

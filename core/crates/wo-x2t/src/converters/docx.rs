@@ -135,6 +135,7 @@ fn wrap_furniture(doc: &OoxmlDocument, mut html: String) -> String {
                 sdt_wraps: Vec::new(),
                 unmanaged_parts: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
             }),
         };
         let hd = HtmlDocument {

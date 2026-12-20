@@ -8,8 +8,8 @@
 use crate::paragraph_at;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wo_ooxml::model::{
-    CommentAnchor, DocxBlock, DocxBody, DocxParagraph, DocxShape, FieldKind, FieldMarker,
-    HeaderFooter, LineSpacingRule, RevisionKind, RevisionMarker, VerticalAlignment,
+    CommentAnchor, DocxBlock, DocxBody, DocxChart, DocxParagraph, DocxShape, FieldKind,
+    FieldMarker, HeaderFooter, LineSpacingRule, RevisionKind, RevisionMarker, VerticalAlignment,
 };
 
 /// Where a laid-out paragraph lives in the `DocxBody` block structure.
@@ -321,6 +321,35 @@ pub struct LaidOutShape {
     pub selected: bool,
     /// The shape's text (its text box paragraphs joined), "" for a plain auto shape.
     pub text: String,
+    /// Original width in EMUs.
+    pub width_emu: u32,
+    /// Original height in EMUs.
+    pub height_emu: u32,
+}
+
+/// A laid-out chart — the renderer's view of one [`wo_ooxml::model::DocxChart`] (X-CHART-WIRE):
+/// its rect on the page (a float at the EMU extent, placed by [`chart_rect`] like a shape)
+/// and what the painter drew there — `wo_chart::render` rasterized to a PNG among the page's
+/// images. Charts ride the engine exactly like [`LaidOutShape`] ([`LayoutEngine::charts`], one
+/// slice per page); the selection flag is the Chart Design tab's `chartSelected` context.
+#[derive(Debug, Clone)]
+pub struct LaidOutChart {
+    /// The chart's index in `DocxBody::charts` — the `chart-select` op target.
+    pub index: usize,
+    /// Left edge in pixels.
+    pub x: f32,
+    /// Top edge in pixels.
+    pub y: f32,
+    /// Width in pixels.
+    pub width: f32,
+    /// Height in pixels.
+    pub height: f32,
+    /// Selection state — set by clicking the chart, cleared by a click elsewhere.
+    pub selected: bool,
+    /// The chart's title text.
+    pub title: String,
+    /// The gallery kind as the ribbon spells it ("column", "pie", …).
+    pub chart_type: String,
     /// Original width in EMUs.
     pub width_emu: u32,
     /// Original height in EMUs.
@@ -1297,6 +1326,11 @@ pub struct LayoutEngine {
     /// The shape tree parses into `DocxBody::shapes`; here each shape gets its floating rect
     /// beside the floated images (the text wraps around it through the same side-track).
     shapes: Vec<Vec<LaidOutShape>>,
+    /// Per page, the charts' laid-out rects (see [`LaidOutChart`]) — the same deal, filled by
+    /// every `layout_document` run from `DocxBody::charts` (X-CHART-WIRE): each chart is
+    /// rasterized (`wo_chart::render`) among the page's images and registered as a float the
+    /// text wraps around.
+    charts: Vec<Vec<LaidOutChart>>,
     /// The document's hyphenation policy (R-HYPHENATION) — `Some` when the settings'
     /// `w:autoHyphenation` is on, carrying the CAPS flag; the paragraph line breaker
     /// consults it when a word would overflow its line. Reset from the body's settings
@@ -1321,6 +1355,7 @@ impl LayoutEngine {
             note_areas: Vec::new(),
             furniture: Vec::new(),
             shapes: Vec::new(),
+            charts: Vec::new(),
             hyphenation: None,
         }
     }
@@ -1369,6 +1404,16 @@ impl LayoutEngine {
     /// positioned beside the floated images, with its Z-order.
     pub fn shapes(&self, page_index: usize) -> &[LaidOutShape] {
         self.shapes
+            .get(page_index)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The charts laid out on page `page_index` (X-CHART-WIRE) — empty for an out-of-range
+    /// index or a document without charts. Each [`LaidOutChart`] is one `DocxBody::charts`
+    /// entry at its [`chart_rect`], the rect its raster was painted at.
+    pub fn charts(&self, page_index: usize) -> &[LaidOutChart] {
+        self.charts
             .get(page_index)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
@@ -1561,6 +1606,9 @@ impl LayoutEngine {
         // The page's laid-out shapes (the shape tree), flushed exactly alongside `page_marks`.
         let mut page_shapes: Vec<LaidOutShape> = Vec::new();
         let mut pages_shapes: Vec<Vec<LaidOutShape>> = Vec::new();
+        // The page's laid-out charts (X-CHART-WIRE), flushed exactly alongside the shapes.
+        let mut page_charts: Vec<LaidOutChart> = Vec::new();
+        let mut pages_charts: Vec<Vec<LaidOutChart>> = Vec::new();
         let mut cursor_y = pl.content_y;
 
         //list counter: reset when level or num_id changes
@@ -1644,6 +1692,61 @@ impl LayoutEngine {
             }
         }
 
+        // Chart pre-pass (X-CHART-WIRE): every `DocxChart` is a document float — placed by
+        // [`chart_rects`] over the content box (the first chart at the content top, each
+        // next one below the previous — the same rule the `select_chart_at` hit-test shares,
+        // so a click can never select a rect the page does not show), registered in the
+        // floats side-track so the body text wraps around its rect at the chart's wrap mode,
+        // and PAINTED: `wo_chart::render` rasterizes it to a PNG among the page's images
+        // (the painter draws images first, behind the text). Charts float, so they never
+        // advance the cursor. Like the shape tree, they anchor to the first page's content
+        // box — the pre-pass runs once, before the block loop.
+        for (ci, (cx, cy, cw_px, ch_px)) in chart_rects(&body.charts, &pl).into_iter().enumerate() {
+            let chart = &body.charts[ci];
+            if cw_px <= 0.0 || ch_px <= 0.0 {
+                continue;
+            }
+            let align = chart
+                .float
+                .as_ref()
+                .map(|f| f.align.as_str())
+                .unwrap_or("left");
+            active_floats.push(LaidOutFloat {
+                align: align.to_string(),
+                x: cx,
+                y: cy,
+                width: cw_px,
+                height: ch_px,
+                wrap_mode: chart.wrap_mode.clone(),
+            });
+            let raster =
+                crate::canvas_bridge::rasterize_chart_png(chart, cw_px.round() as u32, ch_px.round() as u32);
+            if !raster.is_empty() {
+                page.images.push(LaidOutImage {
+                    bytes: raster,
+                    x: cx,
+                    y: cy,
+                    width: cw_px,
+                    height: ch_px,
+                    width_emu: chart.width_emu,
+                    height_emu: chart.height_emu,
+                    float: None,
+                });
+            }
+            page_charts.push(LaidOutChart {
+                index: ci,
+                x: cx,
+                y: cy,
+                width: cw_px,
+                height: ch_px,
+                selected: chart.selected,
+                title: chart.title.clone(),
+                chart_type: chart.chart_type.clone(),
+                width_emu: chart.width_emu,
+                height_emu: chart.height_emu,
+            });
+        }
+
         for (bi, block) in body.blocks.iter().enumerate() {
             match block {
                 DocxBlock::Paragraph(para) => {
@@ -1658,6 +1761,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_shapes.push(std::mem::take(&mut page_shapes));
+                        pages_charts.push(std::mem::take(&mut page_charts));
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
@@ -1964,6 +2068,7 @@ impl LayoutEngine {
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
                             pages_shapes.push(std::mem::take(&mut page_shapes));
+                            pages_charts.push(std::mem::take(&mut page_charts));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -2051,6 +2156,7 @@ impl LayoutEngine {
                         });
                         pages_marks.push(std::mem::take(&mut page_marks));
                         pages_shapes.push(std::mem::take(&mut page_shapes));
+                        pages_charts.push(std::mem::take(&mut page_charts));
                         pages_revs.push(std::mem::take(&mut page_revs));
                         pages_fields.push(std::mem::take(&mut page_fields));
                         cursor_y = pl.content_y;
@@ -2089,6 +2195,7 @@ impl LayoutEngine {
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
                             pages_shapes.push(std::mem::take(&mut page_shapes));
+                            pages_charts.push(std::mem::take(&mut page_charts));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -2164,6 +2271,7 @@ impl LayoutEngine {
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
                             pages_shapes.push(std::mem::take(&mut page_shapes));
+                            pages_charts.push(std::mem::take(&mut page_charts));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -2212,6 +2320,7 @@ impl LayoutEngine {
                             });
                             pages_marks.push(std::mem::take(&mut page_marks));
                             pages_shapes.push(std::mem::take(&mut page_shapes));
+                            pages_charts.push(std::mem::take(&mut page_charts));
                             pages_revs.push(std::mem::take(&mut page_revs));
                             pages_fields.push(std::mem::take(&mut page_fields));
                             cursor_y = pl.content_y;
@@ -2270,6 +2379,8 @@ impl LayoutEngine {
         self.note_areas = pages_notes;
         pages_shapes.push(page_shapes);
         self.shapes = pages_shapes;
+        pages_charts.push(page_charts);
+        self.charts = pages_charts;
         pages.push(page);
         // The pages' furniture: the header band above and the footer band below the content
         // box, the region each page's number and the section's flags pick (first / even / odd).
@@ -3591,6 +3702,72 @@ pub(crate) fn hit_test_shape(shapes: &[DocxShape], x: f32, y: f32) -> Option<usi
         .find(|(_, s)| {
             let (sx, sy, sw, sh) = shape_rect(s, &pl, pl.content_y);
             sw > 0.0 && x >= sx && x < sx + sw && y >= sy && y < sy + sh
+        })
+        .map(|(i, _)| i)
+}
+
+/// The gap between two stacked charts on a page, in px (X-CHART-WIRE).
+const CHART_GAP_PX: f32 = 12.0;
+
+/// A chart's page rect `(x, y, width, height)` in px from a `base_y` — [`shape_rect`]'s rule
+/// over the chart's carrier (X-CHART-WIRE): the width and height from the EMU extent, the side
+/// from the float's `align` (left at the content box's left edge plus `offset_x`; right-aligned
+/// to the content box's right edge; centred), the top at `base_y` plus `offset_y`, kept inside
+/// the content box. A zero extent rectifies to a zero rect (the caller skips it).
+pub(crate) fn chart_rect(chart: &DocxChart, pl: &PageLayout, base_y: f32) -> (f32, f32, f32, f32) {
+    let emu_to_px = PT_TO_PX / 12700.0;
+    let w = chart.width_emu as f32 * emu_to_px;
+    let h = chart.height_emu as f32 * emu_to_px;
+    if w <= 0.0 || h <= 0.0 {
+        return (pl.content_x, base_y, 0.0, 0.0);
+    }
+    let (align, off_x, off_y) = chart
+        .float
+        .as_ref()
+        .map(|f| (f.align.as_str(), f.offset_x, f.offset_y))
+        .unwrap_or(("left", 0, 0));
+    let x = match align {
+        "right" => pl.content_x + pl.content_width - w,
+        "center" | "centre" => pl.content_x + (pl.content_width - w) / 2.0,
+        _ => pl.content_x + off_x as f32 * emu_to_px,
+    };
+    let y = (base_y + off_y as f32 * emu_to_px)
+        .min(pl.content_y + pl.content_height - h)
+        .max(pl.content_y);
+    (x, y, w, h)
+}
+
+/// The page rects of every `DocxBody::charts` entry, in order — THE chart placement rule
+/// (X-CHART-WIRE): each chart by [`chart_rect`], STACKED down the content box (the first at the
+/// content top, each next one [`CHART_GAP_PX`] below the previous one's bottom). The layout
+/// pre-pass paints these rects and the `select_chart_at` hit-test reads the same list, so a
+/// click can never select a rect the page does not show.
+pub(crate) fn chart_rects(charts: &[DocxChart], pl: &PageLayout) -> Vec<(f32, f32, f32, f32)> {
+    let mut next_y = pl.content_y;
+    charts
+        .iter()
+        .map(|chart| {
+            let rect = chart_rect(chart, pl, next_y);
+            if rect.2 > 0.0 && rect.3 > 0.0 {
+                next_y = rect.1 + rect.3 + CHART_GAP_PX;
+            }
+            rect
+        })
+        .collect()
+}
+
+/// The chart click gesture's hit-test: which `DocxBody::charts` entry lies under the page
+/// point `(x, y)`. Rects come from [`chart_rects`] over [`default_page_layout`] — the same
+/// placement the pre-pass paints — walked BACK to front (a later chart draws over an earlier
+/// one). `None` is a miss (the click clears the selection).
+pub(crate) fn hit_test_chart(charts: &[DocxChart], x: f32, y: f32) -> Option<usize> {
+    let pl = default_page_layout();
+    chart_rects(charts, &pl)
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find(|(_, (cx, cy, cw, ch))| {
+            *cw > 0.0 && x >= *cx && x < cx + cw && y >= *cy && y < cy + ch
         })
         .map(|(i, _)| i)
 }

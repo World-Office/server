@@ -217,6 +217,9 @@ impl OoxmlParser {
             unmanaged_parts: Vec::new(),
             settings: None,
             shapes,
+            // No `c:chart` parse leg yet (X-CHART-WIRE: the session inserts charts; a loaded
+            // document's chart parts are not modeled — an honest empty list, never a guess).
+            charts: Vec::new(),
         }
     }
 

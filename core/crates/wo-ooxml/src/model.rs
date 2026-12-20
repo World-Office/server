@@ -1348,6 +1348,13 @@ pub struct DocxBody {
     /// subtree so a foreign producer's full property set round-trips unchanged.
     #[serde(default)]
     pub shapes: Vec<DocxShape>,
+    /// The document's charts (X-CHART-WIRE): one [`DocxChart`] per chart the ribbon inserted,
+    /// in insertion order — the last is the document's current chart, the Chart Design tab's
+    /// object. The layout paints each as a float at its EMU extent; a click on its rect
+    /// selects it. Not serialized to `c:chart` yet (a session object, like the shapes the
+    /// model re-emits verbatim).
+    #[serde(default)]
+    pub charts: Vec<DocxChart>,
 }
 
 impl DocxBody {
@@ -1370,6 +1377,7 @@ impl DocxBody {
             unmanaged_parts: Vec::new(),
             settings: None,
             shapes: Vec::new(),
+            charts: Vec::new(),
         }
     }
 
@@ -2540,6 +2548,79 @@ pub struct DocxShapeFloat {
     /// Vertical offset from the top of the page (or current position), in EMUs.
     #[serde(default)]
     pub offset_y: u32,
+}
+
+/// One plotted series of a [`DocxChart`] (X-CHART-WIRE): the legend name and one value per
+/// category slot of the chart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxChartSeries {
+    /// The series name — its legend label.
+    pub name: String,
+    /// One value per category slot (the `c:val` list of the series).
+    pub values: Vec<f64>,
+}
+
+/// The 3-D view of a [`DocxChart`] — the `c:rotX` / `c:rotY` / `c:rotZ` / `c:perspective`
+/// angles in degrees (all zero = the flat 2-D plot).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocxChartRotation {
+    pub rot_x: i32,
+    pub rot_y: i32,
+    pub rot_z: i32,
+    pub perspective: i32,
+}
+
+/// A chart in the document body — the Chart Design tab's object (X-CHART-WIRE). Kept on
+/// [`DocxBody::charts`] beside the shape tree (`shapes`): one entry per chart, in insertion
+/// order; the LAST entry is the document's current chart, the one the ribbon's Chart Design
+/// controls edit. This is the plain-data carrier the engine's typed chart model
+/// (`wo-renderer-wasm` `ops::chart_model::ChartModel`) converts to and from — the body is
+/// what every op stores and what the layout receives, so a chart carried here is laid out
+/// (a float at its EMU extent, anchored like a [`DocxImage`], the body text wrapping around
+/// its rect), painted (`wo_chart::render` onto the page canvas) and hit-tested for selection
+/// (`selected`, set by clicking the chart). A `c:chart` docx round trip is not built: the
+/// serializer does not write this list (the chart lives in the session, like a shape the
+/// model parses but never re-emits verbatim-free).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocxChart {
+    /// The gallery kind, lower-case as the ribbon spells it: "column", "bar", "line", "pie",
+    /// "area", "scatter" or "combo".
+    pub chart_type: String,
+    /// The chart's title text (shown when `show_title`).
+    pub title: String,
+    /// The plotted series — one row of the data table each.
+    pub series: Vec<DocxChartSeries>,
+    /// The category axis labels — one per value slot of every series.
+    pub categories: Vec<String>,
+    /// The visible elements (`chart-elements`): the title, the legend, the axes, the value
+    /// labels on each data point.
+    pub show_title: bool,
+    pub show_legend: bool,
+    pub show_axes: bool,
+    pub show_data_labels: bool,
+    /// The category axis's title (`chart-advanced-settings axis-title=…`), "" = none.
+    pub axis_title: String,
+    /// Where the legend sits: "right" (the default), "top", "bottom" or "left".
+    pub legend_position: String,
+    /// Data labels carry the percentage (a pie's label) instead of the raw value.
+    pub show_percent: bool,
+    /// The column gap as a percentage of the bar width (the ribbon's 0–500 slider).
+    pub gap_width: u32,
+    /// The 3-D view angles (`chart-3d-rotation`); all zero = the flat plot.
+    pub rotation: DocxChartRotation,
+    /// The extent in EMU (`chart-width` / `chart-height`); Word's default 6 × 3.5 in.
+    pub width_emu: u32,
+    pub height_emu: u32,
+    /// Text-wrap mode — "square" (text wraps beside the rect), "top-and-bottom" or "none";
+    /// the same tokens the layout honours for a floated [`DocxImage`].
+    pub wrap_mode: String,
+    /// Float positioning like a [`DocxImage`]'s: `None` = at the left margin, no offset.
+    #[serde(default)]
+    pub float: Option<DocxImageFloat>,
+    /// Selection state — the target of the Chart Design ops, set by clicking the chart
+    /// (the ribbon's `chartSelected` context flag) and cleared by a click elsewhere.
+    #[serde(default)]
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

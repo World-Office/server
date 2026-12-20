@@ -9,15 +9,18 @@
 //! ([`ChartWrapping`] — `chart-wrapping`), the engine's answer to "text wraps around the
 //! chart like a float".
 //!
-//! The engine keeps at most one current chart per document (the model is built purely through
-//! the family ops in [`crate::ops::chart`] and this module's own tests — parsing a document's
-//! `<c:chart>` XML is a follow-up, as is the ribbon wiring; the ribbon's Chart Design controls
-//! cannot close end to end until a chart block exists in the document body). The model records
-//! what the controls set, and [`ChartModel::layout_as_float`] describes how the chart would
-//! sit in the page next to the text — the same float placement the layout engine gives a
-//! floated image (`layout.rs` `DocxBlock::Image` with a `float`): EMU → px as `emu / 12700 ×
-//! 4/3`, a left / right anchor inside the content box, and the content-box margins carried so
-//! the text pool beside the chart narrows exactly over the chart's vertical band.
+//! The chart is a DOCUMENT object (X-CHART-WIRE): the family ops in [`crate::ops::chart`]
+//! keep it as a [`wo_ooxml::model::DocxChart`] on `DocxBody::charts` — the last entry is the
+//! document's current chart — through [`ChartModel::to_docx`] / [`ChartModel::from_docx`],
+//! so the layout receives it with the body, paints it ([`wo_chart_of`] is the render bridge
+//! to the `wo_chart::Chart` the page canvas draws) and a click selects it. [`ChartModel::layout_as_float`]
+//! describes how the chart sits in the page next to the text — the same float placement the
+//! layout engine gives a floated image (`layout.rs` `DocxBlock::Image` with a `float`): EMU →
+//! px as `emu / 12700 × 4/3`, a left / right anchor inside the content box, and the
+//! content-box margins carried so the text pool beside the chart narrows exactly over the
+//! chart's vertical band. The layout's own placement rule is `layout.rs` `chart_rect` (the
+//! shape tree's `shape_rect` rule over the carrier's EMU extent and float), which the
+//! `select_chart_at` hit-test shares.
 //!
 //! The module is wired into the crate root as `ops::chart_model` (the `#[path]` alias — the
 //! crate root is pre-wired only for the families; this family's ops module, `ops::chart`,
@@ -461,6 +464,180 @@ impl ChartModel {
                 None
             },
         }
+    }
+}
+
+// ── the document carrier ───────────────────────────────────────────────────────────────
+//
+// A chart is a DOCUMENT object (X-CHART-WIRE): the ribbon's `insert-chart` appends a
+// [`DocxChart`] to `DocxBody::charts` and every Chart Design op edits that entry, so the
+// chart travels with the body every op stores and the layout receives. This typed model is
+// the ops' view of it: [`ChartModel::to_docx`] writes the carrier, [`ChartModel::from_docx`]
+// reads one back, and [`wo_chart_of`] is the render bridge — the `wo_chart::Chart` the page
+// painter's `wo_chart::render` call draws (`canvas_bridge::rasterize_chart_png`).
+
+use wo_ooxml::model::{DocxChart, DocxChartRotation, DocxChartSeries, DocxImageFloat};
+
+impl ChartModel {
+    /// The document carrier of this model — every field rides ([`DocxBody::charts`] entry).
+    pub fn to_docx(&self) -> DocxChart {
+        DocxChart {
+            chart_type: self.chart_type.label().to_string(),
+            title: self.title.clone(),
+            series: self
+                .series
+                .iter()
+                .map(|s| DocxChartSeries {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                })
+                .collect(),
+            categories: self.categories.clone(),
+            show_title: self.elements.title,
+            show_legend: self.elements.legend,
+            show_axes: self.elements.axes,
+            show_data_labels: self.elements.data_labels,
+            axis_title: self.advanced.axis_title.clone(),
+            legend_position: self.advanced.legend_position.clone(),
+            show_percent: self.advanced.show_percent,
+            gap_width: self.advanced.gap_width,
+            rotation: DocxChartRotation {
+                rot_x: self.rotation.rot_x,
+                rot_y: self.rotation.rot_y,
+                rot_z: self.rotation.rot_z,
+                perspective: self.rotation.perspective,
+            },
+            width_emu: self.width_emu,
+            height_emu: self.height_emu,
+            wrap_mode: self.wrapping.label().to_string(),
+            float: self.float_align.as_deref().map(|align| DocxImageFloat {
+                align: align.to_string(),
+                offset_x: 0,
+                offset_y: 0,
+            }),
+            selected: false,
+        }
+    }
+
+    /// The typed model of a document carrier. Every token the ops write reads back exactly
+    /// (the round trip is the tests'); a kind token outside the gallery (a hand-edited
+    /// carrier) reads as the gallery's default, `Column`.
+    pub fn from_docx(chart: &DocxChart) -> Self {
+        Self {
+            chart_type: ChartType::parse(&chart.chart_type).unwrap_or(ChartType::Column),
+            title: chart.title.clone(),
+            series: chart
+                .series
+                .iter()
+                .map(|s| ChartSeries {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                })
+                .collect(),
+            categories: chart.categories.clone(),
+            elements: ChartElements {
+                title: chart.show_title,
+                legend: chart.show_legend,
+                axes: chart.show_axes,
+                data_labels: chart.show_data_labels,
+            },
+            rotation: ChartRotation {
+                rot_x: chart.rotation.rot_x,
+                rot_y: chart.rotation.rot_y,
+                rot_z: chart.rotation.rot_z,
+                perspective: chart.rotation.perspective,
+            },
+            advanced: ChartAdvanced {
+                axis_title: chart.axis_title.clone(),
+                legend_position: chart.legend_position.clone(),
+                show_percent: chart.show_percent,
+                gap_width: chart.gap_width,
+            },
+            width_emu: chart.width_emu,
+            height_emu: chart.height_emu,
+            wrapping: ChartWrapping::parse(&chart.wrap_mode).unwrap_or(ChartWrapping::Square),
+            float_align: chart.float.as_ref().map(|f| f.align.clone()),
+        }
+    }
+}
+
+/// Does the 3-D view angle the plot? All-zero angles is the flat 2-D chart.
+pub fn is_3d(rotation: &ChartRotation) -> bool {
+    rotation.rot_x != 0
+        || rotation.rot_y != 0
+        || rotation.rot_z != 0
+        || rotation.perspective != 0
+}
+
+/// The `wo_chart::Chart` the renderer draws for this model — the render bridge. The gallery
+/// kinds map onto wo-chart's (whose `Bar` is the VERTICAL bar — a column — and whose `Column`
+/// is the horizontal one, the OOXML `c:barDir` naming), `combo` renders as its column base,
+/// each series' values carry their category label, the title / legend / axes / data labels
+/// follow the element toggles, the legend sits where the advanced panel put it and the
+/// category axis carries the axis title. What the renderer has no knob for is NOT faked: the
+/// gap width is carried by the carrier and not drawn, and wo-chart's data-label pass paints
+/// nothing yet (`render_data_labels` is a no-op there).
+pub fn wo_chart_of(model: &ChartModel) -> wo_chart::Chart {
+    use wo_chart::{AxisPosition, ChartDataLabel, ChartKind, ChartTitle, DataPoint, Legend, LegendPosition, Series};
+    let kind = match model.chart_type {
+        ChartType::Column | ChartType::Combo => ChartKind::Bar,
+        ChartType::Bar => ChartKind::Column,
+        ChartType::Line => ChartKind::Line,
+        ChartType::Pie => ChartKind::Pie,
+        ChartType::Area => ChartKind::Area,
+        ChartType::Scatter => ChartKind::Scatter,
+    };
+    let mut chart = wo_chart::Chart::new(kind);
+    chart.series = model
+        .series
+        .iter()
+        .map(|s| {
+            Series::new(
+                s.name.clone(),
+                s.values
+                    .iter()
+                    .zip(model.categories.iter())
+                    .map(|(v, c)| DataPoint::with_category(*v, c.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
+    chart.title = model.elements.title.then(|| ChartTitle::new(model.title.clone()));
+    chart.legend = model.elements.legend.then(|| Legend {
+        position: match model.advanced.legend_position.to_ascii_lowercase().as_str() {
+            "top" => LegendPosition::Top,
+            "left" => LegendPosition::Left,
+            "right" => LegendPosition::Right,
+            _ => LegendPosition::Bottom,
+        },
+        visible: true,
+        title: None,
+    });
+    for (axis, position) in chart.axes.iter_mut().zip([AxisPosition::Bottom, AxisPosition::Left]) {
+        axis.position = position;
+        axis.show_labels = model.elements.axes;
+        axis.show_gridlines = model.elements.axes;
+    }
+    if !model.advanced.axis_title.is_empty() {
+        if let Some(category_axis) = chart.axes.first_mut() {
+            category_axis.title = Some(model.advanced.axis_title.clone());
+        }
+    }
+    chart.data_labels = model.elements.data_labels.then(|| ChartDataLabel {
+        visible: true,
+        show_percentage: model.advanced.show_percent,
+        ..ChartDataLabel::default()
+    });
+    chart
+}
+
+/// The 3-D view the renderer spins on when the chart's rotation angles the plot.
+pub fn view_3d(rotation: &ChartRotation) -> wo_chart::render::View3D {
+    wo_chart::render::View3D {
+        rot_x: rotation.rot_x as f32,
+        rot_y: rotation.rot_y as f32,
+        rot_z: rotation.rot_z as f32,
+        perspective: rotation.perspective as f32,
     }
 }
 

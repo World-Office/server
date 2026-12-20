@@ -1259,6 +1259,7 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
             sdt_wraps: Vec::new(),
             unmanaged_parts: Vec::new(),
             shapes: Vec::new(),
+            charts: Vec::new(),
         }),
     }
 }

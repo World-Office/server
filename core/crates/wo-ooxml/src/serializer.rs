@@ -74,6 +74,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -226,6 +227,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -377,6 +379,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![
                     DocxBlock::Paragraph(DocxParagraph {
                         raw_flds: Vec::new(),
@@ -551,6 +554,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![DocxBlock::Table(DocxTable {
                     rows: vec![
                         DocxTableRow {
@@ -1666,6 +1670,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                     raw_flds: Vec::new(),
                     fields: Vec::new(),
@@ -1741,6 +1746,7 @@ mod tests {
                 comments: Vec::new(),
                 comment_anchors: Vec::new(),
                 shapes: Vec::new(),
+                charts: Vec::new(),
                 blocks: vec![],
                 raw_sect_pr: None,
                 header: None,

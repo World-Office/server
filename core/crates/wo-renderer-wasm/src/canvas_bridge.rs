@@ -446,7 +446,7 @@ fn parse_color(color: &str) -> Result<Color, String> {
 // page's images: the shape APPEARS on the page, behind the text, with its fill, outline,
 // selection ring and — where the rasterizer's font library has faces — its text.
 
-use wo_ooxml::model::DocxShape;
+use wo_ooxml::model::{DocxChart, DocxShape};
 
 /// Parse a bare `RRGGBB` hex colour (the model's `DocxShape::fill` / `line` form, no `#`).
 fn hex_color(hex: &str) -> Option<Color> {
@@ -654,6 +654,78 @@ pub fn rasterize_shape_png(shape: &DocxShape, width_px: u32, height_px: u32) -> 
         );
     }
 
+    encode_png(&canvas.to_rgba_bytes(), w, h)
+}
+
+// ── chart rasterization (X-CHART-WIRE) ───────────────────────────────────────────────────
+//
+// A document chart (`DocxBody::charts`) rides the same image leg: the layout's chart pre-pass
+// rasterizes each `DocxChart` to a PNG here and lands it among the page's images, so the chart
+// APPEARS on the page behind the text. The painting is the chart renderer's own —
+// `wo_chart::render` onto the SAME `wo_renderer::canvas::Canvas` the page painter draws with
+// (a 3-D projection through `wo_chart::render_3d` when the chart's rotation angles the plot).
+
+/// A font library for a chart raster: the embedded Liberation family on wasm (no system
+/// fonts there — the same faces `create_canvas` loads), the host's set otherwise.
+fn raster_font_library() -> FontLibrary {
+    let mut lib = FontLibrary::new();
+    #[cfg(target_arch = "wasm32")]
+    for font in LIBERATION_FONTS {
+        lib.load_font(font);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for font in LIBERATION_FONTS_HOST {
+        lib.load_font(font);
+    }
+    lib
+}
+
+/// Rasterize one `DocxChart` to a PNG of `width_px` × `height_px`: the renderer paints the
+/// chart (title, axes, gridlines, the plot, the legend — the elements the chart shows) over
+/// the page white, and a selected chart carries the selection ring (the shape's, so one
+/// highlight reads for every floating object). A chart the renderer refuses (its `Err`) still
+/// paints — a light frame with the title — never an invisible object the hit-test would
+/// still select. The raster's size is the chart's own extent; the painter draws it at the
+/// rect the layout placed (`layout.rs` `chart_rect`).
+pub fn rasterize_chart_png(chart: &DocxChart, width_px: u32, height_px: u32) -> Vec<u8> {
+    use crate::ops::chart_model::{is_3d, view_3d, wo_chart_of, ChartModel};
+    let w = width_px.clamp(2, 4096);
+    let h = height_px.clamp(2, 4096);
+    let mut canvas = Canvas::new(w, h);
+    canvas.set_font_library(raster_font_library());
+    let model = ChartModel::from_docx(chart);
+    let wo = wo_chart_of(&model);
+    let rect = wo_chart::Rect::new(0.0, 0.0, w as f32, h as f32);
+    let painted = if is_3d(&model.rotation) {
+        wo_chart::render::render_3d(&wo, &mut canvas, rect, view_3d(&model.rotation))
+    } else {
+        wo_chart::render(&wo, &mut canvas, rect)
+    };
+    if painted.is_err() {
+        // The renderer refused this chart: a light frame and the title, so the object is
+        // visible and honestly empty (an invisible object the hit-test still selects would be
+        // the lie). Nothing else reads the refusal here — the frame IS the message.
+        canvas.set_fill(wo_renderer::color::Paint::Color(Color::WHITE));
+        canvas.fill_rect(0.0, 0.0, w as f32, h as f32);
+        canvas.set_stroke(wo_renderer::color::Paint::Color(Color::new(
+            0.75, 0.75, 0.75, 1.0,
+        )));
+        canvas.stroke_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0);
+        if !chart.title.is_empty() {
+            canvas.draw_text(&chart.title, 8.0, 24.0, 14.0, "sans-serif", Color::BLACK);
+        }
+    }
+    if chart.selected {
+        canvas.set_fill(wo_renderer::color::Paint::Color(
+            hex_color(SHAPE_RING).expect("constant hex"),
+        ));
+        let edge = 2.0;
+        let (rw, rh) = (w as f32, h as f32);
+        canvas.fill_rect(0.0, 0.0, rw, edge);
+        canvas.fill_rect(0.0, rh - edge, rw, edge);
+        canvas.fill_rect(0.0, 0.0, edge, rh);
+        canvas.fill_rect(rw - edge, 0.0, edge, rh);
+    }
     encode_png(&canvas.to_rgba_bytes(), w, h)
 }
 
