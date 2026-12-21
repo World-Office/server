@@ -380,6 +380,12 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     let out = apply(ui, cmd.command, &value, ok);
     if out.is_ok() {
         sync_elements(ui); // the checklist reflects the chart the op left behind
+        // The model-change event fires DURING `apply` — `sync_overlay` chains
+        // `pressed_elements()` then, while ELEMENTS_ON still holds the PRE-op set, so
+        // the ☑ would lag one op behind. Refresh after the post-op sync — the same
+        // post-landing call every other op makes.
+        let d = ui.doc();
+        ui.view.sync_overlay(&ui.pressed, &d);
         focus_after_click(); // a ribbon control steals focus on click
     }
     Some(out)

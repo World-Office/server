@@ -261,6 +261,15 @@ fn dropdown(
     items: Vec<DropdownItem>,
 ) -> AnyView {
     let checklist = checklist_command(&items);
+    // The open-menu signal must exist BEFORE the view reads it: created here, inside this
+    // view's owner, so the `aria-expanded`/`class:hidden` closures subscribe (a signal first
+    // created at click time — `toggle_menu`'s get_or_insert — is never seen by the
+    // render-time reads, and the menu can never open; the chart2 probe caught that).
+    // Re-created per render: a remount disposes the old owner's signal, and the fresh one
+    // starts closed — which is what the outside-click/Escape closers already enforce.
+    if checklist.is_some() {
+        OPEN_MENU.with(|m| *m.borrow_mut() = Some(RwSignal::new(None)));
+    }
     // A gallery's click is its first item's command — resolved here (Copy), so the menu's
     // `For` can own `items` below. The menu is always in the DOM and shown by a class (not a
     // `Show`): its rows' ☑/☐ then stay reactive to the pressed set while it is open.
