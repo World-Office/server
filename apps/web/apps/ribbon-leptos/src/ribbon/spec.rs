@@ -3322,12 +3322,50 @@ pub fn tabs() -> Vec<Tab> {
                             label: Some("ChartElements"),
                             tooltip: Some("ChartElements"),
                             when: None,
-                            kind: Kind::Button {
-                                command: "chartElements",
-                                icon: "BarChart3",
-                                shortcut: None,
-                                value: None,
-                                toggleable: false,
+                            kind: Kind::Dropdown {
+                                icon: Some("BarChart3"),
+                                items: vec![
+                                    DropdownItem {
+                                        id: "axes",
+                                        label: "Axes",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "axis-titles",
+                                        label: "Axis Titles",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "title",
+                                        label: "Chart Title",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "data-labels",
+                                        label: "Data Labels",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "error-bars",
+                                        label: "Error Bars",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "legend",
+                                        label: "Legend",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "trendline",
+                                        label: "Trendline",
+                                        command: Some("chartElements"),
+                                    },
+                                    DropdownItem {
+                                        id: "up-down-bars",
+                                        label: "Up/Down Bars",
+                                        command: Some("chartElements"),
+                                    },
+                                ],
                             },
                         },
                         Control {

@@ -120,7 +120,15 @@ impl PageView {
             find_highlights,
         });
         if let Ok(f) = d.run_formatting() {
-            pressed.set(pressed_from_formatting(&f));
+            // The caret's run formatting, plus the chart elements the document's current chart
+            // shows (X-CHART2-WIRE — the Chart Elements checklist's ☑/☐, reported by the chart
+            // module from the engine model; a no-op chain while no chart op has run).
+            pressed.set(
+                pressed_from_formatting(&f)
+                    .into_iter()
+                    .chain(crate::ribbon::ops::chart::pressed_elements())
+                    .collect(),
+            );
         }
         // CE-CLIENT: the caret is also a co-edit cursor frame (deduped in the link; a
         // no-op when not in a session). The engine's cursor JSON has no selection end,
@@ -233,8 +241,7 @@ impl Host {
         // Alt+; combos belong to the editor, not the browser. The dispatch is the button's own
         // (one bus, one handler per op); Viewing mode refuses the document-writing rows like
         // it refuses Ctrl+B, with the same honest status.
-        if let Some(b) = crate::ribbon::shortcuts::lookup(&key, ctrl, e.alt_key(), e.shift_key())
-        {
+        if let Some(b) = crate::ribbon::shortcuts::lookup(&key, ctrl, e.alt_key(), e.shift_key()) {
             e.prevent_default();
             if b.edits && self.refused(b.command) {
                 return;

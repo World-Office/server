@@ -1984,11 +1984,26 @@ export const wordRibbonSpec: RibbonSpec = {
           label: "Chart Elements",
           controls: [
             {
+              // OO's `Chart elements ▾`: a checklist of the chart's elements, not one
+              // toggle-all button (X-CHART2-WIRE). The port has no split-button kind, so the
+              // house dropdown is the shape: every item dispatches the SAME command with its
+              // id as the value — the element token the engine's `chart-elements` op speaks
+              // (`name=on|off`); the ribbon's chart module reads the chart's current state and
+              // flips the element, and the menu reflects it (☑/☐).
               id: "chart-elements",
-              type: "button",
+              type: "dropdown",
               icon: "BarChart3",
               label: "ChartElements",
-              command: "chartElements",
+              items: [
+                { id: "axes", label: "Axes", command: "chartElements" },
+                { id: "axis-titles", label: "Axis Titles", command: "chartElements" },
+                { id: "title", label: "Chart Title", command: "chartElements" },
+                { id: "data-labels", label: "Data Labels", command: "chartElements" },
+                { id: "error-bars", label: "Error Bars", command: "chartElements" },
+                { id: "legend", label: "Legend", command: "chartElements" },
+                { id: "trendline", label: "Trendline", command: "chartElements" },
+                { id: "up-down-bars", label: "Up/Down Bars", command: "chartElements" },
+              ],
             },
             {
               id: "edit-chart-data",

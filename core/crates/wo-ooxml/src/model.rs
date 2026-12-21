@@ -2594,11 +2594,21 @@ pub struct DocxChart {
     /// The category axis labels — one per value slot of every series.
     pub categories: Vec<String>,
     /// The visible elements (`chart-elements`): the title, the legend, the axes, the value
-    /// labels on each data point.
+    /// labels on each data point — and (X-CHART2-WIRE) the axis titles, the error bars, the
+    /// trendline and the up/down bars the Chart Elements checklist toggles. `serde(default)`
+    /// on the four newer flags keeps a carrier written before them reading as off.
     pub show_title: bool,
     pub show_legend: bool,
     pub show_axes: bool,
     pub show_data_labels: bool,
+    #[serde(default)]
+    pub show_axis_titles: bool,
+    #[serde(default)]
+    pub show_error_bars: bool,
+    #[serde(default)]
+    pub show_trendline: bool,
+    #[serde(default)]
+    pub show_up_down_bars: bool,
     /// The category axis's title (`chart-advanced-settings axis-title=…`), "" = none.
     pub axis_title: String,
     /// Where the legend sits: "right" (the default), "top", "bottom" or "left".
@@ -5212,17 +5222,18 @@ impl ChartSpace {
                         serde_json::json!(format!("#{}", color.trim_start_matches('#')));
                 }
                 if !ser.trendlines.is_empty() {
-                    series["trendlines"] = serde_json::json!(
-                        ser.trendlines
-                            .iter()
-                            .map(trendline_value)
-                            .collect::<Vec<_>>()
-                    );
+                    series["trendlines"] = serde_json::json!(ser
+                        .trendlines
+                        .iter()
+                        .map(trendline_value)
+                        .collect::<Vec<_>>());
                 }
                 if !ser.error_bars.is_empty() {
-                    series["error_bars"] = serde_json::json!(
-                        ser.error_bars.iter().map(err_bar_value).collect::<Vec<_>>()
-                    );
+                    series["error_bars"] = serde_json::json!(ser
+                        .error_bars
+                        .iter()
+                        .map(err_bar_value)
+                        .collect::<Vec<_>>());
                 }
                 series_values.push(series);
             }
@@ -5624,8 +5635,8 @@ pub fn builtin_theme_presets() -> Vec<ThemePreset> {
 #[cfg(test)]
 mod sect_geometry_tests {
     use super::*;
-    use crate::OoxmlParser;
     use crate::serializer::OoxmlSerializer;
+    use crate::OoxmlParser;
     use std::io::{Cursor, Write};
 
     #[test]
@@ -5656,12 +5667,11 @@ mod sect_geometry_tests {
             Some(r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#.to_string());
         body.set_page_geometry_tw(&SectPrGeometry::default());
         assert!(body.page_setup_stated());
-        assert!(
-            body.raw_sect_pr
-                .as_deref()
-                .unwrap()
-                .contains(r#"w:orient="portrait""#)
-        );
+        assert!(body
+            .raw_sect_pr
+            .as_deref()
+            .unwrap()
+            .contains(r#"w:orient="portrait""#));
     }
 
     #[test]

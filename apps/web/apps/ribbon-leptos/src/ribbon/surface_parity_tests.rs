@@ -1,6 +1,9 @@
 //! The OO surfaces' parity tests — one `#[path]` module of `context_menu.rs` (the icons.rs
 //! pattern), kept as the last `.rs` of the change set (see a89de959).
-use crate::ribbon::context_menu::{clamp_to_viewport, menu_height, CtxItem, ITEMS, MENU_WIDTH};
+use crate::ribbon::context_menu::{
+    chart_selected_in_model, clamp_to_viewport, items_for, menu_height, menu_height_of, CtxItem,
+    ITEMS, MENU_WIDTH, OBJECT_ITEMS,
+};
 use crate::ribbon::control::Cmd;
 use crate::ribbon::engine::Doc;
 use crate::ribbon::ops::{comments, reason};
@@ -81,7 +84,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
 /// register — a command that comes alive leaves UNAVAILABLE in the same commit).
 #[test]
 fn every_item_dispatches_to_an_answer() {
-    for it in ITEMS {
+    // Both sets — the text menu and (X-CHART2-WIRE) the object menu a selected chart offers.
+    for it in ITEMS.iter().chain(OBJECT_ITEMS) {
         let CtxItem::Cmd { command, .. } = it else {
             continue;
         };
@@ -93,6 +97,7 @@ fn every_item_dispatches_to_an_answer() {
                 || crate::ribbon::ops::ai::OWNED.contains(&c)
                 || crate::ribbon::ops::paragraph::OWNED.contains(&c)
                 || crate::ribbon::ops::shapes::OWNED.contains(&c)
+                || crate::ribbon::ops::chart::OWNED.contains(&c)
                 || crate::ribbon::commands::structure_op_for_command(c).is_some()
                 || crate::ribbon::commands::command_to_format(c, None).is_some()
                 || reason(c).is_some(),
@@ -100,7 +105,10 @@ fn every_item_dispatches_to_an_answer() {
         );
     }
     for c in ["printSelection", "formattingAsStyle"] {
-        assert!(reason(c).is_some(), "`{c}` must answer `(not available — …)`");
+        assert!(
+            reason(c).is_some(),
+            "`{c}` must answer `(not available — …)`"
+        );
     }
     for c in ["keepLines", "paragraphSettings"] {
         assert!(
@@ -164,11 +172,177 @@ fn the_wired_rows_ride_the_existing_bus() {
     }
 }
 
+/// X-CHART2-WIRE — the OBJECT menu is OO's chart menu, item for item in OO's grouping: the
+/// distribute quartet, a separator, the z-order pair, a separator, the chart's data table.
+#[test]
+fn the_object_menu_is_the_oo_chart_menu_in_order() {
+    let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
+    for it in OBJECT_ITEMS {
+        match it {
+            CtxItem::Sep => shape.push("sep"),
+            CtxItem::Cmd { label, command } => {
+                commands.push(*command);
+                labels.push(*label);
+                shape.push("cmd");
+            }
+        }
+    }
+    assert_eq!(
+        commands,
+        [
+            "distributeHorizontally",
+            "distributeVertically",
+            "distributeRows",
+            "distributeColumns",
+            "bringToForeground",
+            "sendToBackground",
+            "chartDataTable",
+        ]
+    );
+    assert_eq!(
+        labels,
+        [
+            "Distribute horizontally",
+            "Distribute vertically",
+            "Distribute rows",
+            "Distribute columns",
+            "Bring to foreground",
+            "Send to background",
+            "Chart data table",
+        ]
+    );
+    assert_eq!(
+        shape,
+        ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep", "cmd"]
+    );
+    // The ledger rows the campaign named, each answered by a command of this set.
+    for (row, command) in [
+        ("distribute-horizontally", "distributeHorizontally"),
+        ("distribute-vertically", "distributeVertically"),
+        ("distribute-rows", "distributeRows"),
+        ("distribute-columns", "distributeColumns"),
+        ("bring-to-foreground", "bringToForeground"),
+        ("send-to-background", "sendToBackground"),
+        ("chart.datatable", "chartDataTable"),
+    ] {
+        assert!(
+            commands.contains(&command),
+            "ledger row ctx.{row} has no object-menu item ({command})"
+        );
+    }
+    assert_eq!(items_for(false), ITEMS, "no chart selected: the text menu");
+    assert_eq!(
+        items_for(true),
+        OBJECT_ITEMS,
+        "a chart selected: the object menu"
+    );
+    // Geometry follows the set: 7 rows, 2 separators.
+    assert!((menu_height_of(OBJECT_ITEMS) - (7.0 * 26.0 + 2.0 * 9.0 + 8.0)).abs() < 1e-9);
+}
+
+/// The set is chosen by the ENGINE's selection, read from the model: a fresh document has no
+/// selected chart (text menu); `insert-chart` selects its chart (object menu); a click on
+/// empty canvas — `Doc::select_chart` — clears it (text menu again). The same truth the
+/// Chart Design tab's `chartSelected` context follows.
+#[test]
+fn the_menu_set_follows_the_engine_selection() {
+    let d = Box::leak(Box::new(
+        Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
+    ));
+    assert!(!chart_selected_in_model(&d.model().expect("model")));
+    assert!(
+        !chart_selected_in_model("not json"),
+        "unreadable = no chart"
+    );
+    d.structure_value("insert-chart", "Chart").expect("insert");
+    assert!(chart_selected_in_model(&d.model().expect("model")));
+    // A click far from the chart (the chart sits at the top of the first page): a miss clears.
+    assert!(
+        d.select_chart(5.0, 900.0).is_some(),
+        "the selection flipped"
+    );
+    assert!(!chart_selected_in_model(&d.model().expect("model")));
+}
+
+/// X-CHART2-WIRE — every object row acts or refuses HONESTLY on a real document with a
+/// selected chart: the z-order pair really runs the engine's reorder and answers ok; Chart
+/// data table answers with the chart's table read from the model; the four distribute rows
+/// refuse — ONE selected object is not enough to distribute, said in so many words — and
+/// never answer a no-op ok. The rows are owned by their modules, not parked on UNAVAILABLE.
+#[test]
+fn the_object_rows_act_or_refuse_honestly_on_a_selected_chart() {
+    let d = Box::leak(Box::new(
+        Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
+    ));
+    let ui = crate::ribbon::ops::Ui {
+        doc: d.handle(),
+        view: crate::editor::PageView::new(),
+        pressed: Default::default(),
+        status: RwSignal::new(String::new()),
+    };
+    d.structure_value("insert-chart", "Chart").expect("insert");
+    for c in [
+        "bringToForeground",
+        "sendToBackground",
+        "distributeHorizontally",
+        "chartDataTable",
+    ] {
+        assert!(
+            reason(c).is_none(),
+            "`{c}` is owned — not on the UNAVAILABLE register"
+        );
+    }
+    // What the menu's dispatch writes to `#status` (the module's answer, formatted as
+    // `context_menu::dispatch` formats it — without its DOM refresh).
+    let status_of = |c: &'static str| match crate::ribbon::ops::exec(
+        &Cmd {
+            id: c,
+            command: c,
+            value: None,
+        },
+        &ui,
+    ) {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => format!("{c} failed — {e}"),
+        None => panic!("`{c}` is owned by no module"),
+    };
+    for c in ["bringToForeground", "sendToBackground"] {
+        let text = status_of(c);
+        assert!(
+            text.starts_with(c) && text.contains(" ok "),
+            "`{c}`: {text}"
+        );
+    }
+    let text = status_of("chartDataTable");
+    assert!(
+        text.starts_with("chartDataTable ok") && text.contains("Category 1"),
+        "{text}"
+    );
+    for c in [
+        "distributeHorizontally",
+        "distributeVertically",
+        "distributeRows",
+        "distributeColumns",
+    ] {
+        let text = status_of(c);
+        assert!(
+            text.starts_with(&format!("{c} failed — ")),
+            "`{c}` must refuse: {text}"
+        );
+        assert!(
+            text.contains("at least two selected objects — 1 selected"),
+            "{text}"
+        );
+        assert!(!text.contains(" ok "), "never a no-op ok: {text}");
+    }
+}
+
 /// Geometry: OO's 210px popup; the height estimate covers every row and separator.
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
     assert!((menu_height() - (16.0 * 26.0 + 7.0 * 9.0 + 8.0)).abs() < 1e-9);
+    assert!((menu_height_of(ITEMS) - menu_height()).abs() < 1e-9);
 }
 
 /// Clamping keeps the popup inside the viewport (cursor wins away from the edges).
@@ -210,6 +384,9 @@ fn sidebar_lists_threads_from_the_engine_model() {
 #[test]
 fn sidebar_buttons_route_to_owned_commands() {
     for c in ["addComment", "toggleComment"] {
-        assert!(comments::OWNED.contains(&c), "`{c}` is not the comments module's");
+        assert!(
+            comments::OWNED.contains(&c),
+            "`{c}` is not the comments module's"
+        );
     }
 }
