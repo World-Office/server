@@ -50,13 +50,19 @@ an object-target variant. `shapes.rs` already owns `bringForward`/`sendBackward`
    `ChartElements::set`. Follow the house dropdown pattern (the Size / Margins / Columns
    menus from X-PAGE-WIRE; `#page-size` is the proven split-button shape). Keep the ribbon
    chart contract tests green and add one contract per new entry.
-2. **Fix `chartWrapping`**: find where the op drops the value (the ribbon module → engine
-   landing; compare attempt 2's fix `2db108b93 "the ribbon chart module lands the op's
-   layout on the block"` for the exact pattern). Regression test: pick `tight`, assert the
-   block's `wrapping` is `tight`.
-3. **Fix `updateChartData` prefill**: the edit-data dialog must open with the *chart's own*
-   categories/series so Update round-trips. Test: insert chart → edit data → OK → model
-   reflects, no category error.
+2. **`chartWrapping` acked but didn't mutate — a UI/engine contract mismatch (diagnosed).**
+   `select#chart-wrapping` offers `inline | square | tight | top-and-bottom` (spec.rs
+   ~3418) but `ChartWrapping::parse` (chart/mod.rs ~101) accepts only
+   `square | top-and-bottom | none|inline|behind-text` — **`tight` is rejected**, so the op
+   honestly errors and nothing lands. Fix: add the `tight` arm to `parse` (maps to `Square` —
+   Word's Tight is square wrapping to the float layout) so the option list and the engine
+   agree. Regression test: pick `tight` → block `wrapping` is set, status ok.
+3. **`updateChartData` fails on a fresh chart — a hardcoded prefill (diagnosed).** The
+   default chart seeds `Category 1..3` / `Series 1 [10,20,30]` (chart/mod.rs ~270) but the
+   ribbon's `updateChartData` sends a hardcoded `,Q1,Q2 / Sales,15,25` table
+   (ribbon/ops/chart.rs ~99) — the engine's category-match check rightly rejects it.
+   Fix: `updateChartData` sends the chart's *actual* table (the same prefill `editChartData`
+   reads). Test: insert chart → update data → model reflects, no category error.
 4. **Object context menu**: when `chartSelected` is true, right-click offers the object menu
    (distribute rows/columns/horizontally/vertically, bring to foreground, send to background,
    chart data table) alongside/replacing the text items — the ctx menu gains a
@@ -88,6 +94,14 @@ appended. Floors: chart 19/19 evidenced, L1 chart ≤ 4, 544 rows, L0 = 0.
 
 ## Sequencing + guardrails
 
+**Step 0 (harness, before dispatch — the post-wire landing pattern):** prod now serves the
+chart plane (`deploy-freshness: ok — prod serves 6663c774`). Per the proven rule, that is an
+evidence *strengthening*, not a re-scoring: extend the chart acts merge in `build.py` with a
+durable `prod-bundle confirmed (<date>, deploy-freshness green at 6663c774; …)` note on the 19
+chart rows (never one-off ledger.json edits), then functionally verify on prod with playwright
+(DOM surface: insert a chart → Chart Design tab appears, a chart block is painted) before
+claiming "prod confirmed". Levels untouched.
+
 Identical to wo-chart-plane (same launch scaffold, renamed): cascade strong-first on WIRE,
 AF_AGENT_TIMEOUT 10800, hang-gotcha prose, local-build-only, `--dry-run` first, push both
 remotes on the server, `git add -f` for `census/census/` artifacts, hand-finalize LEDGER on
@@ -105,8 +119,7 @@ block type, no renderer change), so the cap is less of a risk.
 
 ## Ref state at plan time
 
-- server `leptos-port` = `6663c7743` (= origin = codeberg; chart plane live in the tree).
-- harness main = `c5cc038` (= origin). Prod = `6c03babc` **STALE** (owner/CI deploys;
-  check `deploy-freshness.cjs` first — if prod picks up the chart plane, add the prod-bundle
-  note to the 19 chart rows via `build.py` before/alongside this campaign).
+- server `leptos-port` = `0351723bf` (= origin = codeberg; chart plane + this plan in the tree).
+- harness main = `c5cc038` (= origin). **Prod = `6663c774` — CURRENT** (owner/CI deployed the
+  chart plane; `deploy-freshness` green). Step 0 below applies.
 - Ledger truth: 544 = L1 241 / L2 228 / L3 34 / L4 41 / L0 0; chart 19 rows (11 L1 / 8 L2).
