@@ -3930,8 +3930,12 @@ fn odt_metadata_of(cp: &CoreProperties) -> wo_odf::model::OdfMetadata {
     }
 }
 
-/// Replace `word/document.xml` in `original` with the one from `edited`,
-/// keeping every other original part (bytes untouched, order preserved).
+/// Merge the freshly serialized minimal package into the ORIGINAL upload's package:
+/// `word/document.xml` is replaced wholesale (the one part every edit reaches), the chart
+/// parts are owned by the model (X-CHART3-PROBE enabler: a gained `word/charts/chartN.xml`
+/// is copied in with its relationship and [Content_Types] Override; a carrier's stale part
+/// is replaced by the model's bytes), a minted `word/numbering.xml` rides (the DD-LIST
+/// case), and every other original part is kept byte-for-byte in its original order.
 fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> {
     let mut edited_zip = zip::ZipArchive::new(Cursor::new(edited.to_vec()))
         .map_err(|e| format!("edited zip: {e}"))?;
@@ -3965,6 +3969,31 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     {
         gained_numbering = true;
     }
+    // The charts' parts (X-CHART3-PROBE enabler): the serializer writes one
+    // `word/charts/chartN.xml` per `DocxBody::charts` entry with freshly derived names, so a
+    // chart the session gained is a part the original never carried, and a carrier's part is
+    // STALE (the model is the truth). Either way the edited package's chart-part bytes are
+    // what the saved package must carry — read them once here, before the original loop.
+    let mut edited_chart_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..edited_zip.len() {
+        let mut f = match edited_zip.by_index(i) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let name = f.name().to_string();
+        if !is_word_chart_part(&name) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if f.read_to_end(&mut bytes).is_ok() {
+            edited_chart_parts.push((name, bytes));
+        }
+    }
+    let gained_chart_parts: Vec<String> = edited_chart_parts
+        .iter()
+        .map(|(n, _)| n.clone())
+        .filter(|n| !original_names.iter().any(|o| o == n))
+        .collect();
 
     let mut buf = Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(&mut buf);
@@ -3985,22 +4014,59 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
                 .read_to_string(&mut original_rels)
                 .map_err(|e| e.to_string())?;
             drop(entry);
-            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip);
+            let saved_chart_names: Vec<String> =
+                edited_chart_parts.iter().map(|(n, _)| n.clone()).collect();
+            let merged = merge_rels(
+                &original_rels,
+                &edited_rels,
+                &mut original_zip,
+                &saved_chart_names,
+            );
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(merged.as_bytes())
                 .map_err(|e| e.to_string())?;
-        } else if name == "[Content_Types].xml" && gained_numbering {
+        } else if name == "[Content_Types].xml"
+            && (gained_numbering || !gained_chart_parts.is_empty())
+        {
             let mut xml = String::new();
             entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
             drop(entry);
-            if !xml.contains("numbering+xml") {
+            if gained_numbering && !xml.contains("numbering+xml") {
                 const NUMBERING_OVERRIDE: &str = "\n  <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
                 if let Some(pos) = xml.rfind("</Types>") {
                     xml.insert_str(pos, NUMBERING_OVERRIDE);
                 }
             }
+            // … and the charts' Overrides (X-CHART3-PROBE enabler): a gained chart part
+            // declares itself here; a replaced one keeps the original's declaration.
+            for part in &edited_chart_parts {
+                if !gained_chart_parts.iter().any(|g| g == &part.0) {
+                    continue;
+                }
+                if xml.contains(&format!("PartName=\"/{}\"", part.0)) {
+                    continue;
+                }
+                let decl = format!(
+                    "\n  <Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>",
+                    part.0
+                );
+                if let Some(pos) = xml.rfind("</Types>") {
+                    xml.insert_str(pos, &decl);
+                }
+            }
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
+        } else if edited_chart_parts.iter().any(|(n, _)| n == &name) {
+            // A chart part the ORIGINAL carries is stale when the session edited the chart:
+            // the freshly serialized part (the model's bytes, under the serializer's freshly
+            // derived name) is the truth — the model's bytes win (X-CHART3-PROBE enabler).
+            let bytes = edited_chart_parts
+                .iter()
+                .find(|(n, _)| n == &name)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_default();
+            out.start_file(&name, opts).map_err(|e| e.to_string())?;
+            out.write_all(&bytes).map_err(|e| e.to_string())?;
         } else {
             // copy_entry preserves compression metadata per part
             out.raw_copy_file(entry).map_err(|e| e.to_string())?;
@@ -4017,6 +4083,15 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             .map_err(|e| e.to_string())?;
         out.write_all(&numbering_xml).map_err(|e| e.to_string())?;
     }
+    // … and the chart parts the edit GAINED (a fresh chart's word/charts/chartN.xml —
+    // X-CHART3-PROBE enabler; replaced parts were written inside the loop above).
+    for (name, bytes) in &edited_chart_parts {
+        if !gained_chart_parts.iter().any(|g| g == name) {
+            continue;
+        }
+        out.start_file(name, opts).map_err(|e| e.to_string())?;
+        out.write_all(bytes).map_err(|e| e.to_string())?;
+    }
     if !original_has_rels && !edited_rels.is_empty() {
         out.start_file("word/_rels/document.xml.rels", opts)
             .map_err(|e| e.to_string())?;
@@ -4027,10 +4102,24 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     Ok(buf.into_inner())
 }
 
-/// The original rels part plus every relationship the edit added (a new hyperlink's): the part
-/// is kept as written and gains what the edited `document.xml` refers to. An internal target
-/// must exist in the original package — a part only the minimal package carries (a comments.xml
-/// gained this session) stays unsaved, as before.
+/// A `word/charts/chartN.xml` part name — the chart parts the serializer writes from the
+/// modeled `DocxBody::charts` (X-CHART3-PROBE enabler). The chart parts are the only gained
+/// internal parts the save merge carries.
+fn is_word_chart_part(name: &str) -> bool {
+    match name
+        .strip_prefix("word/charts/chart")
+        .map(|rest| rest.strip_suffix(".xml"))
+    {
+        Some(Some(num)) => !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// The original rels part plus every relationship the edit added (a new hyperlink's, a
+/// chart's — whose target part the merge now saves): the part is kept as written and gains
+/// what the edited `document.xml` refers to. Other internal targets must exist in the
+/// original package — a part only the minimal package carries (a comments.xml gained this
+/// session) stays unsaved, as before.
 fn attribute<'a>(element: &'a str, name: &str) -> &'a str {
     element
         .split(&format!("{name}=\""))
@@ -4043,16 +4132,17 @@ fn merge_rels(
     original: &str,
     edited: &str,
     package: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+    saved_chart_parts: &[String],
 ) -> String {
     let mut out = original.to_string();
     for chunk in edited.split("<Relationship ").skip(1) {
         let (element, _) = chunk.split_once("/>").unwrap_or((chunk, ""));
         let id = attribute(element, "Id");
         let external = element.contains("TargetMode=\"External\"");
+        let target_full = format!("word/{}", attribute(element, "Target"));
         let present = external
-            || package
-                .by_name(&format!("word/{}", attribute(element, "Target")))
-                .is_ok();
+            || package.by_name(&target_full).is_ok()
+            || saved_chart_parts.iter().any(|p| p == &target_full);
         if !id.is_empty() && !original.contains(&format!("Id=\"{id}\"")) && present {
             let at = out.rfind("</Relationships>").unwrap_or(out.len());
             out.insert_str(at, &format!("<Relationship {element}/>"));
