@@ -5939,6 +5939,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-test",
  "web-sys",
+ "wo-chart",
  "wo-common",
  "wo-odf",
  "wo-ooxml",
