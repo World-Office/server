@@ -12,6 +12,8 @@ pub mod roundtrip;
 pub mod serializer;
 
 #[cfg(test)]
+mod chart3_tests;
+#[cfg(test)]
 mod style_chain_tests;
 
 pub use model::builtin_theme_presets;
