@@ -547,6 +547,7 @@ impl OoxmlParser {
         &self,
         archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
         body: &mut DocxBody,
+        modeled_chart_parts: &[String],
     ) -> Result<()> {
         // (part name "/word/x.xml" -> content type) and (ext -> content type)
         // from the source package's [Content_Types].xml.
@@ -574,6 +575,13 @@ impl OoxmlParser {
         let names: Vec<String> = archive.file_names().map(|n| n.to_string()).collect();
         for name in names {
             if Self::is_managed_docx_part(&name) {
+                continue;
+            }
+            // X-CHART3-WIRE: a chart part the body's charts were modeled from is written by
+            // the serializer from the model — bagging it too would duplicate the zip entry.
+            // (A header's chart part, modeled by nothing, stays bagged — its verbatim drawing
+            // in the re-emitted header still references it.)
+            if modeled_chart_parts.contains(&name) {
                 continue;
             }
             let Some(bytes) = self.read_zip_entry_bytes(archive, &name).ok() else {

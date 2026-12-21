@@ -1,6 +1,7 @@
 //! `word/document.xml` - body, paragraphs, runs, tables, and the DrawingML
 //! block drawings (image/media references).
 
+use std::collections::HashMap;
 use std::io::Cursor;
 
 use roxmltree::Document as XmlDoc;
@@ -8,6 +9,24 @@ use wo_common::{CoreError, Result};
 
 use crate::model::*;
 use crate::parser::OoxmlParser;
+
+/// A chart's drawing in `document.xml` (X-CHART3-WIRE): the `c:chart/@r:id` of its graphic
+/// frame and what the `wp:anchor` / `wp:inline` carries — the extent, the wrap mode and the
+/// float position. The chart part the id resolves to is read separately (`parse_word_chart`);
+/// `parse_docx_body` joins the two into `DocxBody::charts`, in document order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ChartDrawing {
+    /// The `c:chart/@r:id` — the relationship to `word/charts/chartN.xml`.
+    pub rid: String,
+    /// `wp:extent` `cx` / `cy`, in EMU.
+    pub width_emu: u32,
+    pub height_emu: u32,
+    /// The wrap token the carrier uses: "square" / "top-and-bottom" / "none" for an anchored
+    /// chart, "inline" for an inline one.
+    pub wrap_mode: String,
+    /// The anchor's position (a floated chart); `None` for an inline chart.
+    pub float: Option<DocxImageFloat>,
+}
 
 /// While inside a complex field's result (after `separate`), plain runs feed
 /// the field's cached result text; the instruction accumulates from the
@@ -18,6 +37,16 @@ struct OpenField {
     cached_result: String,
     dirty: bool,
     locked: bool,
+}
+
+/// A paragraph with no content of its own (X-CHART3-WIRE): no runs, no fields, no section
+/// break — one a chart drawing alone occupied. Its `w:pPr`, if any, went with the chart's
+/// own paragraph, which the serializer re-creates from the model.
+fn paragraph_is_empty(para: &DocxParagraph) -> bool {
+    para.runs.is_empty()
+        && para.fields.is_empty()
+        && para.raw_flds.is_empty()
+        && para.section_properties.is_none()
 }
 
 impl OoxmlParser {
@@ -39,15 +68,17 @@ impl OoxmlParser {
             .descendants()
             .find(|n| n.has_tag_name("body") && n.tag_name().namespace() == Some(Self::W_NS));
 
-        let body = match body_node {
-            Some(node) => self.parse_body_node(&node, &xml),
+        // X-CHART3-WIRE: the chart drawings the body walk meets (document order) — resolved
+        // to their chart parts below, once the relationships are read.
+        let mut chart_drawings: Vec<ChartDrawing> = Vec::new();
+        let mut body = match body_node {
+            Some(node) => self.parse_body_node(&node, &xml, &mut chart_drawings),
             None => DocxBody::new(),
         };
 
         // Page furniture: resolve the first headerReference/footerReference
         // through word/_rels/document.xml.rels and parse those parts' blocks
         // into the body's header/footer fields.
-        let mut body = body;
         if let Ok(rels_xml) = self.read_zip_entry(archive, "word/_rels/document.xml.rels") {
             if let Ok(rels) = self.parse_relationships(&rels_xml) {
                 for rel in &rels {
@@ -110,8 +141,25 @@ impl OoxmlParser {
         // Typed numbering part (P2-05): every abstractNum + num of a foreign
         // numbering.xml is captured so the serializer can re-emit it.
         body.numbering = self.parse_numbering(archive);
+        // X-CHART3-WIRE: the chart parts. Each chart drawing's relationship resolves to its
+        // `word/charts/chartN.xml`, the part is read into the carrier, and the drawing's
+        // extent / wrap / float land on it — `DocxBody::charts`, in document order. A drawing
+        // whose relationship or part the package lacks is skipped (never a guess). The parts
+        // read here leave the unmanaged bag below: the serializer writes them from the model.
+        let mut chart_rels: HashMap<String, String> = HashMap::new();
         if let Ok(rels_xml) = self.read_zip_entry(archive, "word/_rels/document.xml.rels") {
             if let Ok(rels) = self.parse_relationships(&rels_xml) {
+                for rel in &rels {
+                    if rel.rel_type.ends_with("/chart") {
+                        let target = rel.target.trim_start_matches('/');
+                        let part = if target.starts_with("word/") {
+                            target.to_string()
+                        } else {
+                            format!("word/{target}")
+                        };
+                        chart_rels.insert(rel.id.clone(), part);
+                    }
+                }
                 body.image_rels.extend(
                     rels.iter()
                         .filter(|r| r.rel_type.ends_with("/image"))
@@ -123,6 +171,26 @@ impl OoxmlParser {
                 );
             }
         }
+        let mut modeled_chart_parts: Vec<String> = Vec::new();
+        for drawing in &chart_drawings {
+            let Some(part) = chart_rels.get(&drawing.rid) else {
+                continue;
+            };
+            let Ok(chart_xml) = self.read_zip_entry(archive, part) else {
+                continue;
+            };
+            let Ok(mut chart) = self.parse_word_chart(&chart_xml) else {
+                continue;
+            };
+            chart.width_emu = drawing.width_emu;
+            chart.height_emu = drawing.height_emu;
+            chart.wrap_mode = drawing.wrap_mode.clone();
+            chart.float = drawing.float.clone();
+            if !modeled_chart_parts.contains(part) {
+                modeled_chart_parts.push(part.clone());
+            }
+            body.charts.push(chart);
+        }
 
         // Parse comments from word/comments.xml and word/commentsExtended.xml
         body.comments = self.parse_comments(archive)?;
@@ -132,7 +200,7 @@ impl OoxmlParser {
         // re-emit (word/settings.xml, word/endnotes.xml, customXml/*,
         // diagrams, themes, docProps/app.xml, ...) is captured
         // byte-for-byte so foreign content survives the round trip.
-        self.capture_unmanaged_parts(archive, &mut body)?;
+        self.capture_unmanaged_parts(archive, &mut body, &modeled_chart_parts)?;
 
         // P2-06: typed bookmark catalogue (all w:bookmarkStart markers, in
         // document order: body, header, footer) for anchor resolution.
@@ -183,7 +251,12 @@ impl OoxmlParser {
         out
     }
 
-    pub(crate) fn parse_body_node(&self, body: &roxmltree::Node, xml: &str) -> DocxBody {
+    pub(crate) fn parse_body_node(
+        &self,
+        body: &roxmltree::Node,
+        xml: &str,
+        charts: &mut Vec<ChartDrawing>,
+    ) -> DocxBody {
         // A body's w:sectPr is captured verbatim (page geometry survives a
         // parse-serialize cycle); block children are shared with headers/footers.
         let raw_sect_pr = body
@@ -199,7 +272,7 @@ impl OoxmlParser {
         let mut blocks: Vec<DocxBlock> = Vec::new();
         let mut shapes: Vec<DocxShape> = Vec::new();
         let mut sdt_wraps: Vec<DocxSdtWrap> = Vec::new();
-        self.parse_body_children(body, xml, &mut blocks, &mut shapes, &mut sdt_wraps);
+        self.parse_body_children(body, xml, &mut blocks, &mut shapes, &mut sdt_wraps, charts);
         DocxBody {
             footnotes_raw: None,
             blocks,
@@ -217,8 +290,9 @@ impl OoxmlParser {
             unmanaged_parts: Vec::new(),
             settings: None,
             shapes,
-            // No `c:chart` parse leg yet (X-CHART-WIRE: the session inserts charts; a loaded
-            // document's chart parts are not modeled — an honest empty list, never a guess).
+            // The `c:chart` parse leg (X-CHART3-WIRE): the chart drawings of the walk, joined to
+            // their `word/charts/chartN.xml` parts by `parse_docx_body` — the list is filled
+            // there, once the relationships are read.
             charts: Vec::new(),
         }
     }
@@ -235,6 +309,7 @@ impl OoxmlParser {
         blocks: &mut Vec<DocxBlock>,
         shapes: &mut Vec<DocxShape>,
         sdt_wraps: &mut Vec<DocxSdtWrap>,
+        charts: &mut Vec<ChartDrawing>,
     ) {
         for child in node.children() {
             if !child.is_element() {
@@ -242,10 +317,17 @@ impl OoxmlParser {
             }
             match (child.tag_name().namespace(), child.tag_name().name()) {
                 (Some(Self::W_NS), "p") => {
-                    blocks.push(DocxBlock::Paragraph(self.parse_paragraph(&child, xml)));
+                    // A chart's drawing is modeled (X-CHART3-WIRE), not kept verbatim: a
+                    // paragraph that held nothing else leaves no empty paragraph behind — the
+                    // serializer re-creates the chart's paragraph from the model.
+                    let before = charts.len();
+                    let para = self.parse_paragraph_with_charts(&child, xml, charts);
+                    if charts.len() == before || !paragraph_is_empty(&para) {
+                        blocks.push(DocxBlock::Paragraph(para));
+                    }
                 }
                 (Some(Self::W_NS), "tbl") => {
-                    if let Some(table) = self.parse_table(&child, xml) {
+                    if let Some(table) = self.parse_table(&child, xml, Some(charts)) {
                         blocks.push(DocxBlock::Table(table));
                     }
                 }
@@ -266,7 +348,7 @@ impl OoxmlParser {
                             && c.tag_name().name() == "sdtContent"
                             && c.tag_name().namespace() == Some(Self::W_NS)
                     }) {
-                        self.parse_body_children(&content, xml, blocks, shapes, sdt_wraps);
+                        self.parse_body_children(&content, xml, blocks, shapes, sdt_wraps, charts);
                     }
                     // A sdt wrapping no blocks carries no content — nothing
                     // to re-emit (an empty wrapper would be malformed).
@@ -300,7 +382,9 @@ impl OoxmlParser {
                     blocks.push(DocxBlock::Paragraph(self.parse_paragraph(&child, xml)));
                 }
                 (Some(Self::W_NS), "tbl") => {
-                    if let Some(table) = self.parse_table(&child, xml) {
+                    // Header/footer tables: their chart drawings stay verbatim (None — the
+                    // parts live in the unmanaged bag, the header is re-emitted unchanged).
+                    if let Some(table) = self.parse_table(&child, xml, None) {
                         blocks.push(DocxBlock::Table(table));
                     }
                 }
@@ -319,6 +403,133 @@ impl OoxmlParser {
         }
 
         blocks
+    }
+
+    /// A paragraph whose chart drawings are modeled (X-CHART3-WIRE): every `w:drawing`
+    /// carrying a `c:chart` becomes a [`ChartDrawing`] on `charts` (in document order) and its
+    /// verbatim subtree is lifted off the run — the serializer re-creates the chart's
+    /// drawing from the model, so a verbatim copy would duplicate the chart. A run left
+    /// empty by the lift is dropped. Header/footer paragraphs never take this path: their
+    /// chart drawings stay verbatim (re-emitted unchanged, their parts kept in the bag).
+    pub(crate) fn parse_paragraph_with_charts(
+        &self,
+        p_node: &roxmltree::Node,
+        xml: &str,
+        charts: &mut Vec<ChartDrawing>,
+    ) -> DocxParagraph {
+        let mut lifted: Vec<String> = Vec::new();
+        for drawing in p_node
+            .descendants()
+            .filter(|n| n.is_element() && n.has_tag_name("drawing"))
+        {
+            if let Some(chart) = self.parse_chart_drawing(&drawing) {
+                let r = drawing.range();
+                lifted.push(xml[r.start..r.end].to_string());
+                charts.push(chart);
+            }
+        }
+        let mut para = self.parse_paragraph(p_node, xml);
+        if !lifted.is_empty() {
+            para.runs.retain_mut(|run| {
+                if run
+                    .drawing
+                    .as_ref()
+                    .is_some_and(|d| lifted.iter().any(|l| l == d))
+                {
+                    run.drawing = None;
+                    run.image_rid = None;
+                    run.image_width_emu = None;
+                    run.image_height_emu = None;
+                }
+                *run != DocxRun::default()
+            });
+        }
+        para
+    }
+
+    /// The chart frame of a `w:drawing` — `None` when the drawing carries no `c:chart` (a
+    /// picture, a shape, …): its `c:chart/@r:id`, its `wp:extent`, and the `wp:anchor`'s
+    /// wrap mode and position (an `wp:inline` charts as "inline", no float). The position
+    /// reads like a floated picture's (`parse_block_drawing`), the align tokens kept whole
+    /// (left / right / center / inside / outside) as the layout's `chart_rect` reads them.
+    pub(crate) fn parse_chart_drawing(&self, drawing: &roxmltree::Node) -> Option<ChartDrawing> {
+        let chart = drawing.descendants().find(|n| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(Self::C_NS)
+                && n.tag_name().name() == "chart"
+        })?;
+        let rid = chart
+            .attribute((Self::R_NS, "id"))
+            .or_else(|| chart.attribute("id"))
+            .unwrap_or_default()
+            .to_string();
+        let mut out = ChartDrawing {
+            rid,
+            ..Default::default()
+        };
+        if let Some(extent) = drawing
+            .descendants()
+            .find(|n| n.is_element() && n.has_tag_name("extent"))
+        {
+            out.width_emu = extent.attribute("cx").and_then(|v| v.parse().ok()).unwrap_or(0);
+            out.height_emu = extent.attribute("cy").and_then(|v| v.parse().ok()).unwrap_or(0);
+        }
+        let container = drawing.descendants().find(|n| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(Self::WP_NS)
+                && matches!(n.tag_name().name(), "anchor" | "inline")
+        });
+        match container {
+            Some(anchor) if anchor.tag_name().name() == "inline" => {
+                out.wrap_mode = "inline".to_string();
+            }
+            Some(anchor) => {
+                // The wrap mode: the carrier's tokens (the renderer's `ChartWrapping`).
+                out.wrap_mode = anchor
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name().starts_with("wrap"))
+                    .map(|w| match w.tag_name().name() {
+                        "wrapNone" => "none".to_string(),
+                        "wrapTopAndBottom" => "top-and-bottom".to_string(),
+                        // Word's Tight / Through are the square wrap to the float layout.
+                        _ => "square".to_string(),
+                    })
+                    .unwrap_or_else(|| "square".to_string());
+                // A position offset anchors at the left edge (the layout's `chart_rect` reads
+                // an unrecognized align as left + offset); `wp:align` overrides it.
+                let at_left = DocxImageFloat {
+                    align: "left".to_string(),
+                    ..Default::default()
+                };
+                let mut float = at_left.clone();
+                let offset = |pos: &roxmltree::Node| -> Option<u32> {
+                    pos.children()
+                        .find(|c| c.has_tag_name("posOffset"))
+                        .and_then(|c| c.text())
+                        .and_then(|t| t.trim().parse().ok())
+                };
+                if let Some(pos_h) = anchor.children().find(|c| c.has_tag_name("positionH")) {
+                    if let Some(align) = pos_h.children().find(|c| c.has_tag_name("align")) {
+                        if let Some(text) = align.text() {
+                            if ["left", "right", "center", "inside", "outside"]
+                                .contains(&text.trim())
+                            {
+                                float.align = text.trim().to_string();
+                            }
+                        }
+                    }
+                    float.offset_x = offset(&pos_h).unwrap_or(0);
+                }
+                if let Some(pos_v) = anchor.children().find(|c| c.has_tag_name("positionV")) {
+                    float.offset_y = offset(&pos_v).unwrap_or(0);
+                }
+                // The carrier's `None` IS "at the left margin, no offset" — a chart anchored
+                // there reads as `None`, the session's own shape for a floated chart.
+                out.float = (float != at_left).then_some(float);
+            }
+            None => return None,
+        }
+        Some(out)
     }
 
     pub(crate) fn parse_paragraph(&self, p_node: &roxmltree::Node, xml: &str) -> DocxParagraph {
@@ -1200,7 +1411,15 @@ impl OoxmlParser {
         }
     }
 
-    pub(crate) fn parse_table(&self, tbl_node: &roxmltree::Node, xml: &str) -> Option<DocxTable> {
+    ///
+    /// `charts` — `Some` models the table's chart drawings (the body walk: X-CHART3-WIRE),
+    /// `None` keeps them verbatim on their runs (a header's or footer's table).
+    pub(crate) fn parse_table(
+        &self,
+        tbl_node: &roxmltree::Node,
+        xml: &str,
+        mut charts: Option<&mut Vec<ChartDrawing>>,
+    ) -> Option<DocxTable> {
         let mut rows = Vec::new();
         let mut properties = DocxTableProperties::default();
         let mut raw_tbl_pr = None;
@@ -1226,7 +1445,7 @@ impl OoxmlParser {
                     raw_tbl_grid = Some(xml[r.start..r.end].to_string());
                 }
                 "tr" => {
-                    rows.push(self.parse_table_row(&child, xml));
+                    rows.push(self.parse_table_row(&child, xml, charts.as_deref_mut()));
                 }
                 _ => {}
             }
@@ -1522,7 +1741,12 @@ impl OoxmlParser {
         props
     }
 
-    pub(crate) fn parse_table_row(&self, tr_node: &roxmltree::Node, xml: &str) -> DocxTableRow {
+    pub(crate) fn parse_table_row(
+        &self,
+        tr_node: &roxmltree::Node,
+        xml: &str,
+        mut charts: Option<&mut Vec<ChartDrawing>>,
+    ) -> DocxTableRow {
         let mut cells = Vec::new();
         let mut height = None;
         let mut is_header = false;
@@ -1542,7 +1766,7 @@ impl OoxmlParser {
                     }
                 }
                 "tc" => {
-                    cells.push(self.parse_table_cell(&child, xml));
+                    cells.push(self.parse_table_cell(&child, xml, charts.as_deref_mut()));
                 }
                 _ => {}
             }
@@ -1555,7 +1779,12 @@ impl OoxmlParser {
         }
     }
 
-    pub(crate) fn parse_table_cell(&self, tc_node: &roxmltree::Node, xml: &str) -> DocxTableCell {
+    pub(crate) fn parse_table_cell(
+        &self,
+        tc_node: &roxmltree::Node,
+        xml: &str,
+        mut charts: Option<&mut Vec<ChartDrawing>>,
+    ) -> DocxTableCell {
         let mut paragraphs = Vec::new();
         let mut column_span = 1u32;
         let mut row_span = 1u32;
@@ -1600,7 +1829,18 @@ impl OoxmlParser {
                     raw_tc_pr = Some(tc_pr);
                 }
                 "p" => {
-                    paragraphs.push(self.parse_paragraph(&child, xml));
+                    match charts.as_deref_mut() {
+                        // A cell paragraph's chart is modeled like a body one (X-CHART3-WIRE);
+                        // a paragraph left empty by the lift goes, as in the body walk.
+                        Some(charts) => {
+                            let before = charts.len();
+                            let para = self.parse_paragraph_with_charts(&child, xml, charts);
+                            if charts.len() == before || !paragraph_is_empty(&para) {
+                                paragraphs.push(para);
+                            }
+                        }
+                        None => paragraphs.push(self.parse_paragraph(&child, xml)),
+                    }
                 }
                 _ => {}
             }
@@ -1628,7 +1868,7 @@ mod text_direction_tests {
              <w:tcPr>{tc_pr_inner}</w:tcPr><w:p><w:r><w:t>RTL</w:t></w:r></w:p></w:tc>"
         );
         let doc = roxmltree::Document::parse(&xml).expect("cell xml parses");
-        OoxmlParser::new().parse_table_cell(&doc.root_element(), &xml)
+        OoxmlParser::new().parse_table_cell(&doc.root_element(), &xml, None)
     }
 
     /// `w:textDirection` is typed on the model AND re-emitted verbatim with

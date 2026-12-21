@@ -94,9 +94,11 @@ fn chart3_full_chart() -> DocxChart {
         width_emu: 4_572_000,
         height_emu: 2_286_000,
         wrap_mode: "top-and-bottom".into(),
+        // A right-aligned float with no horizontal offset — the anchor's `wp:align` (the
+        // schema expresses an align OR an offset for positionH, never both).
         float: Some(DocxImageFloat {
             align: "right".into(),
-            offset_x: 95_250,
+            offset_x: 0,
             offset_y: 190_500,
         }),
         selected: false,
@@ -125,10 +127,13 @@ fn chart3_round_trip_keeps_every_field_of_the_carrier() {
 }
 
 /// The gallery kinds each round-trip (the plot element the writer chooses reads back as the
-/// same `chart_type` token).
+/// same `chart_type` token). Two named deferrals are pinned, never guessed: a scatter plot's
+/// string category labels ride the carrier extension (CT_ScatterSer has no `c:cat`), and a
+/// `combo` is written as the column plot the renderer draws it as (the carrier holds one
+/// kind for every series) — it reads back as `column`.
 #[test]
 fn chart3_round_trip_keeps_the_gallery_kind() {
-    for kind in ["column", "bar", "line", "pie", "area", "scatter", "combo"] {
+    for kind in ["column", "bar", "line", "pie", "area", "scatter"] {
         let chart = DocxChart {
             chart_type: kind.into(),
             title: "k".into(),
@@ -137,32 +142,87 @@ fn chart3_round_trip_keeps_the_gallery_kind() {
                 values: vec![1.0, 2.0],
             }],
             categories: vec!["a".into(), "b".into()],
+            // The session's tokens (the raw carrier defaults "" are no position / no wrap:
+            // the schema's defaults — legend right, square wrap — read back as such).
+            legend_position: "right".into(),
+            wrap_mode: "square".into(),
             ..Default::default()
         };
         let back = round_trip(&chart);
         assert_eq!(back.chart_type, kind, "gallery kind {kind}");
         assert_eq!(back, chart, "the {kind} chart survives the save");
     }
+    let combo = DocxChart {
+        chart_type: "combo".into(),
+        title: "combo".into(),
+        series: vec![DocxChartSeries {
+            name: "s".into(),
+            values: vec![1.0, 2.0],
+        }],
+        categories: vec!["a".into(), "b".into()],
+        legend_position: "right".into(),
+        wrap_mode: "square".into(),
+        ..Default::default()
+    };
+    let back = round_trip(&combo);
+    assert_eq!(back.chart_type, "column", "a combo is written as its column plot");
+    let mut expected = combo.clone();
+    expected.chart_type = "column".into();
+    assert_eq!(back, expected, "everything but the kind survives a combo");
 }
 
-/// A chart with NO float (an inline chart) and the default square wrap round-trips as inline.
+/// The session's own shape — `float: None` (a float at the left margin, no offset) with a
+/// wrap token — round-trips as exactly that: anchored at the default position, read back as
+/// `None`. The "inline" token alone inlines (a foreign Word chart's shape).
 #[test]
-fn chart3_round_trip_keeps_an_inline_chart_inline() {
-    let chart = DocxChart {
+fn chart3_round_trip_keeps_a_default_float_and_an_inline_chart() {
+    let floated = DocxChart {
         chart_type: "pie".into(),
         series: vec![DocxChartSeries {
             name: "s".into(),
             values: vec![1.0, 2.0],
         }],
         categories: vec!["a".into(), "b".into()],
-        wrap_mode: "square".into(),
+        wrap_mode: "none".into(),
         float: None,
+        legend_position: "right".into(),
         ..Default::default()
     };
-    let back = round_trip(&chart);
-    assert_eq!(back.float, None, "inline stays inline");
-    assert_eq!(back.wrap_mode, "square");
-    assert_eq!(back, chart);
+    let bytes = OoxmlSerializer::new()
+        .serialize(&doc_with_charts(vec![floated.clone()]))
+        .expect("serialize");
+    let document = read_zip_entry(&bytes, "word/document.xml").unwrap();
+    assert!(document.contains("<wp:anchor"), "a floated chart anchors: {document}");
+    assert!(document.contains("<wp:wrapNone/>"));
+    assert_eq!(round_trip(&floated), floated, "None reads back as None");
+
+    let inline = DocxChart {
+        wrap_mode: "inline".into(),
+        float: None,
+        ..floated.clone()
+    };
+    let bytes = OoxmlSerializer::new()
+        .serialize(&doc_with_charts(vec![inline.clone()]))
+        .expect("serialize");
+    let document = read_zip_entry(&bytes, "word/document.xml").unwrap();
+    assert!(document.contains("<wp:inline"), "the inline token inlines: {document}");
+    assert_eq!(round_trip(&inline), inline, "inline stays inline");
+
+    // A left float WITH an offset is written as the offset (the align rides the carrier).
+    let offset = DocxChart {
+        float: Some(DocxImageFloat {
+            align: "left".into(),
+            offset_x: 95_250,
+            offset_y: 0,
+        }),
+        ..floated.clone()
+    };
+    let bytes = OoxmlSerializer::new()
+        .serialize(&doc_with_charts(vec![offset.clone()]))
+        .expect("serialize");
+    let document = read_zip_entry(&bytes, "word/document.xml").unwrap();
+    assert!(document.contains("<wp:posOffset>95250</wp:posOffset>"));
+    assert_eq!(round_trip(&offset), offset);
 }
 
 /// Parse → serialize → parse reaches a fixed point on the chart list.
@@ -202,24 +262,33 @@ fn chart3_serialize_writes_part_graphicframe_and_registry() {
     let part = read_zip_entry(&bytes, "word/charts/chart1.xml").expect("the chart part");
     assert!(part.contains("<c:chartSpace"), "a chart space: {part}");
     assert!(part.contains("<c:lineChart>"), "the gallery kind's plot: {part}");
-    assert!(part.contains("<c:v>Quarterly sales</c:v>"), "the title: {part}");
+    assert!(part.contains("<a:t>Quarterly sales</a:t>"), "the title: {part}");
     assert!(part.contains("<c:v>North</c:v>") && part.contains("<c:v>South</c:v>"));
     assert!(part.contains("<c:v>Q3</c:v>"), "the categories: {part}");
     assert!(part.contains("<c:v>7.25</c:v>") && part.contains("<c:v>22.75</c:v>"));
-    assert!(part.contains("<c:gapWidth val=\"137\"/>"), "the gap width: {part}");
+    // (a line plot has no c:gapWidth slot — the gap width rides the extension, asserted below)
     assert!(part.contains("<c:legendPos val=\"b\"/>"), "legend bottom: {part}");
     assert!(part.contains("<c:dLbls>") && part.contains("<c:showPercent val=\"1\"/>"));
     assert!(part.contains("<c:trendline>"), "the trendline element: {part}");
     assert!(part.contains("<c:errBars>"), "the error bars element: {part}");
     assert!(part.contains("<c:upDownBars>"), "the up/down bars element: {part}");
     assert!(part.contains("<c:delete val=\"1\"/>"), "axes hidden: {part}");
-    assert!(part.contains("<c:v>Fiscal quarter</c:v>"), "the axis title: {part}");
+    assert!(part.contains("<a:t>Fiscal quarter</a:t>"), "the axis title: {part}");
+    // The 3-D view: `c:view3D` carries rotX / rotY / perspective (CT_View3D has no rotZ —
+    // the exact angles ride the carrier extension, consumers ignore it by contract).
     assert!(
-        part.contains("<c:rotX val=\"20\"/>")
+        part.contains("<c:view3D>")
+            && part.contains("<c:rotX val=\"20\"/>")
             && part.contains("<c:rotY val=\"330\"/>")
-            && part.contains("<c:rotZ val=\"5\"/>")
             && part.contains("<c:perspective val=\"45\"/>"),
         "the 3-D view: {part}"
+    );
+    assert!(
+        part.contains("urn:worldoffice:chart3:carrier")
+            && part.contains("rotZ=\"5\"")
+            && part.contains("gapWidth=\"137\"")
+            && part.contains("upDownBars=\"1\""),
+        "the carrier extension carries what the schema cannot: {part}"
     );
     // Chart styling and the embedded workbook are named deferrals: none is written.
     assert!(!part.contains("<c:externalData"), "no embedded workbook yet");
@@ -238,7 +307,7 @@ fn chart3_serialize_writes_part_graphicframe_and_registry() {
     assert!(document.contains("<wp:wrapTopAndBottom/>"), "its wrap mode: {document}");
     assert!(document.contains("<wp:extent cx=\"4572000\" cy=\"2286000\"/>"));
     assert!(document.contains("<wp:align>right</wp:align>"));
-    assert!(document.contains("<wp:posOffset>95250</wp:posOffset>"));
+    assert!(document.contains("<wp:posOffset>190500</wp:posOffset>"));
     assert!(
         document.find("Quarterly report.") < document.find("r:id=\"rIdChart1\""),
         "the chart sits after the body's blocks (insertion order)"
@@ -270,15 +339,15 @@ fn chart3_serialize_numbers_parts_in_document_order() {
         .expect("serialize");
     let first = read_zip_entry(&bytes, "word/charts/chart1.xml").expect("chart1");
     let second = read_zip_entry(&bytes, "word/charts/chart2.xml").expect("chart2");
-    assert!(first.contains("<c:v>first</c:v>") && !first.contains("<c:v>second</c:v>"));
-    assert!(second.contains("<c:v>second</c:v>") && second.contains("<c:pieChart>"));
+    assert!(first.contains("<a:t>first</a:t>") && !first.contains("<a:t>second</a:t>"));
+    assert!(second.contains("<a:t>second</a:t>") && second.contains("<c:pieChart>"));
     let document = read_zip_entry(&bytes, "word/document.xml").expect("document.xml");
     assert!(
         document.find("r:id=\"rIdChart1\"") < document.find("r:id=\"rIdChart2\""),
         "document order"
     );
     let rels = read_zip_entry(&bytes, "word/_rels/document.xml.rels").expect("rels");
-    assert!(rels.contains("Id=\"rIdChart2\" Target=\"charts/chart2.xml\""));
+    assert!(rels.contains("Id=\"rIdChart2\"") && rels.contains("Target=\"charts/chart2.xml\""));
     let content_types = read_zip_entry(&bytes, "[Content_Types].xml").expect("content types");
     assert!(content_types.contains("/word/charts/chart2.xml"));
 }
@@ -298,28 +367,33 @@ fn chart3_serialize_writes_nothing_for_a_chart_less_document() {
         .contains("chart"));
 }
 
-/// Chart part numbering continues past the chart parts the package already carries (an
-/// unmanaged `word/charts/chart7.xml` of a header chart, say): no collision, ever.
+/// Chart part numbering never collides with a chart part the package already carries in
+/// the unmanaged bag (a header's chart, say): the modeled chart takes the first free slot.
 #[test]
 fn chart3_serialize_numbers_past_existing_chart_parts() {
     let mut doc = doc_with_charts(vec![chart3_full_chart()]);
     let body = doc.docx_body.as_mut().unwrap();
     body.unmanaged_parts.push(UnmanagedPart {
-        name: "word/charts/chart7.xml".into(),
+        name: "word/charts/chart1.xml".into(),
         bytes: b"<c:chartSpace/>".to_vec(),
         content_type: Some(XLSX_CHART_CONTENT_TYPE.into()),
     });
     let bytes = OoxmlSerializer::new().serialize(&doc).expect("serialize");
     let names = zip_names(&bytes);
-    assert!(names.contains(&"word/charts/chart7.xml".to_string()), "the bag part stays");
-    assert!(names.contains(&"word/charts/chart8.xml".to_string()), "the modeled chart continues: {names:?}");
     assert_eq!(
-        names.iter().filter(|n| n.starts_with("word/charts/")).count(),
-        2,
-        "no duplicate entries"
+        names.iter().filter(|n| *n == "word/charts/chart1.xml").count(),
+        1,
+        "no duplicate entries: {names:?}"
     );
+    assert!(names.iter().any(|n| n == "word/charts/chart2.xml"), "the free slot: {names:?}");
+    let bag = read_zip_entry(&bytes, "word/charts/chart1.xml").unwrap();
+    assert_eq!(bag, "<c:chartSpace/>", "the bag part stays byte-identical");
+    let modeled = read_zip_entry(&bytes, "word/charts/chart2.xml").unwrap();
+    assert!(modeled.contains("<a:t>Quarterly sales</a:t>"));
     let rels = read_zip_entry(&bytes, "word/_rels/document.xml.rels").unwrap();
-    assert!(rels.contains("Target=\"charts/chart8.xml\""), "{rels}");
+    assert!(rels.contains("Target=\"charts/chart2.xml\""), "{rels}");
+    let content_types = read_zip_entry(&bytes, "[Content_Types].xml").unwrap();
+    assert_eq!(content_types.matches("drawingml.chart+xml").count(), 2, "{content_types}");
 }
 
 // --- THE PARSE LEG --------------------------------------------------------------------------
@@ -358,8 +432,8 @@ const CHART_PART_B: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
         <c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>
       </c:pieChart>
     </c:plotArea>
+    <c:view3D><c:rotX val="30"/><c:rotY val="10"/><c:rAngAx val="0"/><c:perspective val="20"/></c:view3D>
   </c:chart>
-  <c:view3D><c:rotX val="30"/><c:rotY val="10"/><c:perspective val="20"/></c:view3D>
 </c:chartSpace>"#;
 
 /// A hand-built Word package: text, chart A (anchored, wrap top-and-bottom, floated right),
@@ -546,7 +620,13 @@ fn chart3_parse_then_serialize_then_parse_keeps_the_charts() {
     assert_eq!(doc1.docx_body.unwrap().charts, doc2.docx_body.unwrap().charts);
     // The document.xml written from the model carries both chart references, in order.
     let document = read_zip_entry(&bytes, "word/document.xml").unwrap();
-    assert_eq!(document.matches("drawingml/2006/chart").count(), 2, "{document}");
+    assert_eq!(
+        document
+            .matches("uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"")
+            .count(),
+        2,
+        "{document}"
+    );
     assert!(document.find("r:id=\"rIdChart1\"") < document.find("r:id=\"rIdChart2\""));
     // And no verbatim chart drawing duplicates them.
     assert_eq!(document.matches("<c:chart ").count(), 2, "{document}");
