@@ -16,16 +16,17 @@
 //!   ribbon inserts), titled with `title` (or "Chart"), appended to the document AND selected
 //!   (Word selects a freshly inserted chart — the Chart Design tab is its contextual tab).
 //! * `chart-type <type>` — the gallery: column / bar / line / pie / area / scatter / combo.
-//! * `chart-elements <set>` — the title / legend / axes / data-labels toggles; `<set>` is
-//!   `none`, `all`, or a list of element names (`title legend data-labels`), each optionally
-//!   written `name=off`.
+//! * `chart-elements <set>` — the element toggles: title, legend, axes, axis titles, data
+//!   labels, error bars, trendline, up/down bars; `<set>` is `none`, `all`, or a list of
+//!   element names (`title legend data-labels`), each optionally written `name=on|off`.
 //! * `edit-chart-data <csv>` — replace the whole data table: the first CSV row heads the
 //!   categories (its first cell, the "category" corner label, is ignored), every following row
 //!   is `series name, value, value, …`, each with one value per category.
 //! * `update-chart-data <csv>` — refresh the values in place: existing series keep their slot,
 //!   new series are appended; the category row must match the chart's current categories.
-//! * `chart-wrapping <mode>` — how text wraps around the chart: `square`, `top-and-bottom`
-//!   or `none` (a floated chart the text pool narrows around, like a floated image).
+//! * `chart-wrapping <mode>` — how text wraps around the chart: `square`, `tight` (the square
+//!   wrap, Word's Tight), `top-and-bottom` or `none` (a floated chart the text pool narrows
+//!   around, like a floated image).
 //! * `chart-advanced-settings <key=value …>` — the extras panel: `axis-title`, `legend-position`
 //!   (`right`/`top`/`bottom`/`left`), `show-percent` (`on`/`off`), `gap-width` (0–500 %).
 //! * `chart-3d-rotation <x> <y> [z] [perspective]` — the 3-D view angles in degrees (the
@@ -131,28 +132,25 @@ fn set_chart_type(name: &str, chart: &mut ChartModel) -> Result<(), String> {
 }
 
 /// `chart-elements <set>`: the elements dropdown. `none` hides everything, `all` shows every
-/// element, otherwise each token names an element (`title legend axes data-labels`), with an
-/// optional `=off` suffix to hide just that one.
+/// element, otherwise each token names an element (`axes axis-titles title data-labels
+/// error-bars legend trendline up-down-bars` — the eight of
+/// [`ChartElements::NAMES`](super::chart_model::ChartElements::NAMES), X-CHART2-WIRE), with an
+/// optional `=on|off` suffix to set just that one — the ribbon's Chart Elements checklist
+/// dispatches one `name=on` / `name=off` per entry.
 fn set_chart_elements(value: &str, chart: &mut ChartModel) -> Result<(), String> {
     let tokens: Vec<&str> = value.split_whitespace().collect();
     if tokens.is_empty() {
-        return Err(
-            "which elements? (title, legend, axes, data-labels; `none` or `all` to set every one)"
-                .into(),
-        );
+        return Err(format!(
+            "which elements? ({}; `none` or `all` to set every one)",
+            super::chart_model::ChartElements::NAMES.join(", ")
+        ));
     }
     if tokens == ["none"] {
-        chart.elements.title = false;
-        chart.elements.legend = false;
-        chart.elements.axes = false;
-        chart.elements.data_labels = false;
+        chart.elements.set_all(false);
         return Ok(());
     }
     if tokens == ["all"] {
-        chart.elements.title = true;
-        chart.elements.legend = true;
-        chart.elements.axes = true;
-        chart.elements.data_labels = true;
+        chart.elements.set_all(true);
         return Ok(());
     }
     for token in tokens {
@@ -250,11 +248,12 @@ fn update_chart_data(value: &str, chart: &mut ChartModel) -> Result<(), String> 
     Ok(())
 }
 
-/// `chart-wrapping <mode>`: how the text wraps the chart — `square`, `top-and-bottom` or
-/// `none` (no wrap). The mode is what the float layout keys the text pool on.
+/// `chart-wrapping <mode>`: how the text wraps the chart — `square`, `tight` (the square wrap
+/// to the float layout — Word's Tight; X-CHART2-WIRE), `top-and-bottom` or `none` (no wrap).
+/// The mode is what the float layout keys the text pool on.
 fn set_chart_wrapping(mode: &str, chart: &mut ChartModel) -> Result<(), String> {
     let wrapping = ChartWrapping::parse(mode).ok_or_else(|| {
-        "name the wrap mode from the chart-wrapping list: square, top-and-bottom or none"
+        "name the wrap mode from the chart-wrapping list: inline, square, tight, top-and-bottom or none"
             .to_string()
     })?;
     chart.wrapping = wrapping;
@@ -307,6 +306,12 @@ fn set_chart_advanced(value: &str, chart: &mut ChartModel) -> Result<(), String>
                 ))
             }
         }
+    }
+    // Naming an axis title IS turning the axis-titles element on (Word: the title exists
+    // because it was added) — the Chart Elements checklist reflects it; the text is kept by
+    // the panel when the element is toggled off again (`wo_chart_of` decides what is shown).
+    if !advanced.axis_title.is_empty() {
+        chart.elements.axis_titles = true;
     }
     chart.advanced = advanced;
     Ok(())
@@ -418,6 +423,7 @@ mod chart_tests {
     //! Unit tests of the chart family engine ops — on the DOCUMENT: the chart the ops edit is
     //! the `DocxBody::charts` entry `insert-chart` appends, read back as the typed model.
 
+    use super::super::chart_model::ChartElements;
     use super::*;
     use crate::CursorPos;
     use wo_ooxml::model::{DocxBlock, DocxBody, DocxParagraph, DocxRun};
@@ -494,7 +500,10 @@ mod chart_tests {
             vec!["Category 1", "Category 2", "Category 3"]
         );
         assert!(inserted.is_well_formed());
-        assert!(c.body.charts[0].selected, "a freshly inserted chart is selected");
+        assert!(
+            c.body.charts[0].selected,
+            "a freshly inserted chart is selected"
+        );
         // A blank title keeps the default name.
         let mut c = ctx();
         apply("insert-chart", "", &mut c).expect("insert");
@@ -564,10 +573,10 @@ mod chart_tests {
         assert_eq!(chart(&c).chart_type, ChartType::Line);
     }
 
-    /// chart-elements toggles the four elements: `none` and `all` set every one, a name turns
-    /// that element on, `name=off` turns it off, and unknown names are refused.
+    /// chart-elements toggles the EIGHT elements (X-CHART2-WIRE): `none` and `all` set every
+    /// one, a name turns that element on, `name=on|off` sets it, and unknown names are refused.
     #[test]
-    fn chart_elements_toggles_the_title_legend_axes_and_data_labels() {
+    fn chart_elements_toggles_every_element() {
         let mut c = ctx();
         apply("insert-chart", "", &mut c).expect("insert");
         apply("chart-elements", "title data-labels", &mut c).expect("add");
@@ -578,22 +587,51 @@ mod chart_tests {
         apply("chart-elements", "legend=off", &mut c).expect("remove");
         assert!(!chart(&c).elements.legend);
         apply("chart-elements", "all", &mut c).expect("all");
-        let ch = chart(&c);
-        assert!(
-            ch.elements.title && ch.elements.legend && ch.elements.axes && ch.elements.data_labels
+        assert_eq!(
+            chart(&c).elements,
+            ChartElements::all_on(),
+            "every element on"
         );
         apply("chart-elements", "none", &mut c).expect("none");
-        let ch = chart(&c);
-        assert!(
-            !ch.elements.title
-                && !ch.elements.legend
-                && !ch.elements.axes
-                && !ch.elements.data_labels
+        assert_eq!(
+            chart(&c).elements,
+            ChartElements::all_off(),
+            "every element off"
         );
         let e = apply("chart-elements", "wobble", &mut c).expect_err("unknown name");
         assert!(e.contains("no chart element named `wobble`"), "{e}");
         let e = apply("chart-elements", "title=maybe", &mut c).expect_err("bad state");
         assert!(e.contains("`title=maybe`"), "{e}");
+    }
+
+    /// The four elements the Chart Elements checklist added (X-CHART2-WIRE) are engine state
+    /// the op really sets — the checklist's `name=on` / `name=off` per entry lands on the
+    /// document's chart, and the carrier carries it (the model is what the probe reads).
+    #[test]
+    fn chart_elements_sets_the_four_new_elements_by_name() {
+        let mut c = ctx();
+        apply("insert-chart", "", &mut c).expect("insert");
+        for name in ["axis-titles", "error-bars", "trendline", "up-down-bars"] {
+            assert!(
+                !chart(&c).elements.field_value(name).unwrap(),
+                "{name} starts off"
+            );
+            apply("chart-elements", &format!("{name}=on"), &mut c).expect("on");
+            assert!(chart(&c).elements.field_value(name).unwrap(), "{name} on");
+            apply("chart-elements", &format!("{name}=off"), &mut c).expect("off");
+            assert!(
+                !chart(&c).elements.field_value(name).unwrap(),
+                "{name} off again"
+            );
+        }
+        // A bare name turns the element on, like the checklist's `name` form.
+        apply("chart-elements", "trendline error-bars", &mut c).expect("bare names");
+        let ch = chart(&c);
+        assert!(ch.elements.trendline && ch.elements.error_bars);
+        // The element survives the op's write-back: it is on the carrier too.
+        let carrier = c.body.charts.last().unwrap();
+        assert!(carrier.show_trendline && carrier.show_error_bars);
+        assert!(!carrier.show_axis_titles && !carrier.show_up_down_bars);
     }
 
     /// edit-chart-data replaces the whole table from a CSV; the first row is the category
@@ -635,11 +673,7 @@ mod chart_tests {
         )
         .expect_err("not a number");
         assert!(e.contains("`oops` is not a number"), "{e}");
-        assert_eq!(
-            chart(&c).series_count(),
-            2,
-            "refusals change nothing"
-        );
+        assert_eq!(chart(&c).series_count(), 2, "refusals change nothing");
     }
 
     /// update-chart-data refreshes values in place and appends new series, and insists the
@@ -668,7 +702,7 @@ mod chart_tests {
         assert!(e.contains("don't match the chart's"), "{e}");
     }
 
-    /// chart-wrapping sets the float wrap mode (square / top-and-bottom / none).
+    /// chart-wrapping sets the float wrap mode (square / tight / top-and-bottom / none).
     #[test]
     fn chart_wrapping_sets_the_float_wrap_mode() {
         let mut c = ctx();
@@ -678,7 +712,31 @@ mod chart_tests {
         apply("chart-wrapping", "none", &mut c).expect("wrap");
         assert_eq!(chart(&c).wrapping, ChartWrapping::None);
         let e = apply("chart-wrapping", "zigzag", &mut c).expect_err("refused");
-        assert!(e.contains("square, top-and-bottom or none"), "{e}");
+        assert!(
+            e.contains("square, tight, top-and-bottom or none"),
+            "the list names every choice the ribbon offers: {e}"
+        );
+        assert_eq!(chart(&c).wrapping, ChartWrapping::None);
+    }
+
+    /// The ribbon's `tight` choice lands (X-CHART2-WIRE — the regression the probe measured:
+    /// the select offered `tight`, the op refused it, the status said ok and nothing landed).
+    /// Word's Tight is the square wrap to the float layout, so the chart block's wrapping is
+    /// set — and the status the ribbon arm answers is true.
+    #[test]
+    fn chart_wrapping_tight_lands_as_the_square_wrap() {
+        let mut c = ctx();
+        apply("insert-chart", "", &mut c).expect("insert");
+        apply("chart-wrapping", "top-and-bottom", &mut c).expect("a different wrap first");
+        assert_eq!(chart(&c).wrapping, ChartWrapping::TopAndBottom);
+        apply("chart-wrapping", "tight", &mut c).expect("tight must land");
+        assert_eq!(
+            chart(&c).wrapping,
+            ChartWrapping::Square,
+            "tight = square wrap"
+        );
+        assert_eq!(c.body.charts.last().unwrap().wrap_mode, "square");
+        apply("chart-wrapping", "inline", &mut c).expect("inline");
         assert_eq!(chart(&c).wrapping, ChartWrapping::None);
     }
 
@@ -698,6 +756,8 @@ mod chart_tests {
         assert_eq!(a.legend_position, "top");
         assert!(a.show_percent);
         assert_eq!(a.gap_width, 200);
+        // Naming an axis title turns the axis-titles element on (X-CHART2-WIRE).
+        assert!(chart(&c).elements.axis_titles, "the axis title exists now");
         let e = apply(
             "chart-advanced-settings",
             "legend-position=sideways",

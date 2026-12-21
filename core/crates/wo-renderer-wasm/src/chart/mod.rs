@@ -100,10 +100,13 @@ impl ChartWrapping {
         }
     }
 
-    /// Parse a wrap token; `inline` is accepted as `None` (in flow, no wrap).
+    /// Parse a wrap token; `inline` is accepted as `None` (in flow, no wrap) and `tight` as
+    /// `Square` — Word's Tight is the square wrap to the float layout (X-CHART2-WIRE: the
+    /// ribbon's `chart-wrapping` select offers `tight`, and the op used to refuse it, so the
+    /// control answered ok while nothing landed).
     pub fn parse(name: &str) -> Option<ChartWrapping> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "square" => Some(ChartWrapping::Square),
+            "square" | "tight" => Some(ChartWrapping::Square),
             "top-and-bottom" | "topandbottom" | "top_and_bottom" => {
                 Some(ChartWrapping::TopAndBottom)
             }
@@ -133,6 +136,12 @@ impl ChartSeries {
 }
 
 /// The chart's visual elements (`chart-elements`) — the dropdown's add/remove toggles.
+///
+/// Eight elements (X-CHART2-WIRE — the set was four): the ribbon's Chart Elements checklist
+/// offers each by name, and the op answers `name=on|off` for each. The renderer paints the
+/// first three (title, legend, axes — `wo_chart_of`); the rest are carried by the model and
+/// the document carrier and bridged into the `wo_chart::Chart` slots that exist for them
+/// ([`ChartModel::wo_chart_of`] says exactly what is not painted yet).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChartElements {
     /// The chart title.
@@ -141,8 +150,17 @@ pub struct ChartElements {
     pub legend: bool,
     /// The category / value axes.
     pub axes: bool,
+    /// The titles on the category / value axes (the category axis's text is the advanced
+    /// panel's `axis-title`; otherwise the renderer's placeholder).
+    pub axis_titles: bool,
     /// The value labels on each data point.
     pub data_labels: bool,
+    /// The error bars on each series.
+    pub error_bars: bool,
+    /// A trendline on each series.
+    pub trendline: bool,
+    /// The up/down bars between series (the `c:upDownBars` of a line chart).
+    pub up_down_bars: bool,
 }
 
 impl Default for ChartElements {
@@ -151,14 +169,61 @@ impl Default for ChartElements {
             title: false,
             legend: true,
             axes: true,
+            axis_titles: false,
             data_labels: false,
+            error_bars: false,
+            trendline: false,
+            up_down_bars: false,
         }
     }
 }
 
 impl ChartElements {
-    /// The names this element set knows — the values `chart-elements` accepts.
-    pub const NAMES: [&'static str; 4] = ["title", "legend", "axes", "data-labels"];
+    /// The names this element set knows — the values `chart-elements` accepts, in the order
+    /// the ribbon's Chart Elements checklist lists them.
+    pub const NAMES: [&'static str; 8] = [
+        "axes",
+        "axis-titles",
+        "title",
+        "data-labels",
+        "error-bars",
+        "legend",
+        "trendline",
+        "up-down-bars",
+    ];
+
+    /// Every element on (`all`) or off (`none`) — the op's two set-wide tokens.
+    pub fn set_all(&mut self, on: bool) {
+        *self = if on { Self::all_on() } else { Self::all_off() };
+    }
+
+    /// Every element on.
+    pub fn all_on() -> Self {
+        Self {
+            title: true,
+            legend: true,
+            axes: true,
+            axis_titles: true,
+            data_labels: true,
+            error_bars: true,
+            trendline: true,
+            up_down_bars: true,
+        }
+    }
+
+    /// Every element off.
+    pub fn all_off() -> Self {
+        Self {
+            title: false,
+            legend: false,
+            axes: false,
+            axis_titles: false,
+            data_labels: false,
+            error_bars: false,
+            trendline: false,
+            up_down_bars: false,
+        }
+    }
 
     /// The state of the element named by `name` (a [`ChartElements::NAMES`] token), if any.
     pub fn field_value(&self, name: &str) -> Option<bool> {
@@ -166,7 +231,11 @@ impl ChartElements {
             "title" => Some(self.title),
             "legend" => Some(self.legend),
             "axes" => Some(self.axes),
+            "axis-titles" | "axistitles" | "axis_titles" => Some(self.axis_titles),
             "data-labels" | "datalabels" | "data_labels" => Some(self.data_labels),
+            "error-bars" | "errorbars" | "error_bars" => Some(self.error_bars),
+            "trendline" | "trend-line" | "trendlines" => Some(self.trendline),
+            "up-down-bars" | "updownbars" | "up_down_bars" | "up-down" => Some(self.up_down_bars),
             _ => None,
         }
     }
@@ -186,8 +255,24 @@ impl ChartElements {
                 self.axes = on;
                 Some(())
             }
+            "axis-titles" | "axistitles" | "axis_titles" => {
+                self.axis_titles = on;
+                Some(())
+            }
             "data-labels" | "datalabels" | "data_labels" => {
                 self.data_labels = on;
+                Some(())
+            }
+            "error-bars" | "errorbars" | "error_bars" => {
+                self.error_bars = on;
+                Some(())
+            }
+            "trendline" | "trend-line" | "trendlines" => {
+                self.trendline = on;
+                Some(())
+            }
+            "up-down-bars" | "updownbars" | "up_down_bars" | "up-down" => {
+                self.up_down_bars = on;
                 Some(())
             }
             _ => None,
@@ -496,7 +581,11 @@ impl ChartModel {
             show_title: self.elements.title,
             show_legend: self.elements.legend,
             show_axes: self.elements.axes,
+            show_axis_titles: self.elements.axis_titles,
             show_data_labels: self.elements.data_labels,
+            show_error_bars: self.elements.error_bars,
+            show_trendline: self.elements.trendline,
+            show_up_down_bars: self.elements.up_down_bars,
             axis_title: self.advanced.axis_title.clone(),
             legend_position: self.advanced.legend_position.clone(),
             show_percent: self.advanced.show_percent,
@@ -539,7 +628,11 @@ impl ChartModel {
                 title: chart.show_title,
                 legend: chart.show_legend,
                 axes: chart.show_axes,
+                axis_titles: chart.show_axis_titles,
                 data_labels: chart.show_data_labels,
+                error_bars: chart.show_error_bars,
+                trendline: chart.show_trendline,
+                up_down_bars: chart.show_up_down_bars,
             },
             rotation: ChartRotation {
                 rot_x: chart.rotation.rot_x,
@@ -563,22 +656,30 @@ impl ChartModel {
 
 /// Does the 3-D view angle the plot? All-zero angles is the flat 2-D chart.
 pub fn is_3d(rotation: &ChartRotation) -> bool {
-    rotation.rot_x != 0
-        || rotation.rot_y != 0
-        || rotation.rot_z != 0
-        || rotation.perspective != 0
+    rotation.rot_x != 0 || rotation.rot_y != 0 || rotation.rot_z != 0 || rotation.perspective != 0
 }
 
 /// The `wo_chart::Chart` the renderer draws for this model — the render bridge. The gallery
 /// kinds map onto wo-chart's (whose `Bar` is the VERTICAL bar — a column — and whose `Column`
 /// is the horizontal one, the OOXML `c:barDir` naming), `combo` renders as its column base,
-/// each series' values carry their category label, the title / legend / axes / data labels
-/// follow the element toggles, the legend sits where the advanced panel put it and the
-/// category axis carries the axis title. What the renderer has no knob for is NOT faked: the
-/// gap width is carried by the carrier and not drawn, and wo-chart's data-label pass paints
-/// nothing yet (`render_data_labels` is a no-op there).
+/// each series' values carry their category label, the title / legend / axes follow the
+/// element toggles (the three wo-chart's render really paints), the legend sits where the
+/// advanced panel put it, and the rest of the element set is bridged into the wo-chart slots
+/// that exist for it (X-CHART2-WIRE): axis titles onto the axes (`Axis::title`), data labels
+/// onto the chart (`ChartDataLabel`), a trendline / an error bar onto every series
+/// (`Series::trendlines` / `Series::error_bars`). What the renderer has no knob for is NOT
+/// faked: wo-chart's render paints no axis title, data label, trendline or error bar yet
+/// (`render_data_labels` is a no-op there; the series attachments are the xlsx bridge's
+/// model, which the render pass does not read), up/down bars have no wo-chart slot at all
+/// (the carrier alone holds `show_up_down_bars`), and the gap width is carried and not drawn.
+/// The toggles are model-true for those; the honest evidence is this comment and the
+/// `chart_wire_tests`/`chart` tests that pin the bridge — never a painted pixel claimed.
 pub fn wo_chart_of(model: &ChartModel) -> wo_chart::Chart {
-    use wo_chart::{AxisPosition, ChartDataLabel, ChartKind, ChartTitle, DataPoint, Legend, LegendPosition, Series};
+    use wo_chart::model::{ErrorBar, Trendline};
+    use wo_chart::{
+        AxisPosition, ChartDataLabel, ChartKind, ChartTitle, DataPoint, Legend, LegendPosition,
+        Series,
+    };
     let kind = match model.chart_type {
         ChartType::Column | ChartType::Combo => ChartKind::Bar,
         ChartType::Bar => ChartKind::Column,
@@ -592,17 +693,32 @@ pub fn wo_chart_of(model: &ChartModel) -> wo_chart::Chart {
         .series
         .iter()
         .map(|s| {
-            Series::new(
+            let mut series = Series::new(
                 s.name.clone(),
                 s.values
                     .iter()
                     .zip(model.categories.iter())
                     .map(|(v, c)| DataPoint::with_category(*v, c.clone()))
                     .collect(),
-            )
+            );
+            // The per-series elements: one linear trendline / one y error bar per series when
+            // the element is on (Word's defaults for Add Chart Element ▸ Trendline / Error Bars).
+            if model.elements.trendline {
+                series.trendlines.push(Trendline::default());
+            }
+            if model.elements.error_bars {
+                series.error_bars.push(ErrorBar {
+                    direction: wo_chart::model::ErrorBarDirection::Y,
+                    ..ErrorBar::default()
+                });
+            }
+            series
         })
         .collect();
-    chart.title = model.elements.title.then(|| ChartTitle::new(model.title.clone()));
+    chart.title = model
+        .elements
+        .title
+        .then(|| ChartTitle::new(model.title.clone()));
     chart.legend = model.elements.legend.then(|| Legend {
         position: match model.advanced.legend_position.to_ascii_lowercase().as_str() {
             "top" => LegendPosition::Top,
@@ -613,15 +729,22 @@ pub fn wo_chart_of(model: &ChartModel) -> wo_chart::Chart {
         visible: true,
         title: None,
     });
-    for (axis, position) in chart.axes.iter_mut().zip([AxisPosition::Bottom, AxisPosition::Left]) {
+    for (axis, position) in chart
+        .axes
+        .iter_mut()
+        .zip([AxisPosition::Bottom, AxisPosition::Left])
+    {
         axis.position = position;
         axis.show_labels = model.elements.axes;
         axis.show_gridlines = model.elements.axes;
-    }
-    if !model.advanced.axis_title.is_empty() {
-        if let Some(category_axis) = chart.axes.first_mut() {
-            category_axis.title = Some(model.advanced.axis_title.clone());
-        }
+        // Axis titles follow their own element: on, each axis carries one — the category axis
+        // the advanced panel's text (Word's placeholder otherwise); off, none, even when the
+        // advanced panel still holds a text (the text survives the toggle, the title does not).
+        let axis_title_text = (position == AxisPosition::Bottom
+            && !model.advanced.axis_title.is_empty())
+        .then(|| model.advanced.axis_title.clone())
+        .unwrap_or_else(|| "Axis Title".to_string());
+        axis.title = model.elements.axis_titles.then_some(axis_title_text);
     }
     chart.data_labels = model.elements.data_labels.then(|| ChartDataLabel {
         visible: true,
@@ -679,10 +802,13 @@ mod tests {
         assert_eq!(ChartType::parse(""), None);
     }
 
-    /// The chart-elements set knows its four toggles and refuses unknown ones.
+    /// The chart-elements set knows its EIGHT toggles (X-CHART2-WIRE: the four the ribbon's
+    /// Chart Elements checklist added — axis titles, error bars, trendline, up/down bars) and
+    /// refuses unknown ones.
     #[test]
-    fn the_elements_set_toggles_its_four_toggles_only() {
+    fn the_elements_set_toggles_its_eight_toggles_only() {
         let mut e = ChartElements::default();
+        assert_eq!(ChartElements::NAMES.len(), 8);
         assert_eq!(e.field_value("legend"), Some(true));
         assert_eq!(e.set("data-labels", true), Some(()));
         assert!(e.data_labels);
@@ -690,9 +816,110 @@ mod tests {
         assert!(e.title);
         assert_eq!(e.set("legend", false), Some(()));
         assert!(!e.legend);
+        // The four new elements start off and toggle by name (and by their common aliases).
+        for name in ["axis-titles", "error-bars", "trendline", "up-down-bars"] {
+            assert_eq!(e.field_value(name), Some(false), "{name} starts off");
+            assert_eq!(e.set(name, true), Some(()), "{name} on");
+            assert_eq!(e.field_value(name), Some(true), "{name} reflects on");
+            assert_eq!(e.set(name, false), Some(()), "{name} off");
+            assert_eq!(e.field_value(name), Some(false), "{name} reflects off");
+        }
+        assert_eq!(e.set("axisTitles", true), Some(()), "alias accepted");
+        assert!(e.axis_titles);
+        assert_eq!(e.set("upDownBars", true), Some(()), "alias accepted");
+        assert!(e.up_down_bars);
         assert_eq!(e.set("wobble", true), None, "unknown element name");
         assert_eq!(e.set("dataLabels", false), Some(()), "alias accepted");
         assert!(!e.data_labels);
+        // `all` / `none` are the two set-wide tokens.
+        e.set_all(true);
+        assert_eq!(e, ChartElements::all_on(), "every element on");
+        for name in ChartElements::NAMES {
+            assert_eq!(e.field_value(name), Some(true), "{name} on after all");
+        }
+        e.set_all(false);
+        assert_eq!(e, ChartElements::all_off(), "every element off");
+        for name in ChartElements::NAMES {
+            assert_eq!(e.field_value(name), Some(false), "{name} off after none");
+        }
+    }
+
+    /// The whole element set rides the document carrier: a toggle set on the model is what
+    /// `to_docx` writes and `from_docx` reads back — the four new elements included (the
+    /// carrier grew `show_axis_titles` / `show_error_bars` / `show_trendline` /
+    /// `show_up_down_bars`; `#[serde(default)]` keeps an older JSON reading as off).
+    #[test]
+    fn the_element_set_round_trips_through_the_carrier() {
+        let mut model = ChartModel::new();
+        model.elements.set_all(true);
+        model.elements.set("legend", false);
+        let carrier = model.to_docx();
+        assert!(carrier.show_axis_titles && carrier.show_error_bars);
+        assert!(carrier.show_trendline && carrier.show_up_down_bars);
+        assert!(!carrier.show_legend);
+        let back = ChartModel::from_docx(&carrier);
+        assert_eq!(back.elements, model.elements, "the element set survives");
+    }
+
+    /// The `tight` wrap choice parses (X-CHART2-WIRE): Word's Tight is the square wrap to the
+    /// float layout, so the token the ribbon's `chart-wrapping` select offers lands.
+    #[test]
+    fn tight_is_the_square_wrap() {
+        assert_eq!(ChartWrapping::parse("tight"), Some(ChartWrapping::Square));
+        assert_eq!(ChartWrapping::parse("Tight"), Some(ChartWrapping::Square));
+        assert_eq!(ChartWrapping::parse("zigzag"), None);
+        let mut model = ChartModel::new();
+        model.wrapping = ChartWrapping::parse("tight").expect("tight parses");
+        assert_eq!(model.to_docx().wrap_mode, "square");
+    }
+
+    /// The render bridge carries every element into the `wo_chart::Chart` slots that exist
+    /// for it (X-CHART2-WIRE): axis titles onto the axes, data labels onto the chart, a
+    /// trendline and an error bar onto each series — and nothing when the element is off.
+    /// (wo-chart's render paints none of these yet; the bridge is wired so the day it does,
+    /// the toggle is visible — the honest statement of what is painted is on `wo_chart_of`.)
+    #[test]
+    fn the_render_bridge_carries_the_element_set() {
+        let mut model = ChartModel::new();
+        let plain = wo_chart_of(&model);
+        assert!(
+            plain.axes.iter().all(|a| a.title.is_none()),
+            "no axis titles by default"
+        );
+        assert!(plain.data_labels.is_none(), "no data labels by default");
+        assert!(plain.series[0].trendlines.is_empty() && plain.series[0].error_bars.is_empty());
+        for name in ["axis-titles", "data-labels", "error-bars", "trendline"] {
+            model.elements.set(name, true).expect("a known element");
+        }
+        let rich = wo_chart_of(&model);
+        assert_eq!(
+            rich.axes[0].title.as_deref(),
+            Some("Axis Title"),
+            "the placeholder"
+        );
+        assert_eq!(rich.axes[1].title.as_deref(), Some("Axis Title"));
+        assert!(rich.data_labels.as_ref().is_some_and(|d| d.visible));
+        assert_eq!(
+            rich.series[0].trendlines.len(),
+            1,
+            "one trendline per series"
+        );
+        assert_eq!(
+            rich.series[0].error_bars.len(),
+            1,
+            "one error bar per series"
+        );
+        // The advanced panel's text names the category axis's title while the element is on.
+        model.advanced.axis_title = "Months".into();
+        assert_eq!(wo_chart_of(&model).axes[0].title.as_deref(), Some("Months"));
+        // Off again: the text survives in the panel, the title does not.
+        model
+            .elements
+            .set("axis-titles", false)
+            .expect("a known element");
+        let off = wo_chart_of(&model);
+        assert!(off.axes[0].title.is_none());
+        assert_eq!(model.advanced.axis_title, "Months");
     }
 
     /// replace_data swaps the whole table (the edit-chart-data contract) and validates the

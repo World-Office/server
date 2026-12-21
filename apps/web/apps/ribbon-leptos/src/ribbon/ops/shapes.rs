@@ -35,6 +35,17 @@
 //! itself is the engine's `draw-select` hit-test (`wo_renderer_wasm::ops::shapes`), ready
 //! for that rewire.
 //!
+//! The OBJECT context menu's arrange rows (X-CHART2-WIRE — the menu a selected chart offers):
+//! `bringToForeground` / `sendToBackground` are the z-order pair taken to the END — the same
+//! engine `bring-forward` / `send-backward`, as many steps as the document has objects, so the
+//! selection lands at the very front / back of its z-order (a chart among the charts, a shape
+//! among the shapes — the two lists are separate orders); the engine answers a no-op `Ok` for
+//! an object already there, and the status says it IS there rather than that it moved.
+//! `distributeHorizontally` / `distributeVertically` / `distributeRows` / `distributeColumns`
+//! are OWNED and honest: distribute needs several selected objects, so the op counts the
+//! selection (shapes + charts, from the engine model) and reports `Err` — one object selected
+//! says so; several say the engine has no distribute op yet. Never a no-op `ok`.
+//!
 //! PENDING (take over when the engine can): the chart commands (see `ops::chart`).
 use super::Ui;
 use crate::ribbon::control::Cmd;
@@ -57,6 +68,21 @@ pub const OWNED: &[&str] = &[
     "drawEraser",
     "insertSmartArt",
     "wrapping",
+    // The object context menu's arrange rows (X-CHART2-WIRE).
+    "bringToForeground",
+    "sendToBackground",
+    "distributeHorizontally",
+    "distributeVertically",
+    "distributeRows",
+    "distributeColumns",
+];
+
+/// The distribute rows the object context menu offers — owned, and honest by selection count.
+const DISTRIBUTE: &[&str] = &[
+    "distributeHorizontally",
+    "distributeVertically",
+    "distributeRows",
+    "distributeColumns",
 ];
 
 /// (ribbon command, engine shape op) — the contract the tests pin: every Draw + Layout control
@@ -65,6 +91,8 @@ pub const OWNED: &[&str] = &[
 const SHAPE_OPS: &[(&str, &str)] = &[
     ("bringForward", "bring-forward"),
     ("sendBackward", "send-backward"),
+    ("bringToForeground", "bring-forward"),
+    ("sendToBackground", "send-backward"),
     ("alignObjects", "align-shapes"),
     ("groupObjects", "group-shapes"),
     ("mergeShapes", "merge-shapes"),
@@ -144,6 +172,10 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
     // shape op — every one acts on the document's shape tree, so it really happened and the
     // page re-lays out. The Wrapping control is the one exception: a bare click has no mode
     // to apply yet, so like textBox/textArt it opens the panel and takes the mode as text.
+    // The distribute rows: honest by the selection the engine model shows — never a no-op ok.
+    if DISTRIBUTE.contains(&cmd.command) {
+        return Some(distribute(ui, cmd.command));
+    }
     if let Some(op) = shape_op(cmd.command) {
         if cmd.command == "wrapping" && cmd.value.as_deref().map_or(true, str::is_empty) {
             return Some(open_panel(
@@ -152,6 +184,15 @@ pub fn exec(cmd: &Cmd, ui: &Ui) -> Option<Result<String, String>> {
             ));
         }
         let (value, ok) = shape_click(cmd.command, cmd.value.as_deref().unwrap_or(""));
+        let (value, ok) = match cmd.command {
+            // To the very front / back: as many steps as the document has objects (at least
+            // one — an empty document has nothing to move, and the engine refuses zero steps).
+            "bringToForeground" | "sendToBackground" => {
+                let steps = object_count(ui.doc()).max(1).to_string();
+                (steps, ok)
+            }
+            _ => (value, ok),
+        };
         let out = apply_shape(ui, op, &value, ok);
         if out.is_ok() {
             // A panel-submitted mode (Wrapping) closes the panel on success, like the
@@ -231,6 +272,16 @@ fn shape_click(command: &str, value: &str) -> (String, String) {
             if v.is_empty() { "1" } else { v }.to_string(),
             "sendBackward ok (moved the selected shape backward in the z-order)".into(),
         ),
+        // The object context menu's pair: the engine may have had nothing to move (one object,
+        // already at the end) — "is at" is true in both cases, "moved" would not be.
+        ("bringToForeground", v) => (
+            v.to_string(),
+            "bringToForeground ok (the selected object is at the front of its z-order)".into(),
+        ),
+        ("sendToBackground", v) => (
+            v.to_string(),
+            "sendToBackground ok (the selected object is at the back of its z-order)".into(),
+        ),
         ("alignObjects", v) => (
             if v.is_empty() { "left" } else { v }.to_string(),
             "alignObjects ok (aligned the selected shapes to the left edge)".into(),
@@ -306,6 +357,49 @@ fn honest_err(command: &str) -> Option<&'static str> {
         .iter()
         .find(|(c, _)| *c == command)
         .map(|(_, gap)| *gap)
+}
+
+/// The document's object count — shapes plus charts, from the engine model: the step count
+/// that takes a selected object to the very end of its z-order (one list or the other).
+fn object_count(doc: crate::ribbon::engine::Doc) -> usize {
+    let model: serde_json::Value =
+        serde_json::from_str(&doc.model().unwrap_or_default()).unwrap_or_default();
+    let n = |key: &str| model[key].as_array().map_or(0, |a| a.len());
+    n("shapes") + n("charts")
+}
+
+/// The engine model's selected objects: `(shapes, charts)` counts — what the distribute rows
+/// judge. (The chart's selection is the click gesture's `selected` flag; a shape's is the
+/// Draw tab's select tool's.)
+fn selected_objects(doc: crate::ribbon::engine::Doc) -> (usize, usize) {
+    let model: serde_json::Value =
+        serde_json::from_str(&doc.model().unwrap_or_default()).unwrap_or_default();
+    let selected = |key: &str| {
+        model[key].as_array().map_or(0, |a| {
+            a.iter()
+                .filter(|o| o["selected"].as_bool().unwrap_or(false))
+                .count()
+        })
+    };
+    (selected("shapes"), selected("charts"))
+}
+
+/// The distribute rows (the object context menu, X-CHART2-WIRE): honest by the selection —
+/// fewer than two selected objects is the user's missing precondition and says so; several is
+/// the engine's gap and says THAT. An `Err` on both paths: there is no distribute op to run.
+fn distribute(ui: &Ui, command: &str) -> Result<String, String> {
+    let (shapes, charts) = selected_objects(ui.doc());
+    let n = shapes + charts;
+    if n < 2 {
+        return Err(format!(
+            "distribute needs at least two selected objects — {n} selected ({}{})",
+            if shapes == 1 { "one shape" } else { "" },
+            if charts == 1 { "one chart" } else { "" }
+        ));
+    }
+    Err(format!(
+        "the engine has no distribute op yet — {n} objects selected ({shapes} shapes, {charts} charts)"
+    ))
 }
 
 /// The picture the op just landed, `(width, height)` in px, read back from the model: the
@@ -701,8 +795,8 @@ mod tests {
     fn every_shape_control_maps_to_an_existing_engine_shape_op() {
         assert_eq!(
             SHAPE_OPS.len(),
-            9,
-            "the 9 Draw + Layout + Insert shape controls"
+            11,
+            "the 9 Draw + Layout + Insert shape controls + the object menu's z-order pair"
         );
         for (command, op) in SHAPE_OPS.iter().copied() {
             assert!(
@@ -759,8 +853,15 @@ mod tests {
             ("alignObjects", Some("center")),
             ("groupObjects", None),
             ("mergeShapes", None),
+            // The object context menu's z-order pair (X-CHART2-WIRE).
+            ("bringToForeground", None),
+            ("sendToBackground", None),
         ];
-        assert_eq!(sweep.len(), 9, "the 9 shape ribbon controls");
+        assert_eq!(
+            sweep.len(),
+            11,
+            "the 9 shape ribbon controls + the object menu's pair"
+        );
         for (command, value) in sweep {
             let out =
                 exec(&cmd(command, value), &ui()).unwrap_or_else(|| panic!("`{command}` owned"));
@@ -771,6 +872,74 @@ mod tests {
             );
             assert!(text.starts_with(command), "`{command}`: {text:?}");
         }
+    }
+
+    /// The object context menu's rows on a REAL document (X-CHART2-WIRE): with a chart
+    /// inserted and selected, Bring to foreground / Send to background really run the engine's
+    /// reorder (steps = the object count) and answer ok; the four distribute rows report the
+    /// honest `Err` of a single selected object — never a no-op ok — and with nothing selected
+    /// they say zero is selected.
+    #[test]
+    fn the_object_menu_rows_act_or_refuse_honestly() {
+        let cmd = |command: &'static str, value: Option<&'static str>| Cmd {
+            id: "x",
+            command,
+            value: value.map(Into::into),
+        };
+        let ui = ui();
+        let d = ui.doc();
+        // A chart, selected (insert-chart selects it).
+        d.structure_value("insert-chart", "Chart").expect("insert");
+        for c in ["bringToForeground", "sendToBackground"] {
+            let text = exec(&cmd(c, None), &ui)
+                .unwrap_or_else(|| panic!("`{c}` must be owned by ops::shapes"))
+                .unwrap_or_else(|e| panic!("`{c}` must answer ok, got: {e}"));
+            assert!(text.starts_with(c) && text.contains(" ok "), "{text}");
+            assert!(
+                text.contains("is at the"),
+                "true whether or not it moved: {text}"
+            );
+        }
+        // One chart selected: distribute says so.
+        for c in [
+            "distributeHorizontally",
+            "distributeVertically",
+            "distributeRows",
+            "distributeColumns",
+        ] {
+            let err = exec(&cmd(c, None), &ui)
+                .unwrap_or_else(|| panic!("`{c}` must be owned by ops::shapes"))
+                .expect_err("a single object cannot be distributed");
+            assert!(!err.starts_with(c), "honest reason: {err}");
+            assert!(
+                err.contains("at least two selected objects — 1 selected"),
+                "{err}"
+            );
+            assert!(err.contains("one chart"), "{err}");
+        }
+        // The z-order pair on a chart really is the engine's reorder: two charts, the first
+        // selected, Bring to foreground puts it in front among the charts.
+        d.structure_value("insert-chart", "Second")
+            .expect("insert a second chart (selected)");
+        let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+        let charts = model["charts"].as_array().expect("charts").clone();
+        assert_eq!(charts.len(), 2);
+        assert_eq!(
+            charts[1]["selected"], true,
+            "the fresh insert is the selected one"
+        );
+        // Selecting the first chart by hand is not an engine op — so send the second to the
+        // back: with the second selected, Send to background moves it behind the first.
+        exec(&cmd("sendToBackground", None), &ui)
+            .unwrap()
+            .expect("to the back");
+        let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+        let charts = model["charts"].as_array().expect("charts").clone();
+        assert_eq!(
+            charts[0]["title"], "Second",
+            "the selected chart moved to the back: {charts:?}"
+        );
+        assert_eq!(charts[0]["selected"], true, "still the selected one");
     }
 
     /// A value the engine refuses is passed through as the honest reason — never a fake `ok`.

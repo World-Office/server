@@ -23,6 +23,20 @@
 //! whose op the bus lacks is NOT shipped and NOT answered with a no-op: every row left out
 //! and its mechanism is named in `docs/ctx-menu-wiring.md`.
 //!
+//! X-CHART2-WIRE adds the OBJECT menu — the menu OO shows for a selected chart — as a second
+//! item set, [`OBJECT_ITEMS`], chosen by target: when the ENGINE's selection is a chart (the
+//! `selected` flag `insert-chart` sets and the click gesture `select_chart_at` flips, read
+//! from the model at open time — [`chart_selected_in_model`]), the right-click offers the
+//! object rows instead of the text rows ([`items_for`]); otherwise the text menu, unchanged.
+//! The rows ride the bus the ribbon already has, honestly: Bring to foreground / Send to
+//! background are `ops::shapes`' z-order pair taken to the end (the engine's
+//! `bring-forward` / `send-backward`, which reorder a selected chart among the charts); Chart
+//! data table is `ops::chart` reading the chart's table from the model (a read, said to be
+//! one); the four distribute rows are `ops::shapes`' honest `Err` — one selected object is
+//! not enough to distribute, and the engine has no distribute op yet — never a no-op `ok`.
+//! The row set is a `&[CtxItem]` like the text menu (same `CtxItem`, same order discipline,
+//! pinned by the tests); `menu_height_of` follows whichever set is shown.
+//!
 //! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
 //! in the document area (OO shows it there only) and suppresses the native menu; any left
 //! click, Escape, or a right-click on the chrome closes it. Open/close and position live in
@@ -43,6 +57,7 @@ const PAD: f64 = 8.0;
 
 /// One entry of the context menu. [`CtxItem::Sep`] renders a separator row (never a menu
 /// item); [`CtxItem::Cmd`] renders a `role=menuitem` button dispatching `command`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CtxItem {
     Sep,
     Cmd {
@@ -133,23 +148,91 @@ pub const ITEMS: &[CtxItem] = &[
     },
 ];
 
-/// Estimated popup height from the geometry constants — what the viewport clamp reserves.
-pub fn menu_height() -> f64 {
-    let (rows, seps) = ITEMS.iter().fold((0.0, 0.0), |(r, s), it| match it {
+/// The OO OBJECT menu (X-CHART2-WIRE) — the rows a selected chart offers: the distribute
+/// quartet, the z-order pair to the very front / back, and the chart's data table, in OO's
+/// grouping (distribute | arrange | data). A `&[CtxItem]` like [`ITEMS`]: every command rides
+/// the ribbon's bus (`ops::shapes` / `ops::chart`), and the rows the engine cannot act on
+/// answer their honest `Err` through it — see the module docs.
+pub const OBJECT_ITEMS: &[CtxItem] = &[
+    CtxItem::Cmd {
+        label: "Distribute horizontally",
+        command: "distributeHorizontally",
+    },
+    CtxItem::Cmd {
+        label: "Distribute vertically",
+        command: "distributeVertically",
+    },
+    CtxItem::Cmd {
+        label: "Distribute rows",
+        command: "distributeRows",
+    },
+    CtxItem::Cmd {
+        label: "Distribute columns",
+        command: "distributeColumns",
+    },
+    CtxItem::Sep,
+    CtxItem::Cmd {
+        label: "Bring to foreground",
+        command: "bringToForeground",
+    },
+    CtxItem::Cmd {
+        label: "Send to background",
+        command: "sendToBackground",
+    },
+    CtxItem::Sep,
+    CtxItem::Cmd {
+        label: "Chart data table",
+        command: "chartDataTable",
+    },
+];
+
+/// The menu to show for a right-click: the OBJECT rows while a chart is the engine's
+/// selection, the text rows otherwise — one set at a time, as OO swaps its menus by target.
+pub fn items_for(chart_selected: bool) -> &'static [CtxItem] {
+    if chart_selected {
+        OBJECT_ITEMS
+    } else {
+        ITEMS
+    }
+}
+
+/// Is a chart the engine's selection? Read from the MODEL (the document's `charts` entries
+/// carry the `selected` flag `insert-chart` sets and `select_chart_at` flips — the same truth
+/// the Chart Design tab's `chartSelected` context follows), not from a DOM target: the chart
+/// is painted on the page canvas, so a right-click on it reaches the canvas element like a
+/// right-click on any text would. `false` for anything the model does not show.
+pub fn chart_selected_in_model(model_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(model_json)
+        .ok()
+        .and_then(|v| {
+            v.get("charts")?.as_array().map(|charts| {
+                charts
+                    .iter()
+                    .any(|c| c.get("selected").and_then(|s| s.as_bool()).unwrap_or(false))
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Estimated popup height of an item set from the geometry constants — what the viewport
+/// clamp reserves. `menu_height()` is the text menu's (the default set).
+pub fn menu_height_of(items: &[CtxItem]) -> f64 {
+    let (rows, seps) = items.iter().fold((0.0, 0.0), |(r, s), it| match it {
         CtxItem::Sep => (r, s + 1.0),
         CtxItem::Cmd { .. } => (r + 1.0, s),
     });
     rows * ROW_H + seps * SEP_H + PAD
 }
 
+pub fn menu_height() -> f64 {
+    menu_height_of(ITEMS)
+}
+
 /// Clamp the popup's top-left so the whole menu stays inside the viewport (a right-click at
 /// the page's bottom-right must not cut the menu off; a viewport smaller than the menu never
 /// goes negative).
 pub fn clamp_to_viewport(x: f64, y: f64, w: f64, h: f64, vw: f64, vh: f64) -> (f64, f64) {
-    (
-        x.min((vw - w).max(0.0)),
-        y.min((vh - h).max(0.0)),
-    )
+    (x.min((vw - w).max(0.0)), y.min((vh - h).max(0.0)))
 }
 
 /// Dispatch one context-menu command through the ribbon's normal bus — the lib.rs routing
@@ -174,8 +257,12 @@ pub fn dispatch(cmd: &Cmd, ui: &Ui) {
         Some(Ok(s)) => ui.status.set(s),
         Some(Err(e)) => ui.status.set(format!("{} failed — {e}", cmd.command)),
         None => match ops::reason(cmd.command) {
-            Some(r) => ui.status.set(format!("{} (not available — {r})", cmd.command)),
-            None => ui.status.set(format!("{} (not an engine op yet)", cmd.command)),
+            Some(r) => ui
+                .status
+                .set(format!("{} (not available — {r})", cmd.command)),
+            None => ui
+                .status
+                .set(format!("{} (not an engine op yet)", cmd.command)),
         },
     }
 }
@@ -196,7 +283,10 @@ fn close() {
 /// the document root — still the document area. So the rule is coordinate-based: not on the
 /// chrome, and below the toolbar's bottom edge (where the document begins).
 fn in_document_area(e: &web_sys::MouseEvent) -> bool {
-    let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+    let Some(t) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
         return false;
     };
     let on_chrome = |sel: &str| t.closest(sel).ok().flatten().is_some();
@@ -216,12 +306,16 @@ fn in_document_area(e: &web_sys::MouseEvent) -> bool {
 fn viewport() -> (f64, f64) {
     let w = window();
     let vw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let vh = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let vh = w
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     (vw, vh)
 }
 
-/// Show the popup at a clamped cursor position.
-fn open_at(e: &web_sys::MouseEvent) {
+/// Show the popup at a clamped cursor position, for the item set the target calls for.
+fn open_at(e: &web_sys::MouseEvent, items: &[CtxItem]) {
     e.prevent_default();
     let Some(doc) = window().document() else {
         return;
@@ -234,7 +328,7 @@ fn open_at(e: &web_sys::MouseEvent) {
         e.client_x() as f64,
         e.client_y() as f64,
         MENU_WIDTH,
-        menu_height(),
+        menu_height_of(items),
         vw,
         vh,
     );
@@ -255,25 +349,30 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
     // `.remove()` would, which is never called): they live as long as the page, like the
     // format painter's mouse hook. A click outside the pages, any Escape, or a right-click
     // outside the pages closes the menu; a right-click inside a page opens it at the cursor.
-    let ctx_menu = Closure::wrap(
-        Box::new(move |e: web_sys::MouseEvent| {
-            if in_document_area(&e) {
-                open_at(&e);
-            } else {
-                close();
-            }
-        }) as Box<dyn Fn(web_sys::MouseEvent)>,
-    );
+    // Which set the open menu shows: decided at open time from the engine's selection (the
+    // model's chart `selected` flags), so the rows re-render for exactly this right-click.
+    let object_menu = RwSignal::new(false);
+    let ctx_menu = Closure::wrap(Box::new(move |e: web_sys::MouseEvent| {
+        if in_document_area(&e) {
+            let chart_selected = ui
+                .doc()
+                .model()
+                .map(|m| chart_selected_in_model(&m))
+                .unwrap_or(false);
+            object_menu.set(chart_selected);
+            open_at(&e, items_for(chart_selected));
+        } else {
+            close();
+        }
+    }) as Box<dyn Fn(web_sys::MouseEvent)>);
     let on_click = Closure::wrap(
-        Box::new(|_: web_sys::MouseEvent| close()) as Box<dyn Fn(web_sys::MouseEvent)>,
+        Box::new(|_: web_sys::MouseEvent| close()) as Box<dyn Fn(web_sys::MouseEvent)>
     );
-    let on_key = Closure::wrap(
-        Box::new(|e: web_sys::KeyboardEvent| {
-            if e.key() == "Escape" {
-                close();
-            }
-        }) as Box<dyn Fn(web_sys::KeyboardEvent)>,
-    );
+    let on_key = Closure::wrap(Box::new(|e: web_sys::KeyboardEvent| {
+        if e.key() == "Escape" {
+            close();
+        }
+    }) as Box<dyn Fn(web_sys::KeyboardEvent)>);
     let w = window();
     let _ = w.add_event_listener_with_callback("contextmenu", ctx_menu.as_ref().unchecked_ref());
     let _ = w.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref());
@@ -283,10 +382,12 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
     on_key.forget();
 
     view! {
-        <div id="ctx-menu" role="menu" aria-label="Document context menu">
-            {ITEMS
-                .iter()
-                .map(|it| match it {
+        <div id="ctx-menu" role="menu" aria-label="Document context menu"
+            data-menu=move || if object_menu.get() { "object" } else { "text" }>
+            {move || {
+                items_for(object_menu.get())
+                    .iter()
+                    .map(|it| match it {
                     CtxItem::Sep => view! { <hr class="ctx-sep" /> }.into_any(),
                     CtxItem::Cmd { label, command } => {
                         let command = *command;
@@ -309,7 +410,8 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
                             .into_any()
                     }
                 })
-                .collect_view()}
+                .collect_view()
+            }}
         </div>
     }
 }

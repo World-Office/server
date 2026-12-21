@@ -272,25 +272,52 @@ fn parse_steps(value: &str) -> Result<usize, String> {
     Ok(n)
 }
 
+/// One bubble pass towards the FRONT over a z-ordered list whose entries know whether they
+/// are selected: every selected entry moves one slot later (the list's front — a later entry
+/// draws in front of an earlier one), keeping their relative order (a step never jumps over
+/// an equally selected entry). Scans back to front so an entry in front moves into the vacated
+/// slot first. Answers whether anything moved.
+fn bubble_forward<T>(items: &mut [T], selected: impl Fn(&T) -> bool) -> bool {
+    let mut moved = false;
+    for i in (0..items.len().saturating_sub(1)).rev() {
+        if selected(&items[i]) && !selected(&items[i + 1]) {
+            items.swap(i, i + 1);
+            moved = true;
+        }
+    }
+    moved
+}
+
+/// One bubble pass towards the BACK — the mirror of [`bubble_forward`].
+fn bubble_backward<T>(items: &mut [T], selected: impl Fn(&T) -> bool) -> bool {
+    let mut moved = false;
+    for i in 0..items.len().saturating_sub(1) {
+        if selected(&items[i + 1]) && !selected(&items[i]) {
+            items.swap(i, i + 1);
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// `bring-forward [steps]`: move every selected shape `steps` (default 1) towards the FRONT of
 /// the Z-order — a later entry in `DocxBody::shapes` draws in front of an earlier one. Selected
 /// shapes keep their relative order (a step never jumps over an equally selected shape). No
 /// selected shape is a no-op `Ok` (nothing to move — the document's tree has no op target).
+///
+/// A selected CHART moves the same way among the document's charts (`DocxBody::charts`,
+/// X-CHART2-WIRE — the object context menu's Bring to foreground / Send to background): the
+/// charts are their own z-ordered list, later in front, as the page painter draws them; the
+/// shape tree and the chart list are separate orders (no shared tree yet), so a chart's
+/// z-order is among charts. One selected chart alone has nothing to move past — a no-op `Ok`.
 fn bring_forward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let steps = parse_steps(value)?;
-    if selected_shapes(ctx).is_empty() {
+    if selected_shapes(ctx).is_empty() && selected_charts(ctx).is_empty() {
         return Ok(());
     }
-    // One bubble pass = every selected shape one slot forward (scanning back to front so a
-    // shape in front moves into the vacated slot first); repeat `steps` passes.
     for _ in 0..steps {
-        let mut moved = false;
-        for i in (0..ctx.body.shapes.len().saturating_sub(1)).rev() {
-            if ctx.body.shapes[i].selected && !ctx.body.shapes[i + 1].selected {
-                ctx.body.shapes.swap(i, i + 1);
-                moved = true;
-            }
-        }
+        let mut moved = bubble_forward(&mut ctx.body.shapes, |s| s.selected);
+        moved |= bubble_forward(&mut ctx.body.charts, |c| c.selected);
         if !moved {
             break;
         }
@@ -298,21 +325,27 @@ fn bring_forward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     Ok(())
 }
 
-/// `send-backward [steps]`: the mirror of [`bring_forward`] — every selected shape moves
-/// `steps` (default 1) towards the BACK of the Z-order.
+/// The selected charts' indices into `DocxBody::charts`.
+fn selected_charts(ctx: &OpCtx) -> Vec<usize> {
+    ctx.body
+        .charts
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.selected)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// `send-backward [steps]`: the mirror of [`bring_forward`] — every selected shape (or chart)
+/// moves `steps` (default 1) towards the BACK of the Z-order.
 fn send_backward(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let steps = parse_steps(value)?;
-    if selected_shapes(ctx).is_empty() {
+    if selected_shapes(ctx).is_empty() && selected_charts(ctx).is_empty() {
         return Ok(());
     }
     for _ in 0..steps {
-        let mut moved = false;
-        for i in 0..ctx.body.shapes.len().saturating_sub(1) {
-            if ctx.body.shapes[i + 1].selected && !ctx.body.shapes[i].selected {
-                ctx.body.shapes.swap(i, i + 1);
-                moved = true;
-            }
-        }
+        let mut moved = bubble_backward(&mut ctx.body.shapes, |s| s.selected);
+        moved |= bubble_backward(&mut ctx.body.charts, |c| c.selected);
         if !moved {
             break;
         }
@@ -436,15 +469,11 @@ fn insert_shape(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
 /// click can never select a rect the page does not show.
 fn draw_select(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let mut words = value.split_whitespace();
-    let (x, y) = words
-        .next()
-        .unwrap_or("")
-        .split_once(',')
-        .ok_or_else(|| {
-            format!(
-                "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
-            )
-        })?;
+    let (x, y) = words.next().unwrap_or("").split_once(',').ok_or_else(|| {
+        format!(
+            "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
+        )
+    })?;
     let x = x.trim().parse::<f32>().map_err(|_| {
         format!(
             "select a shape by clicking: give the position as `x,y` in page pixels; not `{value}`"
@@ -1501,6 +1530,70 @@ mod shapes_tests {
         select(&mut c, 1);
         apply("bring-forward", "", &mut c).expect("group hop");
         assert_eq!(types(c.body), ["rect2", "rect0", "rect1"]);
+    }
+
+    /// A selected CHART reorders among the document's charts the same way (X-CHART2-WIRE — the
+    /// object context menu's z-order pair): bring-forward moves the selected chart in front of
+    /// the other, send-backward behind it; steps beyond the list are a no-op `Ok`; the shape
+    /// tree is untouched by a chart's reorder and vice versa.
+    #[test]
+    fn bring_forward_and_send_backward_reorder_the_selected_chart() {
+        let mut c = shape_ctx(); // rect0 rect1 rect2
+        let chart = |selected: bool| wo_ooxml::model::DocxChart {
+            title: "chart".into(),
+            selected,
+            ..Default::default()
+        };
+        c.body.charts = vec![chart(false), chart(true), chart(false)]; // a b(sel) c
+        apply("bring-forward", "", &mut c).expect("chart forward");
+        let sel: Vec<bool> = c.body.charts.iter().map(|x| x.selected).collect();
+        assert_eq!(
+            sel,
+            [false, false, true],
+            "the selected chart moved to the front"
+        );
+        apply("bring-forward", "", &mut c).expect("already in front: no-op");
+        assert_eq!(
+            c.body.charts.iter().map(|x| x.selected).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        apply("send-backward", "9", &mut c).expect("nine steps to the back");
+        assert_eq!(
+            c.body.charts.iter().map(|x| x.selected).collect::<Vec<_>>(),
+            [true, false, false],
+            "the selected chart moved to the back"
+        );
+        assert_eq!(
+            types(c.body),
+            ["rect0", "rect1", "rect2"],
+            "the shapes did not move"
+        );
+        // A selected shape moves in ITS list and the chart in its own — every selected object
+        // one step in its z-order; a deselected chart is not touched by a shape's reorder.
+        select(&mut c, 0);
+        apply("bring-forward", "", &mut c).expect("shape forward");
+        assert_eq!(types(c.body), ["rect1", "rect0", "rect2"]);
+        assert_eq!(
+            c.body.charts.iter().map(|x| x.selected).collect::<Vec<_>>(),
+            [false, true, false],
+            "the selected chart moved one step in its own list too"
+        );
+        c.body.charts[1].selected = false;
+        apply("bring-forward", "", &mut c).expect("shape forward again");
+        assert_eq!(types(c.body), ["rect1", "rect2", "rect0"]);
+        assert_eq!(
+            c.body
+                .charts
+                .iter()
+                .map(|x| x.title.clone())
+                .collect::<Vec<_>>(),
+            c.body
+                .charts
+                .iter()
+                .map(|x| x.title.clone())
+                .collect::<Vec<_>>(),
+            "no chart is selected: the chart list is untouched"
+        );
     }
 
     /// `send-backward` mirrors bring-forward: one step towards the back of the z-order.
