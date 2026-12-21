@@ -318,6 +318,7 @@ impl OoxmlParser {
         node.smooth = Self::child_val_bool(plot, "smooth");
         node.bubble3_d = Self::child_val_bool(plot, "bubble3D");
         node.ser_lines = Some(!Self::c_children(plot, "serLines").is_empty());
+        node.up_down_bars = Some(!Self::c_children(plot, "upDownBars").is_empty());
         node.ax_ids = Self::c_children(plot, "axId")
             .iter()
             .filter_map(|n| Self::attr_u32(*n, "val"))
@@ -596,5 +597,282 @@ impl OoxmlParser {
             }
         }
         node
+    }
+}
+
+// ── X-CHART3-WIRE: the word document path — `word/charts/chartN.xml` → `DocxChart` ──────────
+//
+// The word-side sibling of the xlsx reader above: the same `c_child` / `parse_chart_space`
+// machinery reads the part into the typed graph, and `word_chart_from_space` projects it onto
+// the engine's chart carrier (`DocxChart`). The projection is honest about the schema: a
+// hidden axis is `c:delete`, a title exists only while shown, the legend position is the
+// `c:legendPos` token. What the schema cannot carry on the chart's plot kind rides in the
+// carrier extension the writer adds (`c:extLst`, see the serializer's `build_word_chart_xml`)
+// — the extension overlays exactly those fields when present; a foreign chart (no extension)
+// stands on its schema projection alone, with Word's defaults where the schema is silent
+// (gap width 150, legend right, a flat view).
+
+/// The carrier extension of a session-saved chart (`c:chartSpace/c:extLst/c:ext
+/// [@uri=WO_CHART3_EXT_URI]/wo:carrier`): the carrier fields the chart schema has no slot
+/// for on the chart's plot kind. Every field is optional — an extension written by another
+/// build overlays only what it carries.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct WordChartCarrierExt {
+    pub title: Option<String>,
+    pub axis_title: Option<String>,
+    pub gap_width: Option<u32>,
+    pub up_down_bars: Option<bool>,
+    pub show_percent: Option<bool>,
+    pub rotation: Option<DocxChartRotation>,
+    pub categories: Option<Vec<String>>,
+}
+
+/// Render an f64 the way the writer's `chart_num_str` does (no trailing `.0`) — the string
+/// a scatter plot's numeric x values read back as.
+fn num_token(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{}", v)
+    }
+}
+
+/// The cached points of a data source in `idx` order, each value as written (a blank cell
+/// — a `c:pt` without `c:v` — reads as 0.0: the carrier has no blank slot).
+fn num_points(data: &ChartNumData) -> Vec<f64> {
+    let mut points: Vec<(u32, f64)> = data
+        .points
+        .iter()
+        .map(|p| (p.idx, p.value.unwrap_or(0.0)))
+        .collect();
+    points.sort_by_key(|(idx, _)| *idx);
+    points.into_iter().map(|(_, v)| v).collect()
+}
+
+fn str_points(points: &[ChartStrPt]) -> Vec<String> {
+    let mut points: Vec<(u32, String)> = points
+        .iter()
+        .map(|p| (p.idx, p.value.clone().unwrap_or_default()))
+        .collect();
+    points.sort_by_key(|(idx, _)| *idx);
+    points.into_iter().map(|(_, v)| v).collect()
+}
+
+impl OoxmlParser {
+    /// `c:chart/c:view3D` → the carrier's 3-D angles (all zero, or `None` when absent).
+    pub(crate) fn view3d_rotation(root: roxmltree::Node) -> Option<DocxChartRotation> {
+        let chart = Self::c_child(root, "chart")?;
+        let view = Self::c_child(chart, "view3D")?;
+        let angle = |name: &str| Self::child_val_f64(view, name).unwrap_or(0.0) as i32;
+        Some(DocxChartRotation {
+            rot_x: angle("rotX"),
+            rot_y: angle("rotY"),
+            rot_z: 0,
+            perspective: angle("perspective"),
+        })
+    }
+
+    /// The carrier extension under `c:chartSpace/c:extLst`, when the writer added one.
+    pub(crate) fn parse_word_chart_ext(root: roxmltree::Node) -> Option<WordChartCarrierExt> {
+        let carrier = Self::c_children(root, "extLst")
+            .into_iter()
+            .flat_map(|list| Self::c_children(list, "ext"))
+            .find(|ext| ext.attribute("uri") == Some(WO_CHART3_EXT_URI))?
+            .children()
+            .find(|n| {
+                n.is_element()
+                    && n.tag_name().namespace() == Some(WO_CHART3_NS)
+                    && n.tag_name().name() == "carrier"
+            })?;
+        let flag = |name: &str| carrier.attribute(name).map(|v| v == "1" || v == "true");
+        let angle = |name: &str| {
+            carrier
+                .attribute(name)
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+        Some(WordChartCarrierExt {
+            title: carrier.attribute("title").map(|v| v.to_string()),
+            axis_title: carrier.attribute("axisTitle").map(|v| v.to_string()),
+            gap_width: carrier.attribute("gapWidth").and_then(|v| v.parse().ok()),
+            up_down_bars: flag("upDownBars"),
+            show_percent: flag("showPercent"),
+            rotation: carrier.attribute("rotX").map(|_| DocxChartRotation {
+                rot_x: angle("rotX"),
+                rot_y: angle("rotY"),
+                rot_z: angle("rotZ"),
+                perspective: angle("persp"),
+            }),
+            categories: Some(
+                carrier
+                    .children()
+                    .filter(|n| {
+                        n.is_element()
+                            && n.tag_name().namespace() == Some(WO_CHART3_NS)
+                            && n.tag_name().name() == "cat"
+                    })
+                    .map(|n| n.text().unwrap_or_default().to_string())
+                    .collect(),
+            ),
+        })
+    }
+
+    /// `word/charts/chartN.xml` → the carrier: the typed `c:chartSpace` projected onto
+    /// `DocxChart`, the carrier extension overlaid when present. `wrap_mode`, `width_emu`,
+    /// `height_emu` and `float` come from the chart's drawing in document.xml, not the part.
+    pub(crate) fn parse_word_chart(&self, xml: &str) -> Result<DocxChart> {
+        let doc = XmlDoc::parse(xml).map_err(|e| CoreError::Parse {
+            format: "ooxml".into(),
+            message: format!("Invalid word chart part: {}", e),
+        })?;
+        let root = doc.root_element();
+        let space = Self::parse_chart_space(root);
+        let ext = Self::parse_word_chart_ext(root);
+        let view3d = Self::view3d_rotation(root);
+        Ok(Self::word_chart_from_space(
+            &space,
+            ext.as_ref(),
+            view3d.as_ref(),
+        ))
+    }
+
+    /// The carrier of a chart space — the primary plot group's kind, series and elements,
+    /// the axes, the legend and the 3-D view; then the carrier extension's overlay for the
+    /// fields the schema could not carry on that kind (each overlay is conditional on the
+    /// schema having been silent: a shown title / axis title / percent label / bar gap width
+    /// / line up-down bars / bar-kind categories stand as written).
+    pub(crate) fn word_chart_from_space(
+        space: &ChartSpace,
+        ext: Option<&WordChartCarrierExt>,
+        view3d: Option<&DocxChartRotation>,
+    ) -> DocxChart {
+        let mut chart = DocxChart::default();
+        let plot = space.chart.plot_area.plots.first();
+        // (gallery token, is a scatter plot, has a c:gapWidth slot, has a c:upDownBars slot)
+        let (chart_type, scatter, bar, line) = match plot.map(|p| &p.kind) {
+            Some(ChartPlotKind::Bar) => ("bar", false, true, false),
+            Some(ChartPlotKind::Line) => ("line", false, false, true),
+            Some(ChartPlotKind::Pie) | Some(ChartPlotKind::Doughnut) => ("pie", false, false, false),
+            Some(ChartPlotKind::Scatter) => ("scatter", true, false, false),
+            Some(ChartPlotKind::Area) => ("area", false, false, false),
+            // Column — and every kind outside the gallery (radar, bubble, surface, stock,
+            // of-pie, unknown): the gallery's default, as `ChartModel::from_docx` reads them.
+            _ => ("column", false, true, false),
+        };
+        chart.chart_type = chart_type.to_string();
+        chart.title = space
+            .chart
+            .title
+            .as_ref()
+            .and_then(|t| t.text.clone())
+            .unwrap_or_default();
+        chart.show_title = space.chart.title.is_some();
+
+        let series = plot.map(|p| p.series.as_slice()).unwrap_or(&[]);
+        for ser in series {
+            let values = ser
+                .values
+                .as_ref()
+                .or(ser.y_values.as_ref())
+                .map(num_points)
+                .unwrap_or_default();
+            chart.series.push(DocxChartSeries {
+                name: ser.name.clone().unwrap_or_default(),
+                values,
+            });
+        }
+        // Categories: the first series' `c:cat`; a scatter plot has none — its x values ARE
+        // its category axis, and read back as their numbers.
+        chart.categories = series
+            .iter()
+            .find_map(|s| s.categories.as_ref())
+            .map(|c| str_points(&c.points))
+            .unwrap_or_else(|| {
+                if scatter {
+                    series
+                        .iter()
+                        .find_map(|s| s.x_values.as_ref())
+                        .map(num_points)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|v| num_token(*v))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            });
+
+        let dlbls = plot
+            .and_then(|p| p.d_lbls.as_ref())
+            .or_else(|| series.iter().find_map(|s| s.d_lbls.as_ref()));
+        chart.show_data_labels = dlbls.is_some_and(|d| {
+            !d.deleted && (d.show_val || d.show_percent || d.show_cat_name || d.show_ser_name)
+        });
+        chart.show_percent = dlbls.is_some_and(|d| d.show_percent);
+        chart.show_trendline = series.iter().any(|s| !s.trendlines.is_empty());
+        chart.show_error_bars = series.iter().any(|s| !s.error_bars.is_empty());
+        chart.show_up_down_bars = plot.and_then(|p| p.up_down_bars).unwrap_or(false);
+        // Word's default gap width where the kind writes none (only a bar plot carries it).
+        chart.gap_width = plot.and_then(|p| p.gap_width).unwrap_or(150);
+
+        let axes = &space.chart.plot_area.axes;
+        chart.show_axes = !axes.iter().any(|a| a.delete == Some(true));
+        let axis_title = axes.iter().find_map(|a| a.title.clone());
+        chart.show_axis_titles = axis_title.is_some();
+        // Word's placeholder title reads as the carrier's "" (no text).
+        chart.axis_title = axis_title
+            .filter(|t| t != AXIS_TITLE_PLACEHOLDER)
+            .unwrap_or_default();
+
+        chart.show_legend = space.chart.legend.is_some();
+        chart.legend_position = match space.chart.legend.as_ref().and_then(|l| l.position.as_deref())
+        {
+            Some("t") | Some("tr") => "top",
+            Some("b") => "bottom",
+            Some("l") => "left",
+            _ => "right",
+        }
+        .to_string();
+        if let Some(r) = view3d {
+            chart.rotation = r.clone();
+        }
+
+        // The carrier extension's overlay — only where the schema was silent.
+        if let Some(ext) = ext {
+            if !chart.show_title {
+                if let Some(t) = &ext.title {
+                    chart.title = t.clone();
+                }
+            }
+            if !chart.show_axis_titles {
+                if let Some(t) = &ext.axis_title {
+                    chart.axis_title = t.clone();
+                }
+            }
+            if !chart.show_data_labels {
+                if let Some(v) = ext.show_percent {
+                    chart.show_percent = v;
+                }
+            }
+            if !bar {
+                if let Some(g) = ext.gap_width {
+                    chart.gap_width = g;
+                }
+            }
+            if !line {
+                if let Some(v) = ext.up_down_bars {
+                    chart.show_up_down_bars = v;
+                }
+            }
+            if scatter {
+                if let Some(c) = &ext.categories {
+                    chart.categories = c.clone();
+                }
+            }
+            if let Some(r) = &ext.rotation {
+                chart.rotation = r.clone();
+            }
+        }
+        chart
     }
 }

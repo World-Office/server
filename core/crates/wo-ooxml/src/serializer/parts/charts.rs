@@ -479,6 +479,14 @@ pub(crate) fn push_chart_plot(xml: &mut String, plot: &ChartPlot) {
     if plot.ser_lines == Some(true) {
         xml.push_str("\n        <c:serLines/>");
     }
+    // X-CHART3-WIRE: the line plot's up/down bars (CT_LineChart: … hiLowLines, upDownBars, marker …).
+    if let Some(v) = plot.up_down_bars {
+        if v {
+            xml.push_str("\n        <c:upDownBars>");
+            push_chart_num(xml, 4, "gapWidth", 150.0);
+            xml.push_str("\n        </c:upDownBars>");
+        }
+    }
     if plot.marker == Some(true) {
         push_chart_bool(xml, 3, "marker", true);
     }
@@ -621,4 +629,290 @@ pub(crate) fn push_chart_header_footer(xml: &mut String, hf: &XlsxHeaderFooter) 
         }
     }
     xml.push_str("\n    </s:headerFooter>");
+}
+
+// ── X-CHART3-WIRE: the word document path — `DocxBody::charts` → `word/charts/chartN.xml` ─────
+//
+// The xlsx lane's machinery above (c:ser / c:cat / c:val, c:dLbls, c:trendline, c:errBars, the
+// axes, c:legend) writes the word carrier's chart too. What the DrawingML chart schema has NO
+// slot for on the chart's plot kind — or cannot carry in its attribute ranges — rides in a
+// `c:extLst` extension (the extension list every consumer ignores by contract: Word renders
+// the chart from the schema elements alone, a reload restores the carrier verbatim):
+//
+// * a HIDDEN title's text (`show_title` off writes no `c:title`; the text stays in the carrier)
+//   and a HIDDEN axis title's text (`show_axis_titles` off writes no axis `c:title`);
+// * `show_percent` while the data labels are off (CT_DLbls is `c:delete` OR the show* group);
+// * `gap_width` on a non-bar plot (only CT_BarChart has `c:gapWidth`);
+// * `show_up_down_bars` on a non-line plot (only CT_LineChart has `c:upDownBars`);
+// * the string category labels of a scatter plot (CT_ScatterSer has `c:xVal`, never `c:cat`:
+//   the x values written are the 0-based point indices);
+// * the session's exact 3-D angles (`c:view3D` has no `c:rotZ` and narrows the ranges: it
+//   carries the same view normalized — angles mod 360, perspective capped at 120).
+//
+// A chart WITHOUT the extension (a foreign chart) reads through the schema projection
+// (`word_chart_from_space` in the parser) — never a guess where the schema is silent. NAMED
+// DEFERRALS, never faked: chart styling / colours (`c:spPr` — the carrier has none), the
+// embedded workbook (`c:externalData` — the session's data is literal `c:strLit` / `c:numLit`),
+// `combo` as a two-plot chart (the carrier holds one kind for every series, so a combo is
+// written as the column plot the renderer draws it as, and reads back as `column`).
+
+/// The plot group of a carrier's gallery kind: "bar" → horizontal bars, "line", "pie",
+/// "area", "scatter"; "column", "combo" and anything else → the column plot (the gallery's
+/// default — the renderer draws a combo as its column base).
+pub(crate) fn word_plot_kind(chart_type: &str) -> ChartPlotKind {
+    match chart_type {
+        "bar" => ChartPlotKind::Bar,
+        "line" => ChartPlotKind::Line,
+        "pie" => ChartPlotKind::Pie,
+        "area" => ChartPlotKind::Area,
+        "scatter" => ChartPlotKind::Scatter,
+        _ => ChartPlotKind::Column,
+    }
+}
+
+/// The carrier's legend token → the schema's `c:legendPos`.
+fn word_legend_pos(position: &str) -> &'static str {
+    match position {
+        "top" => "t",
+        "bottom" => "b",
+        "left" => "l",
+        _ => "r",
+    }
+}
+
+/// The carrier's plot group: every series with its literal name / categories / values, the
+/// per-series trendline and error bars, the plot-level data labels (a deleted `c:dLbls` when
+/// the labels are off — explicit, as Word writes), the gap width where the kind has a slot.
+fn word_chart_plot(chart: &DocxChart) -> ChartPlot {
+    let kind = word_plot_kind(&chart.chart_type);
+    let scatter = kind == ChartPlotKind::Scatter;
+    let bar = matches!(kind, ChartPlotKind::Bar | ChartPlotKind::Column);
+    let line = kind == ChartPlotKind::Line;
+    let pie = kind == ChartPlotKind::Pie;
+    let categories = ChartCategories {
+        pt_count: Some(chart.categories.len() as u32),
+        points: chart
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ChartStrPt {
+                idx: i as u32,
+                value: Some(c.clone()),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let num_data = |values: &[f64]| ChartNumData {
+        format_code: Some("General".to_string()),
+        pt_count: Some(values.len() as u32),
+        points: values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| ChartNumPt {
+                idx: i as u32,
+                value: Some(*v),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let series: Vec<ChartSeries> = chart
+        .series
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let indices: Vec<f64> = (0..s.values.len()).map(|n| n as f64).collect();
+            ChartSeries {
+                idx: i as u32,
+                order: i as u32,
+                name: Some(s.name.clone()),
+                categories: if scatter { None } else { Some(categories.clone()) },
+                values: if scatter { None } else { Some(num_data(&s.values)) },
+                x_values: scatter.then(|| num_data(&indices)),
+                y_values: scatter.then(|| num_data(&s.values)),
+                // One linear trendline / one standard-error y error bar per series (Word's
+                // defaults for Add Chart Element ▸ Trendline / Error Bars).
+                trendlines: if chart.show_trendline {
+                    vec![ChartTrendline {
+                        trendline_type: "linear".to_string(),
+                        ..Default::default()
+                    }]
+                } else {
+                    Vec::new()
+                },
+                error_bars: if chart.show_error_bars {
+                    vec![ChartErrBar {
+                        direction: "y".to_string(),
+                        err_bar_type: "both".to_string(),
+                        err_val_type: "stdErr".to_string(),
+                        no_end_cap: false,
+                        value: None,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }
+        })
+        .collect();
+    ChartPlot {
+        kind,
+        grouping: if pie || scatter {
+            None
+        } else {
+            Some("clustered".to_string())
+        },
+        vary_colors: Some(pie),
+        series,
+        d_lbls: Some(if chart.show_data_labels {
+            ChartDLbls {
+                show_val: true,
+                show_percent: chart.show_percent,
+                ..Default::default()
+            }
+        } else {
+            ChartDLbls {
+                deleted: true,
+                ..Default::default()
+            }
+        }),
+        // c:gapWidth is CT_BarChart's alone; the other kinds' gap width rides the extension.
+        gap_width: bar.then_some(chart.gap_width),
+        // c:upDownBars is CT_LineChart's alone.
+        up_down_bars: if line {
+            Some(chart.show_up_down_bars)
+        } else {
+            None
+        },
+        // A pie plot has no c:axId; every other plot is drawn against the two axes below.
+        ax_ids: if pie { Vec::new() } else { vec![1, 2] },
+        ..Default::default()
+    }
+}
+
+/// The carrier's two axes — the category axis titled with `axis_title` (Word's placeholder
+/// when the text is empty), the value axis titled with the placeholder — each titled only
+/// while `show_axis_titles` is on, each deleted while `show_axes` is off. A scatter plot's
+/// x axis is a value axis (CT_ScatterChart is drawn against two `c:valAx`). The axes are
+/// written for every kind (a pie's carrier still holds the flags and the text; the pie
+// simply ignores unreferenced axes).
+fn word_chart_axes(chart: &DocxChart, plot: &ChartPlot) -> Vec<ChartAxis> {
+    let kind = &plot.kind;
+    let placeholder = AXIS_TITLE_PLACEHOLDER.to_string();
+    let category_title = if chart.axis_title.is_empty() {
+        placeholder.clone()
+    } else {
+        chart.axis_title.clone()
+    };
+    let axis = |kind: ChartAxisKind, ax_id: u32, cross_ax: u32, ax_pos: &str, title: String| {
+        ChartAxis {
+            kind,
+            ax_id,
+            cross_ax,
+            delete: Some(!chart.show_axes),
+            ax_pos: Some(ax_pos.to_string()),
+            title: chart.show_axis_titles.then_some(title),
+            major_tick_mark: Some("out".to_string()),
+            minor_tick_mark: Some("none".to_string()),
+            tick_label_position: Some("nextTo".to_string()),
+            ..Default::default()
+        }
+    };
+    let x_kind = if *kind == ChartPlotKind::Scatter {
+        ChartAxisKind::Value
+    } else {
+        ChartAxisKind::Category
+    };
+    vec![
+        axis(x_kind, 1, 2, "b", category_title),
+        axis(ChartAxisKind::Value, 2, 1, "l", placeholder),
+    ]
+}
+
+/// `word/charts/chartN.xml` for one [`DocxChart`]: the `c:chartSpace` Word draws (title, the
+/// 3-D view, the plot area with its plot group and axes, the legend) plus the carrier
+/// extension — the whole of the xlsx lane's `c:chart` shape, in ECMA-376 schema order.
+pub(crate) fn build_word_chart_xml(chart: &DocxChart) -> String {
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+              xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    );
+    push_chart_bool(&mut xml, 1, "roundedCorners", false);
+    xml.push_str("\n  <c:chart>");
+    if chart.show_title {
+        push_chart_title(
+            &mut xml,
+            2,
+            &ChartTitleNode {
+                text: Some(chart.title.clone()),
+                ref_formula: None,
+                overlay: Some(false),
+            },
+        );
+    } else {
+        push_chart_bool(&mut xml, 2, "autoTitleDeleted", true);
+    }
+    // c:view3D: the same view, normalized to the schema's ranges; the exact angles ride the
+    // extension below. A flat chart (all zero) omits the element, as Word does.
+    if chart.rotation != DocxChartRotation::default() {
+        let norm = |v: i32| v.rem_euclid(360);
+        let r = &chart.rotation;
+        xml.push_str("\n    <c:view3D>");
+        push_chart_num(&mut xml, 3, "rotX", f64::from(norm(r.rot_x)));
+        push_chart_num(&mut xml, 3, "rotY", f64::from(norm(r.rot_y)));
+        // Right-angle axes and a perspective view exclude each other.
+        push_chart_bool(&mut xml, 3, "rAngAx", r.perspective == 0);
+        push_chart_num(
+            &mut xml,
+            3,
+            "perspective",
+            f64::from(r.perspective.clamp(0, 120)),
+        );
+        xml.push_str("\n    </c:view3D>");
+    }
+    let plot = word_chart_plot(chart);
+    xml.push_str("\n    <c:plotArea>");
+    xml.push_str("\n      <c:layout/>");
+    push_chart_plot(&mut xml, &plot);
+    for axis in word_chart_axes(chart, &plot) {
+        push_chart_axis(&mut xml, &axis);
+    }
+    xml.push_str("\n    </c:plotArea>");
+    if chart.show_legend {
+        xml.push_str("\n    <c:legend>");
+        push_chart_str(&mut xml, 3, "legendPos", word_legend_pos(&chart.legend_position));
+        push_chart_bool(&mut xml, 3, "overlay", false);
+        xml.push_str("\n    </c:legend>");
+    }
+    push_chart_bool(&mut xml, 2, "plotVisOnly", true);
+    xml.push_str("\n  </c:chart>");
+
+    // The carrier extension (see the module note above): the fields the schema cannot carry.
+    let cats: Vec<String> = chart
+        .categories
+        .iter()
+        .map(|c| format!("<wo:cat>{}</wo:cat>", escape_xml(c)))
+        .collect();
+    xml.push_str(&format!(
+        r#"  <c:extLst>
+    <c:ext uri="{uri}">
+      <wo:carrier xmlns:wo="{ns}" title="{title}" axisTitle="{axis_title}" gapWidth="{gap}" upDownBars="{up_down}" showPercent="{percent}" rotX="{rot_x}" rotY="{rot_y}" rotZ="{rot_z}" persp="{persp}">{cats}</wo:carrier>
+    </c:ext>
+  </c:extLst>
+</c:chartSpace>"#,
+        uri = WO_CHART3_EXT_URI,
+        ns = WO_CHART3_NS,
+        title = escape_xml(&chart.title),
+        axis_title = escape_xml(&chart.axis_title),
+        gap = chart.gap_width,
+        up_down = u8::from(chart.show_up_down_bars),
+        percent = u8::from(chart.show_percent),
+        rot_x = chart.rotation.rot_x,
+        rot_y = chart.rotation.rot_y,
+        rot_z = chart.rotation.rot_z,
+        persp = chart.rotation.perspective,
+        cats = cats.concat(),
+    ));
+    xml
 }

@@ -7,7 +7,8 @@ use crate::model::*;
 use crate::serializer::OoxmlSerializer;
 
 use crate::serializer::escape_xml;
-use crate::serializer::parts::document::image_parts;
+use crate::serializer::parts::charts::build_word_chart_xml;
+use crate::serializer::parts::document::{chart_parts, image_parts};
 
 /// True when the body carries a parsed (non-empty) numbering part — the
 /// P2-05 signal that numbering.xml must be emitted even when no body
@@ -140,6 +141,13 @@ impl OoxmlSerializer {
                 zip.start_file(&part.name, options)?;
                 zip.write_all(part.bytes)?;
             }
+            // … and the charts' parts (X-CHART3-WIRE): one `word/charts/chartN.xml` per
+            // `DocxBody::charts` entry, in document order — the `c:chartSpace` the document's
+            // chart frames reference through their relationships.
+            for part in chart_parts(body) {
+                zip.start_file(&part.name, options)?;
+                zip.write_all(build_word_chart_xml(part.chart).as_bytes())?;
+            }
         }
 
         // 4d-2. unmanaged-parts bag (P2-06): foreign parts the model does
@@ -246,6 +254,16 @@ impl OoxmlSerializer {
             if uses_numbering {
                 extra.push_str("\n  <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>");
             }
+            // The charts' parts (X-CHART3-WIRE): the DrawingML chart content type
+            // `application/vnd.openxmlformats-officedocument.drawingml.chart+xml` — the
+            // same type the xlsx lane declares for `xl/charts/*` (XLSX_CHART_CONTENT_TYPE).
+            for part in chart_parts(body) {
+                extra.push_str(&format!(
+                    "\n  <Override PartName=\"/{}\" ContentType=\"{}\"/>",
+                    escape_xml(&part.name),
+                    XLSX_CHART_CONTENT_TYPE
+                ));
+            }
             // P2-06: re-declare content types for the unmanaged-parts bag
             // (source Override type when captured, else an extension guess).
             for part in &body.unmanaged_parts {
@@ -351,6 +369,16 @@ impl OoxmlSerializer {
                     rel.rel_type,
                     escape_xml(&rel.target),
                     mode
+                ));
+            }
+            // The charts (X-CHART3-WIRE): one relationship each, to the chart part the zip
+            // carries (Type = the chart relationship, Target relative to word/).
+            for part in chart_parts(body) {
+                extra.push_str(&format!(
+                    "\n  <Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
+                    part.rid,
+                    XLSX_CHART_REL_TYPE,
+                    part.name.strip_prefix("word/").unwrap_or(&part.name)
                 ));
             }
             // The image blocks' pictures: one relationship each, to the part the zip carries.

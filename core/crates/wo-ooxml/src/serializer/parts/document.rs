@@ -88,6 +88,61 @@ pub(super) fn image_parts(body: &DocxBody) -> Vec<ImagePart<'_>> {
     out
 }
 
+/// A chart's part as the package carries it (X-CHART3-WIRE): the `word/charts/chartN.xml` its
+/// `c:chartSpace` goes into, the relationship id its `c:chart/@r:id` names, and the carrier.
+pub(super) struct ChartPart<'a> {
+    pub name: String,
+    pub rid: String,
+    pub chart: &'a DocxChart,
+}
+
+/// Every chart of the body, in document order, with the part name and relationship id the
+/// package gives it — the same names wherever the package writes them (document.xml, its
+/// relationships, the content types, the zip). `word/charts/chartN` numbering continues past
+/// the chart parts the package already carries in the unmanaged bag (a header's chart, say);
+/// an id never collides with a relationship the document has.
+pub(super) fn chart_parts(body: &DocxBody) -> Vec<ChartPart<'_>> {
+    let chart_number = |name: &str| {
+        name.rsplit('/')
+            .next()
+            .and_then(|f| f.strip_prefix("chart"))
+            .and_then(|f| f.split('.').next())
+            .and_then(|n| n.parse::<u32>().ok())
+    };
+    let mut numbers: Vec<u32> = body
+        .unmanaged_parts
+        .iter()
+        .filter_map(|p| chart_number(&p.name))
+        .collect();
+    let mut ids: Vec<String> = body
+        .image_rels
+        .iter()
+        .chain(&body.hyperlink_rels)
+        .map(|r| r.id.clone())
+        .collect();
+    ids.extend(FIXED_REL_IDS.iter().map(|s| s.to_string()));
+    let mut out = Vec::new();
+    for chart in &body.charts {
+        let mut n = 1;
+        while numbers.contains(&n) {
+            n += 1;
+        }
+        numbers.push(n);
+        let mut k = 1;
+        while ids.contains(&format!("rIdChart{k}")) {
+            k += 1;
+        }
+        let rid = format!("rIdChart{k}");
+        ids.push(rid.clone());
+        out.push(ChartPart {
+            name: format!("word/charts/chart{n}.xml"),
+            rid,
+            chart,
+        });
+    }
+    out
+}
+
 /// The file extension (and so the content type) of a picture's bytes, by its signature;
 /// `bin` for bytes that are no picture the package knows.
 pub(super) fn image_extension(bytes: &[u8]) -> &'static str {
@@ -153,6 +208,15 @@ impl OoxmlSerializer {
                 for _ in valid_wraps.iter().filter(|w| w.end == i) {
                     xml.push_str("</w:sdtContent></w:sdt>");
                 }
+            }
+
+            // The charts (X-CHART3-WIRE): one paragraph each carrying the chart's drawing —
+            // the `c:chart` graphic frame Word writes — after the body's in-flow blocks (the
+            // session appends a chart to the body; a carrier holds no block position of its
+            // own), in document order. The parts and relationships come from `chart_parts`, in
+            // step with the paragraphs.
+            for (n, part) in chart_parts(body).into_iter().enumerate() {
+                xml.push_str(&Self::chart_paragraph_xml(part.chart, &part.rid, n as u32 + 1));
             }
 
             // The shape tree: re-emit each floating drawing's verbatim <w:drawing> subtree
@@ -261,6 +325,71 @@ impl OoxmlSerializer {
             "    <w:p><w:r><w:drawing>{open}{position}<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
              <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{graphic}{close}</w:drawing></w:r></w:p>\n"
         )
+    }
+
+    /// A chart's drawing as a paragraph with one run (X-CHART3-WIRE): the `c:chart` graphic
+    /// frame Word writes — a `w:drawing` whose `a:graphicData` is the chart schema and whose
+    /// `c:chart/@r:id` names the chart part's relationship — sized by `wp:extent` (the
+    /// carrier's EMU extent). A chart floats (the layout floats every chart; the carrier's
+    /// `float: None` is "at the left margin, no offset"): it anchors with its wrap mode and
+    /// position like a floated picture, at the default position when `float` is `None`. Only
+    /// the wrap token "inline" inlines. The horizontal position is the anchor's choice —
+    /// `wp:align` for a right-aligned chart with no offset, else the offset (the schema
+    /// expresses one of the two, never both). The chart part's XML is `build_word_chart_xml`;
+    /// the paragraph references it, nothing more.
+    pub(super) fn chart_paragraph_xml(chart: &DocxChart, rid: &str, n: u32) -> String {
+        let (cx, cy) = (chart.width_emu, chart.height_emu);
+        let graphic = format!(
+            "<a:graphic><a:graphicData uri=\"{CHART_GRAPHIC_URI}\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"{rid}\"/></a:graphicData></a:graphic>"
+        );
+        let doc_pr = format!("<wp:docPr id=\"{n}\" name=\"Chart {n}\"/><wp:cNvGraphicFramePr/>");
+        let default_float = DocxImageFloat::default();
+        let float = chart.float.as_ref().unwrap_or(&default_float);
+        let inline = chart.float.is_none() && chart.wrap_mode == "inline";
+        let (open, position, wrap, close) = if inline {
+            (
+                "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">".to_string(),
+                String::new(),
+                String::new(),
+                "</wp:inline>",
+            )
+        } else {
+            let pos_h = if float.align == "right" && float.offset_x == 0 {
+                "<wp:align>right</wp:align>".to_string()
+            } else {
+                format!("<wp:posOffset>{}</wp:posOffset>", float.offset_x)
+            };
+            let (wrap_element, behind) = Self::chart_wrap_element(&chart.wrap_mode);
+            (
+                format!(
+                    "<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"0\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">"
+                ),
+                format!(
+                    "<wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\">{pos_h}</wp:positionH>                         <wp:positionV relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionV>",
+                    float.offset_y
+                ),
+                wrap_element.to_string(),
+                "</wp:anchor>",
+            )
+        };
+        format!(
+            "    <w:p><w:r><w:drawing>{open}{position}<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+             <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{doc_pr}{graphic}{close}</w:drawing></w:r></w:p>\n"
+        )
+    }
+
+    /// The `wp:wrap*` element (and `behindDoc`) of a chart's wrap mode — the carrier's tokens
+    /// ("square", "tight" = the square wrap, "top-and-bottom", "none") and the picture's
+    /// ("topBottom", "behind", "inFront", "through"); square is Word's default.
+    pub(super) fn chart_wrap_element(wrap_mode: &str) -> (&'static str, &'static str) {
+        match wrap_mode {
+            "tight" => ("<wp:wrapTight wrapText=\"bothSides\"/>", "0"),
+            "through" => ("<wp:wrapThrough wrapText=\"bothSides\"/>", "0"),
+            "topBottom" | "top-and-bottom" | "topAndBottom" => ("<wp:wrapTopAndBottom/>", "0"),
+            "behind" => ("<wp:wrapNone/>", "1"),
+            "inFront" | "none" => ("<wp:wrapNone/>", "0"),
+            _ => ("<wp:wrapSquare wrapText=\"bothSides\"/>", "0"),
+        }
     }
 
     pub(crate) fn serialize_paragraph(&self, para: &DocxParagraph) -> String {

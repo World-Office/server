@@ -4672,6 +4672,22 @@ pub const XLSX_CHART_CONTENT_TYPE: &str =
 pub const XLSX_CHART_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
 
+// X-CHART3-WIRE: the word document path's chart constants — `DocxBody::charts` ↔
+// `word/charts/chartN.xml` (the same DrawingML chart schema the xlsx lane writes).
+
+/// The `a:graphicData/@uri` of a chart graphic frame — the DrawingML chart schema.
+pub const CHART_GRAPHIC_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+/// The `c:ext/@uri` of the carrier extension a session-saved word chart carries: the
+/// carrier fields the chart schema has no slot for on the chart's plot kind (a hidden
+/// title's text, a hidden axis title's text, the percent flag while labels are off, the gap
+/// width of a non-bar plot, up/down bars on a non-line plot, a scatter plot's string
+/// category labels, the exact 3-D angles). Consumers ignore unknown extensions by contract.
+pub const WO_CHART3_EXT_URI: &str = "urn:worldoffice:chart3:carrier";
+/// The carrier extension payload's namespace.
+pub const WO_CHART3_NS: &str = "urn:worldoffice:chart3";
+/// The axis title Word writes as its placeholder (the carrier's "" — no text — renders as it).
+pub const AXIS_TITLE_PLACEHOLDER: &str = "Axis Title";
+
 /// The `c:chartSpace` root (CT_ChartSpace): workbook-level flags, the chart
 /// itself, its external-data link and its print settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -4822,6 +4838,10 @@ pub struct ChartPlot {
     pub bubble3_d: Option<bool>,
     /// `c:serLines` — connector lines between stacked bars.
     pub ser_lines: Option<bool>,
+    /// `c:upDownBars` — the up/down bars of a line plot (X-CHART3-WIRE: the carrier's
+    /// `show_up_down_bars` element; a line plot is the only schema slot for it).
+    #[serde(default)]
+    pub up_down_bars: Option<bool>,
     /// `c:axId` — the axes this plot group is drawn against.
     pub ax_ids: Vec<u32>,
 }
