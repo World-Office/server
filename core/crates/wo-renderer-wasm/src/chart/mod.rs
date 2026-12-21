@@ -740,10 +740,13 @@ pub fn wo_chart_of(model: &ChartModel) -> wo_chart::Chart {
         // Axis titles follow their own element: on, each axis carries one — the category axis
         // the advanced panel's text (Word's placeholder otherwise); off, none, even when the
         // advanced panel still holds a text (the text survives the toggle, the title does not).
-        let axis_title_text = (position == AxisPosition::Bottom
-            && !model.advanced.axis_title.is_empty())
-        .then(|| model.advanced.axis_title.clone())
-        .unwrap_or_else(|| "Axis Title".to_string());
+        let axis_title_text = if position == AxisPosition::Bottom
+            && !model.advanced.axis_title.is_empty()
+        {
+            model.advanced.axis_title.clone()
+        } else {
+            "Axis Title".to_string()
+        };
         axis.title = model.elements.axis_titles.then_some(axis_title_text);
     }
     chart.data_labels = model.elements.data_labels.then(|| ChartDataLabel {
