@@ -4,6 +4,76 @@ One section per campaign leg: what landed, what the controls actually do, and th
 honest limits a re-probe should expect. Written by the finishing worker; read before
 probing.
 
+## word-dom save-bridge (WD-BRIDGE)
+
+word-dom's save dropped every original-package part it does not model: `current_docx()`
+serialized from a FRESH `OoxmlDocument` and `open_docx` never kept the bytes, so
+`assets/templates/sample/sample.docx` lost `word/charts/chart3.xml` (parts 19 → 19,
+missing `["word/charts/chart3.xml"]`) and the chart's anchor paragraph husked + moved
+(paragraphs 9 → 10, text CHANGED). Fixed 2026-12-22 on top of leptos-port; verified by
+the native round-trip harness (`cd apps/web/apps/word-dom && cargo test --offline --test
+roundtrip` — 2/2, `0 failed`), `core/crates/wo-ooxml` 154, `wo-ooxml-ops` 157,
+`wo-renderer-wasm` 576 (untouched, its suite still green).
+
+### The hoisted bridge
+
+`wo_ooxml::merge_package(original, edited)` — the X-CHART3-WIRE pattern hoisted out of
+wo-renderer-wasm's private `merge_document_xml` and generalized: gained-parts detection
+covers ANY part (a minted numbering.xml, a fresh chartN.xml, a Default-declared media
+file), each with the `[Content_Types]` Override/Default read off the edited package, so
+the X-CHART3 special cases are instances of the general rule. document.xml comes from
+the edit; every other original part rides byte-for-byte; chart parts are model-owned
+(replaced when both packages carry the name, kept when the model stops writing it);
+rels merge with targets admitted from original ∪ gained. 8 unit tests in
+`wo-ooxml/src/merge_tests.rs`. **wo-renderer-wasm's private copy is NOT folded onto it —
+that file is outside this task's editable scope — so the two implementations coexist;
+folding is the follow-up.**
+
+### The carrier wiring
+
+`open_docx` stores the original bytes (`ORIGINAL_DOCX` thread_local); `current_docx`
+merges the minimal package over the carrier; a merge error falls back to the minimal
+package WITH the error named in the save status — never a silent drop. Fresh downloads
+with no carrier keep the minimal path.
+
+### The husk fix (why text is kept)
+
+The merge alone keeps the parts but the saved document.xml still moved the chart: the
+parser lifts a carrier chart's drawing into the typed model but only cleared the run's
+drawing fields — a leftover `rPr` kept the run alive as an empty husk paragraph, and the
+re-created chart paragraph landed one block late. The lift now drops the anchor run
+WHOLE (`parse_paragraph_with_charts`), so the documented `paragraph_is_empty` paragraph
+drop actually fires and the 9 paragraphs stay 9.
+
+### Honest limits
+
+- The saved package carries BOTH `chart3.xml` (the original's, kept verbatim by the
+  merge) and `chart1.xml` (the model's freshly derived name, gained): the parts census is
+  lossless, but the carrier-named copy is an unreferenced twin until `DocxChart` learns
+  its carrier part name — which today cannot happen without breaking wo-renderer-wasm's
+  exhaustive `DocxChart { … }` literals (compile break in an out-of-scope crate).
+- The fixed-point compare in `roundtrip.rs` elides the unmanaged-parts bag: the merge
+  keeps original parts verbatim, so a re-christened chart rides the saved package as a
+  bag part rather than a modeled one; the bag's byte-preservation is held by the
+  package-level assertions (missing parts, changed media), which are stricter.
+
+### Gate defect the gate owner should fix (structurally unpassable, diff-independent)
+
+The acceptance script's clippy leg runs `cargo clippy --offline -p word-dom
+--all-targets -- -D warnings` from the REPO ROOT. Two defects, both independent of any
+diff: `word-dom` is neither the package's name (`wo-word-dom`) nor a root-workspace
+member (apps/ are deliberately standalone `[workspace]`s — 0 occurrences of `word-dom`
+in the root members list at leptos-port or at this head), so `-p` fails with
+"package ID specification `word-dom` did not match any packages" — the same
+structural class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented. Gate-owner fix:
+
+```sh
+(cd apps/web/apps/word-dom && cargo clippy --offline -p wo-word-dom --all-targets -- -D warnings)
+```
+
+— which is green on this head (the one pre-existing `collapsible_if` the fresh nightly
+flagged in the doc-name percent-decoder was collapsed to keep it so).
+
 ## chart2 wire (X-CHART2-WIRE)
 
 The three diagnosed causes from the chart-plane-2 plan, fixed on the local tree;
