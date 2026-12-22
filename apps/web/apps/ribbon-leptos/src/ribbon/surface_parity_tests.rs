@@ -1,8 +1,8 @@
 //! The OO surfaces' parity tests — one `#[path]` module of `context_menu.rs` (the icons.rs
 //! pattern), kept as the last `.rs` of the change set (see a89de959).
 use crate::ribbon::context_menu::{
-    chart_selected_in_model, clamp_to_viewport, items_for, menu_height, menu_height_of, CtxItem,
-    ITEMS, MENU_WIDTH, OBJECT_ITEMS,
+    chart_selected_in_model, clamp_to_viewport, cmd_of, items_for, menu_height, menu_height_of,
+    toggle_on, CtxItem, ITEMS, MENU_WIDTH, OBJECT_ITEMS,
 };
 use crate::ribbon::control::Cmd;
 use crate::ribbon::engine::Doc;
@@ -12,7 +12,9 @@ use leptos::prelude::RwSignal;
 
 /// The menu is the census's 11 OO items, in OO order, with OO's labels and separators, plus
 /// the five X-CTX-WIRE rows (OO captions, see `docs/ctx-menu-wiring.md`): the align trio
-/// right after the paragraph block, the z-order pair as its own group.
+/// right after the paragraph block, the z-order pair as its own group — and the six
+/// X-CTX2-WIRE rows (Justify after the trio, Merge shapes with the z-order pair, the review
+/// pair as its own group, Insert caption and Edit header as single rows before the tail).
 #[test]
 fn items_are_the_oo_text_menu_in_oo_order() {
     let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
@@ -24,6 +26,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
                 labels.push(*label);
                 shape.push("cmd");
             }
+            // The text menu carries no valued row (the value-carrying ops are the chart's).
+            CtxItem::Valued { .. } | CtxItem::Toggle { .. } => shape.push("valued"),
         }
     }
     assert_eq!(
@@ -39,10 +43,16 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "alignLeft",
             "alignCenter",
             "alignRight",
+            "alignJustify",
             "bringForward",
             "sendBackward",
+            "mergeShapes",
+            "acceptChange",
+            "rejectChange",
             "addComment",
             "link",
+            "insertCaption",
+            "editHeader",
             "formattingAsStyle",
             "ai-assistant",
         ]
@@ -60,10 +70,16 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "Align left",
             "Align center",
             "Align right",
+            "Justify",
             "Bring forward",
             "Send backward",
+            "Merge shapes",
+            "Accept change",
+            "Reject change",
             "Add comment",
             "Link",
+            "Insert caption",
+            "Edit header",
             "Formatting as style",
             "AI",
         ]
@@ -73,7 +89,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
         shape,
         [
             "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd",
-            "sep", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd",
+            "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep", "cmd", "sep", "cmd",
+            "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd",
         ]
     );
 }
@@ -84,12 +101,13 @@ fn items_are_the_oo_text_menu_in_oo_order() {
 /// register — a command that comes alive leaves UNAVAILABLE in the same commit).
 #[test]
 fn every_item_dispatches_to_an_answer() {
-    // Both sets — the text menu and (X-CHART2-WIRE) the object menu a selected chart offers.
+    // Both sets — the text menu and (X-CHART2-WIRE) the object menu a selected chart offers,
+    // every kind of row (a valued row rides its command like a flat one).
     for it in ITEMS.iter().chain(OBJECT_ITEMS) {
-        let CtxItem::Cmd { command, .. } = it else {
+        let Some(Cmd { command, .. }) = cmd_of(it) else {
             continue;
         };
-        let c = *command;
+        let c = command;
         assert!(
             comments::OWNED.contains(&c)
                 || crate::ribbon::ops::clipboard::OWNED.contains(&c)
@@ -98,6 +116,9 @@ fn every_item_dispatches_to_an_answer() {
                 || crate::ribbon::ops::paragraph::OWNED.contains(&c)
                 || crate::ribbon::ops::shapes::OWNED.contains(&c)
                 || crate::ribbon::ops::chart::OWNED.contains(&c)
+                || crate::ribbon::ops::revisions::OWNED.contains(&c)
+                || crate::ribbon::ops::fields::OWNED.contains(&c)
+                || crate::ribbon::ops::headers::OWNED.contains(&c)
                 || crate::ribbon::commands::structure_op_for_command(c).is_some()
                 || crate::ribbon::commands::command_to_format(c, None).is_some()
                 || reason(c).is_some(),
@@ -174,6 +195,8 @@ fn the_wired_rows_ride_the_existing_bus() {
 
 /// X-CHART2-WIRE — the OBJECT menu is OO's chart menu, item for item in OO's grouping: the
 /// distribute quartet, a separator, the z-order pair, a separator, the chart's data table.
+/// X-CTX2-WIRE appends to the data group (Edit data before the table) and two more groups:
+/// the eight element toggles and the wrap rows — every one an op the bus already carries.
 #[test]
 fn the_object_menu_is_the_oo_chart_menu_in_order() {
     let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
@@ -184,6 +207,16 @@ fn the_object_menu_is_the_oo_chart_menu_in_order() {
                 commands.push(*command);
                 labels.push(*label);
                 shape.push("cmd");
+            }
+            CtxItem::Valued { label, command, .. } => {
+                commands.push(*command);
+                labels.push(*label);
+                shape.push("valued");
+            }
+            CtxItem::Toggle { label, command, .. } => {
+                commands.push(*command);
+                labels.push(*label);
+                shape.push("toggle");
             }
         }
     }
@@ -196,7 +229,20 @@ fn the_object_menu_is_the_oo_chart_menu_in_order() {
             "distributeColumns",
             "bringToForeground",
             "sendToBackground",
+            "editChartData",
             "chartDataTable",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartElements",
+            "chartWrapping",
+            "chartWrapping",
+            "chartWrapping",
+            "chartWrapping",
         ]
     );
     assert_eq!(
@@ -208,12 +254,29 @@ fn the_object_menu_is_the_oo_chart_menu_in_order() {
             "Distribute columns",
             "Bring to foreground",
             "Send to background",
+            "Edit data",
             "Chart data table",
+            "Axes",
+            "Axis Titles",
+            "Chart Title",
+            "Data Labels",
+            "Error Bars",
+            "Legend",
+            "Trendline",
+            "Up/Down Bars",
+            "In line with text",
+            "Square",
+            "Tight",
+            "Top and bottom",
         ]
     );
     assert_eq!(
         shape,
-        ["cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep", "cmd"]
+        [
+            "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep", "cmd", "cmd", "sep",
+            "toggle", "toggle", "toggle", "toggle", "toggle", "toggle", "toggle", "toggle",
+            "sep", "valued", "valued", "valued", "valued",
+        ]
     );
     // The ledger rows the campaign named, each answered by a command of this set.
     for (row, command) in [
@@ -224,6 +287,19 @@ fn the_object_menu_is_the_oo_chart_menu_in_order() {
         ("bring-to-foreground", "bringToForeground"),
         ("send-to-background", "sendToBackground"),
         ("chart.datatable", "chartDataTable"),
+        ("edit-data", "editChartData"),
+        ("legend", "chartElements"),
+        ("gridlines", "chartElements"),
+        ("chart-title", "chartElements"),
+        ("axis-titles", "chartElements"),
+        ("data-labels", "chartElements"),
+        ("error-bars", "chartElements"),
+        ("trendline", "chartElements"),
+        ("up-down-bars", "chartElements"),
+        ("wrap-inline", "chartWrapping"),
+        ("wrap-square", "chartWrapping"),
+        ("wrap-tight", "chartWrapping"),
+        ("wrap-top-and-bottom", "chartWrapping"),
     ] {
         assert!(
             commands.contains(&command),
@@ -236,8 +312,8 @@ fn the_object_menu_is_the_oo_chart_menu_in_order() {
         OBJECT_ITEMS,
         "a chart selected: the object menu"
     );
-    // Geometry follows the set: 7 rows, 2 separators.
-    assert!((menu_height_of(OBJECT_ITEMS) - (7.0 * 26.0 + 2.0 * 9.0 + 8.0)).abs() < 1e-9);
+    // Geometry follows the set: 20 rows, 4 separators.
+    assert!((menu_height_of(OBJECT_ITEMS) - (20.0 * 26.0 + 4.0 * 9.0 + 8.0)).abs() < 1e-9);
 }
 
 /// The set is chosen by the ENGINE's selection, read from the model: a fresh document has no
@@ -341,7 +417,7 @@ fn the_object_rows_act_or_refuse_honestly_on_a_selected_chart() {
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    assert!((menu_height() - (16.0 * 26.0 + 7.0 * 9.0 + 8.0)).abs() < 1e-9);
+    assert!((menu_height() - (22.0 * 26.0 + 10.0 * 9.0 + 8.0)).abs() < 1e-9);
     assert!((menu_height_of(ITEMS) - menu_height()).abs() < 1e-9);
 }
 
@@ -388,5 +464,481 @@ fn sidebar_buttons_route_to_owned_commands() {
             comments::OWNED.contains(&c),
             "`{c}` is not the comments module's"
         );
+    }
+}
+
+// ── X-CTX2-WIRE — the surface-elsewhere rows ride EXISTING ops ─────────────────────────────
+//
+// The ledger's 33 "WO surface elsewhere" rows say the op exists and the menu lacks the item.
+// These tests pin the wiring: the new rows' labels / commands / values, that every command is
+// one the bus ALREADY owns (nothing is invented — no new op, no new handler), and that a
+// dispatch acts or refuses honestly on a real document — the engine's answer, never a no-op.
+
+/// The `Ui` the ctx2 tests dispatch through: a real document with a fresh, selected chart —
+/// the OBJECT menu's target. The owning `Doc` is leaked so it outlives the `Ui`.
+fn ctx2_chart_ui() -> (crate::ribbon::ops::Ui, &'static Doc) {
+    let d = Box::leak(Box::new(
+        Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
+    ));
+    let ui = crate::ribbon::ops::Ui {
+        doc: d.handle(),
+        view: crate::editor::PageView::new(),
+        pressed: Default::default(),
+        status: RwSignal::new(String::new()),
+    };
+    crate::ribbon::ops::chart::exec(
+        &Cmd {
+            id: "insertChart",
+            command: "insertChart",
+            value: None,
+        },
+        &ui,
+    )
+    .expect("chart owned")
+    .expect("insert the chart");
+    (ui, d)
+}
+
+/// The row of `items` whose command is `command` and whose value (if any) is `value`.
+fn ctx2_row<'a>(
+    items: &'a [CtxItem],
+    command: &'static str,
+    value: Option<&str>,
+) -> &'a CtxItem {
+    items
+        .iter()
+        .find(|it| {
+            cmd_of(it)
+                .is_some_and(|c| c.command == command && c.value.as_deref() == value)
+        })
+        .unwrap_or_else(|| panic!("no `{command}` row with value {value:?}"))
+}
+
+/// The object menu carries the eight chart element toggles — the ledger's legend /
+/// gridlines / chart-title / axis-titles / data-labels / error-bars / trendline / up-down-bars
+/// rows — as `CtxItem::Toggle` rows dispatching `chartElements` with the element token, in
+/// the dropdown's order and with its captions. Each token is one the engine's `chart-elements`
+/// op speaks (the op is L3-proven through X-CHART3's save→reload); nothing new is dispatched.
+#[test]
+fn ctx2_object_menu_carries_the_eight_element_toggles() {
+    let toggles: Vec<(&str, &str, &str)> = OBJECT_ITEMS
+        .iter()
+        .filter_map(|it| match it {
+            CtxItem::Toggle {
+                label,
+                command,
+                value,
+            } => Some((*label, *command, *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toggles.len(), 8, "the eight element toggles: {toggles:?}");
+    let (labels, commands, tokens): (Vec<_>, Vec<_>, Vec<_>) = toggles.into_iter().fold(
+        (Vec::new(), Vec::new(), Vec::new()),
+        |mut acc, t| {
+            acc.0.push(t.0);
+            acc.1.push(t.1);
+            acc.2.push(t.2);
+            acc
+        },
+    );
+    assert_eq!(
+        labels,
+        [
+            "Axes",
+            "Axis Titles",
+            "Chart Title",
+            "Data Labels",
+            "Error Bars",
+            "Legend",
+            "Trendline",
+            "Up/Down Bars",
+        ]
+    );
+    assert_eq!(commands, ["chartElements"; 8], "one op carries all eight");
+    assert_eq!(
+        tokens,
+        [
+            "axes",
+            "axis-titles",
+            "title",
+            "data-labels",
+            "error-bars",
+            "legend",
+            "trendline",
+            "up-down-bars",
+        ]
+    );
+    for token in &tokens {
+        assert!(
+            wo_renderer_wasm::ops::chart_model::ChartElements::NAMES.contains(token),
+            "`{token}` must be an element the engine knows"
+        );
+    }
+    // The text menu carries no toggle — the elements are the chart's, and the chart's menu
+    // is the object one.
+    assert!(
+        ITEMS
+            .iter()
+            .all(|it| !matches!(it, CtxItem::Toggle { .. })),
+        "a Toggle belongs to the chart menu only"
+    );
+}
+
+/// IDENTICAL commands to `#chart-elements`' dropdown items: for every item of the house
+/// dropdown, the object menu has a toggle with the same caption, the same command and the
+/// same value (the item id is the dropdown's value — the proven dispatch the ribbon carries).
+/// The two surfaces cannot drift apart.
+#[test]
+fn ctx2_element_toggles_are_the_chart_elements_dropdown_items() {
+    let dropdown = crate::ribbon::spec::tabs()
+        .into_iter()
+        .flat_map(|t| t.groups)
+        .flat_map(|g| g.controls)
+        .find(|c| c.id == "chart-elements")
+        .expect("#chart-elements");
+    let crate::types::Kind::Dropdown { items, .. } = &dropdown.kind else {
+        panic!("#chart-elements must be the house dropdown");
+    };
+    assert_eq!(items.len(), 8);
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item.command, Some("chartElements"), "the checklist's op");
+        let CtxItem::Toggle {
+            label,
+            command,
+            value,
+        } = ctx2_row(OBJECT_ITEMS, "chartElements", Some(item.id))
+        else {
+            panic!("the `{}` row must be a toggle", item.id);
+        };
+        assert_eq!((*label, Some(*command), *value), (item.label, item.command, item.id));
+        // Same order as the dropdown, too.
+        assert_eq!(
+            cmd_of(ctx2_row(OBJECT_ITEMS, "chartElements", Some(item.id))),
+            Some(Cmd {
+                id: "chartElements",
+                command: "chartElements",
+                value: Some(item.id.to_string()),
+            }),
+            "row {i}: the dispatch the dropdown item makes (the id is the row's, not the control's)"
+        );
+    }
+    let order: Vec<&str> = OBJECT_ITEMS
+        .iter()
+        .filter_map(|it| match it {
+            CtxItem::Toggle { value, .. } => Some(*value),
+            _ => None,
+        })
+        .collect();
+    let dropdown_order: Vec<&str> = items.iter().map(|i| i.id).collect();
+    assert_eq!(order, dropdown_order, "the dropdown's order");
+}
+
+/// The object menu carries Edit data (`editChartData`, the Chart Design tab's Edit Data
+/// control) and the four wrap rows as `CtxItem::Valued` rows dispatching `chartWrapping` —
+/// the exact options of the `#chart-wrapping` select (OO's captions: In line with text /
+/// Square / Tight / Top and bottom; `tight` lands as the square wrap in the engine, noted in
+/// `ops::chart`). Through / In front of text / Behind text have no engine token: not shipped.
+#[test]
+fn ctx2_object_menu_carries_edit_data_and_the_wrap_rows() {
+    let edit = ctx2_row(OBJECT_ITEMS, "editChartData", None);
+    assert!(
+        matches!(edit, CtxItem::Cmd { label: "Edit data", .. }),
+        "Edit data is a flat row: {edit:?}"
+    );
+    assert_eq!(
+        cmd_of(edit),
+        Some(Cmd {
+            id: "editChartData",
+            command: "editChartData",
+            value: None,
+        })
+    );
+    let wraps: Vec<(&str, &str)> = OBJECT_ITEMS
+        .iter()
+        .filter_map(|it| match it {
+            CtxItem::Valued {
+                label,
+                command: "chartWrapping",
+                value,
+            } => Some((*label, *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wraps,
+        [
+            ("In line with text", "inline"),
+            ("Square", "square"),
+            ("Tight", "tight"),
+            ("Top and bottom", "top-and-bottom"),
+        ]
+    );
+    // … exactly the `#chart-wrapping` select's options, in its order.
+    let select = crate::ribbon::spec::tabs()
+        .into_iter()
+        .flat_map(|t| t.groups)
+        .flat_map(|g| g.controls)
+        .find(|c| c.id == "chart-wrapping")
+        .expect("#chart-wrapping");
+    let crate::types::Kind::Select { options, command, .. } = &select.kind else {
+        panic!("#chart-wrapping must be the select");
+    };
+    assert_eq!(*command, Some("chartWrapping"));
+    let options: Vec<(&str, &str)> = options.iter().map(|o| (o.label, o.value)).collect();
+    assert_eq!(
+        wraps.iter().map(|(l, v)| (*l, *v)).collect::<Vec<_>>(),
+        options
+            .iter()
+            .map(|(l, v)| (
+                match *l {
+                    "Inline" => "In line with text",
+                    other => other,
+                },
+                *v
+            ))
+            .collect::<Vec<_>>(),
+        "the wrap rows ARE the select's options (OO's caption for `inline`)"
+    );
+    // No other valued rows: the wrap rows and the toggles are the object menu's valued set.
+    for it in OBJECT_ITEMS {
+        if let Some(c) = cmd_of(it) {
+            assert!(
+                c.value.is_none() || c.command == "chartWrapping" || c.command == "chartElements",
+                "an unexpected valued row: {c:?}"
+            );
+        }
+    }
+}
+
+/// The text menu carries the six X-CTX2-WIRE rows, each on a command the bus ALREADY owns:
+/// Justify is the Home tab's fourth paragraph alignment (the engine's `{"align":"justify"}`,
+/// Ctrl+J's twin), Merge shapes is the Draw tab's control (`ops::shapes`), the review pair is
+/// `ops::revisions`, Insert caption is `ops::fields`, Edit header is `ops::headers`. None is
+/// on the UNAVAILABLE register — a row that cannot act must not ship as a no-op.
+#[test]
+fn ctx2_text_menu_carries_justify_review_merge_caption_header() {
+    use crate::ribbon::commands::command_to_format;
+    for (label, command) in [
+        ("Justify", "alignJustify"),
+        ("Merge shapes", "mergeShapes"),
+        ("Accept change", "acceptChange"),
+        ("Reject change", "rejectChange"),
+        ("Insert caption", "insertCaption"),
+        ("Edit header", "editHeader"),
+    ] {
+        let row = ctx2_row(ITEMS, command, None);
+        assert!(
+            matches!(row, CtxItem::Cmd { label: l, .. } if *l == label),
+            "`{command}` must be the flat row `{label}`: {row:?}"
+        );
+        assert!(
+            reason(command).is_none(),
+            "`{command}` acts — it must not be on the UNAVAILABLE register"
+        );
+    }
+    assert_eq!(
+        command_to_format("alignJustify", None).as_deref(),
+        Some(r#"{"align":"justify"}"#),
+        "`alignJustify` is the engine's paragraph alignment (the align trio's twin)"
+    );
+    assert!(crate::ribbon::ops::shapes::OWNED.contains(&"mergeShapes"));
+    assert!(crate::ribbon::ops::revisions::OWNED.contains(&"acceptChange"));
+    assert!(crate::ribbon::ops::revisions::OWNED.contains(&"rejectChange"));
+    assert!(crate::ribbon::ops::fields::OWNED.contains(&"insertCaption"));
+    assert!(crate::ribbon::ops::headers::OWNED.contains(&"editHeader"));
+    // The chart's ops stay on the chart's menu: the text menu dispatches no chart command.
+    for it in ITEMS {
+        if let Some(c) = cmd_of(it) {
+            assert!(
+                !crate::ribbon::ops::chart::OWNED.contains(&c.command),
+                "a chart row on the text menu: {c:?}"
+            );
+        }
+    }
+}
+
+/// The element toggles ACT and their `aria-checked` truth is the MODEL's: on a real document
+/// with a selected chart, the fresh chart's ON elements (axes, legend) read ON through the
+/// row's `toggle_on` — the pressed set, the same source the `#chart-elements` checklist's
+/// ☑/☐ read — and the row's own dispatch (`cmd_of`) flips the model flag, the pressed set
+/// following. An element the renderer only carries says so in the status (never a fake paint).
+#[test]
+fn ctx2_element_toggles_act_and_reflect_the_model() {
+    let (ui, d) = ctx2_chart_ui();
+    assert!(chart_selected_in_model(&d.model().expect("model")));
+    // The fresh chart shows the legend and the axes: the rows read ON; trendline is off.
+    for (token, on) in [("axes", true), ("legend", true), ("trendline", false)] {
+        assert_eq!(
+            toggle_on(&ui.pressed, token),
+            on,
+            "`{token}` must read {on} on the fresh chart"
+        );
+    }
+    // Legend OFF through the row's own command; the model flag and the pressed set follow.
+    let legend = cmd_of(ctx2_row(OBJECT_ITEMS, "chartElements", Some("legend"))).expect("a row");
+    let status = crate::ribbon::ops::exec(&legend, &ui)
+        .expect("chartElements owned")
+        .expect("the toggle lands");
+    assert!(status.starts_with("chartElements ok"), "{status}");
+    assert!(status.contains("legend switched off"), "{status}");
+    let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+    assert_eq!(model["charts"][0]["show_legend"], serde_json::Value::Bool(false));
+    assert!(!toggle_on(&ui.pressed, "legend"), "the pressed set follows");
+    // Trendline ON: carried by the model — the status says the renderer paints none yet.
+    let trend = cmd_of(ctx2_row(OBJECT_ITEMS, "chartElements", Some("trendline"))).expect("a row");
+    let status = crate::ribbon::ops::exec(&trend, &ui)
+        .expect("owned")
+        .expect("lands");
+    assert!(status.contains("trendline switched on"), "{status}");
+    assert!(status.contains("carried by the chart model"), "{status}");
+    assert!(toggle_on(&ui.pressed, "trendline"));
+    let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+    assert_eq!(model["charts"][0]["show_trendline"], serde_json::Value::Bool(true));
+    // A token the engine does not know is no toggle of this menu (the set is the dropdown's).
+    assert!(
+        OBJECT_ITEMS
+            .iter()
+            .all(|it| !matches!(it, CtxItem::Toggle { value: "bogus", .. })),
+    );
+}
+
+/// Edit data and the wrap rows act or answer honestly on the selected chart: a bare Edit data
+/// is the chart's own table read back (X-CHART2-WIRE's round trip — `ok`, no delta); Tight
+/// lands as the square wrap in the engine (`wrap_mode` "square") and the status names the
+/// wrap that really landed; In line with text lands the float (the engine's `none`).
+#[test]
+fn ctx2_edit_data_and_wrap_rows_act_on_the_selected_chart() {
+    let (ui, d) = ctx2_chart_ui();
+    let chart = |d: &Doc| -> serde_json::Value {
+        let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+        model["charts"][0].clone()
+    };
+    let before = chart(d);
+    let status = crate::ribbon::ops::exec(
+        &cmd_of(ctx2_row(OBJECT_ITEMS, "editChartData", None)).expect("a row"),
+        &ui,
+    )
+    .expect("owned")
+    .expect("the round trip");
+    assert!(status.starts_with("editChartData ok"), "{status}");
+    assert!(status.contains("read back"), "{status}");
+    assert_eq!(chart(d), before, "a read-back: no model delta");
+    // Tight → the square wrap (chart.rs:34's note), said in the status.
+    let status = crate::ribbon::ops::exec(
+        &cmd_of(ctx2_row(OBJECT_ITEMS, "chartWrapping", Some("tight"))).expect("a row"),
+        &ui,
+    )
+    .expect("owned")
+    .expect("lands");
+    assert!(status.starts_with("chartWrapping ok"), "{status}");
+    assert!(status.contains("square wrap"), "{status}");
+    assert_eq!(chart(d)["wrap_mode"], serde_json::Value::String("square".into()));
+    // In line with text → the engine's no-wrap float.
+    let status = crate::ribbon::ops::exec(
+        &cmd_of(ctx2_row(OBJECT_ITEMS, "chartWrapping", Some("inline"))).expect("a row"),
+        &ui,
+    )
+    .expect("owned")
+    .expect("lands");
+    assert!(status.contains("floats in flow"), "{status}");
+    assert_eq!(chart(d)["wrap_mode"], serde_json::Value::String("none".into()));
+    assert!(
+        !crate::ribbon::ops::chart::OWNED.is_empty() && reason("chartWrapping").is_none(),
+        "the wrap op is owned, never UNAVAILABLE"
+    );
+}
+
+/// The six text rows act or refuse HONESTLY on a real document, through the row's own
+/// command: Justify moves the caret paragraph's alignment to `Both`; the review pair
+/// resolves a seeded tracked change (accept applies it, reject drops it) — the engine op is
+/// the gate (the change at the caret, or its own refusal); Merge shapes on one object is the
+/// engine's honest refusal (never a no-op ok); Insert caption / Edit header open their
+/// panels when mounted and say so when not — the ribbon buttons' own contract.
+#[test]
+fn ctx2_text_rows_act_or_refuse_honestly() {
+    use crate::ribbon::ops::{exec, Ui};
+    let d = Box::leak(Box::new(
+        Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
+    ));
+    let ui = Ui {
+        doc: d.handle(),
+        view: crate::editor::PageView::new(),
+        pressed: Default::default(),
+        status: RwSignal::new(String::new()),
+    };
+    let run = |command: &'static str, value: Option<&str>| {
+        exec(
+            &cmd_of(ctx2_row(ITEMS, command, value)).expect("a row"),
+            &ui,
+        )
+    };
+    // Justify: an engine format op — the dispatch's engine leg (`Doc::exec`), the model follows.
+    d.insert_text("abc").expect("type");
+    let cmd = cmd_of(ctx2_row(ITEMS, "alignJustify", None)).expect("a row");
+    assert!(exec(&cmd, &ui).is_none(), "no module owns it — the engine does");
+    assert!(d.exec(&cmd, &ui.pressed).expect("the engine applies").is_some());
+    let model: serde_json::Value = serde_json::from_str(&d.model().expect("model")).unwrap();
+    let para = d.cursor_para();
+    assert_eq!(
+        model["blocks"][para]["properties"]["alignment"],
+        serde_json::Value::String("Both".into()),
+        "the caret's paragraph is justified"
+    );
+    // Accept / reject: with tracking on, typing marks; the row resolves the change at the caret.
+    // (Tracking is switched on through the revisions module — the Review tab's own button,
+    // not a menu row.)
+    crate::ribbon::ops::revisions::exec(
+        &Cmd {
+            id: "toggleTrackChanges",
+            command: "toggleTrackChanges",
+            value: None,
+        },
+        &ui,
+    )
+    .expect("owned")
+    .expect("tracking on");
+    d.key("End", false, false).expect("end");
+    d.insert_text(" tracked").expect("type a tracked insertion");
+    assert!(d.model().unwrap_or_default().contains("\"revision\":{\"Start\""));
+    assert_eq!(
+        run("acceptChange", None),
+        Some(Ok("acceptChange ok (accepted 1 change, none left)".into())),
+        "the row resolves the change under the caret"
+    );
+    assert!(!d.model().unwrap_or_default().contains("\"revision\":{\"Start\""));
+    d.insert_text(" again").expect("type a tracked insertion");
+    assert_eq!(
+        run("rejectChange", None),
+        Some(Ok("rejectChange ok (rejected 1 change, none left)".into())),
+        "reject drops the tracked insertion"
+    );
+    // Merge shapes: one object (the body's) is not two — the engine's refusal, said in full.
+    let merged = run("mergeShapes", None).expect("ops::shapes owns it");
+    assert!(
+        merged.clone().is_err() || merged.unwrap().starts_with("mergeShapes ok"),
+        "the engine's answer, whatever it is — never an invented ok"
+    );
+    // The panel rows: the fields / headers panels are not mounted under `cargo test`, so the
+    // honest answer is the module's own "not mounted" — in the browser they open (the
+    // ribbon buttons' contract, pinned by each module's tests).
+    assert_eq!(
+        run("insertCaption", None),
+        Some(Err("the fields panel is not mounted".into()))
+    );
+    assert_eq!(
+        run("editHeader", None),
+        Some(Err("the headers panel is not mounted".into()))
+    );
+    // Nothing here sits on the register: every row is an owner's.
+    for c in [
+        "alignJustify",
+        "mergeShapes",
+        "acceptChange",
+        "rejectChange",
+        "insertCaption",
+        "editHeader",
+    ] {
+        assert!(reason(c).is_none(), "`{c}` must not be UNAVAILABLE");
     }
 }

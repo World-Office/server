@@ -1,4 +1,4 @@
-# Context-menu wiring — what ships, what stays out, and why (X-CTX-WIRE)
+# Context-menu wiring — what ships, what stays out, and why (X-CTX-WIRE, X-CTX2-WIRE)
 
 Campaign `wo-ctx-menus`, task X-CTX-WIRE, 2026-12-16, base `2014f4984` (leptos-port).
 Surface: `apps/web/apps/ribbon-leptos/src/ribbon/context_menu.rs` — `#ctx-menu[role=menu]`
@@ -11,7 +11,51 @@ OO's six scenario menus, source-verified in `census/oo-source/oo-ctx-manifest.js
 it names — no new handler, no no-op. A caption whose op the engine lacks is named here with
 its mechanism and stays at L1.
 
-## 1. What shipped in this task (5 rows)
+## 0. X-CTX2-WIRE (2026-12-22) — the surface-elsewhere rows ride existing ops
+
+Campaign `wo-ctx-menus-2`, task X-CTX2-WIRE, base `53c3b5a94`. The ledger's 33 "WO surface
+elsewhere: leptos #ctx-menu does not ship this" rows named ops the ribbon bus ALREADY carried;
+this task adds the menu rows and nothing else — **no new op, no new handler**: every row sends
+the command its ribbon control sends today (a `CtxItem::Valued` / `CtxItem::Toggle` carries the
+control's value — the dropdown-item / select-option pattern; `context_menu::cmd_of` is the one
+place a row becomes the bus's `Cmd`).
+
+| Menu | OO caption | `data-ctx` / `data-value` | The control it is identical to |
+|---|---|---|---|
+| object | Axes / Axis Titles / Chart Title / Data Labels / Error Bars / Legend / Trendline / Up/Down Bars | `chartElements` + `axes` `axis-titles` `title` `data-labels` `error-bars` `legend` `trendline` `up-down-bars` | `#chart-elements`' eight checklist items (caption, command, token — pinned by `ctx2_element_toggles_are_the_chart_elements_dropdown_items`); `role=menuitemcheckbox`, `aria-checked` from the pressed set (`context_menu::toggle_on` — the checklist's own source) |
+| object | Edit data | `editChartData` | Chart Design ▸ Edit Data (the chart's own table read back) |
+| object | In line with text / Square / Tight / Top and bottom | `chartWrapping` + `inline` `square` `tight` `top-and-bottom` | the `#chart-wrapping` select's four options (OO's captions); `tight` lands as the square wrap |
+| text | Justify | `alignJustify` | Home ▸ Justified (Ctrl+J, engine `{"align":"justify"}`) — closes the align trio |
+| text | Merge shapes | `mergeShapes` | Draw ▸ Merge Shapes (`ops::shapes` → `merge-shapes`) |
+| text | Accept change / Reject change | `acceptChange` / `rejectChange` | Review ▸ Accept / Reject (`ops::revisions`) — the change AT THE CARET; the op is the gate (not gated by the menu: the engine resolves the change under the caret, or the review panel opens and says there is none) |
+| text | Insert caption | `insertCaption` | References ▸ Caption (`ops::fields` panel) |
+| text | Edit header | `editHeader` | Header & Footer ▸ Header (`ops::headers` panel) — OO shows it for a click in the header band; the engine has no caret-in-header model, so the row opens the document's header panel |
+
+Row counts: the text menu 22 `Cmd` + 10 separators, the object menu 20 rows (10 `Cmd`, 8
+`Toggle`, 4 `Valued`) + 4 separators; `menu_height_of` follows the set. Proof: the seven
+`ribbon::context_menu::tests::ctx2_*` tests (`cargo test --lib ctx2` — labels / commands /
+values, identity with the two controls, routing, and on a real document the toggles flipping
+the model flags with the pressed set following, Edit data's read-back, the wraps landing,
+Justify → `Both`, a seeded tracked change accepted / rejected, the panel rows' honest
+not-mounted answer under `cargo test`).
+
+**Named deferrals (no op — never a no-op row; the module doc carries the same list):**
+vertical align (Align top / middle / bottom — no op for a caret), Save as picture / Replace
+image / Crop / Actual size / Convert to shape / Rotate (no image ops), Remove link / Copy
+hyperlink address / Edit link (`ops::links` owns `link` only), Content control settings /
+Remove content control (no ops), Edit points / Edit wrap boundary (no point / contour model),
+Group / Ungroup (`group-shapes` groups only), Through / In front of text / Behind text (no
+engine token for the first two; `behind-text` parses as the no-wrap float the `inline` row
+lands), Text direction / Drop cap (table-menu value selects), the table-menu rows (no table
+context yet), the spell-check trio (no per-word ignore op). The ledger's `gridlines` row has
+NO gridlines op — the engine's `chart-elements` carries `show_axes` and no gridlines flag, so
+the row the menu ships is the dropdown's **Axes** toggle (said on its line in the source).
+Cut / Copy / Paste keep shipping as the clipboard rows; on plain http `navigator.clipboard`
+is undefined (secure-context blocker, measured) — the browser's honest noop. Rows the bus
+carries but this task did not name (undo/redo, the TOC family, Select language, Bullets and
+numbering, Select all) stay §3.d rows for a later wire.
+
+## 1. What shipped in X-CTX-WIRE (5 rows)
 
 | OO caption (`oo_var`) | `data-ctx` | Bus path (nothing new) | Menu group |
 |---|---|---|---|

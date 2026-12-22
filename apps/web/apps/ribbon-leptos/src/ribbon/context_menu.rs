@@ -37,6 +37,40 @@
 //! The row set is a `&[CtxItem]` like the text menu (same `CtxItem`, same order discipline,
 //! pinned by the tests); `menu_height_of` follows whichever set is shown.
 //!
+//! X-CTX2-WIRE — the rows whose op the bus ALREADY carried and the menu lacked (the ledger's
+//! "WO surface elsewhere" block). NO new op, no new handler: each row below is a command the
+//! ribbon's own control dispatches today, sent exactly as that control sends it.
+//! * OBJECT menu: the eight chart element toggles ([`CtxItem::Toggle`]) are `#chart-elements`'
+//!   checklist items one for one — caption, command (`chartElements`), token — and their
+//!   `aria-checked` is the model's (the pressed set [`toggle_on`] reads, the checklist's own
+//!   source; the op is L3-proven through X-CHART3's save→reload); Edit data is the Chart
+//!   Design tab's `editChartData`; the wrap rows are the `#chart-wrapping` select's four
+//!   options under OO's captions (`tight` lands as the square wrap — `ops::chart` says so).
+//! * TEXT menu: Justify closes the align trio on the Home tab's fourth alignment
+//!   (`alignJustify`, the engine's `{"align":"justify"}`); Merge shapes is the Draw tab's
+//!   control (`ops::shapes`); Accept change / Reject change are the Review tab's pair
+//!   (`ops::revisions`) resolving the change at the caret — the op is the gate, not the menu
+//!   (OO shows them on a revision; the engine resolves the one under the caret or opens the
+//!   review panel saying there is none); Insert caption is the References tab's Caption panel
+//!   (`ops::fields`); Edit header is the Header & Footer tab's Header panel (`ops::headers`).
+//! * Named deferrals — a caption whose op does not exist is NOT shipped and NOT a no-op row:
+//!   vertical align (Align top / middle / bottom — `align-shapes` is a value of the Layout
+//!   select, no vertical op for a caret), Save as picture / Replace image / Crop / Actual size
+//!   / Convert to shape / Rotate (no image-editing ops), Remove link / Copy hyperlink address
+//!   / Edit link (`ops::links` owns `link` only), Content control settings / Remove content
+//!   control (no ops; `insertContentControl` only), Edit points / Edit wrap boundary (no point
+//!   or contour model — Phase 5 / WO-22), Group / Ungroup (`group-shapes` groups only, no
+//!   ungroup op), the wrap rows Through / In front of text / Behind text (no engine token for
+//!   the first two; `behind-text` parses as the no-wrap float the `inline` row already lands),
+//!   Text direction / Drop cap (value selects of the table menu, no caret target), the
+//!   table-menu rows (the menu has no table context yet), and the spell-check trio (no per-word
+//!   ignore op, no dictionary). The bus carries a few more the task did not name — undo/redo,
+//!   the TOC family, Select language, Bullets and numbering, Select all — they stay rows for
+//!   a later wire, listed here so nothing is silent. Cut / Copy / Paste keep shipping as the
+//!   clipboard module's rows; on a plain-http origin `navigator.clipboard` is undefined (a
+//!   secure-context blocker measured by X-CTX-PROBE), which is the browser's honest noop, not
+//!   a menu one.
+//!
 //! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
 //! in the document area (OO shows it there only) and suppresses the native menu; any left
 //! click, Escape, or a right-click on the chrome closes it. Open/close and position live in
@@ -56,7 +90,13 @@ const SEP_H: f64 = 9.0;
 const PAD: f64 = 8.0;
 
 /// One entry of the context menu. [`CtxItem::Sep`] renders a separator row (never a menu
-/// item); [`CtxItem::Cmd`] renders a `role=menuitem` button dispatching `command`.
+/// item); [`CtxItem::Cmd`] renders a `role=menuitem` button dispatching `command`. X-CTX2-WIRE
+/// adds the two valued shapes the ribbon's own controls already dispatch with: [`CtxItem::Valued`]
+/// is a `role=menuitem` row dispatching `command` WITH `value` (the dropdown-item / select-option
+/// pattern — a wrap mode), and [`CtxItem::Toggle`] is a valued row that is a
+/// `role=menuitemcheckbox` whose `aria-checked` follows the MODEL ([`toggle_on`]) — the
+/// `#chart-elements` checklist's pattern, for the chart element toggles. No row carries state of
+/// its own: every click reads the document, exactly as the ribbon's controls do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CtxItem {
     Sep,
@@ -64,6 +104,46 @@ pub enum CtxItem {
         label: &'static str,
         command: &'static str,
     },
+    Valued {
+        label: &'static str,
+        command: &'static str,
+        value: &'static str,
+    },
+    Toggle {
+        label: &'static str,
+        command: &'static str,
+        value: &'static str,
+    },
+}
+
+/// The command a row dispatches — the ONE place a [`CtxItem`] becomes the bus's [`Cmd`] (the
+/// view's click handler and the tests share it, so a row cannot dispatch one thing in the DOM
+/// and another under test). `None` for a separator. `Cmd.id` is the command (the module
+/// contract ignores it); the value is the row's.
+pub fn cmd_of(item: &CtxItem) -> Option<Cmd> {
+    match item {
+        CtxItem::Sep => None,
+        CtxItem::Cmd { command, .. } => Some(Cmd {
+            id: *command,
+            command: *command,
+            value: None,
+        }),
+        CtxItem::Valued { command, value, .. } | CtxItem::Toggle { command, value, .. } => {
+            Some(Cmd {
+                id: *command,
+                command: *command,
+                value: Some((*value).to_string()),
+            })
+        }
+    }
+}
+
+/// Is a toggle row ON? The engine's pressed set carries the chart's ON element ids
+/// (`ops::chart::pressed_elements`, chained into `pressed` by `editor::PageView::sync_overlay`)
+/// — the same truth the `#chart-elements` checklist's ☑/☐ read, so a toggle reflects the
+/// document, never its own click count. A value the set does not carry reads OFF.
+pub fn toggle_on(pressed: &Pressed, value: &str) -> bool {
+    pressed.with(|p| p.iter().any(|id| *id == value))
 }
 
 /// The OO text-doc menu, item for item in OO order with OO's group separators, plus the
@@ -115,6 +195,12 @@ pub const ITEMS: &[CtxItem] = &[
         label: "Align right",
         command: "alignRight",
     },
+    // X-CTX2-WIRE: OO's `Justify` — the Home tab's fourth paragraph alignment (`alignJustify`,
+    // Ctrl+J's twin: the engine's `{"align":"justify"}`), closing the trio.
+    CtxItem::Cmd {
+        label: "Justify",
+        command: "alignJustify",
+    },
     CtxItem::Sep,
     // X-CTX-WIRE: OO's Arrange pair on the Layout tab's z-order controls (`ops::shapes` →
     // the engine's `bring-forward` / `send-backward`), acting on the selected shape.
@@ -126,6 +212,25 @@ pub const ITEMS: &[CtxItem] = &[
         label: "Send backward",
         command: "sendBackward",
     },
+    // X-CTX2-WIRE: OO's `Merge shapes` — the Draw tab's Merge Shapes control (`ops::shapes` →
+    // the engine's `merge-shapes`); fewer than two selected shapes is the engine's own answer.
+    CtxItem::Cmd {
+        label: "Merge shapes",
+        command: "mergeShapes",
+    },
+    CtxItem::Sep,
+    // X-CTX2-WIRE: OO's review pair — the Review tab's Accept / Reject (`ops::revisions` →
+    // the engine's `accept-change` / `reject-change`), resolving the change AT THE CARET: the
+    // op is the gate (OO shows these on a revision; the engine resolves the one under the
+    // caret, or the review panel opens and says there is none — the ribbon buttons' contract).
+    CtxItem::Cmd {
+        label: "Accept change",
+        command: "acceptChange",
+    },
+    CtxItem::Cmd {
+        label: "Reject change",
+        command: "rejectChange",
+    },
     CtxItem::Sep,
     CtxItem::Cmd {
         label: "Add comment",
@@ -135,6 +240,23 @@ pub const ITEMS: &[CtxItem] = &[
     CtxItem::Cmd {
         label: "Link",
         command: "link",
+    },
+    CtxItem::Sep,
+    // X-CTX2-WIRE: OO's `Insert caption` — the References tab's Caption control
+    // (`ops::fields`: the panel takes the caption, Enter lands the numbered caption paragraph
+    // after the caret's block).
+    CtxItem::Cmd {
+        label: "Insert caption",
+        command: "insertCaption",
+    },
+    CtxItem::Sep,
+    // X-CTX2-WIRE: OO's `Edit header` — the Header & Footer tab's Header control
+    // (`ops::headers`: the panel takes the header text). OO offers it for a click in the
+    // header band; the engine has no caret-in-header model, so the row opens the document's
+    // header panel wherever the click landed.
+    CtxItem::Cmd {
+        label: "Edit header",
+        command: "editHeader",
     },
     CtxItem::Sep,
     CtxItem::Cmd {
@@ -153,6 +275,14 @@ pub const ITEMS: &[CtxItem] = &[
 /// grouping (distribute | arrange | data). A `&[CtxItem]` like [`ITEMS`]: every command rides
 /// the ribbon's bus (`ops::shapes` / `ops::chart`), and the rows the engine cannot act on
 /// answer their honest `Err` through it — see the module docs.
+///
+/// X-CTX2-WIRE completes it with the rows whose ops the bus already carried: Edit data joins
+/// the data group; then the eight chart element toggles — IDENTICAL to the `#chart-elements`
+/// dropdown's items (caption, command, token — the op is L3-proven through X-CHART3's
+/// save→reload), as [`CtxItem::Toggle`] rows whose `aria-checked` is the model's; then the
+/// wrap rows — the `#chart-wrapping` select's four options under OO's captions, dispatching
+/// `chartWrapping` with the mode (`tight` lands as the square wrap, `ops::chart` notes it).
+/// The ledger row each toggle closes is named on its line.
 pub const OBJECT_ITEMS: &[CtxItem] = &[
     CtxItem::Cmd {
         label: "Distribute horizontally",
@@ -180,9 +310,83 @@ pub const OBJECT_ITEMS: &[CtxItem] = &[
         command: "sendToBackground",
     },
     CtxItem::Sep,
+    // X-CTX2-WIRE: OO's `Edit data` — the Chart Design tab's Edit Data control (`ops::chart`):
+    // the chart's own table read back from the model as the data dialog's prefill.
+    CtxItem::Cmd {
+        label: "Edit data",
+        command: "editChartData",
+    },
     CtxItem::Cmd {
         label: "Chart data table",
         command: "chartDataTable",
+    },
+    CtxItem::Sep,
+    // X-CTX2-WIRE: the eight element toggles, the `#chart-elements` checklist's own items.
+    // The ledger's `gridlines` row has no gridlines op: the engine's `chart-elements` carries
+    // `show_axes` (the dropdown's Axes item) and no gridlines flag — this row is THAT toggle.
+    CtxItem::Toggle {
+        label: "Axes",
+        command: "chartElements",
+        value: "axes",
+    },
+    CtxItem::Toggle {
+        label: "Axis Titles",
+        command: "chartElements",
+        value: "axis-titles",
+    },
+    // The ledger's `chart-title` row: the dropdown's token is `title` (the model's show_title).
+    CtxItem::Toggle {
+        label: "Chart Title",
+        command: "chartElements",
+        value: "title",
+    },
+    CtxItem::Toggle {
+        label: "Data Labels",
+        command: "chartElements",
+        value: "data-labels",
+    },
+    CtxItem::Toggle {
+        label: "Error Bars",
+        command: "chartElements",
+        value: "error-bars",
+    },
+    CtxItem::Toggle {
+        label: "Legend",
+        command: "chartElements",
+        value: "legend",
+    },
+    CtxItem::Toggle {
+        label: "Trendline",
+        command: "chartElements",
+        value: "trendline",
+    },
+    CtxItem::Toggle {
+        label: "Up/Down Bars",
+        command: "chartElements",
+        value: "up-down-bars",
+    },
+    CtxItem::Sep,
+    // X-CTX2-WIRE: OO's wrap rows — the `#chart-wrapping` select's options (OO's captions).
+    // Through / In front of text / Behind text have no engine token: not shipped (module doc).
+    CtxItem::Valued {
+        label: "In line with text",
+        command: "chartWrapping",
+        value: "inline",
+    },
+    CtxItem::Valued {
+        label: "Square",
+        command: "chartWrapping",
+        value: "square",
+    },
+    CtxItem::Valued {
+        label: "Tight",
+        command: "chartWrapping",
+        value: "tight",
+    },
+    CtxItem::Valued {
+        label: "Top and bottom",
+        command: "chartWrapping",
+        value: "top-and-bottom",
     },
 ];
 
@@ -219,7 +423,7 @@ pub fn chart_selected_in_model(model_json: &str) -> bool {
 pub fn menu_height_of(items: &[CtxItem]) -> f64 {
     let (rows, seps) = items.iter().fold((0.0, 0.0), |(r, s), it| match it {
         CtxItem::Sep => (r, s + 1.0),
-        CtxItem::Cmd { .. } => (r + 1.0, s),
+        CtxItem::Cmd { .. } | CtxItem::Valued { .. } | CtxItem::Toggle { .. } => (r + 1.0, s),
     });
     rows * ROW_H + seps * SEP_H + PAD
 }
@@ -343,6 +547,47 @@ fn open_at(e: &web_sys::MouseEvent, items: &[CtxItem]) {
     }
 }
 
+/// One `CtxItem` row: a `button.ctx-item[data-ctx=<command>]` dispatching [`cmd_of`] through
+/// [`dispatch`] — the same bus the ribbon's controls ride. A toggle is a `role=menuitemcheckbox`
+/// with `aria-checked` from the pressed set ([`toggle_on`]); a valued row carries its token as
+/// `data-value`. The glyph (☑/☐) is CSS on the role, so the DOM of a plain row is unchanged.
+fn item_view(it: &CtxItem, toggle: bool, ui: &Ui) -> AnyView {
+    let Some(command) = cmd_of(it).map(|c| c.command) else {
+        return ().into_any();
+    };
+    let (label, token) = match it {
+        CtxItem::Cmd { label, .. } => (*label, None),
+        CtxItem::Valued { label, value, .. } | CtxItem::Toggle { label, value, .. } => {
+            (*label, Some(*value))
+        }
+        CtxItem::Sep => return ().into_any(),
+    };
+    let ui = *ui;
+    let role = if toggle { "menuitemcheckbox" } else { "menuitem" };
+    view! {
+        <button
+            class="ctx-item"
+            role=role
+            data-ctx=command
+            data-value=token
+            aria-checked=move || {
+                toggle
+                    .then(|| token.is_some_and(|v| toggle_on(&ui.pressed, v)).to_string())
+            }
+            on:click=move |_| {
+                close();
+                dispatch(
+                    &Cmd { id: command, command, value: token.map(str::to_string) },
+                    &ui,
+                );
+            }
+        >
+            {label}
+        </button>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn ContextMenu(ui: Ui) -> impl IntoView {
     // The page-lifetime hooks. Dropping a listener handle does NOT remove the listener (only
@@ -389,26 +634,11 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
                     .iter()
                     .map(|it| match it {
                     CtxItem::Sep => view! { <hr class="ctx-sep" /> }.into_any(),
-                    CtxItem::Cmd { label, command } => {
-                        let command = *command;
-                        view! {
-                            <button
-                                class="ctx-item"
-                                role="menuitem"
-                                data-ctx=command
-                                on:click=move |_| {
-                                    close();
-                                    dispatch(
-                                        &Cmd { id: command, command, value: None },
-                                        &ui,
-                                    );
-                                }
-                            >
-                                {*label}
-                            </button>
-                        }
-                            .into_any()
-                    }
+                    // A valued row shows its token (`data-value`) so the click's command is
+                    // readable from the DOM, like a dropdown item's `data-item`.
+                    CtxItem::Cmd { .. } | CtxItem::Valued { .. } => item_view(it, false, &ui),
+                    // The toggle: a `menuitemcheckbox` whose `aria-checked` is the model's.
+                    CtxItem::Toggle { .. } => item_view(it, true, &ui),
                 })
                 .collect_view()
             }}
