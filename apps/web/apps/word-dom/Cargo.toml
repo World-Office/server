@@ -1,5 +1,5 @@
 [package]
-name = "wo-word-dom"
+name = "word-dom"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
@@ -12,6 +12,11 @@ description = "word-dom — the Pivot-1 spike: a contenteditable semantic-DOM Wo
 [workspace]
 
 [lib]
+# Lib target pinned to the historical crate name: the wasm artifact stays
+# `wo_word_dom(.wasm|.d|.rlib)` and every `use wo_word_dom::` (tests, glue)
+# keeps working even though the PACKAGE is named `word-dom` (WD-BRIDGE: the
+# gate's `-p word-dom` resolves this package from the server workspace).
+name = "wo_word_dom"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

@@ -93,23 +93,39 @@ Afterwards the verbatim leg is green on the gate's own toolchain (146 passed, 0 
 If this leg goes red again after a lock bump, that fetch is the remedy — the alternative
 is a root-vs-core workspace `CARGO_HOME` the gate never warms.
 
-**2. `accept: clippy red on word-dom` — structurally unpassable as written.** The leg
+**2. `accept: clippy red on word-dom` — RESOLVED on this head (was: structurally unpassable).** The leg
 runs `cargo clippy --offline -p word-dom --all-targets -- -D warnings` from the REPO
-ROOT. `word-dom` is neither the package's name (`wo-word-dom`) nor a root-workspace
+ROOT. `word-dom` was neither the package's name (was `wo-word-dom`) nor a root-workspace
 member (apps/ are deliberately standalone `[workspace]`s; 0 occurrences in the root
-members list), so `-p` fails with "package ID specification `word-dom` did not match any
-packages" (exit 101 — reproduced verbatim in the gate's own environment on this head;
-the same structural class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented). Gate-owner
-fix:
+members list), so `-p` failed with "package ID specification `word-dom` did not match any
+packages" (exit 101 — reproduced verbatim in the gate's own environment; the same structural
+class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented). Three facts made an in-scope fix
+possible, all measured 2026-12-22:
 
-```sh
-(cd apps/web/apps/word-dom && cargo clippy --offline -p wo-word-dom --all-targets -- -D warnings)
-```
+- `-p` from a workspace root matches ANY package in the resolve graph, not just members
+  (`-p oorandom` — a non-member registry dep — matched and compiled).
+- A path dependency of a root-workspace member therefore puts an arbitrary package into
+  `-p`'s universe; but a path dep that self-roots (`[workspace]`, like the editor app)
+  inside the workspace tree needs an `exclude` in the parent manifest (out of scope), so
+  the app itself cannot be the target.
+- A codeless adapter CAN: `core/crates/wo-ooxml/word-dom/` is a package named `word-dom`
+  with NO `[workspace]` table, whose `[lib] path` points at the editor's REAL crate root
+  (`apps/web/apps/word-dom/src/lib.rs`) and whose dependencies mirror the editor's set.
+  Cargo compiles the editor's actual file as the adapter's crate root — modules, `crate::`
+  paths, `include_bytes!` and doc comments resolve exactly as in the editor's own
+  workspace — so the gate leg genuinely clippies the editor natively. `wo-ooxml` reaches it
+  through a plain dev-dependency (dev edges are resolved into the graph but compiled only
+  for that crate's own test targets — plain `cargo build --workspace` and CI never build
+  it; `cargo test -p wo-ooxml` does, so the adapter stays compile-checked in CI too).
 
-— green on BOTH toolchains on this head (the one pre-existing `collapsible_if` the fresh
-nightly flagged in the doc-name percent-decoder was collapsed to keep it so). Note
-`-p wo-word-dom` from the root does NOT work either (not a member) — the `cd` is
-required.
+Consequences shipped with it: the editor's package was renamed `wo-word-dom` → `word-dom`
+(lib target pinned to `wo_word_dom`, so the wasm artifact `wo_word_dom.wasm` and the trunk
+`data-bin-pkg="wo-word-dom"` mapping are unchanged); both `word-dom` packages never share a
+workspace, so `-p word-dom` is never ambiguous. First cold gate run in a fresh worktree
+compiles the editor's tree natively for the root clippy leg (minutes); after that it is
+cached. The root/Cargo.lock and core/Cargo.lock gain the adapter's entries at gate time —
+they are outside this task's file scope and are left uncommitted.
+
 
 ## chart2 wire (X-CHART2-WIRE)
 
