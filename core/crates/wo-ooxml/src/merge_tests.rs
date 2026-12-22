@@ -25,7 +25,7 @@ fn package(parts: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn parts_of(bytes: &[u8]) -> Vec<String> {
-    let mut z = ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
+    let z = ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
     let mut names: Vec<String> = z.file_names().map(String::from).collect();
     names.sort();
     names
@@ -200,6 +200,124 @@ fn merge_keeps_a_chart_part_the_model_stopped_writing() {
         part(&saved, "word/charts/chart3.xml"),
         "<c:chartSpace>carrier bytes</c:chartSpace>",
         "the original's chart bytes stay"
+    );
+}
+
+/// WD-GATE (the gate's `comments` flow, red on the merged tree): the carrier's
+/// `word/comments.xml` carried two comments and the session added a third — the merge kept the
+/// carrier's part over the edited one and the new comment vanished on save (reopened: 2
+/// comments, no `Check this list.` in comments.xml). The comments parts are model-owned: the
+/// edited package's bytes replace the carrier's.
+#[test]
+fn merge_replaces_the_carrier_comments_part_with_the_model_bytes() {
+    let original = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/_rels/document.xml.rels", &br#"<Relationships><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#[..]),
+        ("word/comments.xml", &b"<w:comments><w:comment w:id=\"1\"><w:p><w:r><w:t>Rewrite this opening.</w:t></w:r></w:p></w:comment></w:comments>"[..]),
+        ("word/commentsExtended.xml", &b"<w15:commentsEx><w15:commentEx w15:paraId=\"1\" w15:done=\"0\"/></w15:commentsEx>"[..]),
+        ("word/theme/theme1.xml", &b"<theme>keep me byte-for-byte</theme>"[..]),
+    ]);
+    let edited = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body><w:commentRangeStart w:id=\"7\"/></w:body></w:document>"[..]),
+        ("word/comments.xml", &b"<w:comments><w:comment w:id=\"1\"/><w:comment w:id=\"7\"><w:p><w:r><w:t>Check this list.</w:t></w:r></w:p></w:comment></w:comments>"[..]),
+        ("word/commentsExtended.xml", &b"<w15:commentsEx><w15:commentEx w15:paraId=\"1\" w15:done=\"0\"/><w15:commentEx w15:paraId=\"7\" w15:done=\"0\"/></w15:commentsEx>"[..]),
+    ]);
+    let saved = merge_package(&original, &edited).expect("merge");
+    let comments = part(&saved, "word/comments.xml");
+    assert!(
+        comments.contains("Check this list.") && comments.contains("w:id=\"7\""),
+        "the session's new comment must reach the saved comments part: {comments}"
+    );
+    assert!(
+        part(&saved, "word/commentsExtended.xml").contains("w15:paraId=\"7\""),
+        "the comments part's extended twin is model-owned too"
+    );
+    assert_eq!(
+        part(&saved, "word/theme/theme1.xml"),
+        "<theme>keep me byte-for-byte</theme>",
+        "unmodeled parts still ride byte-for-byte"
+    );
+}
+
+/// The same rule for `word/numbering.xml`: a list `SetList` minted in the session lives in
+/// `DocxBody::numbering`, which the serializer re-emits — the carrier's part never knows it,
+/// so the edited package's definitions replace the carrier's.
+#[test]
+fn merge_replaces_the_carrier_numbering_part_with_the_model_bytes() {
+    let original = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/numbering.xml", &b"<w:numbering><w:abstractNum w:abstractNumId=\"0\"/><w:num w:numId=\"1\"/></w:numbering>"[..]),
+    ]);
+    let edited = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/numbering.xml", &b"<w:numbering><w:abstractNum w:abstractNumId=\"0\"/><w:num w:numId=\"1\"/><w:abstractNum w:abstractNumId=\"1\"/><w:num w:numId=\"2\"/></w:numbering>"[..]),
+    ]);
+    let saved = merge_package(&original, &edited).expect("merge");
+    assert!(
+        part(&saved, "word/numbering.xml").contains("w:numId=\"2\""),
+        "the minted list definition must reach the saved numbering part"
+    );
+}
+
+/// WD-GATE (the gate's `track` flow, the second red on the merged tree): Review › Track changes
+/// writes `w:trackRevisions` into the model's settings (typed and into the raw capture), the
+/// serializer emits that part — and the carrier's `word/settings.xml`, which still says the
+/// switch is off, won. The settings part is model-owned: the edited bytes replace the carrier's.
+#[test]
+fn merge_replaces_the_carrier_settings_part_with_the_model_bytes() {
+    let original = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/settings.xml", &br#"<w:settings><w:defaultTabStop w:val="720"/></w:settings>"#[..]),
+    ]);
+    let edited = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/settings.xml", &br#"<w:settings><w:trackRevisions/><w:defaultTabStop w:val="720"/></w:settings>"#[..]),
+    ]);
+    let saved = merge_package(&original, &edited).expect("merge");
+    assert!(
+        part(&saved, "word/settings.xml").contains("<w:trackRevisions/>"),
+        "the session's Track changes switch must reach the saved settings part"
+    );
+}
+
+/// The model-owned set is exactly that: the boilerplate the serializer writes without looking
+/// at the opened document — the canned `word/styles.xml`, `docProps/core.xml` — never replaces
+/// the carrier's, which carries the document's real styles and metadata. Nor does the page
+/// furniture: the model's header re-serialization drops pictures, so the carrier's part stays.
+#[test]
+fn merge_keeps_the_carriers_styles_core_properties_and_furniture() {
+    let original = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/styles.xml", &b"<w:styles><w:style w:styleId=\"Carrier\"/></w:styles>"[..]),
+        ("docProps/core.xml", &b"<cp:coreProperties><dc:title>Carrier title</dc:title></cp:coreProperties>"[..]),
+        ("word/header1.xml", &br#"<w:hdr><w:p><w:r><w:drawing>the letterhead logo</w:drawing></w:r></w:p></w:hdr>"#[..]),
+    ]);
+    let edited = package(&[
+        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
+        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
+        ("word/styles.xml", &b"<w:styles><w:style w:styleId=\"Canned\"/></w:styles>"[..]),
+        ("docProps/core.xml", &b"<cp:coreProperties/>"[..]),
+        ("word/header1.xml", &br#"<w:hdr><w:p/></w:hdr>"#[..]),
+    ]);
+    let saved = merge_package(&original, &edited).expect("merge");
+    assert!(
+        part(&saved, "word/styles.xml").contains("Carrier"),
+        "the carrier's styles stay — the serializer's canned stylesheet is not a statement about the document"
+    );
+    assert!(
+        part(&saved, "docProps/core.xml").contains("Carrier title"),
+        "the carrier's core properties stay"
+    );
+    assert!(
+        part(&saved, "word/header1.xml").contains("letterhead logo"),
+        "the carrier's page furniture stays — the model's re-serialization would drop its picture"
     );
 }
 

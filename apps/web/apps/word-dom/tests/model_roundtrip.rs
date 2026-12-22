@@ -568,3 +568,175 @@ fn insert_picture_lands_after_the_paragraph_and_round_trips() {
         text_of(doc.docx_body.as_ref().unwrap(), 0)
     );
 }
+
+/// The save-bridge regression the gate's `comments` flow caught on the merged tree (WD-GATE):
+/// the fixture carries `word/comments.xml` with two comments; the session adds a third through
+/// the editor's own `DocOp::AddComment`; `current_docx` serializes the minimal package and
+/// merges it over the original carrier (`wo_ooxml::merge_package`). The merge kept the carrier's
+/// `comments.xml` over the edited one, so the new comment vanished on save and the reopened
+/// document showed two comments. The comments parts are model-owned: the saved package carries
+/// the session's three, and the rest of the carrier still rides.
+#[test]
+fn a_comment_added_in_the_session_survives_the_save_bridge() {
+    use std::io::{Cursor, Read};
+    use wo_ooxml::model::Comment;
+
+    let doc = OoxmlParser::new()
+        .parse(FIXTURE_DOCX)
+        .expect("fixture parses");
+    let mut body = doc.docx_body.clone().expect("fixture has a body");
+    let before = body.comments.len();
+    assert!(before >= 2, "the fixture carries comments: {before}");
+
+    // The editor's Review › New comment: one AddComment fences the selection and lists the entry.
+    let end = text_of(&body, 4).chars().count();
+    let id = wo_ooxml_ops::next_comment_id(&body);
+    DocModel { body: &mut body }
+        .apply(&DocOp::AddComment {
+            para: 4,
+            start_char: 0,
+            end_char: end,
+            comment: Comment {
+                id: id.clone(),
+                author: "Gate".into(),
+                date: "2026-12-22T00:00:00Z".into(),
+                text: "Check this list.".into(),
+                resolved: false,
+                parent_id: None,
+            },
+        })
+        .expect("the comment lands");
+    assert_eq!(body.comments.len(), before + 1);
+
+    // `current_docx`: the minimal serialization merged over the original carrier.
+    let out = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".into(),
+        content_types: vec![],
+        main_part: Some("word/document.xml".into()),
+        shared_strings: vec![],
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: vec![],
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+    let minimal = OoxmlSerializer::new().serialize(&out).expect("serializes");
+    let saved = wo_ooxml::merge_package(FIXTURE_DOCX, &minimal).expect("the bridge merges");
+
+    let part = |name: &str| -> String {
+        let mut zip = zip::ZipArchive::new(Cursor::new(saved.as_slice())).expect("saved zip");
+        let mut s = String::new();
+        zip.by_name(name)
+            .unwrap_or_else(|e| panic!("{name} rides the saved package: {e}"))
+            .read_to_string(&mut s)
+            .expect("read");
+        s
+    };
+    let comments_xml = part("word/comments.xml");
+    assert!(
+        comments_xml.contains("Check this list."),
+        "the session's comment must reach the saved comments part: {comments_xml}"
+    );
+    assert!(
+        comments_xml.contains("Rewrite this opening."),
+        "the fixture's own comments ride too: {comments_xml}"
+    );
+    assert!(
+        part("word/commentsExtended.xml").contains(&format!("w15:paraId=\"{id}\"")),
+        "the extended twin is the model's as well"
+    );
+
+    // What Load reads back: three comments, the new one anchored where it was posted.
+    let reopened = OoxmlParser::new().parse(&saved).expect("re-parses");
+    let body2 = reopened.docx_body.expect("saved body");
+    assert_eq!(body2.comments.len(), before + 1, "the new comment survives the save");
+    assert!(body2.comments.iter().any(|c| c.id == id && c.text == "Check this list."));
+    let document_xml = part("word/document.xml");
+    for marker in [
+        format!("<w:commentRangeStart w:id=\"{id}\"/>"),
+        format!("<w:commentRangeEnd w:id=\"{id}\"/>"),
+        format!("<w:commentReference w:id=\"{id}\"/>"),
+    ] {
+        assert!(document_xml.contains(&marker), "anchored in the saved document: {marker}");
+    }
+    // The carrier's unmodeled parts still ride the merge.
+    let zip = zip::ZipArchive::new(Cursor::new(saved.as_slice())).expect("saved zip");
+    let names: Vec<String> = zip.file_names().map(String::from).collect();
+    let original = zip::ZipArchive::new(Cursor::new(FIXTURE_DOCX)).expect("fixture zip");
+    for name in original.file_names() {
+        assert!(names.iter().any(|n| n == name), "{name} must ride the saved package");
+    }
+}
+
+/// The second save-bridge regression the gate caught on the merged tree (WD-GATE, the `track`
+/// flow): the fixture carries `word/settings.xml` with the Track changes switch off; Review ›
+/// Track changes writes `w:trackRevisions` into the model's settings (typed and into the raw
+/// capture) and the serializer emits the part — but the merge kept the carrier's part, so the
+/// saved file said the switch was off and the reopened document lost it. The settings part is
+/// model-owned: the switch reaches the saved file, and the carrier's other settings ride along
+/// (the raw capture is the carrier's part plus the edit).
+#[test]
+fn a_track_changes_switch_survives_the_save_bridge() {
+    use std::io::{Cursor, Read};
+
+    let doc = OoxmlParser::new()
+        .parse(FIXTURE_DOCX)
+        .expect("fixture parses");
+    let mut body = doc.docx_body.clone().expect("fixture has a body");
+    assert!(
+        !wo_ooxml_ops::DocModel { body: &mut body }.track_changes(),
+        "the fixture's switch is off"
+    );
+
+    // The editor's Review › Track changes.
+    wo_ooxml_ops::DocModel { body: &mut body }.set_track_changes(true);
+    assert!(wo_ooxml_ops::DocModel { body: &mut body }.track_changes());
+
+    // `current_docx`: the minimal serialization merged over the original carrier.
+    let out = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".into(),
+        content_types: vec![],
+        main_part: Some("word/document.xml".into()),
+        shared_strings: vec![],
+        part_count: 0,
+        core_properties: Default::default(),
+        relationships: vec![],
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+    let minimal = OoxmlSerializer::new().serialize(&out).expect("serializes");
+    let saved = wo_ooxml::merge_package(FIXTURE_DOCX, &minimal).expect("the bridge merges");
+
+    let part = |bytes: &[u8], name: &str| -> String {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut s = String::new();
+        zip.by_name(name)
+            .unwrap_or_else(|e| panic!("{name} rides the package: {e}"))
+            .read_to_string(&mut s)
+            .expect("read");
+        s
+    };
+    let settings = part(&saved, "word/settings.xml");
+    assert!(
+        settings.contains("trackRevisions"),
+        "the switch must reach the saved settings part: {settings}"
+    );
+    assert!(
+        settings.contains("<w:defaultTabStop"),
+        "the carrier's own settings ride along with the edit: {settings}"
+    );
+    assert!(
+        !part(FIXTURE_DOCX, "word/settings.xml").contains("trackRevisions"),
+        "the carrier's part alone does not carry the switch (so this is the merge's doing)"
+    );
+
+    // What Load reads back: the switch is on.
+    let reopened = OoxmlParser::new().parse(&saved).expect("re-parses");
+    let body2 = reopened.docx_body.expect("saved body");
+    assert!(
+        wo_ooxml_ops::DocModel { body: &mut body2.clone() }.track_changes(),
+        "the reopened document has Track changes on"
+    );
+}

@@ -127,6 +127,82 @@ cached. The root/Cargo.lock and core/Cargo.lock gain the adapter's entries at ga
 they are outside this task's file scope and are left uncommitted.
 
 
+## word-dom gate --all on the merged tree (WD-GATE)
+
+The closer's run: `bash apps/web/apps/word-dom/gate/accept.sh --all` on the merged tree
+(leptos-port at 72d6f2c32 — WD-BRIDGE and WD-ROUNDTRIP in). The flows run alphabetically and
+the gate stops at the first red; two runs found two reds, the same defect class both times:
+
+- run 1 read 21/22 at the `comments` flow — **"the new comment survives Save and reopening the
+  downloaded document"**: the reopened document showed the fixture's two comments and the
+  session's "Check this list." was gone (`comments: [[1, Rewrite this opening.], [2, Tighten
+  this sentence.]]`, `inXml: false`, `commentsXml: false`);
+- run 2 (comments fixed) read 21/22 at `track`, the last flow — **"the tracked changes survive
+  Save and reopening the downloaded document"**: revisions, text, `xmlIns` and `xmlDelText`
+  all held, only `settingsSwitch` was false — the saved `word/settings.xml` did not carry the
+  `w:trackRevisions` the Review › Track changes switch had turned on.
+
+Not a gate defect and never a gate edit: a REAL save-bridge regression, fixed in the bridge.
+
+### The defect: the carrier's modeled parts shadowed the session's
+
+`wo_ooxml::merge_package` — the X-CHART3-WIRE pattern WD-BRIDGE hoisted — let only
+`word/document.xml` and the chart parts come from the edit; every OTHER same-named part the
+carrier carried rode byte-for-byte. That rule is right for unmodeled parts (a theme, a media
+file, `word/styles.xml`) and WRONG for the parts the serializer writes from the session's
+state: the fixture's `word/comments.xml` (two comments) won over the edited package's
+(three), so a comment added in the session vanished on save — the loss the bridge was built
+to prevent, dealt by the bridge itself; its `word/settings.xml` (switch off) won over the
+edited one (switch on), so Track changes silently turned off on reopen. The same shadow
+waited for `word/numbering.xml`: a list `SetList` minted into `DocxBody::numbering` would
+never reach a carrier that already carried a numbering part.
+
+### The fix: the chart rule generalized to a model-owned set
+
+`merge::is_model_owned_part` — `word/comments.xml`, `word/commentsExtended.xml`,
+`word/numbering.xml`, `word/settings.xml` and the `word/charts/chartN.xml` parts: when both
+packages carry the name, the edited package's bytes replace the carrier's; when the model
+stops writing the part, the carrier's stay (a merge never invents a loss, as for charts).
+Nothing else moves: unmodeled parts still ride byte-for-byte, and the boilerplate the
+serializer writes without looking at the opened document — the canned `word/styles.xml`,
+`docProps/core.xml` (the bridge caller states no properties), the page furniture (the model's
+header/footer re-serialization drops pictures) — never replaces the carrier's. For the
+settings the edited part IS the carrier's bytes plus the edit: the model keeps a raw capture
+of the part and writes the typed switches into it.
+
+Proof, all on this head: 4 unit tests in `wo-ooxml/src/merge_tests.rs` (comments, numbering
+and settings parts replaced; styles, core and furniture kept) and two editor-path regression
+tests in `word-dom/tests/model_roundtrip.rs` —
+`a_comment_added_in_the_session_survives_the_save_bridge` (parse the fixture →
+`DocOp::AddComment` → the minimal package → `merge_package` over the carrier → `comments.xml`
+carries all three and every carrier part rides) and
+`a_track_changes_switch_survives_the_save_bridge` (`set_track_changes` → the same path → the
+saved settings carry `trackRevisions` and the carrier's own settings, and the re-parse has
+the switch on) — both RED on the base merge, GREEN with it. Suites: `wo-ooxml` 150,
+`wo-ooxml-ops` 157, word-dom native `model_roundtrip` 6, `roundtrip` 4 (the real-documents
+fixed point holds with the re-emitted numbering: the typed definitions are closed under
+parse → serialize → parse), `html_paste` 13. Two environment facts for the next cold
+worktree: the sandbox rustup has no `wasm32-unknown-unknown` std until `rustup target add
+wasm32-unknown-unknown` (the gate then dies at `gate: BUILD FAILED` with no error lines —
+serde_core's `E0463`); and the `core/` lock is not in sync with the WD-BRIDGE adapter
+dev-dependency, so `cargo test` there rewrites `core/Cargo.lock` (out of scope) unless it is
+reverted after the run — `--locked` refuses.
+
+### Gate result
+
+`ACCEPT --all: OK` — 22/22 flows, no `~` tolerated, every check the manifests name (the
+per-flow run is in `/tmp/wd-gate-all.log`); fileio and roundtrip are green, so the bridge
+regressed nothing else.
+
+### Changelog entry
+
+The root `CHANGELOG.md` is outside this task's file scope (the closer's scope is `docs/`);
+the line to lift verbatim into its Unreleased / next version block:
+
+> word-dom save preserves unmodeled package parts via the original-carrier merge bridge
+> (`wo_ooxml::merge_package`, the X-CHART3-WIRE pattern hoisted); the carrier's modeled parts
+> (comments, numbering, settings, charts) no longer shadow the session's edits on save.
+
 ## chart2 wire (X-CHART2-WIRE)
 
 The three diagnosed causes from the chart-plane-2 plan, fixed on the local tree;
