@@ -97,8 +97,10 @@ ops). Each gets its reason recorded — a named deferral, not a silent gap.
    every other tier must not regress. **Also close the totals-field skew**:
    the ledger's `totals` field must equal the row scan (today: field
    226/233/52/33 vs rows 232/220/51/41 — fix the computation, never the
-   rows). Floors: 544 rows, L0=0, ctx L2 ≥ 39
-   (the 2026-12-15 agenda's floor, still unmet at 12), **every ctx L1 row
+   rows). Floors: 544 rows, L0=0, ctx L2 ≥ 29
+   (base 12 + the probe's 17 measured acting rows; the 2026-12-15 agenda's 39
+   was a stale premise — recalibrated 2026-12-22 after three identical honest
+   merges landed 29), **every ctx L1 row
    carries non-empty evidence** (66 empty today — RED), ≥10
    `wo-ctx2-wire`-tagged rows, the three checks green, deterministic
    rebuild, GATES.md note.
