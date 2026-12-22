@@ -199,6 +199,49 @@ fn plumbing_blurred(model: &str) -> String {
     out
 }
 
+/// The CI red this module exists for (WD-BRIDGE): sample.docx carries its chart as
+/// `word/charts/chart3.xml` — a name the model does not preserve, so the save re-christens
+/// it `chart1.xml` and the original part VANISHES (parts 19 → 19, missing
+/// `["word/charts/chart3.xml"]`), while the chart's anchor paragraph empties into a husk and
+/// the re-created chart paragraph lands at the end (paragraphs 9 → 10). A save that loses a
+/// part of the document is the defect; the original package is the carrier the save merges
+/// over, and the chart's anchor paragraph leaves no husk behind.
+#[test]
+fn chart3_fixture_survives_the_save() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let original = std::fs::read(root.join(DOCS[0])).expect("fixture present");
+    let before = parts(&original);
+    assert!(
+        before.contains_key("word/charts/chart3.xml"),
+        "the fixture must carry the chart part this test is about"
+    );
+    wo_word_dom::open_docx(&original).expect("the editor opens the document");
+    let saved = wo_word_dom::current_docx().expect("the editor saves the document");
+    let after = parts(&saved);
+
+    let missing: Vec<&str> = before
+        .keys()
+        .filter(|k| !after.contains_key(*k))
+        .map(String::as_str)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the save lost parts of the original package: {missing:?}"
+    );
+    assert!(
+        after.contains_key("word/charts/chart3.xml"),
+        "word/charts/chart3.xml — the part the CI red names — must survive the save"
+    );
+
+    let xml = |m: &BTreeMap<String, Vec<u8>>| -> String {
+        String::from_utf8_lossy(m.get("word/document.xml").expect("document.xml")).into_owned()
+    };
+    let (p0, t0) = structure(&xml(&before));
+    let (p1, t1) = structure(&xml(&after));
+    assert_eq!(p0, p1, "the chart's anchor paragraph must not husk or move");
+    assert_eq!(t0, t1, "tables must survive the save");
+}
+
 #[test]
 fn real_documents_round_trip_losslessly() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
