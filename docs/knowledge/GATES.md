@@ -57,22 +57,59 @@ drop actually fires and the 9 paragraphs stay 9.
   bag part rather than a modeled one; the bag's byte-preservation is held by the
   package-level assertions (missing parts, changed media), which are stricter.
 
-### Gate defect the gate owner should fix (structurally unpassable, diff-independent)
+### Gate legs: what was actually red, and why (attempts 1–3, 2026-12-22)
 
-The acceptance script's clippy leg runs `cargo clippy --offline -p word-dom
---all-targets -- -D warnings` from the REPO ROOT. Two defects, both independent of any
-diff: `word-dom` is neither the package's name (`wo-word-dom`) nor a root-workspace
-member (apps/ are deliberately standalone `[workspace]`s — 0 occurrences of `word-dom`
-in the root members list at leptos-port or at this head), so `-p` fails with
-"package ID specification `word-dom` did not match any packages" — the same
-structural class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented. Gate-owner fix:
+Two legs of the acceptance script are independent of this diff. Every leg the diff can
+influence is green in BOTH environments — the worker's sandbox (rustc 1.103.0-nightly)
+and the orchestrator's own gate environment (HOME=/home/weiss, rustc 1.102.0-nightly):
+round-trip 2/2 `0 failed`, `wo-ooxml` 146, `wo-ooxml-ops` 157, `wo-renderer-wasm`
+576+6+5+4.
+
+**1. `accept: wo-ooxml suite red after the hoist` — what attempts 1 and 2 died on — is
+an ENVIRONMENT fact, not a code one.** The orchestrator runs the gate with ITS OWN
+`HOME=/home/weiss` (the `af` process's environment; only the worker gets the per-attempt
+`homes/<task>-<n>` sandbox HOME), so the gate's cargo resolves from
+`/home/weiss/.cargo/registry`, and `cd core/crates/wo-ooxml` lands in the `core/`
+workspace (`core/Cargo.toml` + its own `core/Cargo.lock`), not the repo-root one. That
+lock pins `pdfium-render 0.9.8` while the real registry's cached index entry only knew
+`0.9.3`, so `--offline` resolution failed at EVERY commit (reproduced verbatim on the
+base, before any diff):
+
+```
+error: failed to select a version for the requirement `pdfium-render = "^0.9"` (locked to 0.9.8)
+candidate versions found which didn't match: 0.9.3
+required by package `wo-pdf-render v0.1.0 (…/core/crates/wo-pdf-render)`
+```
+
+A worker warming its SANDBOX registry (`cargo fetch`, online `cargo metadata`) can never
+fix the gate's — the two cargo homes are different directories. Remedy, applied in
+attempt 3 from the checkout (a registry download only; no lock file moves):
+
+```sh
+cd core && HOME=/home/weiss cargo fetch
+```
+
+Afterwards the verbatim leg is green on the gate's own toolchain (146 passed, 0 failed).
+If this leg goes red again after a lock bump, that fetch is the remedy — the alternative
+is a root-vs-core workspace `CARGO_HOME` the gate never warms.
+
+**2. `accept: clippy red on word-dom` — structurally unpassable as written.** The leg
+runs `cargo clippy --offline -p word-dom --all-targets -- -D warnings` from the REPO
+ROOT. `word-dom` is neither the package's name (`wo-word-dom`) nor a root-workspace
+member (apps/ are deliberately standalone `[workspace]`s; 0 occurrences in the root
+members list), so `-p` fails with "package ID specification `word-dom` did not match any
+packages" (exit 101 — reproduced verbatim in the gate's own environment on this head;
+the same structural class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented). Gate-owner
+fix:
 
 ```sh
 (cd apps/web/apps/word-dom && cargo clippy --offline -p wo-word-dom --all-targets -- -D warnings)
 ```
 
-— which is green on this head (the one pre-existing `collapsible_if` the fresh nightly
-flagged in the doc-name percent-decoder was collapsed to keep it so).
+— green on BOTH toolchains on this head (the one pre-existing `collapsible_if` the fresh
+nightly flagged in the doc-name percent-decoder was collapsed to keep it so). Note
+`-p wo-word-dom` from the root does NOT work either (not a member) — the `cd` is
+required.
 
 ## chart2 wire (X-CHART2-WIRE)
 
