@@ -98,12 +98,19 @@
     .group-label{font-size:11px;color:#444;line-height:14px;height:14px;margin-top:2px}
     /* The OO right-click context menu (#ctx-menu): 210px wide, 26px rows, 9px separators
        (census geometry). Hidden until a right-click inside .page opens it; closed it must
-       measure 0x0. The height estimate in context_menu.rs keeps matching (11 rows, 5 seps). */
+       measure 0x0. The height estimate in context_menu.rs keeps matching (menu_height_of
+       counts whichever set is shown). Every row reserves an 18px leading gutter (OO's icon /
+       check column); a toggle row (X-CTX2-WIRE, role=menuitemcheckbox) shows its ☑/☐ there
+       from aria-checked — CSS only, the row's DOM is a plain button like every other (the
+       #chart-elements checklist's glyph). */
     #ctx-menu{display:none;position:fixed;z-index:200;box-sizing:border-box;width:210px;flex-direction:column;padding:4px 0;background:#fff;border:1px solid #d1d1d1;box-shadow:0 4px 10px rgba(0,0,0,.18);user-select:none}
     #ctx-menu.open{display:flex}
     #ctx-menu .ctx-item{display:flex;align-items:center;height:26px;padding:0 14px;border:0;background:transparent;cursor:pointer;font:inherit;color:#333;text-align:left;white-space:nowrap}
     #ctx-menu .ctx-item:hover{background:#e9e9e9}
     #ctx-menu .ctx-sep{height:1px;margin:4px 8px;border:0;background:#e1e1e1}
+    #ctx-menu .ctx-item::before{content:"";display:inline-block;width:18px;flex:none}
+    #ctx-menu .ctx-item[role=menuitemcheckbox]::before{content:"☐";font-size:13px;line-height:13px;color:#333}
+    #ctx-menu .ctx-item[role=menuitemcheckbox][aria-checked=true]::before{content:"☑"}
     /* OO's LEFT chrome (measured, DocumentServer 9.4 @1600): a 40px icon rail below the ribbon
        (Suchen / Kommentare / Navigation / Über), and the panel a rail button opens: 260px, white,
        docked at x40 beside the rail, 1px right border. Closed by default. The comments list lives
