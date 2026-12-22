@@ -6,8 +6,12 @@
 //! The contract (the proven pattern, unchanged in spirit):
 //! * `word/document.xml` — the one part every edit reaches — comes from the edited package;
 //! * every other part the ORIGINAL carries is kept byte-for-byte, in its original order,
-//!   except chart parts (the model owns those: a carrier's `word/charts/chartN.xml` is
-//!   replaced by the edited package's bytes) — the X-CHART3-PROBE rule;
+//!   except the MODEL-OWNED parts ([`is_model_owned_part`]: the chart parts, the comments,
+//!   the numbering definitions, the settings — the parts the serializer writes from the
+//!   session's state): there the edited package's bytes replace the carrier's stale ones — the
+//!   X-CHART3-PROBE rule, generalized (WD-GATE: a comment added in the session must not
+//!   vanish behind the carrier's older `word/comments.xml`, nor a Track changes switch behind
+//!   the carrier's `word/settings.xml`);
 //! * the edited rels are MERGED into the original's: a relationship the edit added rides
 //!   when its target the package actually carries (an external target, a part the original
 //!   has, or a part the merge saves below);
@@ -100,19 +104,20 @@ pub fn merge_package(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> 
             }
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
-        } else if is_word_chart_part(&name) {
-            // A chart part the ORIGINAL carries is stale when the session edited the chart:
-            // the freshly serialized part (the model's bytes, under the serializer's freshly
-            // derived name) is the truth — the model's bytes win (X-CHART3-PROBE enabler).
+        } else if is_model_owned_part(&name) {
+            // A part the MODEL owns that the ORIGINAL also carries is stale when the session
+            // touched what it says (edited the chart, added a comment, minted a list): the
+            // freshly serialized part — the model's bytes — is the truth (X-CHART3-PROBE
+            // enabler, generalized to every modeled part by WD-GATE).
             let bytes = match edited_zip.by_name(&name) {
                 Ok(mut f) => {
                     let mut bytes = Vec::new();
                     f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                     bytes
                 }
-                // The model no longer writes this chart (the session deleted it, or the
-                // carrier named it differently): keep the original's bytes — a merge never
-                // invents a loss.
+                // The model no longer writes this part (the session deleted the chart, or
+                // the last comment; the carrier named its chart differently): keep the
+                // original's bytes — a merge never invents a loss.
                 Err(_) => {
                     let mut bytes = Vec::new();
                     entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -148,9 +153,38 @@ pub fn merge_package(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> 
     Ok(buf.into_inner())
 }
 
+/// The parts the MODEL owns: the ones the serializer writes from the session's state, so a
+/// carrier's same-named bytes are stale the moment the session touches what they say and the
+/// edited package's bytes replace them.
+///
+/// * `word/charts/chartN.xml` — the chart parts the serializer writes from the modeled
+///   `DocxBody::charts` (X-CHART3-PROBE enabler);
+/// * `word/comments.xml` and `word/commentsExtended.xml` — from `DocxBody::comments` (WD-GATE:
+///   the carrier kept its older part over the session's new comment, which vanished on save);
+/// * `word/numbering.xml` — from `DocxBody::numbering` (the parsed definitions re-emitted plus
+///   the ones `SetList` minted in the session — the carrier's part never knows those);
+/// * `word/settings.xml` — from `DocxBody::settings` (the raw capture plus the typed edits:
+///   Review › Track changes writes `w:trackRevisions` into both halves, so the saved file keeps
+///   the switch — the carrier's part still says it is off).
+///
+/// Everything else the original carries is either unmodeled (kept byte-for-byte) or boilerplate
+/// the serializer writes without looking at the opened document — `word/styles.xml` (the canned
+/// stylesheet), `docProps/core.xml` (the bridge caller has no properties to state), the page
+/// furniture (the model's header/footer re-serialization drops pictures) — where the carrier's
+/// part is the truth, not the model's.
+fn is_model_owned_part(name: &str) -> bool {
+    matches!(
+        name,
+        "word/comments.xml"
+            | "word/commentsExtended.xml"
+            | "word/numbering.xml"
+            | "word/settings.xml"
+    ) || is_word_chart_part(name)
+}
+
 /// A `word/charts/chartN.xml` part name — the chart parts the serializer writes from the
-/// modeled `DocxBody::charts` (X-CHART3-PROBE enabler). Chart parts are the parts the merge
-/// treats as model-owned (a carrier's stale bytes are replaced).
+/// modeled `DocxBody::charts` (X-CHART3-PROBE enabler). Chart parts are model-owned (a
+/// carrier's stale bytes are replaced).
 fn is_word_chart_part(name: &str) -> bool {
     match name
         .strip_prefix("word/charts/chart")
