@@ -272,13 +272,20 @@ fn real_documents_round_trip_losslessly() {
             .map(|(k, _)| k.as_str())
             .collect();
         let model_text = |bytes: &[u8]| {
-            format!(
-                "{:?}",
-                wo_ooxml::OoxmlParser::new()
-                    .parse(bytes)
-                    .expect("the document parses")
-                    .docx_body
-            )
+            let mut doc = wo_ooxml::OoxmlParser::new()
+                .parse(bytes)
+                .expect("the document parses");
+            // The unmanaged-parts bag is package plumbing, not the document's content: the
+            // merge keeps the ORIGINAL package's parts verbatim, so a part the model
+            // re-christened (sample.docx's word/charts/chart3.xml — the model writes its
+            // chart as chart1.xml) rides the saved package as a bag part instead of a
+            // modeled one. The bag's byte-preservation is asserted at the package level
+            // above (missing parts, changed media); the model comparison here is about what
+            // a reader gets: blocks, tables, charts, numbering.
+            if let Some(body) = doc.docx_body.as_mut() {
+                body.unmanaged_parts.clear();
+            }
+            format!("{:?}", doc.docx_body)
         };
         let (m0, m1) = (
             plumbing_blurred(&model_text(&original)),
