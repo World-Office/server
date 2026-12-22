@@ -16,6 +16,11 @@ const DOCS: &[&str] = &[
     "tests/fixtures/hf-gate.docx",
     "tests/fixtures/image-gate.docx",
     "tests/fixtures/visual-gate.docx",
+    // Synthetic stand-ins (WD-ROUNDTRIP): no document in this repository carries OMML
+    // math or a content control, so the fixtures below are the smallest packages that
+    // carry the feature — see the tests' doc comments for what they prove.
+    "tests/fixtures/math-gate.docx",
+    "tests/fixtures/sdt-gate.docx",
 ];
 
 fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -154,6 +159,41 @@ fn attr<'a>(xml: &'a str, at: usize, name: &str) -> Option<&'a str> {
     Some(&value[..value.find('"')?])
 }
 
+/// The verbatim source of every `<name>…</name>` element, in document order.
+/// Balanced: nested occurrences fold into their outermost element. A feature
+/// the model captures as a verbatim XML subtree (OMML math, `w:sdtPr`) must
+/// reappear byte-exact in the saved package — this is the probe.
+fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for &(at, tag, after, kind) in tags(xml).iter() {
+        if tag != name {
+            continue;
+        }
+        match kind {
+            0 => {
+                if depth == 0 {
+                    start = at;
+                }
+                depth += 1;
+            }
+            1 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(&xml[start..after]);
+                }
+            }
+            _ => {
+                if depth == 0 {
+                    out.push(&xml[at..after]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Header and footer references of the package's `document.xml` that do not lead to a part.
 fn unresolved_references(parts: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
     let text = |name: &str| {
@@ -239,6 +279,158 @@ fn chart3_fixture_survives_the_save() {
     let (p0, t0) = structure(&xml(&before));
     let (p1, t1) = structure(&xml(&after));
     assert_eq!(p0, p1, "the chart's anchor paragraph must not husk or move");
+    assert_eq!(t0, t1, "tables must survive the save");
+}
+
+/// WD-ROUNDTRIP: OMML math must survive the editor's open → save path.
+///
+/// This fixture is SYNTHETIC (`tests/fixtures/math-gate.docx`): no document in this
+/// repository — the assets repo included — carries `m:oMath`, so the smallest package
+/// that carries the feature stands in (content types + one `word/document.xml` with a
+/// display `m:oMathPara` paragraph and an inline `m:oMath`). The typed model has no
+/// math equivalent: the parser captures each math element's subtree verbatim and the
+/// serializer re-emits it unchanged, so every `m:oMath` of the original must reappear
+/// BYTE-EXACT in the saved `word/document.xml`. Anything else is a named failure —
+/// a save that silently drops the document's equations is the defect this pins.
+#[test]
+fn math_omml_fixture_survives_the_save() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let original = std::fs::read(root.join(DOCS[6])).expect("fixture present");
+    let before = parts(&original);
+    assert!(
+        before
+            .get("word/document.xml")
+            .is_some_and(|xml| !elements(String::from_utf8_lossy(xml).as_ref(), "m:oMath").is_empty()),
+        "the fixture must carry the m:oMath math this test is about"
+    );
+    wo_word_dom::open_docx(&original).expect("the editor opens the document");
+    let saved = wo_word_dom::current_docx().expect("the editor saves the document");
+    let after = parts(&saved);
+
+    let missing: Vec<&str> = before
+        .keys()
+        .filter(|k| !after.contains_key(*k))
+        .map(String::as_str)
+        .collect();
+    let xml = |m: &BTreeMap<String, Vec<u8>>| -> String {
+        String::from_utf8_lossy(m.get("word/document.xml").expect("document.xml")).into_owned()
+    };
+    let (x0, x1) = (xml(&before), xml(&after));
+    let math = elements(&x0, "m:oMath");
+    let math_after = elements(&x1, "m:oMath");
+    let para = elements(&x0, "m:oMathPara");
+    let kept_math = math.iter().filter(|m| x1.contains(**m)).count();
+    let kept_para = para.iter().filter(|m| x1.contains(**m)).count();
+
+    let (p0, t0) = structure(&x0);
+    let (p1, t1) = structure(&x1);
+    println!(
+        "math-gate.docx: parts {} → {} (missing {missing:?}); m:oMath {}/{} byte-exact, \
+         m:oMathPara {}/{} byte-exact; paragraphs {} → {}, tables {} → {}",
+        before.len(),
+        after.len(),
+        kept_math,
+        math.len(),
+        kept_para,
+        para.len(),
+        p0.len(),
+        p1.len(),
+        t0.len(),
+        t1.len(),
+    );
+
+    assert!(
+        missing.is_empty(),
+        "the save lost parts of the original package: {missing:?}"
+    );
+    assert_eq!(
+        math_after.len(),
+        math.len(),
+        "the save must keep every m:oMath element"
+    );
+    assert_eq!(
+        kept_math,
+        math.len(),
+        "every m:oMath subtree must survive the save byte-exact: lost {math:?}"
+    );
+    assert_eq!(
+        kept_para,
+        para.len(),
+        "the display-math m:oMathPara wrapper must survive the save byte-exact: lost {para:?}"
+    );
+    assert_eq!(p0, p1, "the math paragraphs must keep their text and order");
+    assert_eq!(t0, t1, "tables must survive the save");
+}
+
+/// WD-ROUNDTRIP: content controls (`w:sdt`) must survive the editor's open → save path.
+///
+/// This fixture is SYNTHETIC (`tests/fixtures/sdt-gate.docx`), for the same reason as the
+/// math one: no document in this repository carries a `w:sdt`, so the smallest package
+/// that carries the feature stands in — a block-level control wrapping two paragraphs
+/// (P2-06 `DocxSdtWrap`) and an inline control wrapping a run inside a third paragraph
+/// (marker runs carrying the verbatim `w:sdtPr`). The wrappers may be re-spelled by the
+/// serializer, but their count must hold, every verbatim `w:sdtPr` must reappear
+/// byte-exact, and the wrapped paragraphs must keep their text and order.
+#[test]
+fn content_control_sdt_fixture_survives_the_save() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let original = std::fs::read(root.join(DOCS[7])).expect("fixture present");
+    let before = parts(&original);
+    assert!(
+        before
+            .get("word/document.xml")
+            .is_some_and(|xml| !elements(String::from_utf8_lossy(xml).as_ref(), "w:sdt").is_empty()),
+        "the fixture must carry the w:sdt content control this test is about"
+    );
+    wo_word_dom::open_docx(&original).expect("the editor opens the document");
+    let saved = wo_word_dom::current_docx().expect("the editor saves the document");
+    let after = parts(&saved);
+
+    let missing: Vec<&str> = before
+        .keys()
+        .filter(|k| !after.contains_key(*k))
+        .map(String::as_str)
+        .collect();
+    let xml = |m: &BTreeMap<String, Vec<u8>>| -> String {
+        String::from_utf8_lossy(m.get("word/document.xml").expect("document.xml")).into_owned()
+    };
+    let (x0, x1) = (xml(&before), xml(&after));
+    let sdt = elements(&x0, "w:sdt").len();
+    let sdt_after = elements(&x1, "w:sdt").len();
+    let pr = elements(&x0, "w:sdtPr");
+    let kept_pr = pr.iter().filter(|p| x1.contains(**p)).count();
+
+    let (p0, t0) = structure(&x0);
+    let (p1, t1) = structure(&x1);
+    println!(
+        "sdt-gate.docx: parts {} → {} (missing {missing:?}); w:sdt {sdt} → {sdt_after}, \
+         w:sdtPr verbatim {kept_pr}/{}; paragraphs {} → {}, tables {} → {}",
+        before.len(),
+        after.len(),
+        pr.len(),
+        p0.len(),
+        p1.len(),
+        t0.len(),
+        t1.len(),
+    );
+
+    assert!(
+        missing.is_empty(),
+        "the save lost parts of the original package: {missing:?}"
+    );
+    assert_eq!(
+        sdt_after, sdt,
+        "the save must keep every w:sdt content control"
+    );
+    assert_eq!(
+        kept_pr,
+        pr.len(),
+        "every w:sdtPr must survive the save byte-exact: lost {pr:?}"
+    );
+    assert_eq!(
+        p0, p1,
+        "the paragraphs inside the content controls must keep their text and order"
+    );
     assert_eq!(t0, t1, "tables must survive the save");
 }
 
