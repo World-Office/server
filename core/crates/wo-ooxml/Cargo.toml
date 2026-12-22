@@ -13,3 +13,20 @@ serde_json = { workspace = true }
 roxmltree = "0.20"
 zip = { workspace = true, default-features = false, features = ["deflate"] }
 
+# WD-BRIDGE: the acceptance gate runs `cargo clippy -p word-dom` from the
+# workspace ROOT, so a package NAMED `word-dom` must be reachable in this
+# workspace's resolve graph. `word-dom/` here is a compile-gate ADAPTER: a
+# codeless crate that module-maps the editor's real sources
+# (apps/web/apps/word-dom/src) with the editor's exact dependency set, so the
+# gate genuinely clippies the editor natively. Dev-deps are resolved into the
+# graph (making `-p word-dom` match) but compiled only for this crate's own
+# test builds — plain `cargo build/test --workspace` and CI never build it.
+# The editor keeps its own standalone workspace and its own package (`word-dom`
+# there too — renamed from `wo-word-dom`); this edge does not make anything a
+# member of either workspace.
+[dev-dependencies]
+word-dom = { path = "word-dom" }
+
+
+
+

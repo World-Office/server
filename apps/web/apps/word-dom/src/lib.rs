@@ -67,6 +67,12 @@ thread_local! {
     static COMPOSING: Cell<Option<Caret>> = const { Cell::new(None) };
     /// The word count the status bar shows; refreshed after every op that lands.
     static WORDS: RwSignal<usize> = RwSignal::new(0);
+    /// The ORIGINAL upload's package bytes, kept at open (WD-BRIDGE): the carrier the save
+    /// merges the freshly serialized minimal package over, so parts the model does not
+    /// represent (a `word/charts/chart3.xml` the model re-christens, a theme, media) reach
+    /// the saved document instead of vanishing with the minimal one. `None` for a document
+    /// never opened from bytes — the save is the minimal package, as before.
+    static ORIGINAL_DOCX: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     /// Zoom percentage — the `.page` scales with `style: zoom`.
     static ZOOM: RwSignal<u32> = RwSignal::new(100);
     /// The open file's name: the document tab, and what Save downloads as.
@@ -1051,6 +1057,10 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
     dom::index_styles(OoxmlParser::new().parse_docx_styles(bytes).unwrap_or(None));
     let body = doc.docx_body.clone().unwrap_or_default();
     BODY.with(|b| *b.borrow_mut() = body);
+    // The carrier (WD-BRIDGE): the save merges over these bytes, so every part the editor
+    // model does not represent survives. Cleared on the next open — the carrier is always
+    // the document the user actually opened.
+    ORIGINAL_DOCX.with(|c| *c.borrow_mut() = Some(bytes.to_vec()));
     UNDO.with(|u| u.borrow_mut().clear());
     REDO.with(|r| r.borrow_mut().clear());
     let body = BODY.with(|b| b.borrow().clone());
@@ -1067,6 +1077,11 @@ pub fn open_docx(bytes: &[u8]) -> Result<(), JsValue> {
 
 /// The edited document as DOCX bytes (what Save sends). Public for the native round-trip
 /// test, which drives the same open → save path.
+///
+/// WD-BRIDGE: the freshly serialized minimal package is merged over the ORIGINAL upload's
+/// bytes (`open_docx` keeps them), so parts the model does not represent survive the save.
+/// A merge error falls back to the minimal package WITH the error named in the save status —
+/// never a silent drop.
 pub fn current_docx() -> Result<Vec<u8>, String> {
     let doc = OoxmlDocument {
         format: wo_ooxml::model::OoxmlFormat::Docx,
@@ -1080,9 +1095,20 @@ pub fn current_docx() -> Result<Vec<u8>, String> {
         docx_body: Some(BODY.with(|b| b.borrow().clone())),
         xlsx_workbook: None,
     };
-    wo_ooxml::OoxmlSerializer::new()
+    let minimal = wo_ooxml::OoxmlSerializer::new()
         .serialize(&doc)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let carrier = ORIGINAL_DOCX.with(|c| c.borrow().clone());
+    match carrier {
+        None => Ok(minimal),
+        Some(original) => match wo_ooxml::merge_package(&original, &minimal) {
+            Ok(merged) => Ok(merged),
+            Err(e) => {
+                set_status(format!("save fell back to the minimal package: {e}"));
+                Ok(minimal)
+            }
+        },
+    }
 }
 
 /// Save. A document opened from the document store is PUT back to the contents URL it came
@@ -1182,12 +1208,12 @@ fn decode_pct(value: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if let (true, Some(&h), Some(&l)) = (bytes[i] == b'%', bytes.get(i + 1), bytes.get(i + 2)) {
-            if let (Some(h), Some(l)) = (hex(h), hex(l)) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
+        if let (true, Some(&h), Some(&l)) = (bytes[i] == b'%', bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(h), Some(l)) = (hex(h), hex(l))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

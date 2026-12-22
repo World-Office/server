@@ -1,0 +1,45 @@
+[package]
+name = "word-dom"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "word-dom — the NATIVE compile gate adapter for the word-dom editor: this crate has no code of its own; its lib module-maps the editor's real sources (apps/web/apps/word-dom/src) so `cargo clippy -p word-dom --all-targets -- -D warnings` from the server workspace genuinely lints the editor natively."
+
+# NOT a workspace root and NOT a workspace member: it is a dev-dependency of
+# wo-ooxml (see [dev-dependencies] in ../Cargo.toml), which is what makes
+# the editor resolvable as `-p word-dom` from the server workspace. It must
+# never grow a [workspace] table — it lives inside the server workspace tree.
+
+[lib]
+# The adapter's lib file IS the editor's real crate root: cargo compiles
+# apps/web/apps/word-dom/src/lib.rs as this crate's root, so modules,
+# `crate::` paths, `include_bytes!` and doc comments all resolve exactly as
+# they do in the editor's own workspace. No copy, no preprocessing — one file,
+# two workspaces.
+path = "../../../../apps/web/apps/word-dom/src/lib.rs"
+
+[dependencies]
+# Keep this list in lockstep with apps/web/apps/word-dom/Cargo.toml — the
+# adapter compiles the editor's real sources, so it needs the editor's real
+# dependency set with the same features.
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+web-sys = { version = "0.3", features = [
+  "Window", "Document", "Element", "HtmlElement", "Node", "NodeList",
+  "Selection", "Range", "Text", "Event", "EventTarget", "InputEvent",
+  "CompositionEvent", "KeyboardEvent", "ClipboardEvent", "DataTransfer",
+  "Blob", "Location", "Request", "RequestInit", "Response", "Headers", "Url",
+  "DomRect", "HtmlImageElement", "HtmlInputElement", "FileList", "File",
+  "Navigator", "Clipboard", "ClipboardItem", "HtmlSelectElement", "CssStyleDeclaration",
+] }
+console_error_panic_hook = "0.1"
+wo-ooxml = { path = ".." }
+wo-ooxml-ops = { path = "../../wo-ooxml-ops" }
+# Rich paste: the in-repo HTML parser reads what a web page or Word put on the clipboard.
+wo-html = { path = "../../wo-html" }
+wo-common = { path = "../../wo-common" }

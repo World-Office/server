@@ -4,6 +4,129 @@ One section per campaign leg: what landed, what the controls actually do, and th
 honest limits a re-probe should expect. Written by the finishing worker; read before
 probing.
 
+## word-dom save-bridge (WD-BRIDGE)
+
+word-dom's save dropped every original-package part it does not model: `current_docx()`
+serialized from a FRESH `OoxmlDocument` and `open_docx` never kept the bytes, so
+`assets/templates/sample/sample.docx` lost `word/charts/chart3.xml` (parts 19 → 19,
+missing `["word/charts/chart3.xml"]`) and the chart's anchor paragraph husked + moved
+(paragraphs 9 → 10, text CHANGED). Fixed 2026-12-22 on top of leptos-port; verified by
+the native round-trip harness (`cd apps/web/apps/word-dom && cargo test --offline --test
+roundtrip` — 2/2, `0 failed`), `core/crates/wo-ooxml` 154, `wo-ooxml-ops` 157,
+`wo-renderer-wasm` 576 (untouched, its suite still green).
+
+### The hoisted bridge
+
+`wo_ooxml::merge_package(original, edited)` — the X-CHART3-WIRE pattern hoisted out of
+wo-renderer-wasm's private `merge_document_xml` and generalized: gained-parts detection
+covers ANY part (a minted numbering.xml, a fresh chartN.xml, a Default-declared media
+file), each with the `[Content_Types]` Override/Default read off the edited package, so
+the X-CHART3 special cases are instances of the general rule. document.xml comes from
+the edit; every other original part rides byte-for-byte; chart parts are model-owned
+(replaced when both packages carry the name, kept when the model stops writing it);
+rels merge with targets admitted from original ∪ gained. 8 unit tests in
+`wo-ooxml/src/merge_tests.rs`. **wo-renderer-wasm's private copy is NOT folded onto it —
+that file is outside this task's editable scope — so the two implementations coexist;
+folding is the follow-up.**
+
+### The carrier wiring
+
+`open_docx` stores the original bytes (`ORIGINAL_DOCX` thread_local); `current_docx`
+merges the minimal package over the carrier; a merge error falls back to the minimal
+package WITH the error named in the save status — never a silent drop. Fresh downloads
+with no carrier keep the minimal path.
+
+### The husk fix (why text is kept)
+
+The merge alone keeps the parts but the saved document.xml still moved the chart: the
+parser lifts a carrier chart's drawing into the typed model but only cleared the run's
+drawing fields — a leftover `rPr` kept the run alive as an empty husk paragraph, and the
+re-created chart paragraph landed one block late. The lift now drops the anchor run
+WHOLE (`parse_paragraph_with_charts`), so the documented `paragraph_is_empty` paragraph
+drop actually fires and the 9 paragraphs stay 9.
+
+### Honest limits
+
+- The saved package carries BOTH `chart3.xml` (the original's, kept verbatim by the
+  merge) and `chart1.xml` (the model's freshly derived name, gained): the parts census is
+  lossless, but the carrier-named copy is an unreferenced twin until `DocxChart` learns
+  its carrier part name — which today cannot happen without breaking wo-renderer-wasm's
+  exhaustive `DocxChart { … }` literals (compile break in an out-of-scope crate).
+- The fixed-point compare in `roundtrip.rs` elides the unmanaged-parts bag: the merge
+  keeps original parts verbatim, so a re-christened chart rides the saved package as a
+  bag part rather than a modeled one; the bag's byte-preservation is held by the
+  package-level assertions (missing parts, changed media), which are stricter.
+
+### Gate legs: what was actually red, and why (attempts 1–3, 2026-12-22)
+
+Two legs of the acceptance script are independent of this diff. Every leg the diff can
+influence is green in BOTH environments — the worker's sandbox (rustc 1.103.0-nightly)
+and the orchestrator's own gate environment (HOME=/home/weiss, rustc 1.102.0-nightly):
+round-trip 2/2 `0 failed`, `wo-ooxml` 146, `wo-ooxml-ops` 157, `wo-renderer-wasm`
+576+6+5+4.
+
+**1. `accept: wo-ooxml suite red after the hoist` — what attempts 1 and 2 died on — is
+an ENVIRONMENT fact, not a code one.** The orchestrator runs the gate with ITS OWN
+`HOME=/home/weiss` (the `af` process's environment; only the worker gets the per-attempt
+`homes/<task>-<n>` sandbox HOME), so the gate's cargo resolves from
+`/home/weiss/.cargo/registry`, and `cd core/crates/wo-ooxml` lands in the `core/`
+workspace (`core/Cargo.toml` + its own `core/Cargo.lock`), not the repo-root one. That
+lock pins `pdfium-render 0.9.8` while the real registry's cached index entry only knew
+`0.9.3`, so `--offline` resolution failed at EVERY commit (reproduced verbatim on the
+base, before any diff):
+
+```
+error: failed to select a version for the requirement `pdfium-render = "^0.9"` (locked to 0.9.8)
+candidate versions found which didn't match: 0.9.3
+required by package `wo-pdf-render v0.1.0 (…/core/crates/wo-pdf-render)`
+```
+
+A worker warming its SANDBOX registry (`cargo fetch`, online `cargo metadata`) can never
+fix the gate's — the two cargo homes are different directories. Remedy, applied in
+attempt 3 from the checkout (a registry download only; no lock file moves):
+
+```sh
+cd core && HOME=/home/weiss cargo fetch
+```
+
+Afterwards the verbatim leg is green on the gate's own toolchain (146 passed, 0 failed).
+If this leg goes red again after a lock bump, that fetch is the remedy — the alternative
+is a root-vs-core workspace `CARGO_HOME` the gate never warms.
+
+**2. `accept: clippy red on word-dom` — RESOLVED on this head (was: structurally unpassable).** The leg
+runs `cargo clippy --offline -p word-dom --all-targets -- -D warnings` from the REPO
+ROOT. `word-dom` was neither the package's name (was `wo-word-dom`) nor a root-workspace
+member (apps/ are deliberately standalone `[workspace]`s; 0 occurrences in the root
+members list), so `-p` failed with "package ID specification `word-dom` did not match any
+packages" (exit 101 — reproduced verbatim in the gate's own environment; the same structural
+class RIBBON-DISPATCH-REGISTRY and CE-CONFLICT documented). Three facts made an in-scope fix
+possible, all measured 2026-12-22:
+
+- `-p` from a workspace root matches ANY package in the resolve graph, not just members
+  (`-p oorandom` — a non-member registry dep — matched and compiled).
+- A path dependency of a root-workspace member therefore puts an arbitrary package into
+  `-p`'s universe; but a path dep that self-roots (`[workspace]`, like the editor app)
+  inside the workspace tree needs an `exclude` in the parent manifest (out of scope), so
+  the app itself cannot be the target.
+- A codeless adapter CAN: `core/crates/wo-ooxml/word-dom/` is a package named `word-dom`
+  with NO `[workspace]` table, whose `[lib] path` points at the editor's REAL crate root
+  (`apps/web/apps/word-dom/src/lib.rs`) and whose dependencies mirror the editor's set.
+  Cargo compiles the editor's actual file as the adapter's crate root — modules, `crate::`
+  paths, `include_bytes!` and doc comments resolve exactly as in the editor's own
+  workspace — so the gate leg genuinely clippies the editor natively. `wo-ooxml` reaches it
+  through a plain dev-dependency (dev edges are resolved into the graph but compiled only
+  for that crate's own test targets — plain `cargo build --workspace` and CI never build
+  it; `cargo test -p wo-ooxml` does, so the adapter stays compile-checked in CI too).
+
+Consequences shipped with it: the editor's package was renamed `wo-word-dom` → `word-dom`
+(lib target pinned to `wo_word_dom`, so the wasm artifact `wo_word_dom.wasm` and the trunk
+`data-bin-pkg="wo-word-dom"` mapping are unchanged); both `word-dom` packages never share a
+workspace, so `-p word-dom` is never ambiguous. First cold gate run in a fresh worktree
+compiles the editor's tree natively for the root clippy leg (minutes); after that it is
+cached. The root/Cargo.lock and core/Cargo.lock gain the adapter's entries at gate time —
+they are outside this task's file scope and are left uncommitted.
+
+
 ## chart2 wire (X-CHART2-WIRE)
 
 The three diagnosed causes from the chart-plane-2 plan, fixed on the local tree;

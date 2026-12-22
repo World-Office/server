@@ -436,10 +436,12 @@ impl OoxmlParser {
                     .as_ref()
                     .is_some_and(|d| lifted.iter().any(|l| l == d))
                 {
-                    run.drawing = None;
-                    run.image_rid = None;
-                    run.image_width_emu = None;
-                    run.image_height_emu = None;
+                    // The run WAS the chart's anchor: the serializer re-creates the chart's
+                    // paragraph from the model, so the run goes WHOLE — a leftover rPr would
+                    // keep it alive as a husk (an empty paragraph the document never had),
+                    // and the re-created chart paragraph lands at the body's end one block
+                    // late (the sample.docx round-trip: 9 paragraphs → 10).
+                    *run = DocxRun::default();
                 }
                 *run != DocxRun::default()
             });

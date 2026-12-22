@@ -5,6 +5,7 @@
 //! OOXML is a ZIP-based XML format defined by ECMA-376/ISO 29500.
 
 pub mod detector;
+pub mod merge;
 pub mod model;
 pub mod parser;
 pub mod protection;
@@ -14,8 +15,11 @@ pub mod serializer;
 #[cfg(test)]
 mod chart3_tests;
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod style_chain_tests;
 
+pub use merge::merge_package;
 pub use model::builtin_theme_presets;
 pub use model::{
     apply_scheme_color_transforms, AnimationData, Bounds, ChartAxis, ChartAxisKind,
