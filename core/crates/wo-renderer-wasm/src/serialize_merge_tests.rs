@@ -309,4 +309,264 @@ mod tests {
         assert!(!charts[0].show_axes, "the edit must survive the save→reparse");
         release_document(handle).ok();
     }
+
+    // ── X-BACKCLOSE-WIRE: the model-owned parts follow the edit ──────────────────────────
+
+    #[test]
+    fn the_model_owned_parts_are_the_ones_the_serializer_writes_from_the_body() {
+        for p in [
+            "word/comments.xml",
+            "word/commentsExtended.xml",
+            "word/settings.xml",
+            "word/footnotes.xml",
+            "word/header1.xml",
+            "word/footer1.xml",
+            "word/header12.xml",
+        ] {
+            assert!(is_model_owned_part(p), "{p} is model-owned");
+        }
+        for p in [
+            "word/document.xml",
+            "word/_rels/document.xml.rels",
+            "word/styles.xml",
+            "word/numbering.xml",
+            "word/theme/theme1.xml",
+            "word/charts/chart1.xml",
+            "word/media/image1.png",
+            "word/headers.xml",
+            "word/footerNotes.xml",
+            "word/header1.xml.rels",
+            "word/endnotes.xml",
+            "docProps/core.xml",
+        ] {
+            assert!(!is_model_owned_part(p), "{p} is NOT model-owned");
+        }
+    }
+
+    #[test]
+    fn an_override_is_read_off_the_edited_content_types_verbatim() {
+        let ct = "<Types>\n  <Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\n  <Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>\n</Types>";
+        assert_eq!(
+            override_for(ct, "word/header1.xml").as_deref(),
+            Some("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>")
+        );
+        assert_eq!(
+            override_for(ct, "word/comments.xml").as_deref(),
+            Some("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>")
+        );
+        assert_eq!(override_for(ct, "word/footer1.xml"), None);
+        assert_eq!(override_for("", "word/footer1.xml"), None);
+    }
+
+    /// A document carrying the X-PERSIST carrier states: two anchored comments, a settings
+    /// part with Track Changes off — the serializer's own package of it is the ORIGINAL.
+    fn comments_settings_carrier() -> Vec<u8> {
+        let mut body = wo_ooxml::model::DocxBody::new();
+        body.blocks = vec![DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![
+                DocxRun {
+                    comment_anchor: Some(wo_ooxml::model::CommentAnchor::Start("1".into())),
+                    ..Default::default()
+                },
+                DocxRun {
+                    text: "alpha beta gamma".into(),
+                    ..Default::default()
+                },
+                DocxRun {
+                    comment_anchor: Some(wo_ooxml::model::CommentAnchor::End("1".into())),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })];
+        body.comments = vec![
+            wo_ooxml::model::Comment {
+                id: "1".into(),
+                author: "Ada Lovelace".into(),
+                date: "2026-12-05T09:00:00Z".into(),
+                text: "Rewrite this opening.".into(),
+                resolved: false,
+                parent_id: None,
+            },
+            wo_ooxml::model::Comment {
+                id: "2".into(),
+                author: "Grace Hopper".into(),
+                date: "2026-12-05T09:05:00Z".into(),
+                text: "Tighten this sentence.".into(),
+                resolved: false,
+                parent_id: None,
+            },
+        ];
+        body.settings = Some(wo_ooxml::model::DocxSettings {
+            track_changes: Some(false),
+            ..Default::default()
+        });
+        OoxmlSerializer::new()
+            .serialize(&OoxmlDocument {
+                format: wo_ooxml::model::OoxmlFormat::Docx,
+                version: String::new(),
+                content_types: Vec::new(),
+                main_part: None,
+                shared_strings: Vec::new(),
+                part_count: 0,
+                core_properties: Default::default(),
+                relationships: Vec::new(),
+                docx_body: Some(body),
+                xlsx_workbook: None,
+            })
+            .expect("serialize the carrier")
+    }
+
+    /// X-BACKCLOSE-WIRE (the comments + settings rows — review.resolve / review.delete /
+    /// review.comment / statusbar.btn-doc-review / review.display-mode / page.none…): a
+    /// CARRIER's comments.xml and settings.xml are stale after the session resolved one
+    /// comment, deleted another and turned Track Changes on — the saved package must carry the
+    /// MODEL's bytes (before, the original's parts were kept verbatim and every one of those
+    /// edits was lost on the save→reparse), and the parse leg reads the edits back.
+    #[test]
+    fn backclose_save_replaces_the_carriers_comments_and_settings_with_the_model_bytes() {
+        let original = comments_settings_carrier();
+        let parser = OoxmlParser::new();
+        let mut ooxml = parser.parse(&original).expect("parse the carrier");
+        let body = ooxml.docx_body.as_mut().unwrap();
+        assert_eq!(body.comments.len(), 2, "the carrier booted two comments");
+        assert_eq!(body.settings.as_ref().unwrap().track_changes, Some(false));
+
+        // the session: resolve comment 1, delete comment 2 (its anchor markers go with it),
+        // turn Track Changes on — the ops' own writers.
+        body.comments[0].resolved = true;
+        body.comments.truncate(1);
+        body.settings
+            .as_mut()
+            .unwrap()
+            .set_track_changes(true);
+
+        let handle = next_doc_handle();
+        insert_doc_model(handle, &original, ooxml);
+        let saved = serialize_document(handle).expect("serialize");
+        release_document(handle).ok();
+
+        let comments_xml = part(&saved, "word/comments.xml");
+        assert!(
+            comments_xml.contains("Ada Lovelace") && !comments_xml.contains("Grace Hopper"),
+            "the saved comments.xml must be the MODEL's: {comments_xml}"
+        );
+        assert!(
+            part(&saved, "word/commentsExtended.xml").contains("w15:done=\"1\""),
+            "the resolve rides commentsExtended"
+        );
+        assert!(
+            part(&saved, "word/settings.xml").contains("<w:trackRevisions/>"),
+            "the saved settings.xml must carry the typed switch: {}",
+            part(&saved, "word/settings.xml")
+        );
+        // the parse leg reads the edits back off the saved package
+        let back = parser.parse(&saved).expect("re-parse the saved package");
+        let body = back.docx_body.expect("body");
+        assert_eq!(body.comments.len(), 1, "one comment parses back");
+        assert_eq!(body.comments[0].author, "Ada Lovelace");
+        assert!(body.comments[0].resolved, "the resolve survives the save→reparse");
+        assert_eq!(
+            body.settings.as_ref().unwrap().track_changes,
+            Some(true),
+            "Track Changes survives the save→reparse"
+        );
+        assert!(
+            !part(&saved, "word/document.xml").contains("commentRangeStart w:id=\"2\""),
+            "the deleted comment's anchors left the document"
+        );
+    }
+
+    /// X-BACKCLOSE-WIRE (the header + footnote rows — ctx.edit-header / page.watermark /
+    /// shortcut.insertpagenumber / references.footnote): a header the session created on a
+    /// document whose package never carried one, the footnotes part the footnote op mints and
+    /// the commentsExtended part the first resolve mints are GAINED parts — each must reach the
+    /// saved package with its relationship (where the part has one) and its [Content_Types]
+    /// Override, or the ?doc= reboot boots without them.
+    #[test]
+    fn backclose_save_gains_the_header_footnotes_and_comments_extended_parts() {
+        let original = rich_original(); // no header, no footnotes, no comments at all
+        let parser = OoxmlParser::new();
+        let mut ooxml = parser.parse(&original).expect("parse");
+        let body = ooxml.docx_body.as_mut().unwrap();
+        assert!(body.header.is_none() && body.comments.is_empty());
+        body.header = Some(wo_ooxml::model::HeaderFooter {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: "Backclose header probe".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+            style_id: None,
+        });
+        body.footnotes_raw = Some(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:footnote w:id=\"1\"><w:p><w:r><w:footnoteRef/></w:r></w:p></w:footnote></w:footnotes>"
+                .into(),
+        );
+        body.comments = vec![wo_ooxml::model::Comment {
+            id: "3".into(),
+            author: "Current User".into(),
+            date: "2026-12-22T17:31:22Z".into(),
+            text: "Backclose probe comment".into(),
+            resolved: true,
+            parent_id: None,
+        }];
+
+        let handle = next_doc_handle();
+        insert_doc_model(handle, &original, ooxml);
+        let saved = serialize_document(handle).expect("serialize");
+        release_document(handle).ok();
+
+        let names = part_names(&saved);
+        for p in [
+            "word/header1.xml",
+            "word/footnotes.xml",
+            "word/comments.xml",
+            "word/commentsExtended.xml",
+        ] {
+            assert!(names.iter().any(|n| n == p), "the gained part {p} must be saved: {names:?}");
+        }
+        let rels = part(&saved, "word/_rels/document.xml.rels");
+        for needle in [
+            "relationships/header\"",
+            "relationships/footnotes\"",
+            "relationships/commentsExtended\"",
+            "Target=\"header1.xml\"",
+            "Target=\"footnotes.xml\"",
+        ] {
+            assert!(rels.contains(needle), "the gained part's relationship must ride ({needle}): {rels}");
+        }
+        let types = part(&saved, "[Content_Types].xml");
+        for (p, ct) in [
+            ("/word/header1.xml", "wordprocessingml.header+xml"),
+            ("/word/footnotes.xml", "wordprocessingml.footnotes+xml"),
+            ("/word/comments.xml", "wordprocessingml.comments+xml"),
+            ("/word/commentsExtended.xml", "wordprocessingml.commentsExtended+xml"),
+        ] {
+            assert!(
+                types.contains(&format!("PartName=\"{p}\"")) && types.contains(ct),
+                "the gained part's Override must be patched in: {types}"
+            );
+        }
+        // the document references its header; the parse leg boots with everything
+        assert!(
+            part(&saved, "word/document.xml").contains("<w:headerReference"),
+            "the replaced document.xml carries the header reference"
+        );
+        let back = parser.parse(&saved).expect("re-parse the saved package");
+        let body = back.docx_body.expect("body");
+        let header = body.header.expect("the header parses back");
+        let DocxBlock::Paragraph(p) = &header.blocks[0] else {
+            panic!("a header paragraph");
+        };
+        assert_eq!(p.runs[0].text, "Backclose header probe");
+        assert!(body.footnotes_raw.as_deref().is_some_and(|f| f.contains("w:footnote w:id=\"1\"")));
+        assert_eq!(body.comments.len(), 1);
+        assert!(body.comments[0].resolved, "the resolve parses back");
+        // the merge stays a merge: the unmodeled parts still ride
+        for p in ["word/theme/theme1.xml", "word/media/image1.png", "word/numbering.xml"] {
+            assert!(names.iter().any(|n| n == p), "part {p} must still ride");
+        }
+    }
 }

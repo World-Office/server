@@ -39,6 +39,68 @@ struct OpenField {
     locked: bool,
 }
 
+/// Fields engine: feed one parsed run's `fldChar` / `instrText` marker into the open-field
+/// stack and accumulate the cached result text from the plain runs between `separate` and
+/// `end` — for EVERY run of the paragraph in document order, the direct children and the
+/// runs inside a `w:hyperlink` alike (a stack fed by the direct children only would read a
+/// hyperlinked field result back empty, and would mis-nest the next field).
+fn feed_field_stack(run: &DocxRun, open_fields: &mut Vec<OpenField>, fields: &mut Vec<DocxField>) {
+    match &run.field {
+        Some(FieldMarker::Begin { dirty, locked }) => {
+            open_fields.push(OpenField {
+                instruction: String::new(),
+                has_separate: false,
+                cached_result: String::new(),
+                dirty: *dirty,
+                locked: *locked,
+            });
+        }
+        Some(FieldMarker::Instruction(text)) => {
+            if let Some(open) = open_fields.last_mut() {
+                open.instruction.push_str(text);
+            }
+        }
+        Some(FieldMarker::Separate) => {
+            if let Some(open) = open_fields.last_mut() {
+                open.has_separate = true;
+            }
+        }
+        Some(FieldMarker::End) => {
+            if let Some(open) = open_fields.pop() {
+                // A nested field's visible result also belongs
+                // to the enclosing field's cached result (e.g.
+                // PAGEREF page numbers inside a TOC result).
+                if open.has_separate {
+                    if let Some(parent) = open_fields.last_mut() {
+                        if parent.has_separate {
+                            parent.cached_result.push_str(&open.cached_result);
+                        }
+                    }
+                }
+                fields.push(DocxField {
+                    kind: FieldKind::from_instruction(&open.instruction),
+                    instruction: open.instruction,
+                    cached_result: if open.has_separate && !open.cached_result.is_empty() {
+                        Some(open.cached_result)
+                    } else {
+                        None
+                    },
+                    dirty: open.dirty,
+                    locked: open.locked,
+                    complex: true,
+                });
+            }
+        }
+        None => {
+            if let Some(open) = open_fields.last_mut() {
+                if open.has_separate {
+                    open.cached_result.push_str(&run.text);
+                }
+            }
+        }
+    }
+}
+
 /// A paragraph with no content of its own (X-CHART3-WIRE): no runs, no fields, no section
 /// break — one a chart drawing alone occupied. Its `w:pPr`, if any, went with the chart's
 /// own paragraph, which the serializer re-creates from the model.
@@ -569,65 +631,7 @@ impl OoxmlParser {
                 }
                 (Some(Self::W_NS), "r") => {
                     let run = self.parse_run(&child, xml);
-                    // Fields engine: feed fldChar/instrText markers into the
-                    // open-field stack and accumulate cached result text from
-                    // the plain runs between `separate` and `end`.
-                    match &run.field {
-                        Some(FieldMarker::Begin { dirty, locked }) => {
-                            open_fields.push(OpenField {
-                                instruction: String::new(),
-                                has_separate: false,
-                                cached_result: String::new(),
-                                dirty: *dirty,
-                                locked: *locked,
-                            });
-                        }
-                        Some(FieldMarker::Instruction(text)) => {
-                            if let Some(open) = open_fields.last_mut() {
-                                open.instruction.push_str(text);
-                            }
-                        }
-                        Some(FieldMarker::Separate) => {
-                            if let Some(open) = open_fields.last_mut() {
-                                open.has_separate = true;
-                            }
-                        }
-                        Some(FieldMarker::End) => {
-                            if let Some(open) = open_fields.pop() {
-                                // A nested field's visible result also belongs
-                                // to the enclosing field's cached result (e.g.
-                                // PAGEREF page numbers inside a TOC result).
-                                if open.has_separate {
-                                    if let Some(parent) = open_fields.last_mut() {
-                                        if parent.has_separate {
-                                            parent.cached_result.push_str(&open.cached_result);
-                                        }
-                                    }
-                                }
-                                fields.push(DocxField {
-                                    kind: FieldKind::from_instruction(&open.instruction),
-                                    instruction: open.instruction,
-                                    cached_result: if open.has_separate
-                                        && !open.cached_result.is_empty()
-                                    {
-                                        Some(open.cached_result)
-                                    } else {
-                                        None
-                                    },
-                                    dirty: open.dirty,
-                                    locked: open.locked,
-                                    complex: true,
-                                });
-                            }
-                        }
-                        None => {
-                            if let Some(open) = open_fields.last_mut() {
-                                if open.has_separate {
-                                    open.cached_result.push_str(&run.text);
-                                }
-                            }
-                        }
-                    }
+                    feed_field_stack(&run, &mut open_fields, &mut fields);
                     runs.push(run);
                 }
                 (Some(Self::W_NS), "bookmarkStart") => {
@@ -724,6 +728,11 @@ impl OoxmlParser {
                                 run.hyperlink_anchor = anchor.clone();
                             }
                             run.hyperlink_tooltip = tooltip.clone();
+                            // The fields engine sees the hyperlink's runs too (X-BACKCLOSE-WIRE,
+                            // the update-table rows): a TOC's cached result is hyperlink rows,
+                            // and a stack fed by the paragraph's direct children alone read
+                            // every hyperlinked result back as `cached_result: None`.
+                            feed_field_stack(&run, &mut open_fields, &mut fields);
                             runs.push(run);
                         }
                     }
@@ -734,13 +743,13 @@ impl OoxmlParser {
                 | (Some(Self::W_NS), "moveTo") => {
                     // P4-D01: tracked-change spans become marker runs so
                     // run order (and thus revision position) round-trips.
-                    self.revision_span(&child, xml, &mut runs);
+                    self.revision_span(&child, xml, &mut runs, &mut open_fields, &mut fields);
                 }
                 (Some(Self::W_NS), "sdt") => {
                     // P2-06: inline content control — marker runs keep the
                     // verbatim w:sdtPr metadata (alias/tag/id/placeholder)
                     // and the run order inside w:sdtContent.
-                    self.inline_sdt(&child, xml, &mut runs);
+                    self.inline_sdt(&child, xml, &mut runs, &mut open_fields, &mut fields);
                 }
                 (Some(Self::M_NS), "oMath") | (Some(Self::M_NS), "oMathPara") => {
                     // P4-D02: OMML math — a paragraph-level `m:oMath`
@@ -802,7 +811,14 @@ impl OoxmlParser {
     /// `w:moveTo`) — emit an open marker run carrying the author/date/id
     /// metadata, inline the direct content (runs, nested spans, hyperlinks),
     /// then a close marker.
-    pub(crate) fn revision_span(&self, span: &roxmltree::Node, xml: &str, runs: &mut Vec<DocxRun>) {
+    pub(crate) fn revision_span(
+        &self,
+        span: &roxmltree::Node,
+        xml: &str,
+        runs: &mut Vec<DocxRun>,
+        open_fields: &mut Vec<OpenField>,
+        fields: &mut Vec<DocxField>,
+    ) {
         let kind = RevisionKind::from_local_name(span.tag_name().name())
             .unwrap_or(RevisionKind::Insertion);
         let revision = DocxRevision {
@@ -824,7 +840,9 @@ impl OoxmlParser {
                 (Some(Self::W_NS), "ins")
                 | (Some(Self::W_NS), "del")
                 | (Some(Self::W_NS), "moveFrom")
-                | (Some(Self::W_NS), "moveTo") => self.revision_span(&c, xml, runs),
+                | (Some(Self::W_NS), "moveTo") => {
+                    self.revision_span(&c, xml, runs, open_fields, fields)
+                }
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
@@ -840,6 +858,11 @@ impl OoxmlParser {
                                 run.hyperlink_anchor = anchor.clone();
                             }
                             run.hyperlink_tooltip = tooltip.clone();
+                            // The fields engine sees the hyperlink's runs too (X-BACKCLOSE-WIRE,
+                            // the update-table rows): a TOC's cached result is hyperlink rows,
+                            // and a stack fed by the paragraph's direct children alone read
+                            // every hyperlinked result back as `cached_result: None`.
+                            feed_field_stack(&run, open_fields, fields);
                             runs.push(run);
                         }
                     }
@@ -856,7 +879,14 @@ impl OoxmlParser {
     /// P2-06: inline `w:sdt` (content control) — emit an open marker run
     /// carrying the verbatim `w:sdtPr`, inline the direct content of
     /// `w:sdtContent` (runs, nested sdts, hyperlinks), then a close marker.
-    pub(crate) fn inline_sdt(&self, sdt: &roxmltree::Node, xml: &str, runs: &mut Vec<DocxRun>) {
+    pub(crate) fn inline_sdt(
+        &self,
+        sdt: &roxmltree::Node,
+        xml: &str,
+        runs: &mut Vec<DocxRun>,
+        open_fields: &mut Vec<OpenField>,
+        fields: &mut Vec<DocxField>,
+    ) {
         let pr = Self::sdt_pr_verbatim(sdt, xml);
         runs.push(DocxRun {
             sdt: Some(SdtMarker::Start { pr }),
@@ -877,7 +907,7 @@ impl OoxmlParser {
             }
             match (c.tag_name().namespace(), c.tag_name().name()) {
                 (Some(Self::W_NS), "r") => runs.push(self.parse_run(&c, xml)),
-                (Some(Self::W_NS), "sdt") => self.inline_sdt(&c, xml, runs),
+                (Some(Self::W_NS), "sdt") => self.inline_sdt(&c, xml, runs, open_fields, fields),
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
@@ -893,6 +923,11 @@ impl OoxmlParser {
                                 run.hyperlink_anchor = anchor.clone();
                             }
                             run.hyperlink_tooltip = tooltip.clone();
+                            // The fields engine sees the hyperlink's runs too (X-BACKCLOSE-WIRE,
+                            // the update-table rows): a TOC's cached result is hyperlink rows,
+                            // and a stack fed by the paragraph's direct children alone read
+                            // every hyperlinked result back as `cached_result: None`.
+                            feed_field_stack(&run, open_fields, fields);
                             runs.push(run);
                         }
                     }

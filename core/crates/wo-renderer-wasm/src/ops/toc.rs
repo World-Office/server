@@ -994,6 +994,15 @@ fn update_toc(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                         FieldResult::Mark => Vec::new(),
                     },
                 );
+                // The composed switches ride the MARKER run too, not only the typed field
+                // (X-BACKCLOSE-WIRE, the table-of-contents row): the serializer emits the
+                // run's instruction and the parser reads THAT back into `fields`, so a
+                // typed-only write left the saved file saying `\\z \\u` while the live model
+                // said the dialog's spec. `span.0` is the instruction run's index — the
+                // rewrite above only touches the runs AFTER it.
+                if let Some(FieldMarker::Instruction(text)) = para.runs[span.0].field.as_mut() {
+                    *text = new_instruction.clone();
+                }
             }
             if let Some(f) = para
                 .fields

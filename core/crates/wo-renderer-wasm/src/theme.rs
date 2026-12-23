@@ -18,6 +18,13 @@
 //! the ops set (relationship + content type kept consistent). A document nobody themed keeps
 //! its original theme part byte-for-byte.
 //!
+//! The read-back half (X-BACKCLOSE-WIRE, the page.colors row): the theme a package CARRIES —
+//! `word/theme/theme1.xml`'s `a:clrScheme` — is seeded into the store at open
+//! ([`seed_from_package`], called by `create_document`) as the document's own, unwritten
+//! theme. The layout and the dump report it (a `?doc=` reboot of a themed save boots with the
+//! scheme the save wrote), a later pick customizes IT (Word's behaviour) rather than the
+//! gallery's Office, and the save still leaves the part byte-for-byte until an op writes.
+//!
 //! Slot spellings accept Word's aliases (`text1`/`background1`/`text2`/`background2`,
 //! `hyperlink`/`followedHyperlink`); colors are `#RRGGBB` (or `#RGB`, expanded). A value may
 //! be `slot=#RRGGBB` pairs or bare colors, which fill [`SLOTS`] in order.
@@ -84,21 +91,43 @@ fn gallery_display_name(lower: &str) -> Option<&'static str> {
         .find(|g| g.to_ascii_lowercase() == lower)
 }
 
-/// The per-document themes, keyed by doc handle like every store in `lib.rs`.
-static THEME_STORE: OnceLock<Mutex<HashMap<u32, DocumentTheme>>> = OnceLock::new();
+/// One document's theme state: the scheme, and whether an OP wrote it — the save replaces the
+/// package's theme part only then. A theme read off the package at open is the file's own
+/// (unwritten): reported like any theme, kept byte-for-byte by the save until an op touches it.
+#[derive(Clone, Debug)]
+struct Stored {
+    theme: DocumentTheme,
+    written: bool,
+}
 
-fn store() -> &'static Mutex<HashMap<u32, DocumentTheme>> {
+/// The per-document themes, keyed by doc handle like every store in `lib.rs`.
+static THEME_STORE: OnceLock<Mutex<HashMap<u32, Stored>>> = OnceLock::new();
+
+fn store() -> &'static Mutex<HashMap<u32, Stored>> {
     THEME_STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The document's theme, if one of the ops set one.
+/// The document's theme: the one an op set, or the one its package carried at open.
 pub fn current(handle: u32) -> Option<DocumentTheme> {
-    store().lock().unwrap().get(&handle).cloned()
+    store().lock().unwrap().get(&handle).map(|s| s.theme.clone())
 }
 
-/// Whether an op set a theme on this document (a save replaces the package's theme part).
+/// Whether an op WROTE a theme on this document (a save replaces the package's theme part).
 pub fn has(handle: u32) -> bool {
-    store().lock().unwrap().contains_key(&handle)
+    store().lock().unwrap().get(&handle).is_some_and(|s| s.written)
+}
+
+/// Seed the theme the document's package carries (`word/theme/theme1.xml`) as its own,
+/// unwritten theme — `create_document`'s read-back half, so a `?doc=` reboot of a themed save
+/// boots with the scheme the save wrote. A package without a parseable theme part seeds
+/// nothing (the document stays unthemed, as before).
+pub fn seed_from_package(handle: u32, package: &[u8]) {
+    if let Some(theme) = read_package_theme(package) {
+        store()
+            .lock()
+            .unwrap()
+            .insert(handle, Stored { theme, written: false });
+    }
 }
 
 /// The theme as JSON — `{"name", "colors": {slot: "#RRGGBB"}}`, or `null` when no op set
@@ -125,7 +154,10 @@ pub fn open_theme(handle: u32, name: &str) -> Result<(), String> {
             GALLERY.join(", ")
         )
     })?;
-    store().lock().unwrap().insert(handle, theme);
+    store()
+        .lock()
+        .unwrap()
+        .insert(handle, Stored { theme, written: true });
     Ok(())
 }
 
@@ -156,16 +188,18 @@ pub fn set_document_colors(handle: u32, value: &str) -> Result<(), String> {
         );
     }
     let mut store = store().lock().unwrap();
+    // The base is the document's CURRENT scheme — the one an op set, or the one its package
+    // carried at open (Word customizes the document's theme, not the gallery's default).
     let mut theme = store
         .get(&handle)
-        .cloned()
+        .map(|s| s.theme.clone())
         .unwrap_or_else(|| gallery_theme("Office").expect("Office is in the gallery"));
     for (slot, color) in picks {
         theme.colors[slot] = color;
     }
     // A scheme whose colors were picked is no longer the gallery's — Word renames it Custom.
     theme.name = "Custom".to_string();
-    store.insert(handle, theme);
+    store.insert(handle, Stored { theme, written: true });
     Ok(())
 }
 
@@ -223,6 +257,60 @@ pub fn theme_xml(t: &DocumentTheme) -> String {
     }
     s.push_str("</a:clrScheme><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
     s
+}
+
+/// The theme a package carries: `word/theme/theme1.xml`'s `a:theme/@name` and the twelve
+/// `a:clrScheme` slots (`a:srgbClr/@val`, or `a:sysClr/@lastClr` — Word's default theme
+/// spells dk1/lt1 as window text/window) — the state [`theme_xml`] writes and a `?doc=` reboot
+/// reads back. `None` without the part, or without a full scheme (a part the model cannot
+/// read is left to the package, never half-modeled). A small scanner, not an XML parser: the
+/// part is the serializer's own shape or Word's, both flat.
+pub fn read_package_theme(package: &[u8]) -> Option<DocumentTheme> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(package)).ok()?;
+    let mut xml = String::new();
+    zip.by_name("word/theme/theme1.xml").ok()?.read_to_string(&mut xml).ok()?;
+    parse_theme_xml(&xml)
+}
+
+/// [`read_package_theme`]'s XML half — the scheme of a `word/theme/theme1.xml` document.
+fn parse_theme_xml(xml: &str) -> Option<DocumentTheme> {
+    let theme_open = xml.find("<a:theme")?;
+    let theme_tag = &xml[theme_open..theme_open + xml[theme_open..].find('>')?];
+    let name = attribute(theme_tag, "name").unwrap_or("").to_string();
+    let scheme_open = xml.find("<a:clrScheme")?;
+    let scheme = &xml[scheme_open..scheme_open + xml[scheme_open..].find("</a:clrScheme>")?];
+    let mut colors: [String; SLOTS.len()] = Default::default();
+    for (slot, color) in SLOTS.iter().zip(colors.iter_mut()) {
+        let open = scheme.find(&format!("<a:{slot}>"))?;
+        let body = &scheme[open..open + scheme[open..].find(&format!("</a:{slot}>"))?];
+        *color = slot_color(body)?;
+    }
+    Some(DocumentTheme { name, colors })
+}
+
+/// An attribute value of a flat tag (`name="…"`), the text between the quotes.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let at = tag.find(&format!("{name}=\""))?;
+    let rest = &tag[at + name.len() + 2..];
+    Some(rest.split('"').next()?)
+}
+
+/// A clrScheme slot body's `#RRGGBB`: `a:srgbClr val`, else `a:sysClr`'s `lastClr` (falling
+/// back to the two system colours every default theme spells).
+fn slot_color(body: &str) -> Option<String> {
+    if let Some(at) = body.find("<a:srgbClr") {
+        let tag = &body[at..at + body[at..].find("/>")?];
+        return canonical_color(attribute(tag, "val")?).ok();
+    }
+    let at = body.find("<a:sysClr")?;
+    let tag = &body[at..at + body[at..].find("/>")?];
+    let val = attribute(tag, "lastClr")
+        .or_else(|| attribute(tag, "val").map(|v| match v {
+            "windowText" => "000000",
+            "window" => "FFFFFF",
+            _ => v,
+        }))?;
+    canonical_color(val).ok()
 }
 
 /// The saved package with its `word/theme/theme1.xml` replaced by the document's theme —
@@ -339,6 +427,33 @@ mod tests {
     #![allow(clippy::unbuffered_bytes)]
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A minimal-but-real docx: one paragraph, the serializer's own parts (no theme part).
+    fn one_paragraph_doc() -> wo_ooxml::model::OoxmlDocument {
+        wo_ooxml::model::OoxmlDocument {
+            format: wo_ooxml::model::OoxmlFormat::Docx,
+            version: String::new(),
+            content_types: Vec::new(),
+            main_part: None,
+            shared_strings: Vec::new(),
+            part_count: 0,
+            core_properties: Default::default(),
+            relationships: Vec::new(),
+            docx_body: Some(wo_ooxml::model::DocxBody {
+                blocks: vec![wo_ooxml::model::DocxBlock::Paragraph(
+                    wo_ooxml::model::DocxParagraph {
+                        runs: vec![wo_ooxml::model::DocxRun {
+                            text: "hello".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                )],
+                ..Default::default()
+            }),
+            xlsx_workbook: None,
+        }
+    }
 
     /// Handles unique per test — the theme store is global and the tests run in parallel.
     fn handle() -> u32 {
@@ -464,6 +579,76 @@ mod tests {
             "another document's release is no concern of ours"
         );
         release(h);
+    }
+
+    /// X-BACKCLOSE-WIRE (the page.colors row): the theme a package carries reads back at open
+    /// — the scheme a save wrote, and Word's own default shape (sysClr dk1/lt1). The seeded
+    /// theme is the document's own but UNWRITTEN: a save keeps the part byte-for-byte, and a
+    /// later pick customizes the seeded scheme (not the gallery's Office).
+    #[test]
+    fn the_theme_a_package_carries_reads_back_at_open() {
+        // The reader against the writer: what theme_xml writes is what a reboot reads.
+        let t = DocumentTheme {
+            name: "Blueprint".into(),
+            colors: gallery_theme("Blueprint").expect("gallery").colors,
+        };
+        let back = parse_theme_xml(&theme_xml(&t)).expect("the written theme parses back");
+        assert_eq!(back, t);
+
+        // Word's default theme: dk1/lt1 are system colours, read through lastClr.
+        let word = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+        let back = parse_theme_xml(word).expect("Word's theme parses");
+        assert_eq!(back.name, "Office Theme");
+        assert_eq!(back.colors[0], "#000000", "dk1 through lastClr");
+        assert_eq!(back.colors[1], "#FFFFFF", "lt1 through lastClr");
+        assert_eq!(back.colors[4], "#4472C4", "accent1");
+        // A scheme missing a slot is nobody's half-model.
+        assert!(parse_theme_xml("<a:theme name=\"x\"><a:clrScheme><a:dk1><a:srgbClr val=\"000000\"/></a:dk1></a:clrScheme></a:theme>").is_none());
+        // The whole flow: a themed package opens with its scheme, unwritten; a save keeps the
+        // part byte-for-byte; a pick customizes it.
+        let base = wo_ooxml::serializer::OoxmlSerializer::new()
+            .serialize(&one_paragraph_doc())
+            .expect("serialize");
+        // A package without the part seeds nothing.
+        assert!(read_package_theme(&base).is_none(), "no theme part, no theme");
+        let h0 = handle();
+        open_theme(h0, "Blueprint").expect("theme");
+        let themed = inject_theme_part(h0, base).expect("inject");
+        release(h0);
+        let h = crate::create_document(&themed, "docx").expect("open the themed package");
+        let t = theme_json(h);
+        assert_eq!(t["name"], "Blueprint", "the package's theme reads back at open: {t}");
+        assert_eq!(t["colors"]["accent1"], "#2E5C8A");
+        assert!(!has(h), "read off the file, so unwritten");
+        // The dump carries it (the ribbon's panel reads the dump).
+        let dump: serde_json::Value =
+            serde_json::from_str(&crate::dump_model(h).expect("dump")).expect("json");
+        assert_eq!(dump["theme"]["name"], "Blueprint");
+        // An unwritten theme keeps the package's part byte-for-byte: the saved bytes carry
+        // the very theme part the package came with, and nothing re-spelled it.
+        let saved = crate::serialize_document(h).expect("serialize");
+        let part = |pkg: &[u8]| -> String {
+            let mut zip = zip::ZipArchive::new(Cursor::new(pkg)).expect("zip");
+            let mut s = String::new();
+            zip.by_name("word/theme/theme1.xml").expect("theme part").read_to_string(&mut s).expect("read");
+            s
+        };
+        assert_eq!(part(&saved), part(&themed), "an untouched theme part is kept verbatim");
+        // A pick customizes the document's own scheme — Blueprint's dk2 stays, the picked
+        // slot changes, the save now replaces the part.
+        set_document_colors(h, "accent1=#112233").expect("pick");
+        let t = theme_json(h);
+        assert_eq!(t["name"], "Custom");
+        assert_eq!(t["colors"]["dk2"], "#1E2A3C", "the file's scheme was the base");
+        assert_eq!(t["colors"]["accent1"], "#112233");
+        assert!(has(h), "an op wrote it");
+        let saved = crate::serialize_document(h).expect("serialize");
+        assert!(part(&saved).contains("val=\"112233\""));
+        // And the re-opened package boots with THAT.
+        let h2 = crate::create_document(&saved, "docx").expect("re-open");
+        assert_eq!(theme_json(h2)["colors"]["accent1"], "#112233");
+        crate::release_document(h).expect("release");
+        crate::release_document(h2).expect("release");
     }
 
     #[test]
