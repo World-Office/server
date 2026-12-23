@@ -13,11 +13,21 @@
 //! the worst failure here.
 //!
 //! Combos deliberately NOT in the table (honest records, see the task's summary):
-//! * the OO mac-only bindings (Meta combos, F1) — the census keeps them as mac records;
+//! * the OO mac-only bindings (Meta combos, `Alt+Meta+A`) — the census keeps them as mac
+//!   records;
 //! * `Ctrl+Alt+C` (CopyFormat = the Format Painter's arm): a correct binding changes only the
 //!   body class and the cursor, which the keyboard probe's verdict classes cannot see;
-//! * `Ctrl+Escape`, `Ctrl+Alt+=`, `Ctrl+T`, `F9`: no op answers them yet (the engine has no
-//!   equation / update-fields op, and the browser owns the paste-only path's clipboard).
+//! * `Ctrl+Escape` (CloseMenu), `Shift+F10` (OpenContextMenu — the ctx menu opens through the
+//!   canvas's own event path, not a bus command), `F1` (OpenHelpMenu), `F9` (UpdateFields —
+//!   no update-fields op), `Ctrl+Alt+=` (InsertEquation), `Ctrl+T`
+//!   (SpecialOptionsKeepTextOnly — the browser owns the paste-only clipboard),
+//!   `Ctrl+Alt+Z` (SpeechWorker): no op answers them yet;
+//! * the Tab / Shift+Tab family (StartIndent, StartUnIndent, InsertTab, MixedIndent,
+//!   MoveToNext/PreviousCell, AddNewRow) and the Enter rows (VisitHyperlink, EditShape,
+//!   EditChart): the combo's MEANING is contextual (table cell, list indent, link click,
+//!   session state) — the engine's own key lanes own it, a global binding would hijack them;
+//! * the Alt+PageUp/Down / Ctrl+Shift+PageUp/Down page and selection movement rows: engine
+//!   navigation keys, no bus command names them.
 //!
 //! `Alt+;` is reachable on the Linux probe surface (the browser does not consume it); on a
 //! mac the layout itself types `…` for Option+; — the IME path commits it, like any glyph.
@@ -90,6 +100,23 @@ pub const BINDINGS: &[Binding] = &[
         command: "decreaseFontSize",
         value: None,
     },
+    // Home > Clipboard: Select All — the census's EditSelectAll (Ctrl+A). The engine answers
+    // Ctrl+A natively (`Doc::key("a", ctrl=true)`); the binding routes the SAME op through the
+    // bus — `ops::clipboard`'s `selectAll`, exactly what the Home > Editing > Select all
+    // button (spec `shortcut: "Ctrl+A"`) dispatches — so the table carries the combo instead
+    // of a second, drifting handler.
+    Binding {
+        combo: "Ctrl+A",
+        oo_type: "EditSelectAll",
+        key: "a",
+        ctrl: true,
+        alt: false,
+        shift: false,
+        edits: false,
+        id: "shortcut-select-all",
+        command: "selectAll",
+        value: None,
+    },
     // Home > Clipboard: PasteFormat — the Format Painter's keyboard twin (`ops::clipboard`
     // pasteStyle paints the copied format onto the current selection).
     Binding {
@@ -117,6 +144,21 @@ pub const BINDINGS: &[Binding] = &[
         id: "shortcut-symbol-ellipsis",
         command: "symbol",
         value: Some("ellipsis"),
+    },
+    // Insert > Links (both Link buttons hint it — spec `insert-link` / `insert-hyperlink`,
+    // `shortcut: "Ctrl+K"`): the census's InsertHyperlink opens the Link dialog
+    // (`ops::links` `link`) — Word's Ctrl+K is the dialog, the OK applies the link.
+    Binding {
+        combo: "Ctrl+K",
+        oo_type: "InsertHyperlink",
+        key: "k",
+        ctrl: true,
+        alt: false,
+        shift: false,
+        edits: false,
+        id: "shortcut-insert-hyperlink",
+        command: "link",
+        value: None,
     },
     // Insert > Header & Footer / References: the PAGE field (`ops::fields`).
     Binding {
@@ -250,10 +292,10 @@ mod tests {
     }
 
     /// The OO types are the census's (census-shortcuts.json) — one row per type, no
-    /// invention. The wired set is exactly the eight below; the other matched dead combos
+    /// invention. The wired set is exactly the ten below; the other matched dead combos
     /// are declared in the module docs, not half-wired.
     #[test]
-    fn the_table_is_the_wired_eight() {
+    fn the_table_is_the_wired_ten() {
         let mut combos: Vec<&str> = BINDINGS.iter().map(|b| b.combo).collect();
         combos.sort_unstable();
         assert_eq!(
@@ -261,10 +303,12 @@ mod tests {
             [
                 "Alt+Semicolon",
                 "Ctrl+0",
+                "Ctrl+A",
                 "Ctrl+Alt+Q",
                 "Ctrl+Alt+V",
                 "Ctrl+BracketLeft",
                 "Ctrl+BracketRight",
+                "Ctrl+K",
                 "Ctrl+Shift+H",
                 "Ctrl+Shift+P",
             ]
@@ -293,7 +337,7 @@ mod tests {
     /// (`Ctrl+Shift+P` arrives as `"P"`); modifiers are exact — a near-miss is nobody's.
     #[test]
     fn lookup_resolves_the_wired_combos_and_nothing_else() {
-        let cases: [(&str, bool, bool, bool, Option<&str>); 13] = [
+        let cases: [(&str, bool, bool, bool, Option<&str>); 15] = [
             ("]", true, false, false, Some("increaseFontSize")),
             ("[", true, false, false, Some("decreaseFontSize")),
             ("P", true, false, true, Some("insertPageNumber")),
@@ -303,6 +347,8 @@ mod tests {
             ("0", true, false, false, Some("zoomTo100")),
             ("H", true, false, true, Some("toggleComment")),
             ("q", true, true, false, Some("chat")),
+            ("k", true, false, false, Some("link")),
+            ("a", true, false, false, Some("selectAll")),
             // near-misses
             ("v", true, false, false, None),  // Ctrl+V: the native clipboard paste
             ("c", true, true, false, None),   // Ctrl+Alt+C: declared unwired (module docs)
