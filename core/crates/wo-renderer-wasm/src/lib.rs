@@ -1308,6 +1308,12 @@ pub fn create_document(doc_bytes: &[u8], format: &str) -> Result<u32, String> {
     let model_store = DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut model_store = model_store.lock().unwrap();
     model_store.insert(handle, ooxml);
+    drop(model_store);
+    drop(store);
+
+    // The theme the package carries is the document's own (crate::theme's read-back half,
+    // X-BACKCLOSE-WIRE): a reboot of a themed save boots with the scheme the save wrote.
+    theme::seed_from_package(handle, doc_bytes);
 
     Ok(handle)
 }
@@ -3930,12 +3936,53 @@ fn odt_metadata_of(cp: &CoreProperties) -> wo_odf::model::OdfMetadata {
     }
 }
 
+/// The parts of the minimal package the MODEL owns — the ones `wo_ooxml`'s serializer writes
+/// from the body itself (`serializer/parts/{comments,headers,settings}.rs`, the footnotes leg
+/// of `package.rs`): the comments catalogue and its extensions thread, the settings part the
+/// typed switches rewrite into the verbatim capture, the page furniture, the footnotes part
+/// the footnote op mints. Every one of them is the truth the saved package must carry, whether
+/// the original also carried the part (a stale copy the session's edit changed — X-PERSIST's
+/// lost rows: a resolved / deleted / new comment, Track Changes, the hyphenation switches) or
+/// never did (a header on a document that had none, the first footnote, the commentsExtended
+/// part the first resolve mints). Word/footer*.xml rides the same rule: the footer the model
+/// parsed is the one the edit-footer / remove-footer ops write back.
+fn is_model_owned_part(name: &str) -> bool {
+    if matches!(
+        name,
+        "word/comments.xml"
+            | "word/commentsExtended.xml"
+            | "word/settings.xml"
+            | "word/footnotes.xml"
+    ) {
+        return true;
+    }
+    // The page furniture: `word/header<N>.xml` / `word/footer<N>.xml` (the serializer writes
+    // the default ones as header1.xml / footer1.xml; a carrier's numbered twins are the same
+    // model's slots on re-parse).
+    let Some(stem) = name
+        .strip_prefix("word/")
+        .and_then(|rest| rest.strip_suffix(".xml"))
+    else {
+        return false;
+    };
+    if stem.contains('/') {
+        return false;
+    }
+    let number = stem
+        .strip_prefix("header")
+        .or_else(|| stem.strip_prefix("footer"));
+    number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Merge the freshly serialized minimal package into the ORIGINAL upload's package:
-/// `word/document.xml` is replaced wholesale (the one part every edit reaches), the chart
-/// parts are owned by the model (X-CHART3-PROBE enabler: a gained `word/charts/chartN.xml`
-/// is copied in with its relationship and [Content_Types] Override; a carrier's stale part
-/// is replaced by the model's bytes), a minted `word/numbering.xml` rides (the DD-LIST
-/// case), and every other original part is kept byte-for-byte in its original order.
+/// `word/document.xml` is replaced wholesale (the one part every edit reaches), the parts the
+/// model owns follow the edit — the chart parts (X-CHART3-PROBE enabler: a gained
+/// `word/charts/chartN.xml` is copied in with its relationship and [Content_Types] Override; a
+/// carrier's stale part is replaced by the model's bytes) and the body's own parts
+/// ([`is_model_owned_part`], X-BACKCLOSE-WIRE: the 17 X-PERSIST lost rows were all these,
+/// written by the serializer and dropped here in favour of the original's stale copy) — a
+/// minted `word/numbering.xml` rides (the DD-LIST case), and every other original part is
+/// kept byte-for-byte in its original order.
 fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> {
     let mut edited_zip = zip::ZipArchive::new(Cursor::new(edited.to_vec()))
         .map_err(|e| format!("edited zip: {e}"))?;
@@ -3952,6 +3999,13 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
         rels.read_to_string(&mut edited_rels)
             .map_err(|e| e.to_string())?;
     }
+    // The edited package's [Content_Types].xml: the Override a gained part needs is read off
+    // it (the serializer declares every part it writes), never spelled a second time here.
+    let mut edited_ctypes = String::new();
+    if let Ok(mut ct) = edited_zip.by_name("[Content_Types].xml") {
+        ct.read_to_string(&mut edited_ctypes)
+            .map_err(|e| e.to_string())?;
+    }
 
     let mut original_zip = zip::ZipArchive::new(Cursor::new(original.to_vec()))
         .map_err(|e| format!("original zip: {e}"))?;
@@ -3963,37 +4017,36 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     let original_names: Vec<String> = (0..original_zip.len())
         .filter_map(|i| original_zip.by_index(i).ok().map(|e| e.name().to_string()))
         .collect();
-    let mut gained_numbering = false;
-    if !original_names.iter().any(|n| n == "word/numbering.xml")
-        && edited_zip.by_name("word/numbering.xml").is_ok()
-    {
-        gained_numbering = true;
-    }
-    // The charts' parts (X-CHART3-PROBE enabler): the serializer writes one
-    // `word/charts/chartN.xml` per `DocxBody::charts` entry with freshly derived names, so a
-    // chart the session gained is a part the original never carried, and a carrier's part is
-    // STALE (the model is the truth). Either way the edited package's chart-part bytes are
-    // what the saved package must carry — read them once here, before the original loop.
-    let mut edited_chart_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let gained_numbering = !original_names.iter().any(|n| n == "word/numbering.xml")
+        && edited_zip.by_name("word/numbering.xml").is_ok();
+    // The parts the model owns (the charts' + [`is_model_owned_part`]): the serializer writes
+    // the chart parts with freshly derived names (`word/charts/chartN.xml` per
+    // `DocxBody::charts` entry), so a chart the session gained is a part the original never
+    // carried, and a carrier's part is STALE (the model is the truth); the comments, settings,
+    // furniture and footnotes parts are the same story (X-BACKCLOSE-WIRE). Either way the
+    // edited package's bytes are what the saved package must carry — read them once here,
+    // before the original loop.
+    let mut edited_owned_parts: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..edited_zip.len() {
         let mut f = match edited_zip.by_index(i) {
             Ok(f) => f,
             Err(_) => continue,
         };
         let name = f.name().to_string();
-        if !is_word_chart_part(&name) {
+        if !(is_word_chart_part(&name) || is_model_owned_part(&name)) {
             continue;
         }
         let mut bytes = Vec::new();
         if f.read_to_end(&mut bytes).is_ok() {
-            edited_chart_parts.push((name, bytes));
+            edited_owned_parts.push((name, bytes));
         }
     }
-    let gained_chart_parts: Vec<String> = edited_chart_parts
+    let gained_owned_parts: Vec<String> = edited_owned_parts
         .iter()
         .map(|(n, _)| n.clone())
         .filter(|n| !original_names.iter().any(|o| o == n))
         .collect();
+    let gained_any = gained_numbering || !gained_owned_parts.is_empty();
 
     let mut buf = Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(&mut buf);
@@ -4014,20 +4067,13 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
                 .read_to_string(&mut original_rels)
                 .map_err(|e| e.to_string())?;
             drop(entry);
-            let saved_chart_names: Vec<String> =
-                edited_chart_parts.iter().map(|(n, _)| n.clone()).collect();
-            let merged = merge_rels(
-                &original_rels,
-                &edited_rels,
-                &mut original_zip,
-                &saved_chart_names,
-            );
+            let saved_part_names: Vec<String> =
+                edited_owned_parts.iter().map(|(n, _)| n.clone()).collect();
+            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip, &saved_part_names);
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(merged.as_bytes())
                 .map_err(|e| e.to_string())?;
-        } else if name == "[Content_Types].xml"
-            && (gained_numbering || !gained_chart_parts.is_empty())
-        {
+        } else if name == "[Content_Types].xml" && gained_any {
             let mut xml = String::new();
             entry.read_to_string(&mut xml).map_err(|e| e.to_string())?;
             drop(entry);
@@ -4037,34 +4083,29 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
                     xml.insert_str(pos, NUMBERING_OVERRIDE);
                 }
             }
-            // … and the charts' Overrides (X-CHART3-PROBE enabler): a gained chart part
-            // declares itself here; a replaced one keeps the original's declaration.
-            for part in &edited_chart_parts {
-                if !gained_chart_parts.iter().any(|g| g == &part.0) {
+            // … and the model-owned parts' Overrides (the charts' — X-CHART3-PROBE enabler;
+            // the comments / furniture / footnotes — X-BACKCLOSE-WIRE): a gained part declares
+            // itself with the content type the edited package declared it; a replaced one
+            // keeps the original's declaration.
+            for part in &gained_owned_parts {
+                if xml.contains(&format!("PartName=\"/{}\"", part)) {
                     continue;
                 }
-                if xml.contains(&format!("PartName=\"/{}\"", part.0)) {
-                    continue;
-                }
-                let decl = format!(
-                    "\n  <Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>",
-                    part.0
-                );
+                let decl = match override_for(&edited_ctypes, part) {
+                    Some(d) => format!("\n  {d}"),
+                    None => continue,
+                };
                 if let Some(pos) = xml.rfind("</Types>") {
                     xml.insert_str(pos, &decl);
                 }
             }
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
-        } else if edited_chart_parts.iter().any(|(n, _)| n == &name) {
-            // A chart part the ORIGINAL carries is stale when the session edited the chart:
-            // the freshly serialized part (the model's bytes, under the serializer's freshly
-            // derived name) is the truth — the model's bytes win (X-CHART3-PROBE enabler).
-            let bytes = edited_chart_parts
-                .iter()
-                .find(|(n, _)| n == &name)
-                .map(|(_, b)| b.clone())
-                .unwrap_or_default();
+        } else if let Some((_, bytes)) = edited_owned_parts.iter().find(|(n, _)| n == &name) {
+            // A part the ORIGINAL carries is stale when the model still writes it (the session
+            // edited the comment thread, flipped a settings switch, edited the footer, re-drew
+            // the chart): the freshly serialized part is the truth — the model's bytes win.
+            let bytes = bytes.clone();
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(&bytes).map_err(|e| e.to_string())?;
         } else {
@@ -4083,10 +4124,11 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             .map_err(|e| e.to_string())?;
         out.write_all(&numbering_xml).map_err(|e| e.to_string())?;
     }
-    // … and the chart parts the edit GAINED (a fresh chart's word/charts/chartN.xml —
-    // X-CHART3-PROBE enabler; replaced parts were written inside the loop above).
-    for (name, bytes) in &edited_chart_parts {
-        if !gained_chart_parts.iter().any(|g| g == name) {
+    // … and the model-owned parts the edit GAINED (a fresh chart's word/charts/chartN.xml —
+    // X-CHART3-PROBE enabler; the first header / footnote / commentsExtended part —
+    // X-BACKCLOSE-WIRE; replaced parts were written inside the loop above).
+    for (name, bytes) in &edited_owned_parts {
+        if !gained_owned_parts.iter().any(|g| g == name) {
             continue;
         }
         out.start_file(name, opts).map_err(|e| e.to_string())?;
@@ -4100,6 +4142,15 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     }
     out.finish().map_err(|e| e.to_string())?;
     Ok(buf.into_inner())
+}
+
+/// The `<Override PartName="/<part>" …/>` element a package's [Content_Types].xml declares for
+/// `part` — the declaration the edited package carries, verbatim (none when it does not).
+fn override_for(ctypes: &str, part: &str) -> Option<String> {
+    let at = ctypes.find(&format!("PartName=\"/{part}\""))?;
+    let start = ctypes[..at].rfind("<Override")?;
+    let end = at + ctypes[at..].find("/>")? + 2;
+    Some(ctypes[start..end].to_string())
 }
 
 /// A `word/charts/chartN.xml` part name — the chart parts the serializer writes from the
@@ -4118,8 +4169,10 @@ fn is_word_chart_part(name: &str) -> bool {
 /// The original rels part plus every relationship the edit added (a new hyperlink's, a
 /// chart's — whose target part the merge now saves): the part is kept as written and gains
 /// what the edited `document.xml` refers to. Other internal targets must exist in the
-/// original package — a part only the minimal package carries (a comments.xml gained this
-/// session) stays unsaved, as before.
+/// original package or be one of the model-owned parts the merge saves (`saved_part_names`:
+/// a gained header1.xml / footnotes.xml / commentsExtended.xml brings its relationship —
+/// X-BACKCLOSE-WIRE); a part only the minimal package carries otherwise stays unsaved, as
+/// before.
 fn attribute<'a>(element: &'a str, name: &str) -> &'a str {
     element
         .split(&format!("{name}=\""))
@@ -4132,7 +4185,7 @@ fn merge_rels(
     original: &str,
     edited: &str,
     package: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
-    saved_chart_parts: &[String],
+    saved_part_names: &[String],
 ) -> String {
     let mut out = original.to_string();
     for chunk in edited.split("<Relationship ").skip(1) {
@@ -4142,7 +4195,7 @@ fn merge_rels(
         let target_full = format!("word/{}", attribute(element, "Target"));
         let present = external
             || package.by_name(&target_full).is_ok()
-            || saved_chart_parts.iter().any(|p| p == &target_full);
+            || saved_part_names.iter().any(|p| p == &target_full);
         if !id.is_empty() && !original.contains(&format!("Id=\"{id}\"")) && present {
             let at = out.rfind("</Relationships>").unwrap_or(out.len());
             out.insert_str(at, &format!("<Relationship {element}/>"));
