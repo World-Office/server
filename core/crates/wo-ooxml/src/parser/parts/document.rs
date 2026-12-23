@@ -743,13 +743,13 @@ impl OoxmlParser {
                 | (Some(Self::W_NS), "moveTo") => {
                     // P4-D01: tracked-change spans become marker runs so
                     // run order (and thus revision position) round-trips.
-                    self.revision_span(&child, xml, &mut runs);
+                    self.revision_span(&child, xml, &mut runs, &mut open_fields, &mut fields);
                 }
                 (Some(Self::W_NS), "sdt") => {
                     // P2-06: inline content control — marker runs keep the
                     // verbatim w:sdtPr metadata (alias/tag/id/placeholder)
                     // and the run order inside w:sdtContent.
-                    self.inline_sdt(&child, xml, &mut runs);
+                    self.inline_sdt(&child, xml, &mut runs, &mut open_fields, &mut fields);
                 }
                 (Some(Self::M_NS), "oMath") | (Some(Self::M_NS), "oMathPara") => {
                     // P4-D02: OMML math — a paragraph-level `m:oMath`
@@ -811,7 +811,14 @@ impl OoxmlParser {
     /// `w:moveTo`) — emit an open marker run carrying the author/date/id
     /// metadata, inline the direct content (runs, nested spans, hyperlinks),
     /// then a close marker.
-    pub(crate) fn revision_span(&self, span: &roxmltree::Node, xml: &str, runs: &mut Vec<DocxRun>) {
+    pub(crate) fn revision_span(
+        &self,
+        span: &roxmltree::Node,
+        xml: &str,
+        runs: &mut Vec<DocxRun>,
+        open_fields: &mut Vec<OpenField>,
+        fields: &mut Vec<DocxField>,
+    ) {
         let kind = RevisionKind::from_local_name(span.tag_name().name())
             .unwrap_or(RevisionKind::Insertion);
         let revision = DocxRevision {
@@ -833,7 +840,9 @@ impl OoxmlParser {
                 (Some(Self::W_NS), "ins")
                 | (Some(Self::W_NS), "del")
                 | (Some(Self::W_NS), "moveFrom")
-                | (Some(Self::W_NS), "moveTo") => self.revision_span(&c, xml, runs),
+                | (Some(Self::W_NS), "moveTo") => {
+                    self.revision_span(&c, xml, runs, open_fields, fields)
+                }
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
@@ -853,7 +862,7 @@ impl OoxmlParser {
                             // the update-table rows): a TOC's cached result is hyperlink rows,
                             // and a stack fed by the paragraph's direct children alone read
                             // every hyperlinked result back as `cached_result: None`.
-                            feed_field_stack(&run, &mut open_fields, &mut fields);
+                            feed_field_stack(&run, open_fields, fields);
                             runs.push(run);
                         }
                     }
@@ -870,7 +879,14 @@ impl OoxmlParser {
     /// P2-06: inline `w:sdt` (content control) — emit an open marker run
     /// carrying the verbatim `w:sdtPr`, inline the direct content of
     /// `w:sdtContent` (runs, nested sdts, hyperlinks), then a close marker.
-    pub(crate) fn inline_sdt(&self, sdt: &roxmltree::Node, xml: &str, runs: &mut Vec<DocxRun>) {
+    pub(crate) fn inline_sdt(
+        &self,
+        sdt: &roxmltree::Node,
+        xml: &str,
+        runs: &mut Vec<DocxRun>,
+        open_fields: &mut Vec<OpenField>,
+        fields: &mut Vec<DocxField>,
+    ) {
         let pr = Self::sdt_pr_verbatim(sdt, xml);
         runs.push(DocxRun {
             sdt: Some(SdtMarker::Start { pr }),
@@ -891,7 +907,7 @@ impl OoxmlParser {
             }
             match (c.tag_name().namespace(), c.tag_name().name()) {
                 (Some(Self::W_NS), "r") => runs.push(self.parse_run(&c, xml)),
-                (Some(Self::W_NS), "sdt") => self.inline_sdt(&c, xml, runs),
+                (Some(Self::W_NS), "sdt") => self.inline_sdt(&c, xml, runs, open_fields, fields),
                 (Some(Self::W_NS), "hyperlink") => {
                     let rid = c.attribute((Self::R_NS, "id")).map(|s| s.to_string());
                     let anchor = self.attr_ns(c, "anchor").map(|s| s.to_string());
@@ -911,7 +927,7 @@ impl OoxmlParser {
                             // the update-table rows): a TOC's cached result is hyperlink rows,
                             // and a stack fed by the paragraph's direct children alone read
                             // every hyperlinked result back as `cached_result: None`.
-                            feed_field_stack(&run, &mut open_fields, &mut fields);
+                            feed_field_stack(&run, open_fields, fields);
                             runs.push(run);
                         }
                     }

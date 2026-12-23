@@ -1799,20 +1799,31 @@ fn insert_settings_element(raw: &str, els: &str) -> String {
 }
 
 /// The generic half of [`insert_settings_element`]: `els` lands before the first of `tails`
-/// that the fragment carries, else right after the `<w:settings …>` opening tag.
+/// that the fragment carries, else inside the `<w:settings>` root — the ROOT tag's `>`, not
+/// the XML declaration's (a declaration's `>` would splice the element between the
+/// declaration and the root, OUTSIDE the document; the part then fails to parse and the
+/// switch never reads back — X-BACKCLOSE-WIRE's track-changes / hyphenation rows).
 fn insert_settings_before(raw: &str, tails: &[&str], els: &str) -> String {
     for tail in tails {
         if let Some(at) = raw.find(tail) {
             return format!("{}{}{}", &raw[..at], els, &raw[at..]);
         }
     }
-    match raw.find('>') {
-        Some(gt) if raw[..gt].ends_with('/') => {
-            // Self-closed `<w:settings/>` → give it children.
-            format!("{}>{}{}", &raw[..gt - 1], els, "</w:settings>")
-        }
-        Some(gt) => format!("{}{}{}", &raw[..gt + 1], els, &raw[gt + 1..]),
-        // Malformed fragment: synthesize the whole settings part.
+    match raw.find("<w:settings") {
+        Some(at) => match raw[at..].find('>') {
+            Some(gt) => {
+                let gt = at + gt;
+                if raw[..gt].ends_with('/') {
+                    // Self-closed `<w:settings/>` → give it children.
+                    format!("{}>{}{}", &raw[..gt - 1], els, "</w:settings>")
+                } else {
+                    format!("{}{}{}", &raw[..gt + 1], els, &raw[gt + 1..])
+                }
+            }
+            // A root tag with no `>`: close the fragment after the element.
+            None => format!("{}{}\n</w:settings>", raw, els),
+        },
+        // No settings root at all: synthesize the whole settings part.
         None => format!(
             "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{els}</w:settings>"
         ),
