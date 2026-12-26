@@ -80,13 +80,34 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+/// Sniff the package format from the head bytes: an ODF zip writes `mimetype` as its
+/// FIRST entry, uncompressed, so both the entry name and its `application/vnd.oasis…`
+/// content sit inside the package head (measured: name at byte 30, type at 38). A plain
+/// `PK\x03\x04` package whose head carries neither string is DOCX. Mirrors
+/// `ops::file::is_odt_bytes` (the same measured signature) without a dependency on the
+/// ops layer — this is the engine's own open seam.
+fn sniff_is_odt(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(200)];
+    data.len() > 38
+        && data[0] == 0x50
+        && data[1] == 0x4B
+        && head.windows(8).any(|w| w == b"mimetype")
+        && head.windows(21).any(|w| w == b"application/vnd.oasis")
+}
+
 /// A live document in the engine. Dropping it releases the engine-side model.
 pub struct Doc(u32, bool /* release_on_drop */);
 
 impl Doc {
-    /// Create from DOCX bytes. The engine parses and stores the model; we keep the handle.
+    /// Create from document bytes. The package format is SNIFFED from the head bytes (the
+    /// ponytail rule: one open seam for every caller — boot, openFile, the tests): an ODT
+    /// zip stores `mimetype` as its FIRST entry, uncompressed, so the name and its
+    /// `application/vnd.oasis…` type both sit inside the first ~200 bytes; a plain
+    /// `PK\x03\x04` + `word/` layout is DOCX. Both arms produce the same `DocxBody` model,
+    /// so every layout, edit and save path is identical from here on.
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
-        wo_renderer_wasm::create_document(bytes, "docx").map(|h| Self(h, true))
+        let format = if sniff_is_odt(bytes) { "odt" } else { "docx" };
+        wo_renderer_wasm::create_document(bytes, format).map(|h| Self(h, true))
     }
 
     /// The edited document as DOCX bytes (layer 3a save): the engine's `serialize_document`.
@@ -830,6 +851,28 @@ mod host_tests {
             16,
             "every concurrent document gets its own handle"
         );
+    }
+
+    #[test]
+    fn odt_save_boots_back_through_doc_open() {
+        // The CANONICAL save (serialize_document_to_odt) must produce bytes the editor's
+        // own open seam can boot: create → type → save ODT → Doc::open → dump_model
+        // carries the word. RED on the base (open hardcoded "docx" — the ODT bytes died
+        // with "Failed to parse DOCX: Missing [Content_Types].xml").
+        let d = doc();
+        d.insert_text("odt-lane-word").expect("insert");
+        let odt = wo_renderer_wasm::serialize_document_to_odt(d.handle()).expect("odt save");
+        assert!(sniff_is_odt(&odt), "the canonical save sniffs as ODT");
+        let reopened = Doc::open(&odt).expect("the editor boots its own ODT save");
+        let model = reopened.model().expect("model");
+        assert!(
+            model.contains("odt-lane-word"),
+            "the reloaded model carries the word"
+        );
+        // The format sniff is honest in BOTH directions: the blank DOCX package must not
+        // read as ODT (the docx lane stays exactly where it was).
+        assert!(!sniff_is_odt(crate::BLANK_DOCX), "BLANK_DOCX is a docx package");
+        assert!(!sniff_is_odt(b"<p>not a zip at all</p>"), "non-zip bytes are not ODT");
     }
 
     #[test]
