@@ -629,6 +629,82 @@ mod tests {
         buf
     }
 
+    #[test]
+    fn test_roundtrip_session_drawn_shapes_survive_the_z_order_save() {
+        // X2-WIRE (the L2 walk's page.bring-forward / page.send-backward rows): a shape the
+        // SESSION drew carries no verbatim subtree — the engine never had XML to capture — and
+        // the writer used to skip it entirely, so the saved package carried no drawing at all
+        // and the z-order swap (a bubble swap of the tree entries, each with its anchored
+        // position) read back null. The writer now generates the anchor from the model; the
+        // tree (order + float positions) must round-trip.
+        let minimal = docx_with_document(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t>Shapes</w:t></w:r></w:p></w:body>
+</w:document>"#,
+        );
+        let rt = OoxmlRoundtrip::new();
+        rt.parse(&minimal).expect("parse should succeed");
+        // Two rects as the Draw panel's insert leaves them (front-most selected, the second
+        // 300000 EMU below the first), then the z-order op's swap: the back shape bubbles to
+        // the front — entry order + anchored positions are the mutation.
+        let rect = |offset_y: u32, selected: bool| crate::model::DocxShape {
+            shape_type: "rect".into(),
+            width_emu: 1_143_000,
+            height_emu: 762_000,
+            float: Some(crate::model::DocxShapeFloat {
+                align: "left".into(),
+                offset_x: 0,
+                offset_y,
+            }),
+            fill: Some("2E74B5".into()),
+            selected,
+            wrap_mode: "square".into(),
+            ..Default::default()
+        };
+        {
+            let mut doc = rt.doc.borrow_mut();
+            let body = doc.as_mut().unwrap().docx_body.as_mut().unwrap();
+            body.shapes = vec![rect(300_000, false), rect(1_362_000, true)];
+        }
+        let made = rt.serialize().expect("serialize should succeed");
+        let xml = document_xml(&made);
+        assert!(
+            xml.contains("wps:wsp") && xml.contains(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#),
+            "the session-drawn shapes are not in the saved document.xml: {xml}"
+        );
+        assert!(
+            roxmltree::Document::parse(&xml).is_ok(),
+            "saved document.xml is not well-formed XML: {xml}"
+        );
+        // The reload: the generated anchors parse back as the model's shape tree, in the
+        // swapped order with the swapped anchored positions — the z-order survives.
+        let reloaded = crate::OoxmlParser::new()
+            .parse(&made)
+            .expect("re-parse should succeed");
+        let shapes = reloaded.docx_body.as_ref().expect("a body").shapes.clone();
+        assert_eq!(shapes.len(), 2, "the tree lost a shape on the round trip");
+        assert_eq!(shapes[0].shape_type, "rect");
+        let float = |s: &crate::model::DocxShape| s.float.as_ref().expect("a float").offset_y;
+        assert_eq!(
+            (float(&shapes[0]), float(&shapes[1])),
+            (300_000, 1_362_000),
+            "the swapped anchored positions dropped"
+        );
+        // The selection is view state (no markup carries it) — a reload opens unselected.
+        assert!(!shapes.iter().any(|s| s.selected));
+        // And the tree is stable across a second save (the reloaded shapes now carry the
+        // generated subtree as their verbatim — the foreign-shape path).
+        let again = {
+            let rt2 = OoxmlRoundtrip::new();
+            rt2.parse(&made).expect("parse should succeed");
+            rt2.serialize().expect("serialize should succeed")
+        };
+        assert_eq!(
+            document_xml(&again), xml,
+            "second save changed the session-drawn shapes"
+        );
+    }
+
     /// The page geometry read from a saved package (the typed read of its `w:pgSz` /
     /// `w:pgMar`).
     fn geometry_of(bytes: &[u8]) -> Option<crate::model::SectPrGeometry> {
