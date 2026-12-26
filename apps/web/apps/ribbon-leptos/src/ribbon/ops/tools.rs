@@ -186,6 +186,9 @@ const PLUGIN_CSS: &str = "
 .pl-note { margin: 0; color: #666; }
 .pl-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
 .pl-kind { margin-left: auto; color: #888; font-size: 11px; }
+.pl-status { font-size: 11px; font-weight: 600; }
+.pl-status.live { color: #2e7d32; }
+.pl-status.unavailable { color: #b71c1c; }
 .pl-switch { margin: 0; }";
 
 /// The plugin panel's live state (`#ops-plugins`), mounted once by [`Panel`].
@@ -318,13 +321,13 @@ pub fn Panel(ui: Ui) -> impl IntoView {
         pversion.update(|v| *v += 1);
     };
 
-    // The manager's rows: registry order, (id, name, kind label, enabled) — re-read on EVERY
-    // version bump, so a switch reflects the engine state immediately.
+    // The manager's rows: registry order, (id, name, kind label, enabled, wired) — re-read on
+    // EVERY version bump, so a switch reflects the engine state immediately.
     let rows = move || {
         pversion.get();
         plugin_registry::plugins()
             .iter()
-            .map(|p| (p.id(), p.name(), p.kind().label(), p.enabled()))
+            .map(|p| (p.id(), p.name(), p.kind().label(), p.enabled(), p.wired()))
             .collect::<Vec<_>>()
     };
 
@@ -338,8 +341,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 if current == "pluginManager" {
                     view! {
                         <p class="pl-title">"Plugin Manager"</p>
-                        <p class="pl-meta">"Registered plugins — the switch is the enable/disable."</p>
-                        {move || rows().iter().map(|&(id, name, kind, enabled)| {
+                        <p class="pl-meta">{move || {
+                            let ps = plugin_registry::plugins();
+                            let live = ps.iter().filter(|p| p.wired()).count();
+                            format!(
+                                "Registered plugins — {live} of {} live (the switch is the enable/disable)",
+                                ps.len()
+                            )
+                        }}</p>
+                        {move || rows().iter().map(|&(id, name, kind, enabled, wired)| {
                             view! {
                                 <label class="pl-row">
                                     <input class="pl-switch" type="checkbox"
@@ -347,6 +357,9 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                                         prop:checked=enabled
                                         on:click=move |_| on_toggle(id)/>
                                     <span>{name}</span>
+                                    <span class=move || if wired { "pl-status live" } else { "pl-status unavailable" }>
+                                        {move || if wired { "ready" } else { "unavailable" }}
+                                    </span>
                                     <span class="pl-kind">{kind}</span>
                                 </label>
                             }
@@ -488,6 +501,41 @@ mod tests {
             )
         );
         assert_eq!(plugin_registry::last_opened(), Some("pluginManager"));
+    }
+
+    /// The manager's honesty IS the listing: the wired AI plugins are marked live, the
+    /// external-surface plugins stay `unavailable` — the row tuple the manager renders.
+    #[test]
+    fn the_manager_rows_mark_the_wired_plugins_live() {
+        let wired: Vec<&'static str> = plugin_registry::plugins()
+            .iter()
+            .filter(|p| p.wired())
+            .map(|p| p.id())
+            .collect();
+        assert!(
+            wired.len() >= 2,
+            "the listing floor: at least two live plugins, got {wired:?}"
+        );
+        for id in &wired {
+            assert!(
+                matches!(*id, "translator" | "thesaurus" | "ocr"),
+                "`{id}` is live but has no real action behind its panel"
+            );
+        }
+        for id in ["youtube", "mendeley", "speech"] {
+            assert!(
+                !plugin_registry::plugin(id).expect("registered").wired(),
+                "`{id}` stays unavailable"
+            );
+        }
+        // The wired entries' run stubs name the real action — never a stale "no … wired"
+        // sentence (an unwired entry names its gap instead).
+        for id in &wired {
+            let run = plugin_registry::plugin(id).expect("registered").run();
+            assert!(!run.contains("no translation service"), "{id}: {run}");
+            assert!(!run.contains("no synonym model"), "{id}: {run}");
+            assert!(!run.contains("no recognizer"), "{id}: {run}");
+        }
     }
 
     #[test]
