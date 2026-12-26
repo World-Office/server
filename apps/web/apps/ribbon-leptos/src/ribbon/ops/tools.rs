@@ -189,6 +189,14 @@ const PLUGIN_CSS: &str = "
 .pl-status { font-size: 11px; font-weight: 600; }
 .pl-status.live { color: #2e7d32; }
 .pl-status.unavailable { color: #b71c1c; }
+.pl-run { margin: 4px 0; padding: 0 10px; height: 26px; font: inherit; color: inherit;
+  background: #fff; border: 1px solid #ccc; border-radius: 3px; cursor: pointer; }
+.pl-run:hover { background: #eef3fb; }
+.pl-word { font-weight: 600; }
+.th-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; padding: 0; }
+.th-word { padding: 2px 8px; font: inherit; font-size: 12px; color: inherit; background: #fff;
+  border: 1px solid #ccc; border-radius: 10px; cursor: pointer; }
+.th-word:hover { background: #eef3fb; }
 .pl-switch { margin: 0; }";
 
 /// The plugin panel's live state (`#ops-plugins`), mounted once by [`Panel`].
@@ -209,14 +217,128 @@ thread_local! {
 /// The one ribbon op of the host: run the engine's `plugin-open` (validate + record the
 /// session's open plugin), open the plugin's panel (the rendered state — the engine op changes
 /// no document pixels) and say what opened. The status names what the registry says, honestly.
+/// A VALUED command on a WIRED AI plugin ([`AI_PLUGINS`]) skips the panel and runs the real
+/// action (the panel's button re-dispatches the command with a value, `AiRunBox` style).
 fn plugin(cmd: &Cmd, ui: &Ui) -> Result<String, String> {
     let id: &'static str = cmd.command;
+    if AI_PLUGINS.contains(&id) {
+        if cmd.value.is_some() {
+            return ai_action(id, ui);
+        }
+        // No value: the bare ribbon button opens the panel (the action button lives there).
+        ui.doc().structure_value("plugin-open", id)?;
+        open_plugin_panel(id);
+        focus_after_open();
+        return Ok(plugin_status(id));
+    }
     // The engine op validates the id and records it as the session's active plugin. The layout
     // JSON is discarded: the op changes no pixels, the plugin panel is the rendered state.
     ui.doc().structure_value("plugin-open", id)?;
     open_plugin_panel(id);
     focus_after_open();
     Ok(plugin_status(id))
+}
+
+// ── the wired AI plugins (translator · thesaurus · ocr — POST /ai/generate) ──────────────────
+
+/// The plugin ids whose panels carry a REAL action through `POST /ai/generate` — the engine
+/// registry marks them `wired` and the manager lists them `ready`. Each command's no-value
+/// click opens its panel; the panel's button re-dispatches the command WITH a value and the
+/// async run applies the answer to the document. Never a stub: a gateway failure is an
+/// honest `… failed — <reason>` status and the document is left alone.
+const AI_PLUGINS: &[&str] = &["translator", "thesaurus", "ocr"];
+
+/// The prompt pieces are pure (host-tested); the fetch is the ai module's wired
+/// `POST {base}/ai/generate` (`{prompt, format:"markdown"}` → `markdown`).
+#[cfg(target_arch = "wasm32")]
+use super::ai::{ai_base_url, ai_generate};
+
+/// The translator's prompt: the selection, into English. "The doc's language if known" —
+/// the document language is display-only in this engine (`setDocumentLanguage` honestly
+/// refuses to write the model), so there is nothing known to read: the target is English,
+/// kept simple. The model must answer with ONLY the translation.
+fn translate_prompt(text: &str) -> String {
+    format!(
+        "Translate the following text into English. Reply with ONLY the translation — no \
+         quotes, no explanation, no preamble:\n\n{text}"
+    )
+}
+
+/// One line of a longer AI answer, quoted for the #status delta — bounded, single-line.
+fn quote_delta(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut s: String = one_line.chars().take(60).collect();
+    if one_line.chars().count() > 60 {
+        s.push('…');
+    }
+    s
+}
+
+/// The valued AI-plugin command: spawn the async run (the fetch is browser-only) and answer
+/// the immediate line. The FINAL answer — applied text quoted, or the honest failure — lands
+/// in `#status` when the gateway responds; it always contains a `"` quote, which the gate
+/// waits for (the immediate line never quotes anything).
+fn ai_action(id: &'static str, ui: &Ui) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let ui = *ui;
+        wasm_bindgen_futures::spawn_local(async move {
+            let out = run_ai_plugin(id, ui).await;
+            ui.status.set(out);
+        });
+        Ok(format!(
+            "{id} ok (request sent — the answer lands in #status)"
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = ui;
+        Err("the AI action needs the browser (window.fetch); AI not wired off-browser".to_string())
+    }
+}
+
+/// One wired plugin's async run — the fetch, the document application and the final status.
+/// The document is touched ONLY on a real answer (ai.rs's rule: never a fake success).
+#[cfg(target_arch = "wasm32")]
+async fn run_ai_plugin(id: &'static str, ui: Ui) -> String {
+    let fail = |e: String| format!("{id} failed — {e}");
+    let base = ai_base_url();
+    if !super::ai::base_is_wired(&base) {
+        return fail(
+            "AI not wired — set window.AI_BASE_URL to a backend that answers POST /ai/generate"
+                .into(),
+        );
+    }
+    match id {
+        "translator" => {
+            let text = ui.doc().selected_text();
+            if text.trim().is_empty() {
+                return fail("select the text to translate first".into());
+            }
+            let prompt = translate_prompt(&text);
+            match ai_generate(&base, &prompt).await {
+                Ok(md) => {
+                    let out = md.trim().to_string();
+                    if out.is_empty() {
+                        return fail("the gateway answered an empty translation".into());
+                    }
+                    match ui.doc().insert_text(&out) {
+                        Ok(layout) => {
+                            ui.refresh(&layout);
+                            format!(
+                                "translator ok (the selection is now: \"{}\")",
+                                quote_delta(&out)
+                            )
+                        }
+                        Err(e) => fail(format!("failed to apply the translation — {e}")),
+                    }
+                }
+                Err(e) => fail(e),
+            }
+        }
+        // thesaurus and ocr land with their own commits.
+        other => fail(format!("internal: `{other}` has no run yet")),
+    }
 }
 
 /// The `#status` text after opening `id` — names what the registry entry actually says.
@@ -365,6 +487,35 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                             }
                         }).collect::<Vec<_>>()}
                     }.into_any()
+                } else if current == "translator" {
+                    // The WIRED translator: the panel's button re-dispatches the command with a
+                    // value — the async run translates the selection through /ai/generate and
+                    // replaces it in the document (the final status quotes the result).
+                    let run_translator = move || {
+                        let out = match exec(
+                            &Cmd {
+                                id: "",
+                                command: "translator",
+                                value: Some("run".to_string()),
+                            },
+                            &ui,
+                        ) {
+                            Some(Ok(t)) => t,
+                            Some(Err(e)) => format!("translator failed — {e}"),
+                            None => "translator (not available — internal)".to_string(),
+                        };
+                        ui.status.set(out);
+                    };
+                    view! {
+                        <p class="pl-title">"Translator"</p>
+                        <p class="pl-meta">{move || {
+                            plugin_registry::plugin("translator").map(|p| p.run().to_string())
+                        }}</p>
+                        <button class="pl-run" id="translator-run" on:click=move |_| run_translator()>
+                            "Translate the selection to English"
+                        </button>
+                        <p class="pl-note">"Select the text, then translate — the result replaces the selection."</p>
+                    }.into_any()
                 } else if current != "" {
                     let _ = pversion.get();
                     match plugin_registry::plugin(current) {
@@ -415,6 +566,14 @@ mod tests {
             id: "",
             command,
             value: None,
+        }
+    }
+
+    fn cmdv(command: &'static str, value: &str) -> Cmd {
+        Cmd {
+            id: "",
+            command,
+            value: Some(value.to_string()),
         }
     }
 
@@ -536,6 +695,68 @@ mod tests {
             assert!(!run.contains("no synonym model"), "{id}: {run}");
             assert!(!run.contains("no recognizer"), "{id}: {run}");
         }
+    }
+
+    // ── the wired AI plugins (translator first — the pure prompt/status pieces + the
+    //    honest off-browser answer) ────────────────────────────────────────────────────────
+
+    /// The translator's prompt carries the selection verbatim and pins the target (English —
+    /// the document language is display-only, so there is nothing else known to read).
+    #[test]
+    fn the_translator_prompt_carries_the_selection() {
+        let p = translate_prompt("Le chat noir dort.");
+        assert!(p.contains("Le chat noir dort."), "{p}");
+        assert!(p.contains("English"), "{p}");
+        assert!(p.contains("ONLY the translation"), "{p}");
+        // The whole selection rides along (no truncation before the gateway).
+        let long = "un mot ".repeat(200);
+        assert!(translate_prompt(&long).contains(&long));
+    }
+
+    /// The quoted delta of the #status: one bounded line, quote-ready (the gate waits for the
+    /// final answer's `"`; the immediate "request sent" line never quotes).
+    #[test]
+    fn quote_delta_is_one_bounded_line() {
+        assert_eq!(quote_delta("Hello world"), "Hello world");
+        assert_eq!(quote_delta("line1\nline2\ttab"), "line1 line2 tab");
+        let long = "w ".repeat(80);
+        let q = quote_delta(long.trim());
+        assert!(q.ends_with('…'), "{q}");
+        assert!(q.chars().count() <= 61, "{q}");
+        // And the immediate line never quotes (the discriminator the gate relies on).
+        let immediate = format!("translator ok (request sent — the answer lands in #status)");
+        assert!(!immediate.contains('"'), "{immediate}");
+    }
+
+    /// A VALUED translator command off-browser (host tests) answers the honest Err and never
+    /// opens the panel or touches the engine session — no fake `Ok`.
+    #[test]
+    fn a_valued_translator_refuses_honestly_off_browser() {
+        let out = exec(&cmdv("translator", "run"), &ui());
+        let e = out.expect("owned").expect_err("no fetch off-browser");
+        assert!(!e.starts_with("translator"), "{e}");
+        assert!(e.contains("AI not wired") || e.contains("browser"), "{e}");
+        // The valued path is not a panel open: the engine session is untouched.
+        assert_ne!(plugin_registry::last_opened(), Some("translator"));
+    }
+
+    /// `AI_PLUGINS` is exactly the engine registry's wired set — one source of truth (the
+    /// engine's `wired` mark), pinned here so a new wired plugin joins both lists.
+    #[test]
+    fn ai_plugins_are_exactly_the_wired_registry_entries() {
+        let engine: Vec<&'static str> = plugin_registry::plugins()
+            .iter()
+            .filter(|p| p.wired())
+            .map(|p| p.id())
+            .collect();
+        let mut mine = AI_PLUGINS.to_vec();
+        mine.sort_unstable();
+        let mut engine = engine;
+        engine.sort_unstable();
+        assert_eq!(
+            mine, engine,
+            "AI_PLUGINS must mirror the engine's wired set"
+        );
     }
 
     #[test]

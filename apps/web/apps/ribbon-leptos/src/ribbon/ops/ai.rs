@@ -80,8 +80,9 @@ fn task_for(command: &str) -> &'static str {
 }
 
 /// Base URL for AI endpoints. Can be configured via a global or fetched from the host page.
-/// Falls back to relative paths (same origin as the app).
-fn ai_base_url() -> String {
+/// Falls back to relative paths (same origin as the app). The plugins family (ops/tools.rs)
+/// reads the same base: one wired origin answers `POST /ai/generate` for every AI surface.
+pub(crate) fn ai_base_url() -> String {
     // window.AI_BASE_URL is set by index.html to the same origin (the docserver that
     // serves /word/ also serves POST /ai/generate). Host pages may override it before boot.
     // Native tests have no window (web-sys statics are unreachable outside wasm), so this
@@ -109,7 +110,7 @@ fn ai_base_url() -> String {
 
 /// Whether a base URL counts as a wired AI backend. Empty (the property unset and no origin to
 /// fall back to — native hosts) and the bare "/" mean not wired.
-fn base_is_wired(base: &str) -> bool {
+pub(crate) fn base_is_wired(base: &str) -> bool {
     !base.is_empty() && base != "/"
 }
 
@@ -159,8 +160,9 @@ fn wire_failure(url: &str, status: u16) -> String {
 
 /// `POST {base}/ai/generate` with `{prompt, format:"markdown"}`; returns the `markdown` field of
 /// the JSON response. Mirrors `lib.rs::fetch_doc` (plain web-sys, one wasm module, no JS glue).
+/// The plugins family (ops/tools.rs: translator, thesaurus, ocr) rides the SAME route.
 #[cfg(target_arch = "wasm32")]
-async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
+pub(crate) async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
     let url = generate_url(&base);
     let win = window().ok_or("no window")?;
     let init = web_sys::RequestInit::new();
