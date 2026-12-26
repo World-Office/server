@@ -78,10 +78,13 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
             // The selection is consumed by the ranged op — read it first.
             let selected = doc.selected_text();
             let layout = doc.structure_value("insert-comment", value)?;
+            // The value is the plain text or the JSON `{text, author}` (the panel's
+            // @-mention/author field) — the status quotes the TEXT either way.
+            let text = comment_text(value);
             (
                 format!(
                     "addComment ok (comment \"{}\" on \"{}\")",
-                    value.trim(),
+                    text.trim(),
                     quote(&selected)
                 ),
                 layout,
@@ -241,6 +244,19 @@ fn quote(text: &str) -> String {
         format!("{cut}…")
     } else {
         flat
+    }
+}
+
+/// The human text of an addComment value — the plain text, or the JSON `{text, author}`
+/// spec's `text` field (the panel composes the spec when an author is named).
+fn comment_text(value: &str) -> String {
+    match value.trim().parse::<serde_json::Value>() {
+        Ok(serde_json::Value::Object(map)) => map
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| value.trim().to_string()),
+        _ => value.trim().to_string(),
     }
 }
 
