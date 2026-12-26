@@ -1285,3 +1285,144 @@ impl OoxmlSerializer {
         xml
     }
 }
+
+// --- X3-WIRE: the shape parts round-trip — insert.shape survives the docx round-trip ----
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DocxParagraph, DocxRun, DocxShape, DocxShapeFloat};
+    use crate::parser::OoxmlParser;
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+
+    /// Zip a minimal docx: fixed [Content_Types].xml + rels, plus the given document.xml.
+    fn docx(document: &str) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+        let mut add = |name: &str, xml: &str| {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        };
+        add(
+            "[Content_Types].xml",
+            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        );
+        add(
+            "_rels/.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        );
+        add("word/document.xml", document);
+        zip.finish().unwrap();
+        buf
+    }
+
+    fn document_xml(archive: &[u8]) -> String {
+        let mut out = String::new();
+        zip::ZipArchive::new(Cursor::new(archive))
+            .unwrap()
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        out
+    }
+
+    /// X3-WIRE (the X2-MEASURE defer-x3 register's insert.shape): a shape the SESSION drew —
+    /// `ops/shapes.rs insert_shape` leaves kind + geometry + anchored position + fill, NO
+    /// verbatim subtree — must survive a save/reopen with the same model fields. The
+    /// serializer's `shape_drawing_xml` writes the `wp:anchor`/`wps:wsp` run into the body;
+    /// the parser's `parse_block_shape` reads it back into the SAME `DocxShape`.
+    #[test]
+    fn test_shape_parts_roundtrip_session_shapes_survive_save_and_reopen() {
+        let minimal = docx(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t>Shapes</w:t></w:r></w:p></w:body>
+</w:document>"#,
+        );
+        let parsed = OoxmlParser::new().parse(&minimal).expect("parse should succeed");
+        let mut parsed = parsed;
+        // Two shapes as the session leaves them: (1) the Draw panel's insert — a rect
+        // 120x80 px ×9525 EMU, fill 2E74B5, no line, anchored left/0/300000, wrap square,
+        // selected (view state), no verbatim; (2) a text box IS a shape with text — a line
+        // colour and one paragraph ride the model too.
+        let body = parsed.docx_body.as_mut().expect("a body");
+        body.shapes = vec![
+            DocxShape {
+                shape_type: "rect".into(),
+                width_emu: 120 * 9525,
+                height_emu: 80 * 9525,
+                float: Some(DocxShapeFloat {
+                    align: "left".into(),
+                    offset_x: 0,
+                    offset_y: 300_000,
+                }),
+                fill: Some("2E74B5".into()),
+                wrap_mode: "square".into(),
+                selected: true,
+                ..Default::default()
+            },
+            DocxShape {
+                shape_type: "roundRect".into(),
+                width_emu: 200 * 9525,
+                height_emu: 100 * 9525,
+                float: Some(DocxShapeFloat {
+                    align: "left".into(),
+                    offset_x: 0,
+                    offset_y: 1_362_000,
+                }),
+                fill: Some("C0504D".into()),
+                line: Some("1F4E79".into()),
+                wrap_mode: "square".into(),
+                text: vec![DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "Box text".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        let saved = OoxmlSerializer.serialize(&parsed).expect("serialize should succeed");
+        let xml = document_xml(&saved);
+        assert!(
+            xml.contains("<wps:wsp>")
+                && xml.contains(r#"<a:prstGeom prst="rect""#)
+                && xml.contains(r#"<a:prstGeom prst="roundRect""#),
+            "the session shapes are not in the saved document.xml: {xml}"
+        );
+        assert!(
+            roxmltree::Document::parse(&xml).is_ok(),
+            "saved document.xml is not well-formed XML: {xml}"
+        );
+
+        // The reload: parse the saved package back — the shape fields are EQUAL.
+        let reloaded = OoxmlParser::new()
+            .parse(&saved)
+            .expect("re-parse should succeed");
+        let shapes = &reloaded.docx_body.as_ref().expect("a body").shapes;
+        assert_eq!(shapes.len(), 2, "the tree lost a shape on the round trip");
+        let (inserted, textbox) = (&shapes[0], &shapes[1]);
+        // kind + geometry + anchored position + fill + wrap — the insert's model truth.
+        assert_eq!(inserted.shape_type, "rect");
+        assert_eq!(inserted.width_emu, 120 * 9525);
+        assert_eq!(inserted.height_emu, 80 * 9525);
+        let float = inserted.float.as_ref().expect("a float");
+        assert_eq!((float.align.as_str(), float.offset_x, float.offset_y), ("left", 0, 300_000));
+        assert_eq!(inserted.fill.as_deref(), Some("2E74B5"));
+        assert_eq!(inserted.line, None, "the plain rect grows no line colour");
+        assert_eq!(inserted.wrap_mode, "square");
+        // The stretch fields the model holds (a text box IS a shape with text).
+        assert_eq!(textbox.shape_type, "roundRect");
+        assert_eq!(textbox.width_emu, 200 * 9525);
+        assert_eq!(textbox.height_emu, 100 * 9525);
+        assert_eq!(textbox.fill.as_deref(), Some("C0504D"));
+        assert_eq!(textbox.line.as_deref(), Some("1F4E79"));
+        assert_eq!(textbox.text.len(), 1, "the text box's paragraph dropped");
+        assert_eq!(textbox.text[0].runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Box text"]);
+        // The selection is view state (no OOXML markup carries it; Word reopens nothing
+        // selected) — a reload opens unselected, never silently.
+        assert!(!shapes.iter().any(|s| s.selected), "a reload opens selected");
+    }
+}
