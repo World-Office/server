@@ -208,6 +208,10 @@ struct PluginPanel {
     current: RwSignal<&'static str>,
     /// Bumped after every enable/disable toggle so the manager re-reads the registry.
     version: RwSignal<u64>,
+    /// Thesaurus state: the word the synonyms were found for, and the picks (rendered by the
+    /// panel; the apply reads the word back through [`thesaurus_word`]).
+    word: RwSignal<String>,
+    synonyms: RwSignal<Vec<String>>,
 }
 
 thread_local! {
@@ -222,8 +226,8 @@ thread_local! {
 fn plugin(cmd: &Cmd, ui: &Ui) -> Result<String, String> {
     let id: &'static str = cmd.command;
     if AI_PLUGINS.contains(&id) {
-        if cmd.value.is_some() {
-            return ai_action(id, ui);
+        if let Some(value) = cmd.value.as_deref() {
+            return ai_action(id, value, ui);
         }
         // No value: the bare ribbon button opens the panel (the action button lives there).
         ui.doc().structure_value("plugin-open", id)?;
@@ -278,12 +282,13 @@ fn quote_delta(text: &str) -> String {
 /// the immediate line. The FINAL answer — applied text quoted, or the honest failure — lands
 /// in `#status` when the gateway responds; it always contains a `"` quote, which the gate
 /// waits for (the immediate line never quotes anything).
-fn ai_action(id: &'static str, ui: &Ui) -> Result<String, String> {
+fn ai_action(id: &'static str, value: &str, ui: &Ui) -> Result<String, String> {
     #[cfg(target_arch = "wasm32")]
     {
         let ui = *ui;
+        let value = value.to_string();
         wasm_bindgen_futures::spawn_local(async move {
-            let out = run_ai_plugin(id, ui).await;
+            let out = run_ai_plugin(id, &value, ui).await;
             ui.status.set(out);
         });
         Ok(format!(
@@ -300,7 +305,7 @@ fn ai_action(id: &'static str, ui: &Ui) -> Result<String, String> {
 /// One wired plugin's async run — the fetch, the document application and the final status.
 /// The document is touched ONLY on a real answer (ai.rs's rule: never a fake success).
 #[cfg(target_arch = "wasm32")]
-async fn run_ai_plugin(id: &'static str, ui: Ui) -> String {
+async fn run_ai_plugin(id: &'static str, value: &str, ui: Ui) -> String {
     let fail = |e: String| format!("{id} failed — {e}");
     let base = ai_base_url();
     if !super::ai::base_is_wired(&base) {
@@ -336,9 +341,130 @@ async fn run_ai_plugin(id: &'static str, ui: Ui) -> String {
                 Err(e) => fail(e),
             }
         }
-        // thesaurus and ocr land with their own commits.
+        "thesaurus" => {
+            if let Some(syn) = value.strip_prefix("apply:").map(str::trim).filter(|s| !s.is_empty())
+            {
+                // APPLY: the pick replaces the word everywhere it stands (whole words — the
+                // engine's replace-all; the seed's occurrences are what the user picked for).
+                let Some(word) = thesaurus_word() else {
+                    return fail("find synonyms first — the word to replace is unknown".into());
+                };
+                return match ui.doc().replace_matches(&word, syn, false, true, true) {
+                    Ok(layout) => {
+                        ui.refresh(&layout);
+                        clear_thesaurus_panel();
+                        format!("thesaurus ok (\"{syn}\" replaced \"{word}\")")
+                    }
+                    Err(e) => fail(format!("failed to replace \"{word}\" — {e}")),
+                };
+            }
+            // FIND: the word at the selection → the synonyms list into the panel.
+            let sel = ui.doc().selected_text();
+            let Some(word) = word_at_selection(&sel) else {
+                return fail("select the word to look up first".into());
+            };
+            let prompt = synonyms_prompt(&word);
+            match ai_generate(&base, &prompt).await {
+                Ok(md) => {
+                    let list = parse_synonyms(&md, &word);
+                    if list.is_empty() {
+                        return fail(format!(
+                            "the gateway returned no usable synonyms for \"{word}\""
+                        ));
+                    }
+                    set_thesaurus_panel(&word, &list);
+                    format!("thesaurus ok ({} synonyms for \"{word}\" — pick one)", list.len())
+                }
+                Err(e) => fail(e),
+            }
+        }
+        // ocr lands with its own commit.
         other => fail(format!("internal: `{other}` has no run yet")),
     }
+}
+
+// ── the thesaurus pieces ─────────────────────────────────────────────────────────────────────
+
+/// The word the thesaurus looks up: the selection's first word, stripped of the punctuation
+/// a sentence rides with. A whole-word selection is the exact word; Ctrl+A (the whole text)
+/// honestly takes the first word.
+fn word_at_selection(sel: &str) -> Option<String> {
+    let first = sel.split_whitespace().next()?;
+    let w = first
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+        .to_string();
+    if w.is_empty() {
+        None
+    } else {
+        Some(w)
+    }
+}
+
+/// The synonyms prompt: five single-word answers, the original excluded.
+fn synonyms_prompt(word: &str) -> String {
+    format!(
+        "List exactly 5 English synonyms for the word \"{word}\". One per line, no numbering, \
+         no quotes, each a single word. Do not include \"{word}\" itself."
+    )
+}
+
+/// One answer line → one candidate word: the list marker / numbering stripped, the
+/// punctuation trimmed, multi-word lines refused (a synonym is ONE word).
+fn clean_word_line(line: &str) -> String {
+    line.trim()
+        .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '*' | ')' | ' '))
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+        .to_string()
+}
+
+/// The gateway's answer → the synonyms list: cleaned lines only, the original word itself
+/// excluded (case-insensitive), no blanks, no duplicates — capped at five.
+fn parse_synonyms(md: &str, original: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in md.lines() {
+        let w = clean_word_line(line);
+        if w.is_empty() || w.contains(' ') {
+            continue;
+        }
+        if w.eq_ignore_ascii_case(original) {
+            continue;
+        }
+        if out.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
+            continue;
+        }
+        out.push(w);
+        if out.len() == 5 {
+            break;
+        }
+    }
+    out
+}
+
+/// The thesaurus panel's remembered word / picks (the apply reads the word back).
+fn thesaurus_word() -> Option<String> {
+    PLUGIN_PANEL.with(|s| {
+        let p = (*s.borrow())?;
+        let w = p.word.get_untracked();
+        if w.is_empty() { None } else { Some(w) }
+    })
+}
+
+/// Store the find result into the panel (the word line + the pickable list).
+fn set_thesaurus_panel(word: &str, list: &[String]) {
+    PLUGIN_PANEL.with(|s| {
+        let Some(p) = *s.borrow() else { return };
+        p.word.set(word.to_string());
+        p.synonyms.set(list.to_vec());
+    });
+}
+
+/// The pick landed in the document — clear the list so a stale pick cannot fire twice.
+fn clear_thesaurus_panel() {
+    PLUGIN_PANEL.with(|s| {
+        let Some(p) = *s.borrow() else { return };
+        p.apply.set(String::new());
+        p.synonyms.set(Vec::new());
+    });
 }
 
 /// The `#status` text after opening `id` — names what the registry entry actually says.
@@ -428,11 +554,15 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     let popen = RwSignal::new(false);
     let pcurrent: RwSignal<&'static str> = RwSignal::new("");
     let pversion = RwSignal::new(0u64);
+    let pword = RwSignal::new(String::new());
+    let psynonyms = RwSignal::new(Vec::<String>::new());
     PLUGIN_PANEL.with(|s| {
         *s.borrow_mut() = Some(PluginPanel {
             open: popen,
             current: pcurrent,
             version: pversion,
+            word: pword,
+            synonyms: psynonyms,
         })
     });
 
