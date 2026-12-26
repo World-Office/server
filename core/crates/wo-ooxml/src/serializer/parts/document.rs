@@ -219,15 +219,24 @@ impl OoxmlSerializer {
                 xml.push_str(&Self::chart_paragraph_xml(part.chart, &part.rid, n as u32 + 1));
             }
 
-            // The shape tree: re-emit each floating drawing's verbatim <w:drawing> subtree
-            // (captured at parse time) so every shape property survives the round trip
-            // exactly. Shapes are anchored — they float beside the text flow — so emitting
-            // them after the body's in-flow blocks changes no meaning, only document order.
-            for shape in &body.shapes {
+            // The shape tree: each shape as its `<w:drawing>` after the body's in-flow blocks.
+            // A shape parsed from a foreign document re-emits its captured verbatim subtree so
+            // every property (effects, geometry adjustments, text, …) survives exactly. A shape
+            // the SESSION drew (the Draw panel's insert / the z-order ops' tree — no verbatim,
+            // the engine never had XML to capture) is generated from the model instead — the
+            // alternative is dropping the tree on save, which lost the z-order rows the L2 walk
+            // measured (page.bring-forward / page.send-backward: the swap mutated the live model
+            // but the package carried no drawing at all). Shapes are anchored — they float
+            // beside the text flow — so emitting them here changes no meaning, only document
+            // order. The z-order IS the tree order: a later entry draws in front, and the
+            // generated anchor's relativeHeight carries the same order for Word.
+            for (n, shape) in body.shapes.iter().enumerate() {
                 if !shape.verbatim.is_empty() {
                     xml.push_str("    ");
                     xml.push_str(shape.verbatim.as_str());
                     xml.push('\n');
+                } else {
+                    xml.push_str(&self.shape_drawing_xml(shape, n as u32 + 1));
                 }
             }
 
@@ -391,6 +400,68 @@ impl OoxmlSerializer {
             _ => ("<wp:wrapSquare wrapText=\"bothSides\"/>", "0"),
         }
     }
+
+    /// A session-drawn shape's drawing as a body-level `w:drawing` (the verbatim shapes' own
+    /// position — the body parser reads a shape's anchor there): a `wp:anchor` carrying a
+    /// `wps:wsp` word-processing shape, exactly the structure the parser models
+    /// (`parse_block_shape`) — extent, positionH/V offsets, wrap, preset geometry, fill/line
+    /// colours, the text box's paragraphs. The anchor's `relativeHeight` is the shape's tree
+    /// position (a later entry draws in front — the z-order ops' one mutation), so Word reads
+    /// the same stacking the model keeps. No relationship is involved (a shape carries no
+    /// part of its own), so the drawing needs nothing outside the document part.
+    pub(super) fn shape_drawing_xml(&self, shape: &DocxShape, n: u32) -> String {
+        let (cx, cy) = (shape.width_emu, shape.height_emu);
+        let default_float = DocxShapeFloat {
+            align: "left".to_string(),
+            ..Default::default()
+        };
+        let float = shape.float.as_ref().unwrap_or(&default_float);
+        // The schema expresses positionH as an align OR an offset, never both: the offset
+        // unless the shape sits aligned at the margin with nothing to offset (the image/chart
+        // writers' rule).
+        let pos_h = if float.offset_x == 0 && matches!(float.align.as_str(), "center" | "right" | "inside" | "outside")
+        {
+            format!("<wp:align>{}</wp:align>", float.align)
+        } else {
+            format!("<wp:posOffset>{}</wp:posOffset>", float.offset_x)
+        };
+        let (wrap_element, behind) = Self::chart_wrap_element(&shape.wrap_mode);
+        let fill = shape
+            .fill
+            .as_ref()
+            .map(|c| format!("<a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill>"))
+            .unwrap_or_default();
+        let line = shape
+            .line
+            .as_ref()
+            .map(|c| format!("<a:ln><a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill></a:ln>"))
+            .unwrap_or_default();
+        // A text box IS a shape with text: its paragraphs ride the wps:txbx content.
+        let text = if shape.text.is_empty() {
+            String::new()
+        } else {
+            let paras: String = shape
+                .text
+                .iter()
+                .map(|p| self.serialize_paragraph(p))
+                .collect();
+            format!("<wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx>")
+        };
+        format!(
+            "    <w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" \
+             relativeHeight=\"{n}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+             <wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\">{pos_h}</wp:positionH>\
+             <wp:positionV relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionV>\
+             <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap_element}\
+             <wp:docPr id=\"{n}\" name=\"Shape {n}\"/>\
+             <a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+             <wps:wsp><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+             <a:prstGeom prst=\"{}\"><a:avLst/></a:prstGeom>{fill}{line}</wps:spPr>{text}</wps:wsp>\
+             </a:graphicData></a:graphic></wp:anchor></w:drawing>\n",
+            float.offset_y, shape.shape_type,
+        )
+    }
+
 
     pub(crate) fn serialize_paragraph(&self, para: &DocxParagraph) -> String {
         let mut xml = String::from("    <w:p>");
