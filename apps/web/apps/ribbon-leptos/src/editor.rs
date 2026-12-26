@@ -160,7 +160,7 @@ const ENGINE_KEYS: [&str; 9] = [
 
 /// Ctrl/⌘ combos `handle_key_event` implements (lib.rs ctrl branch). The OO shortcut table
 /// (`ribbon::shortcuts`, S-WIRE) is asked FIRST and dispatches its combos on the ribbon's
-/// command bus; everything else — Ctrl+S, Ctrl+F, Ctrl+P… — stays with the browser rather than
+/// command bus; everything else — Ctrl+S, Ctrl+P… — stays with the browser rather than
 /// becoming an engine no-op.
 const ENGINE_CTRL: [&str; 6] = ["a", "z", "y", "b", "i", "u"];
 

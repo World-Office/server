@@ -199,6 +199,21 @@ pub const BINDINGS: &[Binding] = &[
         command: "toggleComment",
         value: None,
     },
+    // Home > Editing: Find — the census's OpenFindDialog (`ops::find_replace` `find`: the
+    // ONE shell's Find dialog, the term kept across opens). The Home tab's `find` button
+    // (spec `find`, OO label "Find (Ctrl+F)") dispatches the same command.
+    Binding {
+        combo: "Ctrl+F",
+        oo_type: "OpenFindDialog",
+        key: "f",
+        ctrl: true,
+        alt: false,
+        shift: false,
+        edits: false,
+        id: "shortcut-find",
+        command: "find",
+        value: None,
+    },
     // Review > Chat: the chat panel (`ops::review`).
     Binding {
         combo: "Ctrl+Alt+Q",
@@ -292,10 +307,10 @@ mod tests {
     }
 
     /// The OO types are the census's (census-shortcuts.json) — one row per type, no
-    /// invention. The wired set is exactly the ten below; the other matched dead combos
+    /// invention. The wired set is exactly the eleven below; the other matched dead combos
     /// are declared in the module docs, not half-wired.
     #[test]
-    fn the_table_is_the_wired_ten() {
+    fn the_table_is_the_wired_eleven() {
         let mut combos: Vec<&str> = BINDINGS.iter().map(|b| b.combo).collect();
         combos.sort_unstable();
         assert_eq!(
@@ -308,6 +323,7 @@ mod tests {
                 "Ctrl+Alt+V",
                 "Ctrl+BracketLeft",
                 "Ctrl+BracketRight",
+                "Ctrl+F",
                 "Ctrl+K",
                 "Ctrl+Shift+H",
                 "Ctrl+Shift+P",
