@@ -523,7 +523,7 @@ fn margins_ok(ui: &Ui) {
         let r = cm_to_pt(cm_field(&M_RIGHT)?);
         // X4-WIRE: the named gutter field — the model slot exists (`w:pgMar/@w:gutter`),
         // the dialog lacked the widget. Empty = 0 (Word's default, the element dropped).
-        let gutter_cm = sig(&M_GUTTER).get().trim().to_string();
+        let gutter_cm = sig(&M_GUTTER).get_untracked().trim().to_string();
         let gutter = if gutter_cm.is_empty() {
             0.0
         } else {
@@ -587,7 +587,7 @@ fn size_ok(ui: &Ui) {
         let layout = ui.doc().set_page_geometry(w, h, t, b, l, r)?;
         // X4-WIRE: the named paper-source field — the model slot (`w:paperSrc`) added
         // this campaign; the dialog lacked the widget. "0" = the default tray.
-        let paper = sig(&S_PAPER).get().trim().to_string();
+        let paper = sig(&S_PAPER).get_untracked().trim().to_string();
         let paper_src: i32 = paper.parse().map_err(|_| format!("\"{paper}\" is not a tray"))?;
         ui.doc().set_paper_source(paper_src)?;
         finish_apply(ui, &layout, format!("sizeDialog ok ({} × {} pt)", w, h));
@@ -1337,12 +1337,16 @@ mod host_tests {
         S_PRESET.set(Some(RwSignal::new("Letter".to_string())));
         S_WIDTH.set(Some(RwSignal::new(String::new())));
         S_HEIGHT.set(Some(RwSignal::new(String::new())));
+        // X4-WIRE: the dialog's Paper-source field — "2" (the lower tray) persists into
+        // the sectPr beside the preset's page box.
+        S_PAPER.set(Some(RwSignal::new("2".to_string())));
         size_ok(&ui);
         assert_eq!(ui.status.get_untracked(), "sizeDialog ok (612 × 792 pt)");
         assert_eq!(canvas(&ui), vec![(816, 1056)]);
         let g: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
         assert_eq!(g["w"], json!(612.0));
+        assert_eq!(g["paperSrc"], json!(2), "the paper source rode the OK");
         assert_eq!(Doc::from_handle(h).page_setup().size, "Letter");
     }
 
@@ -1358,6 +1362,8 @@ mod host_tests {
         M_ORIENT.set(Some(RwSignal::new("portrait".to_string())));
         M_MULTIPLE.set(Some(RwSignal::new("normal".to_string())));
         M_PAGE.set(Some(RwSignal::new((595.0, 842.0))));
+        // X4-WIRE: the dialog's Gutter field — 1.5 cm (850 twips) persists into the sectPr.
+        M_GUTTER.set(Some(RwSignal::new("1.5".to_string())));
         margins_ok(&ui);
         let g: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
@@ -1367,6 +1373,7 @@ mod host_tests {
         assert!(near(&g["t"], 56.7), "2 cm → {}", g["t"]);
         assert!(near(&g["l"], 85.04), "3 cm → {}", g["l"]);
         assert!(near(&g["r"], 28.35), "1 cm → {}", g["r"]);
+        assert!(near(&g["gutter"], 42.5), "1.5 cm gutter → {}", g["gutter"]);
         // The layout: the page box keeps A4 (595 pt → 793 px), the left margin is the record's.
         let pages: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::relayout(h, "A4", "portrait", 72.0).unwrap())

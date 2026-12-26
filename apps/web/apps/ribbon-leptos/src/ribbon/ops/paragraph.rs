@@ -82,7 +82,7 @@ fn open_dialog(ui: &Ui) -> Option<Result<String, String>> {
     dialog::open(DialogSpec {
         id: DIALOG_ID,
         title: "Paragraph - advanced settings",
-        tabs: &["Indents & spacing", "Line & page breaks"],
+        tabs: &["Indents & spacing", "Line & page breaks", "Tabs"],
     });
     Some(Ok(open_status()))
 }
@@ -129,6 +129,13 @@ thread_local! {
     static KEEP_LINES: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
     static ORPHAN: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
     static KEEP_NEXT: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+    /// The Tabs page's stop list — the caret paragraph's own stops at open, the new ones
+    /// the page adds on top ([{pos, kind, leader}], twips; the model's `tab_stops`).
+    static TABS: Cell<Option<RwSignal<Vec<serde_json::Value>>>> = const { Cell::new(None) };
+    /// The Tabs page's next-stop fields: position in cm, the alignment and the leader.
+    static TAB_POS: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static TAB_ALIGN: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
+    static TAB_LEADER: Cell<Option<RwSignal<String>>> = const { Cell::new(None) };
 }
 
 fn sig_str(
@@ -376,6 +383,14 @@ fn compose_fmt() -> String {
     fmt.insert("keepLines".into(), serde_json::json!(keep_lines.get()));
     fmt.insert("widowControl".into(), serde_json::json!(orphan.get()));
     fmt.insert("keepNext".into(), serde_json::json!(keep_next.get()));
+    // X4-WIRE: the Tabs page's stops (twips) — the engine's `tabs` key replaces the
+    // paragraph's list wholesale. An empty list sends nothing (no clobber).
+    if let Some(list) = TABS.with(Cell::get) {
+        let stops = list.get_untracked();
+        if !stops.is_empty() {
+            fmt.insert("tabs".into(), serde_json::Value::Array(stops));
+        }
+    }
     serde_json::Value::Object(fmt).to_string()
 }
 
@@ -403,8 +418,10 @@ fn dialog_body(ui: Ui) -> AnyView {
     };
     if active == 0 {
         indents_tab(ui).into_any()
-    } else {
+    } else if active == 1 {
         line_breaks_tab(ui).into_any()
+    } else {
+        tabs_tab(ui).into_any()
     }
 }
 
@@ -515,6 +532,112 @@ fn line_breaks_tab(_ui: Ui) -> AnyView {
     .into_any()
 }
 
+/// Tab 2 — "Tabs" (X4-WIRE): the paragraph's own tab stops — the model's `tab_stops`
+/// (`w:tabs`/`w:tab @w:val/@w:pos/@w:leader`). A position + alignment + leader compose
+/// one stop ("Set" adds it to the page's list); OK replaces the paragraph's list
+/// wholesale (the engine's `tabs` key).
+fn tabs_tab(ui: Ui) -> AnyView {
+    let pos = sig_str(&TAB_POS);
+    let align = sig_str(&TAB_ALIGN);
+    let leader = sig_str(&TAB_LEADER);
+    let stops = TABS
+        .with(Cell::get)
+        .expect("dialog signals created by Panel");
+    let on_pos = move |e: web_sys::Event| pos.set(event_target_value(&e));
+    let on_align = move |e: web_sys::Event| align.set(event_target_value(&e));
+    let on_leader = move |e: web_sys::Event| leader.set(event_target_value(&e));
+    // "Set": one stop from the fields (Enter in the position field does the same).
+    let set_stop = move |ui: &Ui| {
+        let cm = cm_field_to_twips(&pos.get_untracked())
+            .ok_or_else(|| format!("\"{}\" is not a tab position", pos.get_untracked()))?;
+        let kind = align.get_untracked();
+        if kind.is_empty() {
+            return Err("choose the tab alignment".into());
+        }
+        let mut stop = serde_json::json!({ "pos": cm, "kind": kind });
+        let leader = leader.get_untracked();
+        if !leader.is_empty() {
+            stop["leader"] = serde_json::json!(leader);
+        }
+        let mut list = stops.get_untracked();
+        list.push(stop);
+        stops.set(list);
+        pos.set(String::new());
+        ui.status.set("paragraphSettings ok (tab stop set)".into());
+        Ok(())
+    };
+    let ui_set = ui.clone();
+    let on_set = move |_| {
+        let _: Result<(), String> = set_stop(&ui_set);
+    };
+    let ui_clear = ui.clone();
+    let clear = move |_| {
+        stops.set(Vec::new());
+        ui_clear.status.set("paragraphSettings ok (tab stops cleared)".into());
+    };
+    // One row per stop: "2 cm — center — dot" (the summary the list readout shows).
+    let list_text = move || {
+        stops
+            .get()
+            .iter()
+            .map(|t| {
+                let pos = t.get("pos").and_then(|v| v.as_i64()).unwrap_or(0);
+                let cm = dialog::twips_to_cm(pos as i32);
+                let kind = t.get("kind").and_then(|v| v.as_str()).unwrap_or("left");
+                let leader = t.get("leader").and_then(|v| v.as_str()).unwrap_or("");
+                if leader.is_empty() {
+                    format!("{cm:.2} cm — {kind}")
+                } else {
+                    format!("{cm:.2} cm — {kind} — {leader}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let ui_enter = ui.clone();
+    // Enter in the position field sets the stop too.
+    let on_pos_key = move |e: web_sys::KeyboardEvent| {
+        if e.key() == "Enter" {
+            let _: Result<(), String> = set_stop(&ui_enter);
+        }
+    };
+    view! {
+        <div class="dlg-row">
+            {cm_field("para-tabs-pos", "Tab stop position", sig_str(&TAB_POS))}
+            <label for="para-tabs-align">"Alignment:"</label>
+            <select id="para-tabs-align" prop:value=move || align.get() on:input=on_align>
+                <option value="left">"Left"</option>
+                <option value="center">"Center"</option>
+                <option value="right">"Right"</option>
+                <option value="decimal">"Decimal"</option>
+                <option value="bar">"Bar"</option>
+            </select>
+        </div>
+        <div class="dlg-row">
+            <label for="para-tabs-leader">"Leader:"</label>
+            <select id="para-tabs-leader" prop:value=move || leader.get() on:input=on_leader>
+                <option value="">"(none)"</option>
+                <option value="dot">"Dots …."</option>
+                <option value="hyphen">"Hyphens -"</option>
+                <option value="underscore">"Underline _"</option>
+                <option value="heavy">"Heavy line"</option>
+                <option value="middleDot">"Middle dot ·"</option>
+            </select>
+            <button class="dlg-btn" id="para-tabs-set" on:click=on_set
+                on:keydown=on_pos_key>"Set"</button>
+        </div>
+        <div class="dlg-row">
+            <label for="para-tabs-list">"Tab stops:"</label>
+            <span class="dlg-count" id="para-tabs-list">{move || {
+                let t = list_text();
+                if t.is_empty() { "(none)".to_string() } else { t }
+            }}</span>
+            <button class="dlg-btn" id="para-tabs-clear" on:click=clear>"Clear all"</button>
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn Panel(ui: Ui) -> impl IntoView {
     let _ = &ui;
@@ -534,6 +657,10 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     KEEP_LINES.set(Some(RwSignal::new(false)));
     ORPHAN.set(Some(RwSignal::new(false)));
     KEEP_NEXT.set(Some(RwSignal::new(false)));
+    TABS.set(Some(RwSignal::new(Vec::new())));
+    TAB_POS.set(Some(RwSignal::new(String::new())));
+    TAB_ALIGN.set(Some(RwSignal::new("left".to_string())));
+    TAB_LEADER.set(Some(RwSignal::new(String::new())));
     dialog::register_body(DIALOG_ID, dialog_body);
     dialog::register_on_ok(DIALOG_ID, on_ok);
 

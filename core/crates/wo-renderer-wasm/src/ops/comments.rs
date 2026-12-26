@@ -285,7 +285,7 @@ mod comments_tests {
         Box::leak(Box::new(DocxBody {
             blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                 runs: vec![DocxRun {
-                    text,
+                    text: text.to_string(),
                     ..Default::default()
                 }],
                 ..Default::default()

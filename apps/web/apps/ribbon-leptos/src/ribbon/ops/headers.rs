@@ -57,9 +57,11 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
         ),
         "watermark" => (
             "set-watermark",
+            // The value is the plain text or the JSON spec (`{text, font?, size?, color?}`
+            // — the panel's look fields); the status quotes the TEXT either way.
             format!(
                 "watermark ok (watermark \"{}\" in the header)",
-                value.trim()
+                watermark_text(value)
             ),
         ),
         "removeHeader" => (
@@ -101,6 +103,19 @@ fn on_off(value: &str) -> &'static str {
         "on"
     } else {
         "off"
+    }
+}
+
+/// The human text of a watermark value — the plain text, or the JSON spec's `text` field
+/// (the panel composes the spec when a look field is set).
+fn watermark_text(value: &str) -> String {
+    match value.trim().parse::<serde_json::Value>() {
+        Ok(serde_json::Value::Object(map)) => map
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| value.trim().to_string()),
+        _ => value.trim().to_string(),
     }
 }
 
@@ -180,10 +195,18 @@ pub fn Panel(ui: Ui) -> impl IntoView {
 .hd-btn { padding: 0 10px; height: 24px; font: inherit; color: inherit; background: #fff;
   border: 1px solid #ccc; border-radius: 3px; cursor: pointer; }
 .hd-btn:hover { background: #eef3fb; }
+.hd-look { margin-top: 6px; }
+.hd-look .hd-num { flex: 1; min-width: 54px; max-width: 84px; }
 .hd-note { margin: 8px 0 0; color: #666; }";
     let open = RwSignal::new(false);
     let mode = RwSignal::new("header");
     let value = RwSignal::new(String::new());
+    // X4-WIRE: the watermark's named depth fields (font / size pt / colour) — the census
+    // gap "no font/size/color/semitransparency fields"; the op's WatermarkSpec carries
+    // them. Everything unnamed keeps Word's watermark look (72 pt light grey).
+    let wm_font = RwSignal::new(String::new());
+    let wm_size = RwSignal::new(String::new());
+    let wm_color = RwSignal::new(String::new());
     STATE.with(|s| *s.borrow_mut() = Some((open, mode, value)));
 
     let status = ui.status;
@@ -194,12 +217,39 @@ pub fn Panel(ui: Ui) -> impl IntoView {
             "watermark" => "watermark",
             _ => "editHeader",
         };
+        // Watermark + at least one named look field: the JSON spec (`{text, font?, size?,
+        // color?}`) — the plain-text contract stays for a bare text watermark.
+        let value_out = if m == "watermark" {
+            let font = wm_font.get().trim().to_string();
+            let size = wm_size.get().trim().to_string();
+            let color = wm_color.get().trim().to_string();
+            if font.is_empty() && size.is_empty() && color.is_empty() {
+                value.get()
+            } else {
+                let mut spec = serde_json::json!({ "text": value.get() });
+                if !font.is_empty() {
+                    spec["font"] = serde_json::json!(font);
+                }
+                if !size.is_empty() {
+                    match size.parse::<f32>() {
+                        Ok(pt) if pt > 0.0 => spec["size"] = serde_json::json!(pt),
+                        _ => spec["size"] = serde_json::json!(size),
+                    }
+                }
+                if !color.is_empty() {
+                    spec["color"] = serde_json::json!(color);
+                }
+                spec.to_string()
+            }
+        } else {
+            value.get()
+        };
         status.set(
             match exec(
                 &Cmd {
                     id: "",
                     command,
-                    value: Some(value.get()),
+                    value: Some(value_out),
                 },
                 &ui,
             ) {
@@ -282,6 +332,23 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                     on:input=on_input on:keydown=on_keydown/>
                 <button class="hd-btn" id="headers-apply" on:click=move |_| submit()>"Apply"</button>
             </div>
+            <Show when=move || mode.get() == "watermark">
+                <div class="hd-row hd-look">
+                    <input id="watermark-font" class="hd-input" placeholder="Font (e.g. Arial)"
+                        title="The watermark run's face — empty keeps Word's watermark look"
+                        prop:value=move || wm_font.get()
+                        on:input=move |e: web_sys::Event| wm_font.set(event_target_value(&e))/>
+                    <input id="watermark-size" class="hd-input hd-num" type="number" step="1" min="8"
+                        placeholder="Size (pt)"
+                        title="The watermark's size in points — empty keeps the 72 pt watermark"
+                        prop:value=move || wm_size.get()
+                        on:input=move |e: web_sys::Event| wm_size.set(event_target_value(&e))/>
+                    <input id="watermark-color" class="hd-input hd-num" placeholder="Colour (hex)"
+                        title="The watermark run's colour as hex (e.g. C0C0C0) — empty keeps the silver"
+                        prop:value=move || wm_color.get()
+                        on:input=move |e: web_sys::Event| wm_color.set(event_target_value(&e))/>
+                </div>
+            </Show>
             <p class="hd-note">{move || match mode.get() {
                 "footer" => "The text becomes the footer (word/footer1.xml).".to_string(),
                 "watermark" => "Large grey text in the header — behind every page.".to_string(),
