@@ -33,6 +33,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
     assert_eq!(
         commands,
         [
+            "undo",
+            "redo",
             "cut",
             "copy",
             "paste",
@@ -60,6 +62,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
     assert_eq!(
         labels,
         [
+            "Undo",
+            "Redo",
             "Cut",
             "Copy",
             "Paste",
@@ -84,13 +88,14 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "AI",
         ]
     );
-    // OO's separators: after the clipboard and paragraph blocks, between the tail rows.
+    // OO's separators: after the undo/redo pair, the clipboard and paragraph blocks, between
+    // the tail rows.
     assert_eq!(
         shape,
         [
-            "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd",
-            "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep", "cmd", "sep", "cmd",
-            "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd",
+            "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep",
+            "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep",
+            "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd",
         ]
     );
 }
@@ -119,6 +124,10 @@ fn every_item_dispatches_to_an_answer() {
                 || crate::ribbon::ops::revisions::OWNED.contains(&c)
                 || crate::ribbon::ops::fields::OWNED.contains(&c)
                 || crate::ribbon::ops::headers::OWNED.contains(&c)
+                // The ENGINE's own undo/redo ops (X1-WIRE) — `Doc::exec` answers them, the
+                // same arm `dispatch`'s fallthrough rides.
+                || c == "undo"
+                || c == "redo"
                 || crate::ribbon::commands::structure_op_for_command(c).is_some()
                 || crate::ribbon::commands::command_to_format(c, None).is_some()
                 || reason(c).is_some(),
@@ -413,11 +422,54 @@ fn the_object_rows_act_or_refuse_honestly_on_a_selected_chart() {
     }
 }
 
+/// X1-WIRE — the Undo / Redo rows dispatch the ENGINE's own undo/redo ops (`Doc::exec`'s
+/// arm — the one `dispatch`'s fallthrough rides, modules first, engine second): the menu's
+/// Undo reverts a recorded mutation byte-identically and Redo re-applies it — Ctrl+Z /
+/// Ctrl+Y's ops, never a menu-local second handler.
+#[test]
+fn undo_redo_rows_revert_and_reapply_through_the_engine() {
+    let d = Box::leak(Box::new(
+        Doc::open(crate::BLANK_DOCX).expect("open the blank document"),
+    ));
+    d.layout().expect("layout");
+    let baseline = d.model().expect("model");
+
+    // One recorded mutation (insert_text pushes exactly one history entry).
+    d.insert_text("alpha bravo").expect("insert");
+    let inserted = d.model().expect("model");
+    assert_ne!(inserted, baseline, "the seed mutation must land");
+
+    // The rows carry the ENGINE's names — no menu-local alias a module would have to own.
+    let undo = cmd_of(ctx2_row(ITEMS, "undo", None)).expect("the Undo row's cmd");
+    let redo = cmd_of(ctx2_row(ITEMS, "redo", None)).expect("the Redo row's cmd");
+    assert_eq!(undo.command, "undo");
+    assert_eq!(redo.command, "redo");
+
+    d.exec(&undo, &Default::default())
+        .expect("undo ok")
+        .expect("undo is an engine op");
+    assert_eq!(
+        d.model().expect("model"),
+        baseline,
+        "menu undo reverts the mutation"
+    );
+
+    d.exec(&redo, &Default::default())
+        .expect("redo ok")
+        .expect("redo is an engine op");
+    assert_eq!(
+        d.model().expect("model"),
+        inserted,
+        "menu redo re-applies the mutation"
+    );
+}
+
 /// Geometry: OO's 210px popup; the height estimate covers every row and separator.
+/// X1-WIRE: the text menu carries the Undo / Redo pair — 24 rows, 11 separators.
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    assert!((menu_height() - (22.0 * 26.0 + 10.0 * 9.0 + 8.0)).abs() < 1e-9);
+    assert!((menu_height() - (24.0 * 26.0 + 11.0 * 9.0 + 8.0)).abs() < 1e-9);
     assert!((menu_height_of(ITEMS) - menu_height()).abs() < 1e-9);
 }
 
