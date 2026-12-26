@@ -148,8 +148,23 @@ pub fn toggle_on(pressed: &Pressed, value: &str) -> bool {
 
 /// The OO text-doc menu, item for item in OO order with OO's group separators, plus the
 /// X-CTX-WIRE rows (the align trio after the paragraph block it belongs to; the z-order pair
-/// as its own object group, as OO's picture menu groups them).
+/// as its own object group, as OO's picture menu groups them) — and the X1-WIRE Undo / Redo
+/// pair leading the menu (the census's `textUndo` / `textRedo` rows, the ENGINE's own
+/// undo/redo ops through `dispatch`'s engine arm — the History pane's Ctrl+Z / Ctrl+Y twins).
 pub const ITEMS: &[CtxItem] = &[
+    // X1-WIRE: OO's Undo / Redo — the engine's whole-body undo steps (`wo_renderer_wasm`
+    // `undo` / `redo`, one step per call), exactly what Ctrl+Z / Ctrl+Y run. `dispatch`'s
+    // engine arm answers them (modules first, engine second), so a row can never drift into
+    // a fake ok.
+    CtxItem::Cmd {
+        label: "Undo",
+        command: "undo",
+    },
+    CtxItem::Cmd {
+        label: "Redo",
+        command: "redo",
+    },
+    CtxItem::Sep,
     CtxItem::Cmd {
         label: "Cut",
         command: "cut",
