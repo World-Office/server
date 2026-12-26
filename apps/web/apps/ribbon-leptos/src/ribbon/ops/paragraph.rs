@@ -291,6 +291,16 @@ fn prefill(ui: &Ui) {
     if let Some(s) = KEEP_NEXT.with(Cell::get) {
         s.set(flag("keep_next"));
     }
+    // X4-WIRE: the Tabs page — the caret paragraph's own stops seed the session list
+    // (the model's tab_stops, serde of `TabStop`).
+    if let Some(list) = TABS.with(Cell::get) {
+        let stops = p
+            .get("tab_stops")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        list.set(stops);
+    }
 }
 
 /// The composed paragraph-format JSON the OK applies — model values, cm → twips through

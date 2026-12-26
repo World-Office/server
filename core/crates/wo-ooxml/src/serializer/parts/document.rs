@@ -490,7 +490,8 @@ impl OoxmlSerializer {
                 || para.properties.num_id.is_some()
                 || para.properties.shading.is_some()
                 || para.properties.borders.is_some()
-                || para.properties.paragraph_mark_revision.is_some();
+                || para.properties.paragraph_mark_revision.is_some()
+                || !para.properties.tab_stops.is_empty();
 
             if has_props {
                 xml.push_str("<w:pPr>");
@@ -610,6 +611,26 @@ impl OoxmlSerializer {
                 }
                 if para.properties.contextual_spacing {
                     xml.push_str("<w:contextualSpacing/>");
+                }
+                // The paragraph's tab stops (X4-WIRE — the Paragraph dialog's Tabs page):
+                // `w:tabs` > `w:tab @w:val/@w:pos/@w:leader`, the parser's own shape.
+                if !para.properties.tab_stops.is_empty() {
+                    xml.push_str("<w:tabs>");
+                    for tab in &para.properties.tab_stops {
+                        let kind = match tab.kind {
+                            TabStopKind::Left => "left",
+                            TabStopKind::Center => "center",
+                            TabStopKind::Right => "right",
+                            TabStopKind::Decimal => "decimal",
+                            TabStopKind::Bar => "bar",
+                        };
+                        xml.push_str(&format!("<w:tab w:val=\"{kind}\" w:pos=\"{}\"", tab.pos));
+                        if let Some(leader) = &tab.leader {
+                            xml.push_str(&format!(" w:leader=\"{}\"", escape_xml(leader)));
+                        }
+                        xml.push_str("/>");
+                    }
+                    xml.push_str("</w:tabs>");
                 }
                 if para.properties.page_break_before {
                     xml.push_str("<w:pageBreakBefore/>");

@@ -1457,7 +1457,9 @@ fn pt_to_twips(pt: f32) -> i32 {
 
 /// A geometry record as the probe/dialog JSON: points, rounded to 2 decimals (f64 math —
 /// an f32's 85.05 is 85.050003…, and the JSON a probe parses should not carry that).
-fn page_geometry_json(g: &PageGeometry) -> Result<String, String> {
+/// `gutter` (pt) and `paperSrc` come from the document's own `sectPr` — the record does
+/// not carry them, the persist does (a re-opened file reports what it stores).
+fn page_geometry_json(g: &PageGeometry, gutter_tw: i32, paper_src: i32) -> Result<String, String> {
     let r2 = |v: f32| ((v as f64) * 100.0).round() / 100.0;
     serde_json::to_string(&serde_json::json!({
         "w": r2(g.w),
@@ -1466,6 +1468,8 @@ fn page_geometry_json(g: &PageGeometry) -> Result<String, String> {
         "b": r2(g.b),
         "l": r2(g.l),
         "r": r2(g.r),
+        "gutter": ((gutter_tw as f64) / 20.0 * 100.0).round() / 100.0,
+        "paperSrc": paper_src,
         "orient": if g.is_landscape() { "landscape" } else { "portrait" },
     }))
     .map_err(|e| e.to_string())
@@ -1492,8 +1496,10 @@ pub fn set_page_geometry(
         .unwrap()
         .insert(doc_handle, g);
     // Persist into the stored document's sectPr (the hf-refs surgery's string-level
-    // sibling, wo-ooxml `DocxBody::set_page_geometry_tw`).
+    // sibling, wo-ooxml `DocxBody::set_page_geometry_tw`). The section's own gutter
+    // and paper source ride along — this op never touches them.
     let mut body = extract_body(doc_handle)?;
+    let prev = body.page_geometry_tw();
     body.set_page_geometry_tw(&SectPrGeometry {
         w: pt_to_twips(w),
         h: pt_to_twips(h),
@@ -1501,8 +1507,32 @@ pub fn set_page_geometry(
         bottom: pt_to_twips(b),
         left: pt_to_twips(l),
         right: pt_to_twips(r),
+        gutter: prev.map(|g| g.gutter).unwrap_or(0),
+        paper_src: prev.map(|g| g.paper_src).unwrap_or(0),
         ..SectPrGeometry::default()
     });
+    store_body(doc_handle, body)
+}
+
+/// Apply the binding gutter (points) of the handle's page setup — the Margins
+/// dialog's Gutter field. The current geometry is kept and the gutter persists into
+/// the document's `sectPr` (`w:pgMar/@w:gutter`), so a save/reload keeps it.
+#[wasm_bindgen]
+pub fn set_page_gutter(doc_handle: u32, gutter_pt: f32) -> Result<(), String> {
+    let mut body = extract_body(doc_handle)?;
+    body.set_page_gutter_tw(pt_to_twips(gutter_pt));
+    store_body(doc_handle, body)
+}
+
+/// Apply the paper source (`w:paperSrc/@w:val` — the printer tray/bin id, 0 = the
+/// default tray Word omits the element for) — the Page-size dialog's Paper-source
+/// field. Persists into the document's `sectPr` like the rest of the page setup.
+#[wasm_bindgen]
+pub fn set_paper_source(doc_handle: u32, paper_src: i32) -> Result<(), String> {
+    let mut body = extract_body(doc_handle)?;
+    let mut g = body.page_geometry_tw().unwrap_or_default();
+    g.paper_src = paper_src;
+    body.set_page_geometry_tw(&g);
     store_body(doc_handle, body)
 }
 
@@ -1521,27 +1551,40 @@ pub fn set_page_geometry_for_size(
     set_page_geometry(doc_handle, w, h, margin_pt, margin_pt, margin_pt, margin_pt)
 }
 
-/// The handle's page geometry as JSON (`{w,h,t,b,l,r,orient}`, points): the applied
-/// record when one exists, else what the document's own `sectPr` carries (a re-opened
-/// file reports its persisted page setup). An error names the absence honestly.
+/// The handle's page geometry as JSON (`{w,h,t,b,l,r,gutter,paperSrc,orient}`, points) —
+/// the applied record when one exists, else what the document's own `sectPr` carries (a
+/// re-opened file reports its persisted page setup). `gutter`/`paperSrc` always read the
+/// sectPr (the record does not carry them; the persist does). An error names the absence
+/// honestly.
 #[wasm_bindgen]
 pub fn get_page_geometry(doc_handle: u32) -> Result<String, String> {
+    // The sectPr is the truth for the two section extras (the dialogs' gutter /
+    // paper-source prefills) — read it whenever the body opens; best-effort, since a
+    // geometry record may exist before any persist (the legacy-tuple fallback).
+    let sect = extract_body(doc_handle)
+        .ok()
+        .and_then(|b| b.page_geometry_tw());
+    let (gutter_tw, paper_src) = match sect {
+        Some(g) => (g.gutter, g.paper_src),
+        None => (0, 0),
+    };
     if let Some(g) = geometry_of(doc_handle) {
-        return page_geometry_json(&g);
+        return page_geometry_json(&g, gutter_tw, paper_src);
     }
-    let body = extract_body(doc_handle)?;
-    let g = body
-        .page_geometry_tw()
-        .ok_or_else(|| format!("no page geometry for document handle {doc_handle}"))?;
+    let g = sect.ok_or_else(|| format!("no page geometry for document handle {doc_handle}"))?;
     let tw = |v: i32| v as f32 / 20.0;
-    page_geometry_json(&PageGeometry {
-        w: tw(g.w),
-        h: tw(g.h),
-        t: tw(g.top),
-        b: tw(g.bottom),
-        l: tw(g.left),
-        r: tw(g.right),
-    })
+    page_geometry_json(
+        &PageGeometry {
+            w: tw(g.w),
+            h: tw(g.h),
+            t: tw(g.top),
+            b: tw(g.bottom),
+            l: tw(g.left),
+            r: tw(g.right),
+        },
+        g.gutter,
+        g.paper_src,
+    )
 }
 
 /// The document's column setup (DD-COLUMNS) as JSON `{num, space, sep, width}`, twips —
@@ -4347,7 +4390,7 @@ pub(crate) fn apply_run_formatting(run: &mut DocxRun, format: &serde_json::Value
 /// Apply paragraph-level formatting based on the format JSON.
 /// Returns true if paragraph-level formatting keys are present.
 pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_json::Value) -> bool {
-    const PARA_FMT_KEYS: [&str; 17] = [
+    const PARA_FMT_KEYS: [&str; 18] = [
         "align",
         "heading",
         "lineSpacing",
@@ -4369,6 +4412,9 @@ pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_jso
         "widowControl",
         "contextualSpacing",
         "pageBreakBefore",
+        // X4-WIRE: the Paragraph dialog's Tabs page — the model's own tab stops
+        // ([{pos, kind, leader}], twips), replacing the paragraph's list wholesale.
+        "tabs",
     ];
 
     let has_para_fmt = PARA_FMT_KEYS.iter().any(|k| format.get(*k).is_some());
@@ -4440,6 +4486,29 @@ pub(crate) fn apply_para_formatting(para: &mut DocxParagraph, format: &serde_jso
     }
     if let Some(v) = format.get("pageBreakBefore").and_then(|v| v.as_bool()) {
         para.properties.page_break_before = v;
+    }
+    // X4-WIRE: the Paragraph dialog's Tabs page — `tabs: [{pos, kind, leader}]` (twips)
+    // replaces the paragraph's list wholesale; an empty array clears every stop.
+    if let Some(tabs) = format.get("tabs").and_then(|v| v.as_array()) {
+        use wo_ooxml::model::{TabStop, TabStopKind};
+        para.properties.tab_stops = tabs
+            .iter()
+            .filter_map(|t| {
+                let pos = t.get("pos")?.as_i64()? as i32;
+                let kind = match t.get("kind").and_then(|v| v.as_str()).unwrap_or("left") {
+                    "center" => TabStopKind::Center,
+                    "right" => TabStopKind::Right,
+                    "decimal" => TabStopKind::Decimal,
+                    "bar" => TabStopKind::Bar,
+                    _ => TabStopKind::Left,
+                };
+                let leader = t
+                    .get("leader")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                Some(TabStop { pos, kind, leader })
+            })
+            .collect();
     }
     // Paragraph shading: `w:shd w:fill`, a hex colour with or without `#`, stored uppercase
     // without `#`; `none` removes it.

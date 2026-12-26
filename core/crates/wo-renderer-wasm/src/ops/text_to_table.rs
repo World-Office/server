@@ -5,7 +5,8 @@
 //! The op replaces the body paragraphs touched by the selection (a bare caret = its
 //! paragraph, Word's rule — OO disables its menu item without selected text, the ribbon
 //! has no disabled button) with ONE `w:tbl` built from their text. `value` is the host's
-//! JSON `{separator, custom?, columns, autofit, width_twips?}`:
+//! JSON `{separator, custom?, columns, autofit, width_twips?, heading_rows?}`
+//! (`heading_rows: true` marks the FIRST row `w:tblHeader` — the model's `is_header`):
 //! * `separator: "paragraphs"` — every paragraph is one cell; `columns: N` distributes them
 //!   row by row (N paragraphs per row, the last row padded), Word's "Separate text at:
 //!   Paragraphs" + "Number of columns";
@@ -77,6 +78,10 @@ pub(crate) struct Spec {
     pub autofit: Autofit,
     /// "Fixed column width" in twips; `None` = "Auto".
     pub width_twips: Option<i32>,
+    /// OO's "Heading rows" checkbox: the FIRST row becomes `w:tblHeader` (the model's
+    /// `DocxTableRow::is_header` — repeat-on-every-page furniture, the parser and the
+    /// serializer both carry it).
+    pub heading_rows: bool,
 }
 
 /// Parse the host's value. A malformed value refuses honestly and touches nothing.
@@ -138,6 +143,7 @@ pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
         columns,
         autofit,
         width_twips,
+        heading_rows: v.get("heading_rows").and_then(|h| h.as_bool()).unwrap_or(false),
     })
 }
 
@@ -438,7 +444,7 @@ fn convert(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                     })
                     .collect(),
                 height: None,
-                is_header: false,
+                is_header: spec.heading_rows,
             })
             .collect(),
         properties,
@@ -596,8 +602,13 @@ mod tests {
                 columns: Some(3),
                 autofit: Autofit::Fixed,
                 width_twips: None,
+                heading_rows: false,
             }
         );
+        assert!(spec(
+            r#"{"separator":"semicolons","heading_rows":true}"#
+        )
+        .heading_rows);
     }
 
     #[test]

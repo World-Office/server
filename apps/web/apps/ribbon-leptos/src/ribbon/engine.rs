@@ -265,6 +265,21 @@ impl Doc {
         wo_renderer_wasm::get_page_geometry(self.0)
     }
 
+    /// The page setup's binding gutter (points) — the Margins dialog's Gutter field
+    /// (X4-WIRE). Persists into the document's `sectPr` (`w:pgMar/@w:gutter`); no layout
+    /// reflow of its own (the gutter is binding furniture, the caller's geometry apply
+    /// already re-laid the pages).
+    pub fn set_page_gutter(&self, gutter_pt: f32) -> Result<(), String> {
+        wo_renderer_wasm::set_page_gutter(self.0, gutter_pt)
+    }
+
+    /// The page setup's paper source (`w:paperSrc/@w:val`, the printer tray/bin id,
+    /// 0 = the default tray) — the Page-size dialog's Paper-source field (X4-WIRE).
+    /// Persists into the document's `sectPr` like the rest of the page setup.
+    pub fn set_paper_source(&self, paper_src: i32) -> Result<(), String> {
+        wo_renderer_wasm::set_paper_source(self.0, paper_src)
+    }
+
     /// The document's column setup (DD-COLUMNS) as JSON `{num,space,sep,width}` (twips,
     /// from its own sectPr — Word's one-column defaults when absent). The Columns
     /// dialog's prefill.

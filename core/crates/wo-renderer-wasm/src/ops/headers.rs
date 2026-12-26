@@ -143,18 +143,66 @@ fn set_sect_flag(flag: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String>
 /// furniture): a large, light-grey paragraph — created when the document has no header, its
 /// watermark paragraph replaced when it already carries one, a fresh paragraph appended next to
 /// any other header content.
+/// The watermark spec the op accepts: the plain text (the old contract) or a JSON
+/// object `{text, font?, size?, color?}` — the fields the Page-decor panel shows for
+/// the watermark (`size` in POINTS; the model's `w:sz` is half-points). Everything
+/// unnamed keeps Word's watermark look (72 pt light grey, no embedded face).
+#[derive(serde::Deserialize, Default)]
+struct WatermarkSpec {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    font: Option<String>,
+    /// Points — the model's half-points are ×2.
+    #[serde(default)]
+    size: Option<f32>,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+impl WatermarkSpec {
+    fn parse(value: &str) -> WatermarkSpec {
+        value
+            .trim()
+            .parse::<serde_json::Value>()
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+}
+
 fn set_watermark(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let text = value.trim();
+    // Plain text (the panel's old contract) or the JSON spec — a non-object parses as
+    // an empty spec, so the text falls back to the raw string either way.
+    let spec = WatermarkSpec::parse(value);
+    let text = if spec.text.is_empty() {
+        value.trim().to_string()
+    } else {
+        spec.text.trim().to_string()
+    };
     if text.is_empty() {
         return Err("type the watermark text".into());
     }
+    let normalized_color = spec
+        .color
+        .as_deref()
+        .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
+        .filter(|c| !c.is_empty());
     let run = || DocxRun {
-        text: text.to_string(),
-        color: Some(WATERMARK_COLOR.into()),
-        font_size: Some(WATERMARK_SIZE),
+        text: text.clone(),
+        color: Some(
+            normalized_color
+                .clone()
+                .unwrap_or_else(|| WATERMARK_COLOR.into()),
+        ),
+        font: spec.font.clone().filter(|f| !f.is_empty()),
+        font_size: Some(spec.size.map(|pt| (pt * 2.0).round() as u32).filter(|&hp| hp > 0).unwrap_or(WATERMARK_SIZE)),
         ..Default::default()
     };
-    let is_watermark = |r: &DocxRun| r.color.as_deref() == Some(WATERMARK_COLOR);
+    // A previous watermark is recognised by its furniture signature — a LARGE coloured
+    // run in the header (watermarks are 36 pt+; headers run 9–12 pt) — so a re-apply
+    // with a custom colour/size still replaces it instead of stacking a second one.
+    let is_watermark = |r: &DocxRun| r.color.is_some() && r.font_size.map_or(false, |hp| hp >= 72);
     let hf = ctx.body.header.get_or_insert_with(HeaderFooter::new);
     for block in &mut hf.blocks {
         if let DocxBlock::Paragraph(para) = block {
