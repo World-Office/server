@@ -1535,13 +1535,21 @@ impl DocxBody {
             r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="{}"/>"#,
             g.top, g.right, g.bottom, g.left, g.header, g.footer, g.gutter
         );
+        // `w:paperSrc` sits between `w:pgMar` and `w:cols` in CT_SectPr's sequence;
+        // Word omits it for the default tray (0), so 0 strips it (the canonical form).
+        let paper_src = if g.paper_src > 0 {
+            format!(r#"<w:paperSrc w:val="{}"/>"#, g.paper_src)
+        } else {
+            String::new()
+        };
         let raw = self
             .raw_sect_pr
             .clone()
             .unwrap_or_else(|| "<w:sectPr></w:sectPr>".to_string());
         // Both elements are empty (`<w:pgSz …/>` — Word never gives them children).
         let stripped = remove_sect_element(&remove_sect_element(&raw, "pgSz"), "pgMar");
-        let children = format!("{pg_sz}{pg_mar}");
+        let stripped = remove_sect_element(&stripped, "paperSrc");
+        let children = format!("{pg_sz}{pg_mar}{paper_src}");
         let next = match stripped.find("<w:cols") {
             // Schema order: pgSz/pgMar sit between pgNumType/paperSrc and cols.
             Some(at) => format!("{}{}{}", &stripped[..at], children, &stripped[at..]),
@@ -1556,6 +1564,16 @@ impl DocxBody {
             },
         };
         self.raw_sect_pr = Some(next);
+    }
+
+    /// Write just the binding gutter INTO the raw `sectPr`: the current geometry is
+    /// re-applied with the new `w:pgMar/@w:gutter` (the string-level surgery of
+    /// [`Self::set_page_geometry_tw`], so it survives save/reload the same way). A
+    /// section with no stated geometry takes Word's defaults plus the gutter.
+    pub fn set_page_gutter_tw(&mut self, gutter: i32) {
+        let mut g = self.page_geometry_tw().unwrap_or_default();
+        g.gutter = gutter;
+        self.set_page_geometry_tw(&g);
     }
 
     /// Whether the body's `sectPr` states its page setup the way a complete one does: a
@@ -1641,6 +1659,10 @@ pub struct SectPrGeometry {
     pub footer: i32,
     /// `w:pgMar/@w:gutter` (0 when absent).
     pub gutter: i32,
+    /// `w:paperSrc/@w:val` — the printer paper-tray/bin id (0 = the default tray,
+    /// Word's spelling when the element is absent). The page-size dialog's
+    /// paper-source field persists here.
+    pub paper_src: i32,
 }
 
 impl Default for SectPrGeometry {
@@ -1656,6 +1678,7 @@ impl Default for SectPrGeometry {
             header: 720,
             footer: 720,
             gutter: 0,
+            paper_src: 0,
         }
     }
 }
@@ -1862,6 +1885,18 @@ fn parse_sect_geometry(raw: &str) -> Option<SectPrGeometry> {
                 .map(|v| v.round() as i32)
         })
     };
+    // `w:paperSrc` is its own element (a sibling of pgSz/pgMar), absent for the
+    // default tray — the dialog's prefill reads 0 then.
+    let paper_src = root
+        .descendants()
+        .find(|n| n.tag_name().name() == "paperSrc" && n.tag_name().namespace().is_some())
+        .and_then(|n| {
+            n.attributes()
+                .find(|a| a.name() == "val")
+                .and_then(|a| a.value().trim().parse::<f32>().ok())
+                .map(|v| v.round() as i32)
+        })
+        .unwrap_or(0);
     Some(SectPrGeometry {
         w: tw(&pg_sz, "w")?,
         h: tw(&pg_sz, "h")?,
@@ -1872,6 +1907,7 @@ fn parse_sect_geometry(raw: &str) -> Option<SectPrGeometry> {
         header: mar("header").unwrap_or(def.header),
         footer: mar("footer").unwrap_or(def.footer),
         gutter: mar("gutter").unwrap_or(def.gutter),
+        paper_src,
     })
 }
 

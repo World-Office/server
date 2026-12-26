@@ -21,9 +21,11 @@
 //! Each OK composes ONE full geometry record (page w/h + the four margins, points) and applies
 //! it through [`Doc::set_page_geometry`] — the engine keeps it per handle (every layout
 //! prefers it), persists it into the document's `sectPr` (save/reload keeps it), and
-//! [`PAGE_SETUPS` in `engine`] is re-derived so the legacy tuple stays in sync. Fields the
-//! engine cannot honour (mirror margins, gutter, the OO validation warnings) are DECLERATED
-//! deferred in the contract golden, never shown dead.
+//! [`PAGE_SETUPS` in `engine`] is re-derived so the legacy tuple stays in sync. The
+//! Gutter field (X4-WIRE) persists through [`Doc::set_page_gutter`], the Size dialog's
+//! Paper source through [`Doc::set_paper_source`] (`w:paperSrc`). Fields the engine
+//! cannot honour (mirror margins, the OO validation warnings) are DECLERATED deferred
+//! in the contract golden, never shown dead.
 //!
 //! A choice made in the panel applies through the same [`exec_change`] path `exec` uses, so
 //! ribbon and panel cannot drift apart.
@@ -65,6 +67,18 @@ pub const SIZES: &[&str] = &[
 
 /// Orientations the engine accepts (`page_dimensions_pt`: anything else is portrait).
 pub const ORIENTATIONS: &[&str] = &["portrait", "landscape"];
+
+/// The paper-source trays the Size dialog offers (`w:paperSrc/@w:val` — Word's bin
+/// table; the value is what persists, so nothing outside it is faked). 0 = the default
+/// tray, Word's spelling when the element is absent.
+pub const PAPER_SOURCES: &[(&str, &str)] = &[
+    ("0", "Default tray"),
+    ("1", "Upper tray"),
+    ("2", "Lower tray"),
+    ("3", "Middle tray"),
+    ("4", "Manual feed"),
+    ("5", "Envelope feeder"),
+];
 
 /// Margin presets in inches with their pt (72 pt/in) — the four ONLYOFFICE presets.
 pub const MARGINS: &[(&str, f32)] = &[
@@ -369,6 +383,8 @@ thread_local! {
     static M_MULTIPLE: SigStr = const { Cell::new(None) };
     /// The page dimensions behind the preview (pt, from the open-time geometry).
     static M_PAGE: Cell<Option<RwSignal<(f32, f32)>>> = const { Cell::new(None) };
+    /// The binding gutter in cm (the number inputs' text) — X4-WIRE's named gap.
+    static M_GUTTER: SigStr = const { Cell::new(None) };
 
     // ── the Size dialog ──
     /// Preset: a [`SIZES_PT`] name or "custom".
@@ -376,6 +392,9 @@ thread_local! {
     /// Width/height in cm (the number inputs' text).
     static S_WIDTH: SigStr = const { Cell::new(None) };
     static S_HEIGHT: SigStr = const { Cell::new(None) };
+    /// The paper source (`w:paperSrc` tray/bin id as the option value) — X4-WIRE's
+    /// named gap. "0" = the default tray (Word omits the element).
+    static S_PAPER: SigStr = const { Cell::new(None) };
 }
 
 /// The signal behind a dialog field (created once, by [`Panel`]).
@@ -421,6 +440,17 @@ fn current_geometry(ui: &Ui) -> Option<(f32, f32, f32, f32, f32, f32)> {
     Some((f("w"), f("h"), f("t"), f("b"), f("l"), f("r")))
 }
 
+/// The current geometry's gutter (points) and paper source (`w:paperSrc`), from the same
+/// JSON — the two dialogs' new fields' prefill (X4-WIRE).
+fn current_gutter_paper(ui: &Ui) -> Option<(f32, i32)> {
+    let json: serde_json::Value =
+        serde_json::from_str(&ui.doc().page_geometry().ok()?).ok()?;
+    Some((
+        json["gutter"].as_f64().unwrap_or(0.0) as f32,
+        json["paperSrc"].as_i64().unwrap_or(0) as i32,
+    ))
+}
+
 /// Open the Margins dialog, prefilled from the current geometry.
 fn open_margins_dialog(ui: &Ui) -> Result<String, String> {
     if M_TOP.with(Cell::get).is_none() {
@@ -428,10 +458,12 @@ fn open_margins_dialog(ui: &Ui) -> Result<String, String> {
     }
     let (w, h, t, b, l, r) =
         current_geometry(ui).ok_or("the document has no page geometry")?;
+    let (gutter, _) = current_gutter_paper(ui).unwrap_or((0.0, 0));
     sig(&M_TOP).set(pt_to_cm(t));
     sig(&M_BOTTOM).set(pt_to_cm(b));
     sig(&M_LEFT).set(pt_to_cm(l));
     sig(&M_RIGHT).set(pt_to_cm(r));
+    sig(&M_GUTTER).set(pt_to_cm(gutter));
     sig(&M_ORIENT).set(if w > h { "landscape" } else { "portrait" }.to_string());
     sig(&M_MULTIPLE).set("normal".to_string());
     if let Some(p) = M_PAGE.with(Cell::get) {
@@ -454,6 +486,8 @@ fn open_size_dialog(ui: &Ui) -> Result<String, String> {
         current_geometry(ui).ok_or("the document has no page geometry")?;
     sig(&S_WIDTH).set(pt_to_cm(w));
     sig(&S_HEIGHT).set(pt_to_cm(h));
+    let (_, paper) = current_gutter_paper(ui).unwrap_or((0.0, 0));
+    sig(&S_PAPER).set(paper.to_string());
     let preset = SIZES_PT
         .iter()
         .copied()
@@ -487,6 +521,14 @@ fn margins_ok(ui: &Ui) {
         let b = cm_to_pt(cm_field(&M_BOTTOM)?);
         let l = cm_to_pt(cm_field(&M_LEFT)?);
         let r = cm_to_pt(cm_field(&M_RIGHT)?);
+        // X4-WIRE: the named gutter field — the model slot exists (`w:pgMar/@w:gutter`),
+        // the dialog lacked the widget. Empty = 0 (Word's default, the element dropped).
+        let gutter_cm = sig(&M_GUTTER).get_untracked().trim().to_string();
+        let gutter = if gutter_cm.is_empty() {
+            0.0
+        } else {
+            cm_to_pt(gutter_cm.parse::<f64>().map_err(|_| format!("\"{gutter_cm}\" is not a number"))?)
+        };
         let landscape = sig(&M_ORIENT).get() == "landscape";
         let (pw, ph) = M_PAGE
             .with(Cell::get)
@@ -498,16 +540,18 @@ fn margins_ok(ui: &Ui) {
             (pw.min(ph), pw.max(ph))
         };
         let layout = ui.doc().set_page_geometry(w, h, t, b, l, r)?;
+        ui.doc().set_page_gutter(gutter)?;
         finish_apply(
             ui,
             &layout,
             format!(
-                "marginsDialog ok ({} × {} pt, margins {} {} {} {} cm)",
+                "marginsDialog ok ({} × {} pt, margins {} {} {} {} cm, gutter {} cm)",
                 w, h,
                 cm_field(&M_TOP).unwrap_or(0.0),
                 cm_field(&M_BOTTOM).unwrap_or(0.0),
                 cm_field(&M_LEFT).unwrap_or(0.0),
-                cm_field(&M_RIGHT).unwrap_or(0.0)
+                cm_field(&M_RIGHT).unwrap_or(0.0),
+                if gutter_cm.is_empty() { "0".into() } else { gutter_cm }
             ),
         );
         Ok(())
@@ -541,6 +585,11 @@ fn size_ok(ui: &Ui) {
         let (_, _, t, b, l, r) =
             current_geometry(ui).ok_or("the document has no page geometry")?;
         let layout = ui.doc().set_page_geometry(w, h, t, b, l, r)?;
+        // X4-WIRE: the named paper-source field — the model slot (`w:paperSrc`) added
+        // this campaign; the dialog lacked the widget. "0" = the default tray.
+        let paper = sig(&S_PAPER).get_untracked().trim().to_string();
+        let paper_src: i32 = paper.parse().map_err(|_| format!("\"{paper}\" is not a tray"))?;
+        ui.doc().set_paper_source(paper_src)?;
         finish_apply(ui, &layout, format!("sizeDialog ok ({} × {} pt)", w, h));
         Ok(())
     })();
@@ -631,6 +680,7 @@ fn margins_body(_ui: Ui) -> AnyView {
             {cm_input("margins-right", "Right", &M_RIGHT)}
         </div>
         <div class="dlg-row">
+            {cm_input("margins-gutter", "Gutter", &M_GUTTER)}
             {select_field(
                 "margins-orientation",
                 "Orientation",
@@ -661,6 +711,7 @@ fn size_body(_ui: Ui) -> AnyView {
     let preset = sig(&S_PRESET);
     let width = sig(&S_WIDTH);
     let height = sig(&S_HEIGHT);
+    let paper = sig(&S_PAPER);
     // The presets ARE the engine's paper table (one truth with the panel's buttons) — a
     // hand-written list here would drift from it.
     let preset_options: Vec<(&'static str, &'static str)> = SIZES_PT
@@ -699,6 +750,15 @@ fn size_body(_ui: Ui) -> AnyView {
                 on:input=on_height
             />
         </div>
+        <div class="dlg-row">
+            {select_field(
+                "size-paper-source",
+                "Paper source",
+                paper,
+                &PAPER_SOURCES.iter().copied().collect::<Vec<_>>(),
+                |_| {},
+            )}
+        </div>
     }
     .into_any()
 }
@@ -733,10 +793,12 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     M_RIGHT.set(Some(RwSignal::new(String::new())));
     M_ORIENT.set(Some(RwSignal::new("portrait".to_string())));
     M_MULTIPLE.set(Some(RwSignal::new("normal".to_string())));
+    M_GUTTER.set(Some(RwSignal::new(String::new())));
     M_PAGE.set(Some(RwSignal::new((595.0, 842.0))));
     S_PRESET.set(Some(RwSignal::new("A4".to_string())));
     S_WIDTH.set(Some(RwSignal::new(String::new())));
     S_HEIGHT.set(Some(RwSignal::new(String::new())));
+    S_PAPER.set(Some(RwSignal::new("0".to_string())));
     dialog::register_body(MARGINS_ID, margins_body);
     dialog::register_on_ok(MARGINS_ID, margins_ok);
     dialog::register_body(SIZE_ID, size_body);
@@ -1275,12 +1337,16 @@ mod host_tests {
         S_PRESET.set(Some(RwSignal::new("Letter".to_string())));
         S_WIDTH.set(Some(RwSignal::new(String::new())));
         S_HEIGHT.set(Some(RwSignal::new(String::new())));
+        // X4-WIRE: the dialog's Paper-source field — "2" (the lower tray) persists into
+        // the sectPr beside the preset's page box.
+        S_PAPER.set(Some(RwSignal::new("2".to_string())));
         size_ok(&ui);
         assert_eq!(ui.status.get_untracked(), "sizeDialog ok (612 × 792 pt)");
         assert_eq!(canvas(&ui), vec![(816, 1056)]);
         let g: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
         assert_eq!(g["w"], json!(612.0));
+        assert_eq!(g["paperSrc"], json!(2), "the paper source rode the OK");
         assert_eq!(Doc::from_handle(h).page_setup().size, "Letter");
     }
 
@@ -1296,6 +1362,8 @@ mod host_tests {
         M_ORIENT.set(Some(RwSignal::new("portrait".to_string())));
         M_MULTIPLE.set(Some(RwSignal::new("normal".to_string())));
         M_PAGE.set(Some(RwSignal::new((595.0, 842.0))));
+        // X4-WIRE: the dialog's Gutter field — 1.5 cm (850 twips) persists into the sectPr.
+        M_GUTTER.set(Some(RwSignal::new("1.5".to_string())));
         margins_ok(&ui);
         let g: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::get_page_geometry(h).unwrap()).unwrap();
@@ -1305,6 +1373,7 @@ mod host_tests {
         assert!(near(&g["t"], 56.7), "2 cm → {}", g["t"]);
         assert!(near(&g["l"], 85.04), "3 cm → {}", g["l"]);
         assert!(near(&g["r"], 28.35), "1 cm → {}", g["r"]);
+        assert!(near(&g["gutter"], 42.5), "1.5 cm gutter → {}", g["gutter"]);
         // The layout: the page box keeps A4 (595 pt → 793 px), the left margin is the record's.
         let pages: serde_json::Value =
             serde_json::from_str(&wo_renderer_wasm::relayout(h, "A4", "portrait", 72.0).unwrap())

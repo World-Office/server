@@ -78,10 +78,13 @@ fn apply(ui: &Ui, command: &str, value: &str) -> Result<String, String> {
             // The selection is consumed by the ranged op — read it first.
             let selected = doc.selected_text();
             let layout = doc.structure_value("insert-comment", value)?;
+            // The value is the plain text or the JSON `{text, author}` (the panel's
+            // @-mention/author field) — the status quotes the TEXT either way.
+            let text = comment_text(value);
             (
                 format!(
                     "addComment ok (comment \"{}\" on \"{}\")",
-                    value.trim(),
+                    text.trim(),
                     quote(&selected)
                 ),
                 layout,
@@ -244,6 +247,19 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// The human text of an addComment value — the plain text, or the JSON `{text, author}`
+/// spec's `text` field (the panel composes the spec when an author is named).
+fn comment_text(value: &str) -> String {
+    match value.trim().parse::<serde_json::Value>() {
+        Ok(serde_json::Value::Object(map)) => map
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| value.trim().to_string()),
+        _ => value.trim().to_string(),
+    }
+}
+
 /// The document's threads from the model JSON (`Doc::model()` = `DocxBody`): the catalogue
 /// entries, each with the text between its Start and End markers.
 fn list(model: &str) -> Vec<Thread> {
@@ -358,6 +374,8 @@ padding-top:8px;border-top:1px solid #e0e0e0;font-size:11px;font-weight:600;colo
     let open = RwSignal::new(false);
     let threads = RwSignal::new(Vec::<Thread>::new());
     let value = RwSignal::new(String::new());
+    // X4-WIRE: the author field's text (the @-mention class — who the comment is from).
+    let author = RwSignal::new(String::new());
     STATE.with(|s| *s.borrow_mut() = Some((open, threads)));
 
     let status = ui.status;
@@ -384,8 +402,17 @@ padding-top:8px;border-top:1px solid #e0e0e0;font-size:11px;font-weight:600;colo
         if text.trim().is_empty() {
             return;
         }
+        // X4-WIRE: the @-mention/author field — the census gap "no @-mention/author
+        // assignment field … author is session-derived". A named author rides the op's
+        // JSON contract `{text, author}`; the plain-text contract stays for a bare note.
+        let author = author.get().trim().to_string();
         value.set(String::new());
-        dispatch("addComment", Some(text));
+        let out = if author.is_empty() {
+            text
+        } else {
+            serde_json::json!({ "text": text, "author": author }).to_string()
+        };
+        dispatch("addComment", Some(out));
     };
     let on_input = move |e: web_sys::Event| value.set(event_target_value(&e));
     // Enter in the input submits; Escape closes from wherever the focus is (the ribbon button
@@ -507,6 +534,12 @@ padding-top:8px;border-top:1px solid #e0e0e0;font-size:11px;font-weight:600;colo
                     prop:value=move || value.get()
                     on:input=on_input on:keydown=on_keydown/>
                 <button class="cm-btn" id="comment-add" on:click=move |_| submit()>"Add"</button>
+            </div>
+            <div class="cm-row" style="margin-top:6px">
+                <input id="comment-author" class="cm-input" placeholder="Author (@mention)"
+                    title="Who the comment is from — empty keeps the session identity"
+                    prop:value=move || author.get()
+                    on:input=move |e: web_sys::Event| author.set(event_target_value(&e))/>
             </div>
             <p class="cm-note">"Anchors the comment to the selection; a bare caret has nothing to comment on."</p>
             <div class="cm-list" id="comment-list">

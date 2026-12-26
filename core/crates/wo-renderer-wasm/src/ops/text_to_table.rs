@@ -5,7 +5,8 @@
 //! The op replaces the body paragraphs touched by the selection (a bare caret = its
 //! paragraph, Word's rule — OO disables its menu item without selected text, the ribbon
 //! has no disabled button) with ONE `w:tbl` built from their text. `value` is the host's
-//! JSON `{separator, custom?, columns, autofit, width_twips?}`:
+//! JSON `{separator, custom?, columns, autofit, width_twips?, heading_rows?}`
+//! (`heading_rows: true` marks the FIRST row `w:tblHeader` — the model's `is_header`):
 //! * `separator: "paragraphs"` — every paragraph is one cell; `columns: N` distributes them
 //!   row by row (N paragraphs per row, the last row padded), Word's "Separate text at:
 //!   Paragraphs" + "Number of columns";
@@ -77,6 +78,10 @@ pub(crate) struct Spec {
     pub autofit: Autofit,
     /// "Fixed column width" in twips; `None` = "Auto".
     pub width_twips: Option<i32>,
+    /// OO's "Heading rows" checkbox: the FIRST row becomes `w:tblHeader` (the model's
+    /// `DocxTableRow::is_header` — repeat-on-every-page furniture, the parser and the
+    /// serializer both carry it).
+    pub heading_rows: bool,
 }
 
 /// Parse the host's value. A malformed value refuses honestly and touches nothing.
@@ -138,6 +143,7 @@ pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
         columns,
         autofit,
         width_twips,
+        heading_rows: v.get("heading_rows").and_then(|h| h.as_bool()).unwrap_or(false),
     })
 }
 
@@ -422,10 +428,13 @@ fn convert(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     let rows = cell_rows(paras, &spec);
     let cols = rows[0].len();
     let (properties, raw_tbl_grid, cell_width) = width_facts(&spec, cols);
+    // `heading_rows` is OO's "Heading rows": the FIRST row becomes `w:tblHeader`
+    // (repeat-on-every-page furniture) — not every row.
     let table = DocxTable {
         rows: rows
             .into_iter()
-            .map(|row| DocxTableRow {
+            .enumerate()
+            .map(|(ri, row)| DocxTableRow {
                 cells: row
                     .into_iter()
                     .map(|paragraphs| DocxTableCell {
@@ -438,7 +447,7 @@ fn convert(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                     })
                     .collect(),
                 height: None,
-                is_header: false,
+                is_header: spec.heading_rows && ri == 0,
             })
             .collect(),
         properties,
@@ -596,8 +605,110 @@ mod tests {
                 columns: Some(3),
                 autofit: Autofit::Fixed,
                 width_twips: None,
+                heading_rows: false,
             }
         );
+        assert!(spec(
+            r#"{"separator":"semicolons","heading_rows":true}"#
+        )
+        .heading_rows);
+    }
+
+    /// X4-WIRE: OO's "Heading rows" checkbox — the FIRST row becomes `w:tblHeader`
+    /// (repeat-on-every-page furniture); the later rows never do.
+    #[test]
+    fn heading_rows_marks_only_the_first_row() {
+        use wo_ooxml::model::{DocxBody, DocxBlock};
+        use crate::CursorPos;
+        let body = Box::leak(Box::new(DocxBody {
+            blocks: ["a;b", "c;d", "e;f"]
+                .into_iter()
+                .map(|t| {
+                    DocxBlock::Paragraph(DocxParagraph {
+                        runs: vec![DocxRun {
+                            text: t.to_string(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        }));
+        let at = |char_idx| CursorPos {
+            para: 0,
+            char_idx,
+            ..Default::default()
+        };
+        let mut ctx = OpCtx {
+            doc_handle: u32::MAX,
+            body,
+            cursor: at(0),
+            ranged: Some(at(0)),
+        };
+        // a 3-paragraph selection (the caret at 0 through the last) converts all three.
+        ctx.ranged = Some(CursorPos {
+            para: 2,
+            char_idx: 0,
+            ..Default::default()
+        });
+        apply(
+            "convert-text-to-table",
+            r#"{"separator":"semicolons","columns":2,"heading_rows":true}"#,
+            &mut ctx,
+        )
+        .expect("convert");
+        let table = match &body.blocks[0] {
+            DocxBlock::Table(t) => t,
+            other => panic!("the paragraphs became a table, got {:?}", std::mem::discriminant(other)),
+        };
+        assert_eq!(table.rows.len(), 3);
+        assert!(table.rows[0].is_header, "the FIRST row is the heading row");
+        assert!(
+            !table.rows[1].is_header && !table.rows[2].is_header,
+            "heading rows never mark the body rows"
+        );
+        // Off (the default), no row is a heading row — the old shape.
+        let body2 = Box::leak(Box::new(DocxBody {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "a;b".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "c;d".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }));
+        let mut ctx2 = OpCtx {
+            doc_handle: u32::MAX,
+            body: body2,
+            cursor: at(0),
+            ranged: Some(CursorPos {
+                para: 1,
+                char_idx: 0,
+                ..Default::default()
+            }),
+        };
+        apply(
+            "convert-text-to-table",
+            r#"{"separator":"semicolons","columns":2}"#,
+            &mut ctx2,
+        )
+        .expect("convert");
+        let table2 = match &body2.blocks[0] {
+            DocxBlock::Table(t) => t,
+            _ => panic!("the paragraphs became a table"),
+        };
+        assert!(table2.rows.iter().all(|r| !r.is_header));
     }
 
     #[test]

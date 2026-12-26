@@ -40,7 +40,27 @@ pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
 /// the range boundaries (a run splits where a boundary falls inside it, as for bookmarks) and
 /// the catalogue entry. The selection must be real — a bare caret has nothing to comment on.
 fn insert_comment(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
-    let text = value.trim();
+    // The value is the plain text (the old contract) or a JSON object
+    // `{text, author?}` — the panel's Author field (@-mention class). An author
+    // not given keeps the session identity (`AUTHOR`).
+    let (text, author) = match value.trim().parse::<serde_json::Value>() {
+        Ok(serde_json::Value::Object(map)) => {
+            let text = map
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let author = map
+                .get("author")
+                .and_then(|a| a.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            (text, author)
+        }
+        _ => (value.trim().to_string(), None),
+    };
     if text.is_empty() {
         return Err("type the comment text".into());
     }
@@ -62,9 +82,9 @@ fn insert_comment(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
         .push((id.clone(), "reference".into()));
     ctx.body.comments.push(Comment {
         id,
-        author: AUTHOR.into(),
+        author: author.unwrap_or_else(|| AUTHOR.into()),
         date: now_iso(),
-        text: text.into(),
+        text,
         resolved: false,
         parent_id: None,
     });
@@ -265,7 +285,7 @@ mod comments_tests {
         Box::leak(Box::new(DocxBody {
             blocks: vec![DocxBlock::Paragraph(DocxParagraph {
                 runs: vec![DocxRun {
-                    text: text.into(),
+                    text: text.to_string(),
                     ..Default::default()
                 }],
                 ..Default::default()

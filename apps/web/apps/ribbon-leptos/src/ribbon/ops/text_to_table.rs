@@ -28,6 +28,7 @@ use crate::ribbon::control::Cmd;
 use crate::ribbon::dialog::{self, cm_to_twips};
 use leptos::prelude::*;
 use std::cell::RefCell;
+use wasm_bindgen::JsCast;
 use web_sys::Event;
 
 /// The command names this module answers (the `Some` cases of [`exec`]).
@@ -60,6 +61,9 @@ thread_local! {
     static ROWS: RefCell<Option<RwSignal<u32>>> = const { RefCell::new(None) };
     static AUTOFIT: RefCell<Option<SigStr>> = const { RefCell::new(None) };
     static WIDTH: RefCell<Option<SigStr>> = const { RefCell::new(None) };
+    /// X4-WIRE: OO's "Heading rows" checkbox — the FIRST row becomes `w:tblHeader`
+    /// (the model's `DocxTableRow::is_header`, repeat-on-every-page furniture).
+    static HEADING: RefCell<Option<RwSignal<bool>>> = const { RefCell::new(None) };
     static NOTE: RefCell<Option<SigStr>> = const { RefCell::new(None) };
 }
 
@@ -160,8 +164,18 @@ fn shape(ui: &Ui, json: &str) -> Result<Shape, String> {
 /// detected count); the custom character is required for `other`; a width applies to the
 /// `fixed` autofit only (an empty field is OO's "Auto"). `autofit: contents` composes
 /// fine — the ENGINE refuses it on OK, with its own reason.
-pub fn compose(sep: &str, custom: &str, columns: &str, autofit: &str, width_cm: &str) -> Result<String, String> {
+pub fn compose(
+    sep: &str,
+    custom: &str,
+    columns: &str,
+    autofit: &str,
+    width_cm: &str,
+    heading: bool,
+) -> Result<String, String> {
     let mut json = serde_json::json!({ "separator": sep, "autofit": autofit });
+    if heading {
+        json["heading_rows"] = serde_json::json!(true);
+    }
     if sep == "other" {
         let c = custom.trim();
         if c.is_empty() {
@@ -205,6 +219,7 @@ fn compose_now() -> Result<String, String> {
         &sig(&COLUMNS).get_untracked(),
         &sig(&AUTOFIT).get_untracked(),
         &sig(&WIDTH).get_untracked(),
+        HEADING.with(|c| c.borrow().map(|s| s.get_untracked()).unwrap_or(false)),
     )
 }
 
@@ -311,6 +326,9 @@ fn text_to_table_body(ui: Ui) -> AnyView {
     let rows = rows_sig();
     let autofit = sig(&AUTOFIT);
     let width = sig(&WIDTH);
+    let heading = HEADING
+        .with(|c| c.borrow().clone())
+        .expect("text-to-table signals created by Panel");
     let note = sig(&NOTE);
     let ui_c = ui;
     let ui_a = ui;
@@ -369,6 +387,20 @@ fn text_to_table_body(ui: Ui) -> AnyView {
             </div>
         </div>
         <div class="dlg-row">
+            <input type="checkbox" id="text-to-table-heading"
+                title="Mark the FIRST row as a heading row (w:tblHeader — repeats on every page)"
+                    prop:checked=move || heading.get()
+                on:change=move |e: Event| {
+                    let checked = e.target()
+                        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                        .map(|i| i.checked())
+                        .unwrap_or(false);
+                    heading.set(checked);
+                }
+            />
+            <label for="text-to-table-heading">"Heading rows"</label>
+        </div>
+        <div class="dlg-row">
             <span class="dlg-count" id="text-to-table-note">{move || note.get()}</span>
         </div>
     }
@@ -385,6 +417,7 @@ pub fn Panel(ui: Ui) -> impl IntoView {
     ROWS.with(|c| *c.borrow_mut() = Some(RwSignal::new(0)));
     AUTOFIT.with(|c| *c.borrow_mut() = Some(RwSignal::new("fixed".to_string())));
     WIDTH.with(|c| *c.borrow_mut() = Some(RwSignal::new(String::new())));
+    HEADING.with(|c| *c.borrow_mut() = Some(RwSignal::new(false)));
     NOTE.with(|c| *c.borrow_mut() = Some(RwSignal::new(String::new())));
     dialog::register_body(ID, text_to_table_body);
     dialog::register_on_ok(ID, on_ok);
@@ -437,6 +470,7 @@ mod tests {
         ROWS.with(|c| *c.borrow_mut() = Some(RwSignal::new(0)));
         AUTOFIT.with(|c| *c.borrow_mut() = Some(RwSignal::new("fixed".to_string())));
         WIDTH.with(|c| *c.borrow_mut() = Some(RwSignal::new(String::new())));
+        HEADING.with(|c| *c.borrow_mut() = Some(RwSignal::new(false)));
         NOTE.with(|c| *c.borrow_mut() = Some(RwSignal::new(String::new())));
     }
 
@@ -507,30 +541,38 @@ mod tests {
     /// spinner ranges), and the unit of the width (cm → twips).
     #[test]
     fn compose_validates_the_fields() {
-        let json = compose("tabs", "", "3", "fixed", "").expect("json");
+        let json = compose("tabs", "", "3", "fixed", "", false).expect("json");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v, serde_json::json!({"separator":"tabs","autofit":"fixed","columns":3}));
-        let json = compose("other", " | ", "", "fixed", "2.5").expect("json");
+        // X4-WIRE: the Heading-rows checkbox rides the JSON (`heading_rows`) — the FIRST
+        // row becomes `w:tblHeader`; off, the key is absent (the old JSON shape).
+        let json = compose("paragraphs", "", "", "fixed", "", true).expect("json");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["heading_rows"], true);
+        let json = compose("paragraphs", "", "", "fixed", "", false).expect("json");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v.get("heading_rows").is_none(), "off = the old shape");
+        let json = compose("other", " | ", "", "fixed", "2.5", false).expect("json");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["custom"], "|", "the first character, trimmed");
         assert_eq!(v["width_twips"], 1418, "2.5 cm = 1417.5 → 1418 twips");
         assert!(v.get("columns").is_none(), "an empty Columns field = the detected count");
         assert_eq!(
-            compose("other", "", "2", "fixed", "").unwrap_err(),
+            compose("other", "", "2", "fixed", "", false).unwrap_err(),
             "type a character for the custom separator"
         );
         assert_eq!(
-            compose("tabs", "", "64", "fixed", "").unwrap_err(),
+            compose("tabs", "", "64", "fixed", "", false).unwrap_err(),
             "the column count must be between 1 and 63"
         );
-        assert_eq!(compose("tabs", "", "x", "fixed", "").unwrap_err(), "\"x\" is not a column count");
+        assert_eq!(compose("tabs", "", "x", "fixed", "", false).unwrap_err(), "\"x\" is not a column count");
         assert_eq!(
-            compose("tabs", "", "2", "fixed", "0.1").unwrap_err(),
+            compose("tabs", "", "2", "fixed", "0.1", false).unwrap_err(),
             "the column width must be between 0.42 and 55.87 cm"
         );
-        assert!(compose("tabs", "", "2", "contents", "").is_ok(), "the engine refuses contents");
+        assert!(compose("tabs", "", "2", "contents", "", false).is_ok(), "the engine refuses contents");
         let v: serde_json::Value =
-            serde_json::from_str(&compose("tabs", "", "2", "window", "3").unwrap()).unwrap();
+            serde_json::from_str(&compose("tabs", "", "2", "window", "3", false).unwrap()).unwrap();
         assert!(v.get("width_twips").is_none(), "a width applies to fixed only");
     }
 
