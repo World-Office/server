@@ -37,7 +37,7 @@ all development efforts back into this Rust workspace.
 
 World-Office is an independent, open-source document editing suite designed for the cloud era.
 
-- **Rust Core**: 26 format parsers, canvas rendering, conversion pipeline, protocol servers
+- **Rust Core**: 16 format parsers, canvas rendering, conversion pipeline, protocol servers
 - **WOPI-First**: Native WOPI protocol support for OpenCloud, Nextcloud, SharePoint, and any WOPI-compliant host
 - **Cloud-Native**: Docker-ready, Kubernetes-ready, stateless services where it matters
 - **Format Agnostic**: DOCX, ODT, PDF, EPUB, HTML, RTF, and 15+ other formats
@@ -60,7 +60,7 @@ can be deployed independently or as a unified stack.
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           Client Browsers                               │
-│  (editor UI: Leptos/WASM port in progress)                              │
+│  (editor UI: six Leptos/WASM editors)                                   │
 └──────────────────────────────────┬──────────────────────────────────────┘
                                        │
                                        ▼
@@ -114,7 +114,7 @@ Supported WOPI endpoints:
 
 ---
 
-## 📦 Rust Core (26 Crates)
+## 📦 Rust Core (38 Crates)
 
 The Rust core provides the foundation for all document operations.
 
@@ -168,9 +168,10 @@ The Rust core provides the foundation for all document operations.
 
 ## 🌐 Web Editors
 
-The React editors were removed 2026-11-27. Production serves the last staged
-bundle; the next editor UI is the Leptos/WASM port (ADR-F1, PoC in
-`apps/web/apps/ribbon-leptos/`).
+The React editors were removed 2026-11-27 (ADR-F1). The editor UI is the
+Leptos/WASM port: word (`ribbon-leptos`), sheet, slide, diagram, pdf, and
+word-dom live under `apps/web/apps/` and are staged by
+`scripts/deploy-legion.sh`.
 
 **Framework-agnostic packages** (`packages/`):
 - `@world-office/editor-common` - Controllers, ribbon specs, plugin loader, utilities
@@ -206,7 +207,7 @@ Available under separate commercial license (`LICENSE-COMMERCIAL`).
 
 ```bash
 # Clone the repository
-git clone https://github.com/World-Office/server.git
+git clone https://codeberg.org/World-Office/server.git
 cd server
 
 # Build and start all cloud services
@@ -268,18 +269,15 @@ pnpm dev
 ### Kubernetes Deployment
 
 ```bash
-# Helm chart available in deploy/charts/
-helm install world-office deploy/charts/world-office -n world-office --create-namespace
-
-# Or use kustomize
-deploy/kustomize/overlay/production/ | kubectl apply -f -
+# Helm chart lives in helm/
+helm install world-office helm/ -n world-office --create-namespace
 ```
 
 ---
 
 ## 🧪 Test Coverage
 
-**930+ tests** across the Rust workspace:
+**3,700+ tests** across the Rust workspace:
 
 - Format parsers: ~430 tests (16 crates)
 - Rendering engine: ~125 tests (`wo-renderer`)
@@ -300,7 +298,7 @@ deploy/kustomize/overlay/production/ | kubectl apply -f -
 cargo test --workspace --lib -- --test-threads=1
 
 # Run E2E tests
-docker compose -f docker-compose.yml -f docker-compose.test.yml up --abort-on-container-exit
+docker compose -f docker-compose.yml -f tests/docker-compose.test.yml up --abort-on-container-exit
 ```
 
 ---
@@ -355,7 +353,7 @@ See [ROADMAP.md](ROADMAP.md). Current focus areas:
 - [COLLABORATION_ANALYSIS.md](COLLABORATION_ANALYSIS.md) - Team collaboration patterns
 - [ARTISTIC_PROPORTIONS.md](ARTISTIC_PROPORTIONS.md) - Design principles
 - [docs/](docs/) - In-depth technical documentation
-- [core/crates/wo-wopi/README.md](core/crates/wo-wopi/README.md) - WOPI protocol deep dive
+- [core/crates/wo-wopi/](core/crates/wo-wopi/) - WOPI protocol crate
 
 ---
 

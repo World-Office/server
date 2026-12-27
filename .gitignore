@@ -162,3 +162,6 @@ state-l2e/
 
 # sandbox self-signed TLS certs — regenerate with deploy/demo/setup-certs.sh
 /deploy/demo/certs/
+
+# coauthoring-service default sqlite state
+coauthoring_sessions.db
