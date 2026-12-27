@@ -276,6 +276,7 @@ const rows = [
       console.log(`odt-styles: row ${row.name} …`);
       await bootFixture();
 
+      const preOpModel = await model();
       const applied = await applyOp(row.op);
       if (applied.error) {
         console.log(`STYLE-FAIL ${row.name} — op lane: ${applied.error}`);
@@ -283,7 +284,6 @@ const rows = [
         continue;
       }
       await sleep(250);
-      const preOpModel = await model();
       const postModel = await model();
       const fSeedReal = flatOf(preOpModel);
       const fPostReal = flatOf(postModel);
