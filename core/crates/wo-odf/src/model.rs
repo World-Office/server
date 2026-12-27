@@ -139,6 +139,40 @@ pub struct TextSpan {
     /// style — the element IS the content.
     #[serde(default)]
     pub field: Option<TextSpanField>,
+    /// A run marker the span carries back into the editor model: a
+    /// complex-field boundary (begin / instruction / separate / end) or a
+    /// comment-range anchor (start / end / reference). Marker spans
+    /// reference an `MK{n}` carrier style whose properties name the
+    /// marker, so a paragraph's marker-run structure (and with it every
+    /// run index) survives the package. Plain text spans keep `None`.
+    #[serde(default)]
+    pub marker: Option<TextSpanMarker>,
+}
+
+/// The run markers a span can carry (mirrors the DOCX `FieldMarker` /
+/// `CommentAnchor` run vocabulary — the carrier form rides the ODF style
+/// table, so no foreign XML vocabulary is needed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextSpanMarker {
+    /// A complex field's begin boundary.
+    FieldBegin {
+        /// `w:dirty="true"` — the consumer should recalculate.
+        dirty: bool,
+        /// `w:fldLock="true"` — recalculation forbidden.
+        locked: bool,
+    },
+    /// A complex field's instruction chunk (`w:instrText`).
+    FieldInstruction(String),
+    /// The instruction/result boundary of a complex field.
+    FieldSeparate,
+    /// A complex field's end boundary.
+    FieldEnd,
+    /// The start of a commented range (the shared comment id).
+    CommentStart(String),
+    /// The end of a commented range.
+    CommentEnd(String),
+    /// The comment anchor (`w:commentReference`).
+    CommentReference(String),
 }
 
 /// A table.

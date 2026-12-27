@@ -28,7 +28,7 @@ use wo_odf::model::{
     cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
     OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle, OdfTable,
     OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
-    TextSpanField,
+    TextSpanField, TextSpanMarker,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
@@ -98,11 +98,24 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                     // The reopened model carries the outline level the way
                     // the heading op writes it (1-based), so the level
                     // survives for the outline/TOC machinery too.
-                    properties: DocxParagraphProperties {
+                    properties: {
+                        let mut heading_props = DocxParagraphProperties {
                         outline_level: Some(h.level),
                         ..DocxParagraphProperties::default()
+                     };
+
+                        // A heading is a paragraph too: the direct formatting
+                        // the ops write (shading, borders, line spacing) rides
+                        // the same carrier styles as plain paragraphs, so the
+                        // reload must resolve them for headings as well.
+                        if let Some(direct) =
+                            styling::paragraph_direct_from_styles(styles, h.style_name.as_deref())
+                        {
+                            apply_paragraph_direct(&direct, &mut heading_props);
+                        }
+                        heading_props
                     },
-                    runs,
+                        runs,
                     ..DocxParagraph::default()
                 }));
             }
@@ -361,6 +374,12 @@ fn spans_to_runs(
             if let Some(field) = span.field {
                 return field_runs_for(span, field);
             }
+            // A marker span restores ONE marker run (complex-field
+            // boundary or comment anchor) — the exact run the save half
+            // carried, so the paragraph's run sequence keeps its indices.
+            if let Some(marker) = &span.marker {
+                return vec![marker_run(marker, span)];
+            }
             let mut run = DocxRun {
                 text: span.text.clone(),
                 bold: span.bold,
@@ -391,6 +410,9 @@ fn spans_to_runs(
                 {
                     run.vertical_alignment = Some(va);
                 }
+                if let Some(bg) = direct.background.as_deref() {
+                    run.highlight = Some(bg.trim_start_matches('#').to_string());
+                }
             }
             if let Some((href, tooltip)) =
                 styling::link_direct_from_styles(styles, span.style_name.as_deref())
@@ -413,6 +435,51 @@ fn spans_to_runs(
             vec![run]
         })
         .collect()
+}
+
+/// One marker span -> the marker run the save half carried (a complex-field
+/// boundary or a comment anchor), keeping the run sequence addressable.
+fn marker_run(marker: &TextSpanMarker, span: &TextSpan) -> DocxRun {
+    let mut run = DocxRun {
+        text: span.text.clone(),
+        bold: span.bold,
+        italic: span.italic,
+        underline: if span.underline {
+            Some(UnderlineType::Single)
+        } else {
+            None
+        },
+        strikethrough: span.strike,
+        font: span.font.clone(),
+        color: span
+            .color
+            .as_deref()
+            .map(|c| c.trim_start_matches('#').to_string()),
+        ..DocxRun::default()
+    };
+    match marker {
+        TextSpanMarker::FieldBegin { dirty, locked } => {
+            run.field = Some(FieldMarker::Begin {
+                dirty: *dirty,
+                locked: *locked,
+            });
+        }
+        TextSpanMarker::FieldInstruction(instr) => {
+            run.field = Some(FieldMarker::Instruction(instr.clone()));
+        }
+        TextSpanMarker::FieldSeparate => run.field = Some(FieldMarker::Separate),
+        TextSpanMarker::FieldEnd => run.field = Some(FieldMarker::End),
+        TextSpanMarker::CommentStart(id) => {
+            run.comment_anchor = Some(wo_ooxml::model::CommentAnchor::Start(id.clone()))
+        }
+        TextSpanMarker::CommentEnd(id) => {
+            run.comment_anchor = Some(wo_ooxml::model::CommentAnchor::End(id.clone()))
+        }
+        TextSpanMarker::CommentReference(id) => {
+            run.comment_anchor = Some(wo_ooxml::model::CommentAnchor::Reference(id.clone()))
+        }
+    }
+    run
 }
 
 /// One ODF field span -> the complex-field run sequence (Begin /
@@ -506,6 +573,23 @@ fn apply_paragraph_direct(direct: &ParagraphDirect, props: &mut DocxParagraphPro
         props.widow_control = direct.widow_control;
     }
     props.page_break_before = props.page_break_before || direct.break_before_page;
+    if let Some(bg) = direct.background.as_deref() {
+        let fill = bg.trim_start_matches('#').to_ascii_uppercase();
+        props.shading = (!fill.is_empty() && fill != "NONE").then_some(fill);
+    }
+    let side = |s: Option<&styling::BorderSide>| s.map(border_side_from_odf);
+    if direct.borders.top.is_some()
+        || direct.borders.bottom.is_some()
+        || direct.borders.left.is_some()
+        || direct.borders.right.is_some()
+    {
+        props.borders = Some(wo_ooxml::model::DocxParagraphBorders {
+            top: side(direct.borders.top.as_ref()),
+            bottom: side(direct.borders.bottom.as_ref()),
+            left: side(direct.borders.left.as_ref()),
+            right: side(direct.borders.right.as_ref()),
+        });
+    }
 }
 
 /// ODF text-align value -> DOCX alignment.
@@ -763,6 +847,7 @@ struct OdfSaveCtx {
     para_n: usize,
     span_n: usize,
     link_n: usize,
+    marker_n: usize,
     ordered_n: usize,
     unordered_n: usize,
     span_carriers: HashMap<Vec<(String, String)>, String>,
@@ -778,6 +863,7 @@ impl OdfSaveCtx {
             para_n: 0,
             span_n: 0,
             link_n: 0,
+            marker_n: 0,
             ordered_n: 0,
             unordered_n: 0,
             span_carriers: HashMap::new(),
@@ -824,8 +910,16 @@ impl OdfSaveCtx {
         &mut self,
         run: &DocxRun,
         href: Option<(String, Option<String>)>,
+        marker: Option<TextSpanMarker>,
     ) -> Option<String> {
         let mut props: Vec<(String, String)> = Vec::new();
+        if let Some(marker) = &marker {
+            let (kind, value) = styling::marker_to_props(marker);
+            props.push((keys::MARKER.to_string(), kind.to_string()));
+            if let Some(value) = value {
+                props.push((keys::MARKER_VALUE.to_string(), value));
+            }
+        }
         if let Some((href, tooltip)) = href {
             props.push((keys::HREF.to_string(), href));
             if let Some(tip) = tooltip {
@@ -882,6 +976,12 @@ impl OdfSaveCtx {
         if let Some(color) = &run.color {
             props.push(("text-properties:color".to_string(), format!("#{color}")));
         }
+        if let Some(highlight) = &run.highlight {
+            props.push((
+                keys::BACKGROUND.to_string(),
+                format!("#{highlight}"),
+            ));
+        }
         if props.is_empty() {
             return None;
         }
@@ -889,22 +989,41 @@ impl OdfSaveCtx {
             return Some(name.clone());
         }
         let is_link = props.iter().any(|(k, _)| k == keys::HREF);
-        let name = if is_link {
+        let is_marker = marker.is_some();
+        let (name, family) = if is_link {
             self.link_n += 1;
-            format!("LK{}", self.link_n)
+            (format!("LK{}", self.link_n), styling::FAMILY_LINK)
+        } else if is_marker {
+            self.marker_n += 1;
+            (format!("MK{}", self.marker_n), styling::FAMILY_MARKER)
         } else {
             self.span_n += 1;
-            format!("TS{}", self.span_n)
-        };
-        let family = if is_link {
-            styling::FAMILY_LINK
-        } else {
-            styling::FAMILY_TEXT
+            (format!("TS{}", self.span_n), styling::FAMILY_TEXT)
         };
         self.styles
             .push(styling::carrier(&name, family, None, props.clone()));
         self.span_carriers.insert(props, name.clone());
         Some(name)
+    }
+
+    /// One marker span: the marker payload (and any classic character
+    /// formatting the marker run happens to carry) on a deduped `MK{n}`
+    /// carrier. Marker spans keep the paragraph's marker-run sequence —
+    /// and with it every run index — addressable across the package.
+    fn marker_span(&mut self, marker: TextSpanMarker, run: &DocxRun) -> TextSpan {
+        let style_name = self.span_carrier(run, None, Some(marker));
+        TextSpan {
+            text: sanitize_xml_text(&run.text),
+            style_name,
+            bold: run.bold,
+            italic: run.italic,
+            underline: run.underline.is_some(),
+            strike: run.strikethrough,
+            font: run.font.clone(),
+            color: run.color.as_deref().map(|c| format!("#{c}")),
+            field: None,
+            marker: None,
+        }
     }
 
     /// The `list` carrier for a numbered list (deduped per ordered-ness).
@@ -933,6 +1052,27 @@ impl OdfSaveCtx {
     }
 }
 
+/// DOCX border side -> the ODF carrier form (width = the DOCX eighth-point
+/// `w:sz` in points; space = `w:space` points).
+fn border_side_to_odf(side: &wo_ooxml::model::DocxBorder) -> styling::BorderSide {
+    styling::BorderSide {
+        style: side.style.clone(),
+        width_pt: (side.size.unwrap_or(8) as f64) / 8.0,
+        color: side.color.clone().unwrap_or_else(|| "000000".to_string()),
+        space_pt: f64::from(side.space.unwrap_or(1)),
+    }
+}
+
+/// The ODF carrier form -> the DOCX border side (`w:sz` = points * 8).
+fn border_side_from_odf(side: &styling::BorderSide) -> wo_ooxml::model::DocxBorder {
+    wo_ooxml::model::DocxBorder {
+        style: side.style.clone(),
+        size: Some((side.width_pt * 8.0).round() as u32),
+        color: Some(side.color.clone()),
+        space: Some(side.space_pt.round() as u32),
+    }
+}
+
 /// DOCX paragraph properties -> paragraph-carrier values (ODF units).
 /// `None` when nothing beyond defaults is set.
 fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<ParagraphDirect> {
@@ -949,22 +1089,45 @@ fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<Paragrap
         margin_top: props.spacing_before.map(twips_to_cm),
         margin_bottom: props.spacing_after.map(twips_to_cm),
         line_height: match (props.spacing_line, props.spacing_line_rule) {
-            (Some(line), Some(wo_ooxml::model::LineSpacingRule::Auto)) => Some((
-                keys::LINE_SPACING.to_string(),
-                format!("{}%", (line as f64 / 240.0 * 100.0).round() as i64),
-            )),
-            (Some(line), Some(wo_ooxml::model::LineSpacingRule::Exact)) => {
-                Some((keys::LINE_HEIGHT_EXACT.to_string(), twips_to_pt(line)))
-            }
-            (Some(line), Some(wo_ooxml::model::LineSpacingRule::AtLeast)) => {
-                Some((keys::LINE_HEIGHT_AT_LEAST.to_string(), twips_to_pt(line)))
-            }
-            _ => None,
+            (Some(line), rule) => match rule {
+                // A stated w:line with NO w:lineRule reads Auto (the DOCX
+                // default): 360 240ths = 150%. The line-spacing dialog's
+                // op writes exactly this shape.
+                None | Some(wo_ooxml::model::LineSpacingRule::Auto) => Some((
+                    keys::LINE_SPACING.to_string(),
+                    format!("{}%", (line as f64 / 240.0 * 100.0).round() as i64),
+                )),
+                Some(wo_ooxml::model::LineSpacingRule::Exact) => {
+                    Some((keys::LINE_HEIGHT_EXACT.to_string(), twips_to_pt(line)))
+                }
+                Some(wo_ooxml::model::LineSpacingRule::AtLeast) => {
+                    Some((keys::LINE_HEIGHT_AT_LEAST.to_string(), twips_to_pt(line)))
+                }
+            },
+            (None, _) => None,
         },
         keep_together: props.keep_lines,
         keep_with_next: props.keep_next,
         widow_control: props.widow_control,
         break_before_page: props.page_break_before,
+        background: props
+            .shading
+            .as_deref()
+            .map(|fill| format!("#{fill}")),
+        borders: styling::ParagraphBorders {
+            top: props.borders.as_ref().and_then(|b| b.top.as_ref()).map(border_side_to_odf),
+            bottom: props
+                .borders
+                .as_ref()
+                .and_then(|b| b.bottom.as_ref())
+                .map(border_side_to_odf),
+            left: props.borders.as_ref().and_then(|b| b.left.as_ref()).map(border_side_to_odf),
+            right: props
+                .borders
+                .as_ref()
+                .and_then(|b| b.right.as_ref())
+                .map(border_side_to_odf),
+        },
     };
     if direct.is_empty() {
         None
@@ -1040,7 +1203,7 @@ fn paragraph_heading(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> Option<TextH
     Some(TextHeading {
         text: runs_text(&para.runs),
         level,
-        style_name: None,
+        style_name: ctx.paragraph_carrier(&para.properties),
         spans: runs_to_spans(&para.runs, ctx),
     })
 }
@@ -1170,39 +1333,80 @@ fn sanitize_xml_text(text: &str) -> String {
 }
 
 /// Runs -> full-fidelity spans: bold/italic/underline/strike/font/color
-/// travel in the typed fields; anything beyond them (font-size,
+/// travel in the typed fields; anything beyond them (font-size, highlight,
 /// sub/superscript, hyperlinks) — and the classic set itself — rides a
 /// style-table carrier referenced by the span, so one style reference
 /// carries the complete formatting. `#RRGGBB`.
+///
+/// Run STRUCTURE rides marker spans: complex-field boundaries and comment
+/// anchors become marker spans (empty text, an `MK{n}` carrier naming the
+/// marker), so a paragraph's run sequence — and with it every run index the
+/// model addresses — survives the package. A formatted empty run keeps its
+/// span too (its carrier is the only representation an empty span has); a
+/// plain empty run still collapses (no carrier, no text — it would vanish
+/// from the XML anyway).
 fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
     let mut spans = Vec::new();
-    // Complex-field plumbing: Begin / Instruction / Separate / <cached
-    // result runs> / End. The instruction picks the ODF field the cached
-    // result span wraps (PAGE -> text:page-number, NUMPAGES ->
-    // text:page-count); marker runs carry no text, so they vanish into the
-    // field element. Instructions with no ODF field equivalent leave their
-    // cached result as plain text (a declared degradation, not a loss of
-    // the text).
+    // The PAGE/NUMPAGES instruction still collapses into one typed ODF
+    // field element (text:page-number — the ODF-native spelling the
+    // header/footer furniture reads back); every OTHER complex field maps
+    // run-for-run as marker spans, so instructions the ODF field vocabulary
+    // cannot spell (TOC, ...) keep their exact run structure.
     let mut pending_field: Option<TextSpanField> = None;
     for run in runs {
+        // Comment anchors ride marker spans, run for run.
+        if let Some(anchor) = &run.comment_anchor {
+            let marker = match anchor {
+                wo_ooxml::model::CommentAnchor::Start(id) => {
+                    TextSpanMarker::CommentStart(id.clone())
+                }
+                wo_ooxml::model::CommentAnchor::End(id) => TextSpanMarker::CommentEnd(id.clone()),
+                wo_ooxml::model::CommentAnchor::Reference(id) => {
+                    TextSpanMarker::CommentReference(id.clone())
+                }
+            };
+            spans.push(ctx.marker_span(marker, run));
+            continue;
+        }
         match &run.field {
             Some(FieldMarker::Instruction(instr)) => {
-                pending_field = match instr.trim().to_ascii_uppercase().as_str() {
-                    "PAGE" => Some(TextSpanField::PageNumber),
-                    "NUMPAGES" => Some(TextSpanField::PageCount),
-                    _ => None,
-                };
+                match instr.trim().to_ascii_uppercase().as_str() {
+                    "PAGE" => {
+                        pending_field = Some(TextSpanField::PageNumber);
+                        continue;
+                    }
+                    "NUMPAGES" => {
+                        pending_field = Some(TextSpanField::PageCount);
+                        continue;
+                    }
+                    _ => {
+                        spans.push(ctx.marker_span(
+                            TextSpanMarker::FieldInstruction(instr.clone()),
+                            run,
+                        ));
+                        continue;
+                    }
+                }
+            }
+            Some(FieldMarker::Begin { dirty, locked }) => {
+                spans.push(ctx.marker_span(
+                    TextSpanMarker::FieldBegin {
+                        dirty: *dirty,
+                        locked: *locked,
+                    },
+                    run,
+                ));
                 continue;
             }
-            Some(FieldMarker::Begin { .. }) | Some(FieldMarker::Separate) => continue,
+            Some(FieldMarker::Separate) => {
+                spans.push(ctx.marker_span(TextSpanMarker::FieldSeparate, run));
+                continue;
+            }
             Some(FieldMarker::End) => {
-                pending_field = None;
+                spans.push(ctx.marker_span(TextSpanMarker::FieldEnd, run));
                 continue;
             }
             None => {}
-        }
-        if run.text.is_empty() {
-            continue;
         }
         let field = pending_field.take();
         // A field span wraps the field element — it carries no character
@@ -1212,8 +1416,14 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             None
         } else {
             let link = ctx.run_link(run);
-            ctx.span_carrier(run, link)
+            ctx.span_carrier(run, link, None)
         };
+        // A plain empty run without a carrier (or a field) would serialize
+        // to nothing — collapse it, exactly as before. Everything else
+        // keeps its span so the run sequence stays addressable.
+        if run.text.is_empty() && style_name.is_none() && field.is_none() {
+            continue;
+        }
         spans.push(TextSpan {
             text: sanitize_xml_text(&run.text),
             style_name,
@@ -1224,6 +1434,7 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             font: run.font.clone(),
             color: run.color.as_deref().map(|c| format!("#{c}")),
             field,
+            marker: None,
         });
     }
     spans
@@ -1248,6 +1459,7 @@ mod tests {
             font: None,
             color: None,
             field: None,
+            marker: None,
         }
     }
 
