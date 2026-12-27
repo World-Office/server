@@ -30,6 +30,9 @@ pub const FAMILY_PARAGRAPH: &str = "paragraph";
 pub const FAMILY_TEXT: &str = "text";
 /// Style-table family of a hyperlink carrier (href, tooltip).
 pub const FAMILY_LINK: &str = "link";
+/// Style-table family of a run-marker carrier (complex-field boundaries,
+/// comment anchors).
+pub const FAMILY_MARKER: &str = "wo-marker";
 /// Style-table family of a list definition carrier (ordered flag).
 pub const FAMILY_LIST: &str = "list";
 
@@ -56,9 +59,71 @@ pub mod keys {
     pub const TEXT_POSITION: &str = "text-properties:text-position";
     pub const HREF: &str = "text-properties:href";
     pub const TOOLTIP: &str = "text-properties:tooltip";
+    /// Character highlighting (`fo:background-color` on the text family —
+    /// the ODF spelling of the editor's `w:highlight`).
+    pub const BACKGROUND: &str = "text-properties:background-color";
     /// Synthetic marker on `list` carriers (written as a real
     /// `text:list-style` with a number/bullet level style, never as XML).
     pub const LIST_ORDERED: &str = "list:ordered";
+    /// The run-marker payload of an `MK{n}` carrier: one of the
+    /// [`crate::model::TextSpanMarker`] kind names.
+    pub const MARKER: &str = "text-properties:wo-marker";
+    /// The marker's string payload (a field instruction chunk, or a
+    /// comment id).
+    pub const MARKER_VALUE: &str = "text-properties:wo-marker-value";
+    /// Paragraph shading (`fo:background-color` on the paragraph family —
+    /// the ODF spelling of the editor's `w:shd` fill).
+    pub const PARAG_BACKGROUND: &str = "paragraph-properties:background-color";
+    pub const BORDER_TOP: &str = "paragraph-properties:border-top";
+    pub const BORDER_BOTTOM: &str = "paragraph-properties:border-bottom";
+    pub const BORDER_LEFT: &str = "paragraph-properties:border-left";
+    pub const BORDER_RIGHT: &str = "paragraph-properties:border-right";
+    pub const PADDING_TOP: &str = "paragraph-properties:padding-top";
+    pub const PADDING_BOTTOM: &str = "paragraph-properties:padding-bottom";
+    pub const PADDING_LEFT: &str = "paragraph-properties:padding-left";
+    pub const PADDING_RIGHT: &str = "paragraph-properties:padding-right";
+}
+
+/// One paragraph border side in ODF carrier form: the OOXML border style
+/// verbatim ("single", "double", …), the width in points (the DOCX
+/// eighth-point `w:sz` ÷ 8), the `#RRGGBB` color and the offset in points
+/// (`w:space`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BorderSide {
+    pub style: String,
+    pub width_pt: f64,
+    pub color: String,
+    pub space_pt: f64,
+}
+
+/// The four paragraph border sides (`w:pBdr`) in ODF carrier form.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParagraphBorders {
+    pub top: Option<BorderSide>,
+    pub bottom: Option<BorderSide>,
+    pub left: Option<BorderSide>,
+    pub right: Option<BorderSide>,
+}
+
+impl BorderSide {
+    /// The `fo:border-<side>` attribute value ("1pt solid #000000").
+    pub fn to_odf(&self) -> String {
+        format!("{}pt {} #{}", fmt_pt(self.width_pt), self.style, self.color)
+    }
+
+    /// Parse an `fo:border-<side>` value back ("1pt solid #000000").
+    pub fn from_odf(value: &str) -> Option<Self> {
+        let mut it = value.split_whitespace();
+        let width = length_to_pt(it.next()?)?;
+        let style = it.next()?.to_string();
+        let color = it.next().unwrap_or("#000000").trim_start_matches('#').to_string();
+        Some(BorderSide {
+            style,
+            width_pt: width,
+            color,
+            space_pt: 0.0,
+        })
+    }
 }
 
 /// The paragraph-level direct formatting a carrier style can express, in ODF
@@ -80,6 +145,10 @@ pub struct ParagraphDirect {
     /// (explicitly off); `None` — the document did not say.
     pub widow_control: Option<bool>,
     pub break_before_page: bool,
+    /// Paragraph shading fill, `#RRGGBB` (`w:shd w:fill`).
+    pub background: Option<String>,
+    /// The four paragraph border sides (`w:pBdr`).
+    pub borders: ParagraphBorders,
 }
 
 impl ParagraphDirect {
@@ -125,6 +194,21 @@ impl ParagraphDirect {
         }
         if self.break_before_page {
             props.push((keys::BREAK_BEFORE.to_string(), "page".to_string()));
+        }
+        if let Some(bg) = &self.background {
+            props.push((keys::PARAG_BACKGROUND.to_string(), bg.clone()));
+        }
+        let sides = [
+            (keys::BORDER_TOP, keys::PADDING_TOP, &self.borders.top),
+            (keys::BORDER_BOTTOM, keys::PADDING_BOTTOM, &self.borders.bottom),
+            (keys::BORDER_LEFT, keys::PADDING_LEFT, &self.borders.left),
+            (keys::BORDER_RIGHT, keys::PADDING_RIGHT, &self.borders.right),
+        ];
+        for (border_key, padding_key, side) in sides {
+            if let Some(side) = side {
+                props.push((border_key.to_string(), side.to_odf()));
+                props.push((padding_key.to_string(), format!("{}pt", fmt_pt(side.space_pt))));
+            }
         }
         carrier(name, FAMILY_PARAGRAPH, parent, props)
     }
@@ -199,6 +283,23 @@ pub fn paragraph_direct_from_styles(
     };
     direct.break_before_page =
         resolve_prop(styles, name, keys::BREAK_BEFORE).is_some_and(|v| v == "page");
+    direct.background = resolve_prop(styles, name, keys::PARAG_BACKGROUND);
+    let side = |border_key: &str, padding_key: &str| {
+        resolve_prop(styles, name, border_key).and_then(|v| BorderSide::from_odf(v.as_str())).map(|mut s| {
+            if let Some(space) = resolve_prop(styles, name, padding_key).and_then(|v| length_to_pt(v.as_str())) {
+                s.space_pt = space;
+            } else {
+                s.space_pt = 1.0;
+            }
+            s
+        })
+    };
+    direct.borders = ParagraphBorders {
+        top: side(keys::BORDER_TOP, keys::PADDING_TOP),
+        bottom: side(keys::BORDER_BOTTOM, keys::PADDING_BOTTOM),
+        left: side(keys::BORDER_LEFT, keys::PADDING_LEFT),
+        right: side(keys::BORDER_RIGHT, keys::PADDING_RIGHT),
+    };
     if direct.is_empty() {
         None
     } else {
@@ -223,6 +324,9 @@ pub struct SpanDirect {
     /// `style:text-position` verbatim ("-33% 33%" subscript,
     /// "33% 80%" superscript).
     pub text_position: Option<String>,
+    /// Character highlighting fill, `#RRGGBB` (`fo:background-color` —
+    /// the ODF spelling of the editor's `w:highlight`).
+    pub background: Option<String>,
 }
 
 /// Read extended span properties off the span's referenced style.
@@ -234,11 +338,89 @@ pub fn span_direct_from_styles(
     let direct = SpanDirect {
         font_size: resolve_prop(styles, name, keys::FONT_SIZE),
         text_position: resolve_prop(styles, name, keys::TEXT_POSITION),
+        background: resolve_prop(styles, name, keys::BACKGROUND),
     };
-    if direct.font_size.is_none() && direct.text_position.is_none() {
+    if direct.font_size.is_none() && direct.text_position.is_none() && direct.background.is_none()
+    {
         None
     } else {
         Some(direct)
+    }
+}
+
+/// Read a span's run marker off its referenced carrier style: the marker
+/// kind from [`keys::MARKER`], the string payload (instruction chunk /
+/// comment id) from [`keys::MARKER_VALUE`]. `None` when the style carries
+/// no marker at all.
+pub fn span_marker_from_styles(
+    styles: &[OdfStyle],
+    style_name: Option<&str>,
+) -> Option<crate::model::TextSpanMarker> {
+    use crate::model::TextSpanMarker;
+    let name = style_name?;
+    match resolve_prop(styles, name, keys::MARKER)?.as_str() {
+        "field-begin" => Some(TextSpanMarker::FieldBegin {
+            dirty: false,
+            locked: false,
+        }),
+        "field-instruction" => {
+            Some(TextSpanMarker::FieldInstruction(resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default()))
+        }
+        "field-separate" => Some(TextSpanMarker::FieldSeparate),
+        "field-end" => Some(TextSpanMarker::FieldEnd),
+        "comment-start" => Some(TextSpanMarker::CommentStart(
+            resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default(),
+        )),
+        "comment-end" => Some(TextSpanMarker::CommentEnd(
+            resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default(),
+        )),
+        "comment-reference" => Some(TextSpanMarker::CommentReference(
+            resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
+/// The marker kind + payload of a [`crate::model::TextSpanMarker`], in
+/// carrier form: `("field-begin", None)`, `("field-instruction", Some(" PAGE "))`, …
+pub fn marker_to_props(marker: &crate::model::TextSpanMarker) -> (&'static str, Option<String>) {
+    use crate::model::TextSpanMarker;
+    match marker {
+        TextSpanMarker::FieldBegin { .. } => ("field-begin", None),
+        TextSpanMarker::FieldInstruction(v) => ("field-instruction", Some(v.clone())),
+        TextSpanMarker::FieldSeparate => ("field-separate", None),
+        TextSpanMarker::FieldEnd => ("field-end", None),
+        TextSpanMarker::CommentStart(v) => ("comment-start", Some(v.clone())),
+        TextSpanMarker::CommentEnd(v) => ("comment-end", Some(v.clone())),
+        TextSpanMarker::CommentReference(v) => ("comment-reference", Some(v.clone())),
+    }
+}
+
+/// "1.5pt" / "1pt" / "0.375pt" -> points.
+pub fn length_to_pt(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    let split = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+        .unwrap_or(trimmed.len());
+    let number = trimmed[..split].trim().parse::<f64>().ok()?;
+    match trimmed[split..].trim().to_ascii_lowercase().as_str() {
+        "pt" | "" => Some(number),
+        "cm" => Some(number * 28.3465),
+        "mm" => Some(number * 2.83465),
+        "in" => Some(number * 72.0),
+        "px" => Some(number * 0.75),
+        _ => Some(number),
+    }
+}
+
+/// Points -> the compact ODF length ("1pt", "0.375pt", "1.5pt").
+pub fn fmt_pt(pt: f64) -> String {
+    let rounded = (pt * 1000.0).round() / 1000.0;
+    if (rounded - rounded.round()).abs() < 1e-9 {
+        format!("{}pt", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string() + "pt"
     }
 }
 
@@ -294,6 +476,22 @@ mod tests {
             keep_with_next: true,
             widow_control: Some(true),
             break_before_page: true,
+            background: Some("#D9D9D9".into()),
+            borders: ParagraphBorders {
+                top: Some(BorderSide {
+                    style: "single".into(),
+                    width_pt: 1.0,
+                    color: "000000".into(),
+                    space_pt: 1.0,
+                }),
+                left: Some(BorderSide {
+                    style: "single".into(),
+                    width_pt: 1.0,
+                    color: "000000".into(),
+                    space_pt: 1.0,
+                }),
+                ..ParagraphBorders::default()
+            },
             ..ParagraphDirect::default()
         };
         let style = direct.to_style("P1", Some("Normal"));
@@ -302,6 +500,33 @@ mod tests {
         let back = paragraph_direct_from_styles(std::slice::from_ref(&style), Some("P1"))
             .expect("carrier must resolve");
         assert_eq!(back, direct, "paragraph carrier must survive the table");
+    }
+
+    #[test]
+    fn marker_carrier_roundtrips_through_the_key_form() {
+        use crate::model::TextSpanMarker;
+        for marker in [
+            TextSpanMarker::FieldBegin {
+                dirty: false,
+                locked: false,
+            },
+            TextSpanMarker::FieldInstruction(" TOC \\o \"1-3\" \\h".into()),
+            TextSpanMarker::FieldSeparate,
+            TextSpanMarker::FieldEnd,
+            TextSpanMarker::CommentStart("7".into()),
+            TextSpanMarker::CommentEnd("7".into()),
+            TextSpanMarker::CommentReference("7".into()),
+        ] {
+            let (kind, value) = marker_to_props(&marker);
+            let mut props = vec![(keys::MARKER.to_string(), kind.to_string())];
+            if let Some(v) = &value {
+                props.push((keys::MARKER_VALUE.to_string(), v.clone()));
+            }
+            let style = carrier("MK1", FAMILY_MARKER, None, props);
+            let back = span_marker_from_styles(std::slice::from_ref(&style), Some("MK1"))
+                .expect("marker carrier must resolve");
+            assert_eq!(marker_to_props(&back), (kind, value), "{kind} must round-trip");
+        }
     }
 
     #[test]

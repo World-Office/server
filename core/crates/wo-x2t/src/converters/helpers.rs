@@ -2159,7 +2159,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Bold { content } => {
@@ -2175,7 +2176,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Italic { content } => {
@@ -2191,7 +2193,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Underline { content } => {
@@ -2207,7 +2210,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Strikethrough { content } => {
@@ -2223,7 +2227,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Link { content, href, .. } => {
@@ -2239,7 +2244,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Code { content } => {
@@ -2254,7 +2260,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Image { alt, .. } => {
@@ -2270,7 +2277,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                             font: None,
                             color: None,
                             field: None,
-                        });
+                        
+    marker: None,});
                     }
                 }
             }
@@ -2292,7 +2300,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Subscript { content } => {
@@ -2308,7 +2317,8 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    });
+                    
+    marker: None,});
                 }
             }
             InlineElement::Field { .. } => {}
@@ -3015,7 +3025,8 @@ pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
             font: run.font.clone(),
             color: run.color.as_deref().map(|c| format!("#{}", c)),
             field: None,
-        });
+        
+    marker: None,});
     }
     spans
 }

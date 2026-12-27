@@ -527,6 +527,7 @@ impl OdfParser {
                     font: None,
                     color: None,
                     field: None,
+                    marker: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "span")) {
                 let text = Self::collect_span_text(child);
@@ -550,6 +551,10 @@ impl OdfParser {
                     resolve("text-properties:text-line-through-style").is_some_and(|v| v != "none");
                 let font = resolve("text-properties:font-name");
                 let color = resolve("text-properties:color");
+                // A run marker (complex-field boundary / comment anchor)
+                // rides the referenced carrier style as `wo-marker` keys.
+                let marker =
+                    crate::styling::span_marker_from_styles(styles, style_name.as_deref());
                 spans.push(TextSpan {
                     text,
                     style_name,
@@ -560,6 +565,7 @@ impl OdfParser {
                     font,
                     color,
                     field: None,
+                    marker,
                 });
             } else if child.has_tag_name((TEXT_NS, "page-number")) {
                 // A page-number field (text:page-number inside a running
@@ -574,6 +580,7 @@ impl OdfParser {
                     font: None,
                     color: None,
                     field: Some(crate::model::TextSpanField::PageNumber),
+                    marker: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "page-count")) {
                 // The total page count field (text:page-count).
@@ -587,6 +594,7 @@ impl OdfParser {
                     font: None,
                     color: None,
                     field: Some(crate::model::TextSpanField::PageCount),
+                    marker: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "a")) {
                 // Hyperlink. The href/tooltip sit on the ELEMENT, not on a
@@ -650,6 +658,7 @@ impl OdfParser {
                     font,
                     color,
                     field: None,
+                    marker: None,
                 });
             }
         }
