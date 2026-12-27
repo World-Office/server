@@ -4926,7 +4926,8 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        },
+                        
+    marker: None,},
                         TextSpan {
                             text: " italic".into(),
                             style_name: None,
@@ -4937,7 +4938,8 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        },
+                        
+    marker: None,},
                         TextSpan {
                             text: " underlined".into(),
                             style_name: None,
@@ -4948,7 +4950,8 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        },
+                        
+    marker: None,},
                     ],
                 })],
                 page_layouts: vec![],

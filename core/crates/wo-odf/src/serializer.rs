@@ -1534,6 +1534,8 @@ fn style_attr_name(key: &str) -> String {
         | "margin-bottom" | "line-height" | "keep-together" | "keep-with-next" | "widows"
         | "orphans" | "break-before" | "break-after" | "font-size" | "font-weight"
         | "font-style" | "color" | "font-family" | "background-color" | "border"
+        | "border-top" | "border-bottom" | "border-left" | "border-right"
+        | "padding-top" | "padding-bottom" | "padding-left" | "padding-right"
         | "vertical-align" | "hyphenate" => "fo",
         "text-position"
         | "font-name"
@@ -1893,7 +1895,8 @@ mod tests {
                     font: None,
                     color: None,
                     field: None,
-                },
+                
+    marker: None,},
                 TextSpan {
                     text: "italic".into(),
                     style_name: None,
@@ -1904,7 +1907,8 @@ mod tests {
                     font: None,
                     color: None,
                     field: None,
-                },
+                
+    marker: None,},
             ],
         })]);
 
@@ -1935,7 +1939,8 @@ mod tests {
                     font: None,
                     color: None,
                     field: None,
-                },
+                
+    marker: None,},
                 TextSpan {
                     text: "fancy".into(),
                     style_name: None,
@@ -1946,7 +1951,8 @@ mod tests {
                     font: Some("Arial".into()),
                     color: Some("#FF0000".into()),
                     field: None,
-                },
+                
+    marker: None,},
             ],
         })]);
 
