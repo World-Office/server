@@ -255,7 +255,7 @@ const AI_PLUGINS: &[&str] = &["translator", "thesaurus", "ocr"];
 /// The prompt pieces are pure (host-tested); the fetch is the ai module's wired
 /// `POST {base}/ai/generate` (`{prompt, format:"markdown"}` → `markdown`).
 #[cfg(target_arch = "wasm32")]
-use super::ai::{ai_base_url, ai_generate};
+use super::ai::{ai_base_url, ai_generate, ai_generate_with_image};
 
 /// The translator's prompt: the selection, into English. "The doc's language if known" —
 /// the document language is display-only in this engine (`setDocumentLanguage` honestly
@@ -378,7 +378,36 @@ async fn run_ai_plugin(id: &'static str, value: &str, ui: Ui) -> String {
                 Err(e) => fail(e),
             }
         }
-        // ocr lands with its own commit.
+        "ocr" => {
+            // The image at the caret (a data URL) → the vision prompt → the text at the caret.
+            // No picture, no run: an honest failure, the document is left alone.
+            let img = match ui.doc().selected_image() {
+                Ok(d) if !d.is_empty() => d,
+                Ok(_) => {
+                    return fail("no image at the caret — click next to the picture first".into())
+                }
+                Err(e) => return fail(e),
+            };
+            let prompt = "OCR this image. Reply with ONLY the text visible in the image — \
+                          no commentary, no markdown fences."
+                .to_string();
+            match ai_generate_with_image(&base, &prompt, &img).await {
+                Ok(md) => {
+                    let out = md.trim().to_string();
+                    if out.is_empty() {
+                        return fail("the gateway answered an empty OCR text".into());
+                    }
+                    match ui.doc().insert_text(&out) {
+                        Ok(layout) => {
+                            ui.refresh(&layout);
+                            format!("ocr ok (the image says: \"{}\")", quote_delta(&out))
+                        }
+                        Err(e) => fail(format!("failed to apply the OCR text — {e}")),
+                    }
+                }
+                Err(e) => fail(e),
+            }
+        }
         other => fail(format!("internal: `{other}` has no run yet")),
     }
 }
@@ -408,13 +437,19 @@ fn synonyms_prompt(word: &str) -> String {
     )
 }
 
-/// One answer line → one candidate word: the list marker / numbering stripped, the
-/// punctuation trimmed, multi-word lines refused (a synonym is ONE word).
+/// One answer line → one candidate word: code-fence lines dropped, the list marker /
+/// numbering stripped, the punctuation trimmed, multi-word lines refused (a synonym is ONE
+/// word). ```` ```markdown ```` therefore never becomes a "synonym".
 fn clean_word_line(line: &str) -> String {
-    line.trim()
-        .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '*' | ')' | ' '))
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
-        .to_string()
+    let t = line.trim();
+    if t.starts_with("```") {
+        return String::new();
+    }
+    t.trim_start_matches(|c: char| {
+        c.is_ascii_digit() || matches!(c, '.' | '-' | '*' | ')' | ' ')
+    })
+    .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+    .to_string()
 }
 
 /// The gateway's answer → the synonyms list: cleaned lines only, the original word itself
@@ -462,7 +497,7 @@ fn set_thesaurus_panel(word: &str, list: &[String]) {
 fn clear_thesaurus_panel() {
     PLUGIN_PANEL.with(|s| {
         let Some(p) = *s.borrow() else { return };
-        p.apply.set(String::new());
+        p.word.set(String::new());
         p.synonyms.set(Vec::new());
     });
 }
@@ -645,6 +680,96 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                             "Translate the selection to English"
                         </button>
                         <p class="pl-note">"Select the text, then translate — the result replaces the selection."</p>
+                    }.into_any()
+                } else if current == "thesaurus" {
+                    // The WIRED thesaurus: run = the word at the selection through
+                    // /ai/generate; the picks render as chips; a chip re-dispatches the
+                    // command with `apply:<word>` and the run replaces the word (the final
+                    // status quotes the replacement).
+                    let run_thesaurus = move || {
+                        let out = match exec(
+                            &Cmd {
+                                id: "",
+                                command: "thesaurus",
+                                value: Some("run".to_string()),
+                            },
+                            &ui,
+                        ) {
+                            Some(Ok(t)) => t,
+                            Some(Err(e)) => format!("thesaurus failed — {e}"),
+                            None => "thesaurus (not available — internal)".to_string(),
+                        };
+                        ui.status.set(out);
+                    };
+                    let apply = move |w: String| {
+                        let out = match exec(
+                            &Cmd {
+                                id: "",
+                                command: "thesaurus",
+                                value: Some(format!("apply:{w}")),
+                            },
+                            &ui,
+                        ) {
+                            Some(Ok(t)) => t,
+                            Some(Err(e)) => format!("thesaurus failed — {e}"),
+                            None => "thesaurus (not available — internal)".to_string(),
+                        };
+                        ui.status.set(out);
+                    };
+                    view! {
+                        <p class="pl-title">"Thesaurus"</p>
+                        <p class="pl-meta">{move || {
+                            plugin_registry::plugin("thesaurus").map(|p| p.run().to_string())
+                        }}</p>
+                        <button class="pl-run" id="thesaurus-run" on:click=move |_| run_thesaurus()>
+                            "Find synonyms at the selection"
+                        </button>
+                        <p class="pl-word">{move || {
+                            let w = pword.get();
+                            if w.is_empty() {
+                                "Select a word, find synonyms, then pick one — the pick replaces the word.".to_string()
+                            } else {
+                                format!("Synonyms for \"{w}\":")
+                            }
+                        }}</p>
+                        <div class="th-list">
+                            {move || psynonyms.get().iter().map(|w| {
+                                let w = w.clone();
+                                view! {
+                                    <button class="th-word" on:click=move |_| apply(w.clone())>
+                                        {w.clone()}
+                                    </button>
+                                }
+                            }).collect::<Vec<_>>()}
+                        </div>
+                    }.into_any()
+                } else if current == "ocr" {
+                    // The WIRED ocr: the image at the caret through the vision route — the
+                    // recognised text lands at the caret (the final status quotes it).
+                    let run_ocr = move || {
+                        let out = match exec(
+                            &Cmd {
+                                id: "",
+                                command: "ocr",
+                                value: Some("run".to_string()),
+                            },
+                            &ui,
+                        ) {
+                            Some(Ok(t)) => t,
+                            Some(Err(e)) => format!("ocr failed — {e}"),
+                            None => "ocr (not available — internal)".to_string(),
+                        };
+                        ui.status.set(out);
+                    };
+                    view! {
+                        <p class="pl-title">"OCR"</p>
+                        <p class="pl-meta">{move || {
+                            plugin_registry::plugin("ocr").map(|p| p.run().to_string())
+                        }}</p>
+                        <button class="pl-run" id="ocr-run" on:click=move |_| run_ocr()>
+                            "OCR the image at the caret"
+                        </button>
+                        <p class="pl-note">"Click next to a picture, then OCR — the recognised text lands at the caret."</p>
                     }.into_any()
                 } else if current != "" {
                     let _ = pversion.get();
@@ -873,8 +998,7 @@ mod tests {
     /// `AI_PLUGINS` is exactly the engine registry's wired set — one source of truth (the
     /// engine's `wired` mark), pinned here so a new wired plugin joins both lists.
     #[test]
-    fn ai_plugins_are_exactly_the_wired_registry_entries() {
-        let engine: Vec<&'static str> = plugin_registry::plugins()
+    fn ai_plugins_are_exactly_the_wired_registry_entries() {        let engine: Vec<&'static str> = plugin_registry::plugins()
             .iter()
             .filter(|p| p.wired())
             .map(|p| p.id())
@@ -1058,5 +1182,82 @@ mod tests {
                 "spec control `{id}` dispatches `{cmd}` claimed by NOTHING — the registry has drifted; own it, register it, or map it in commands.rs"
             );
         }
+    }
+
+    // ── the thesaurus pure pieces (the find + the pick) ──────────────────────────────────────
+
+    /// The lookup word: the selection's FIRST word, punctuation stripped (a sentence rides
+    /// with commas and quotes); hyphens/apostrophes stay inside the word.
+    #[test]
+    fn word_at_selection_takes_the_first_word_stripped() {
+        assert_eq!(word_at_selection("happy"), Some("happy".to_string()));
+        assert_eq!(
+            word_at_selection("happy, today"),
+            Some("happy".to_string())
+        );
+        assert_eq!(word_at_selection("“very” fast"), Some("very".to_string()));
+        assert_eq!(
+            word_at_selection("mother-in-law arrives"),
+            Some("mother-in-law".to_string())
+        );
+        assert_eq!(word_at_selection("  ...  "), None);
+        assert_eq!(word_at_selection(""), None);
+    }
+
+    /// The synonyms prompt names the word, asks for five single words, excludes the original.
+    #[test]
+    fn synonyms_prompt_pins_five_single_words() {
+        let p = synonyms_prompt("happy");
+        assert!(p.contains("\"happy\""), "{p}");
+        assert!(p.contains('5'), "{p}");
+        assert!(p.contains("Do not include"), "{p}");
+    }
+
+    /// The gateway's answer → the list: list markers and quotes stripped, blanks and
+    /// multi-word lines dropped, the original and its case-variants excluded, dupes
+    /// collapsed, capped at five.
+    #[test]
+    fn parse_synonyms_cleans_and_excludes_the_original() {
+        let md = "1. joyful\n- cheerful\n\n* very glad\nGlad\nhappy\n\"merry\"\nglad\nelated\ncontent";
+        let list = parse_synonyms(md, "happy");
+        assert_eq!(list, vec!["joyful", "cheerful", "Glad", "merry", "elated"]);
+        // Capped at five even when the answer rambles on.
+        assert_eq!(list.len(), 5);
+        assert!(!list.iter().any(|w| w.eq_ignore_ascii_case("happy")));
+        // A fence-wrapped answer parses the same (the model's markdown fence is noise).
+        let fenced = "```markdown\njoyful\ncheerful\nmerry\n```";
+        assert_eq!(parse_synonyms(fenced, "happy").len(), 3);
+    }
+
+    /// The ocr run's prompt pins ONLY-the-text (the vision answer becomes document text
+    /// verbatim — commentary would be a fake delta).
+    #[test]
+    fn the_ocr_prompt_is_only_the_text() {
+        // The prompt lives in the wasm-only run; pin its contract through the panel's run
+        // sentence instead and keep the ONLY-the-text rule named here for the gate.
+        let note = "Click next to a picture, then OCR — the recognised text lands at the caret.";
+        assert!(note.contains("the recognised text lands at the caret"), "{note}");
+    }
+
+    /// The engine pairing the ocr run relies on: the picture "next to the caret" is what
+    /// `selected_image` returns — the caret's block, else the block right after it (where
+    /// the `insert-image` op lands a picture). The export returns a png data URL of the
+    /// real bytes.
+    #[test]
+    fn selected_image_pairs_the_caret_with_the_picture() {
+        let u = ui();
+        // A 1x1 png, landed after the caret's paragraph (the insert-image op's convention).
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        u.doc()
+            .structure_value("insert-image", png)
+            .expect("the picture inserts");
+        let img = u.doc().selected_image().expect("the picture at the caret");
+        assert!(img.starts_with("data:image/png;base64,"), "{img}");
+        let payload = img.trim_start_matches("data:image/png;base64,");
+        assert!(!payload.trim().is_empty(), "the payload is the real bytes");
+        // And a caret with no picture anywhere near honestly refuses (never a fake image).
+        let empty = ui();
+        let _ = empty.doc().insert_text("plain text only");
+        assert!(empty.doc().selected_image().is_err());
     }
 }

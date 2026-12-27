@@ -163,6 +163,19 @@ fn wire_failure(url: &str, status: u16) -> String {
 /// The plugins family (ops/tools.rs: translator, thesaurus, ocr) rides the SAME route.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn ai_generate(base: &str, prompt: &str) -> Result<String, String> {
+    ai_generate_with_image(base, prompt, None).await
+}
+
+/// [`ai_generate`] with an optional IMAGE (a data URL) riding the same body — the ocr
+/// plugin's vision request. The backend that answers `/ai/generate` runs the image through
+/// a vision-capable model when the `image` field is present (the docserver's `ai.rs`); a
+/// backend that ignores it simply answers the text prompt, so the contract is additive.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn ai_generate_with_image(
+    base: &str,
+    prompt: &str,
+    image: Option<&str>,
+) -> Result<String, String> {
     let url = generate_url(&base);
     let win = window().ok_or("no window")?;
     let init = web_sys::RequestInit::new();
@@ -172,7 +185,13 @@ pub(crate) async fn ai_generate(base: &str, prompt: &str) -> Result<String, Stri
         .set("Content-Type", "application/json")
         .map_err(|_| "set header failed")?;
     init.set_headers(&headers);
-    let body = serde_json::json!({ "prompt": prompt, "format": "markdown" }).to_string();
+    let body = match image {
+        Some(img) => serde_json::json!({
+            "prompt": prompt, "format": "markdown", "image": img
+        }),
+        None => serde_json::json!({ "prompt": prompt, "format": "markdown" }),
+    }
+    .to_string();
     init.set_body(&JsValue::from_str(&body));
     let req =
         web_sys::Request::new_with_str_and_init(&url, &init).map_err(|_| "request rejected")?;

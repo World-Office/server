@@ -3528,6 +3528,76 @@ pub fn get_selected_text(doc_handle: u32) -> Result<String, String> {
     Ok(get_selected_text_in(&body, anchor, cursor))
 }
 
+/// The image at the caret as a data URL (the ocr plugin's input). The caret's block when it
+/// IS a picture, else the block right after it — where the `insert-image` op lands a picture
+/// (an image block has no text, so the caret of a click "next to the picture" sits on the
+/// neighbouring paragraph, and that pairing is the selection the plugin means).
+/// `Err` names why there is no picture to read.
+#[wasm_bindgen]
+pub fn get_selected_image(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let pick = [cursor.para, cursor.para.saturating_add(1)]
+        .iter()
+        .filter_map(|&i| body.blocks.get(i))
+        .find_map(|b| match b {
+            DocxBlock::Image(img) if !img.bytes.is_empty() => Some(img.bytes.clone()),
+            _ => None,
+        });
+    let Some(bytes) = pick else {
+        return Err("no image at the caret".into());
+    };
+    Ok(format!(
+        "data:{};base64,{}",
+        image_mime(&bytes),
+        base64_encode(&bytes)
+    ))
+}
+
+/// The bytes' image mime, sniffed from the magic bytes (the formats `insert-image` decodes:
+/// PNG, JPEG, GIF, BMP). Anything else is `application/octet-stream` — the caller's honest
+/// shape, never a fake png.
+fn image_mime(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if b.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Standard base64 (padding included) — the data-URL payload of [`get_selected_image`].
+fn base64_encode(bytes: &[u8]) -> String {
+    const AL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(AL[(n >> 18) as usize & 63] as char);
+        out.push(AL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            AL[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            AL[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// Delete the active selection and re-layout.
 #[wasm_bindgen]
 pub fn delete_selection(
