@@ -1032,6 +1032,7 @@ mod fidelity_tests {
                 orientation: None,
                 header: Some(header),
                 footer: Some(footer),
+                sect_children: Vec::new(),
             }];
         }
         let (xml, parsed) = roundtrip(&doc);

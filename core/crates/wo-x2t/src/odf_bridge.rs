@@ -14,9 +14,10 @@
 //! - `DocxBlock::Image`    -> `OdfTextContent::Image`
 
 use wo_odf::model::{
-    CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell,
-    TableRow as OdfTableRow, TextHeading, TextParagraph, TextSpan,
+    cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
+    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle, OdfTable,
+    OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow, TextHeading,
+    TextParagraph, TextSpan,
 };
 use wo_odf::OdfSerializer;
 use wo_ooxml::model::{
@@ -83,13 +84,48 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
         }
     }
 
+    // Page geometry (X6-PAGE — mapping-for-mapping the renderer's mirrored
+    // bridge): the body's raw `sectPr` rides the page layout both ways — as
+    // the fo: attributes an ODF reader renders, and as the VERBATIM `w:`
+    // sectPr children the open half rebuilds `raw_sect_pr` from.
+    let sect_children =
+        OdfSectChild::parse_sect_children(body.raw_sect_pr.as_deref().unwrap_or(""));
+    let sect_geo = sect_geometry_of(&sect_children);
+    let orientation = sect_children
+        .iter()
+        .find(|c| c.name == "pgSz")
+        .and_then(|sz| sz.attr("w:orient"))
+        .map(|o| o.to_string())
+        .or_else(|| {
+            sect_geo
+                .as_ref()
+                .map(|g| if g.w > g.h { "landscape" } else { "portrait" }.to_string())
+        });
+    let page_layouts = if !sect_children.is_empty() {
+        vec![OdfPageLayout {
+            name: "Mpm1".to_string(),
+            page_width: sect_geo.as_ref().map(|g| cm_of_twips(g.w)),
+            page_height: sect_geo.as_ref().map(|g| cm_of_twips(g.h)),
+            margin_top: sect_geo.as_ref().map(|g| cm_of_twips(g.top)),
+            margin_bottom: sect_geo.as_ref().map(|g| cm_of_twips(g.bottom)),
+            margin_left: sect_geo.as_ref().map(|g| cm_of_twips(g.left)),
+            margin_right: sect_geo.as_ref().map(|g| cm_of_twips(g.right)),
+            orientation,
+            header: None,
+            footer: None,
+            sect_children,
+        }]
+    } else {
+        Vec::new()
+    };
+
     OdfDocument {
         doc_type: OdfType::Text,
         version: "1.2".to_string(),
         metadata: meta,
         content: OdfContent::Text {
             content,
-            page_layouts: vec![],
+            page_layouts,
             sections: vec![],
         },
         manifest: vec![],
@@ -273,7 +309,10 @@ pub(crate) fn sanitize_xml_text(text: &str) -> String {
 /// Convert an [`OdfDocument`] (text) back into the editor-model [`DocxBody`],
 /// preserving block order and run formatting.
 pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
-    let OdfContent::Text { content, .. } = &doc.content else {
+    let OdfContent::Text {
+        content, page_layouts, ..
+    } = &doc.content
+    else {
         return DocxBody::default();
     };
 
@@ -368,10 +407,52 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
         }
     }
 
+    // Page geometry back into `raw_sect_pr` (X6-PAGE — mapping-for-mapping
+    // the renderer's mirrored bridge): the first layout carrying the
+    // verbatim `w:` sectPr children rebuilds the fragment byte-for-byte; a
+    // layout with only fo: geometry (a foreign ODT) synthesizes the
+    // canonical fragment the editor itself writes; no stated geometry keeps
+    // `raw_sect_pr` unset.
+    let raw_sect_pr = page_layouts
+        .iter()
+        .find(|l| !l.sect_children.is_empty())
+        .and_then(|l| OdfSectChild::sect_pr_xml(&l.sect_children))
+        .or_else(|| {
+            page_layouts
+                .iter()
+                .find(|l| l.page_width.is_some() && l.page_height.is_some())
+                .and_then(|l| canonical_sect_pr_from_fo(l))
+        });
+
     DocxBody {
         blocks,
+        raw_sect_pr,
         ..DocxBody::default()
     }
+}
+
+/// A layout that states only the ODF geometry (no verbatim `w:` children — a
+/// foreign ODT) yields the canonical `w:sectPr` fragment the editor itself
+/// writes: `w:pgSz` + `w:pgMar` in `set_page_geometry_tw`'s spelling, the
+/// fo: lengths parsed back to twips (1440 twips = 1 in = 2.54 cm; the cm
+/// strings carry four decimals, so the parse is exact).
+fn canonical_sect_pr_from_fo(layout: &OdfPageLayout) -> Option<String> {
+    let w = layout.page_width.as_deref().and_then(twips_of_length)?;
+    let h = layout.page_height.as_deref().and_then(twips_of_length)?;
+    let m = |v: Option<&str>| v.and_then(twips_of_length).unwrap_or(0);
+    let orient = layout
+        .orientation
+        .clone()
+        .unwrap_or_else(|| if w > h { "landscape".into() } else { "portrait".into() });
+    let pg_sz = format!(r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#, w, h, orient);
+    let pg_mar = format!(
+        r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        m(layout.margin_top.as_deref()),
+        m(layout.margin_right.as_deref()),
+        m(layout.margin_bottom.as_deref()),
+        m(layout.margin_left.as_deref()),
+    );
+    Some(format!("<w:sectPr>{pg_sz}{pg_mar}</w:sectPr>"))
 }
 
 /// ODF spans -> DOCX runs. A span-less paragraph falls back to its plain
@@ -1085,5 +1166,74 @@ mod tests {
             Some(2),
             "CLASS B converter [insertOrderedList]: ordered numbering lost docx->odt->docx"
         );
+    }
+}
+
+#[cfg(test)]
+mod sect_pr_tests {
+    use super::*;
+    use wo_odf::OdfParser;
+    use wo_odf::model::{cm_of_twips, sect_geometry_of};
+
+    /// X6-PAGE (x2t mirror): a DocxBody carrying raw_sect_pr bridges to an
+    /// OdfDocument whose page layout carries the verbatim `w:` sectPr
+    /// children, and the open half rebuilds the fragment byte-for-byte —
+    /// mapping-for-mapping the renderer's mirrored bridge.
+    #[test]
+    fn raw_sect_pr_survives_the_bridge_byte_for_byte() {
+        let raw = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+        let body = DocxBody {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![DocxRun {
+                    text: "page".to_string(),
+                    ..DocxRun::default()
+                }],
+                ..DocxParagraph::default()
+            })],
+            raw_sect_pr: Some(raw.to_string()),
+            ..DocxBody::default()
+        };
+        let doc = docx_body_to_odf(&body, OdfMetadata::default());
+        let OdfContent::Text { page_layouts, .. } = &doc.content else {
+            panic!("text content");
+        };
+        let layout = page_layouts
+            .iter()
+            .find(|l| !l.sect_children.is_empty())
+            .expect("the sectPr must ride the page layout");
+        // The fo: geometry mirrors the twips (four-decimal cm — exact).
+        assert_eq!(layout.page_width.as_deref(), Some("21.5900cm"));
+        assert_eq!(layout.page_height.as_deref(), Some("27.9400cm"));
+        assert_eq!(layout.orientation.as_deref(), Some("portrait"));
+        // The whole ODT package round trip: serialize → parse → bridge back.
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&doc)
+            .expect("serialize");
+        let parsed = OdfParser::new().parse(&bytes).expect("parse back");
+        let reopened = odf_to_docx_body(&parsed);
+        assert_eq!(
+            reopened.raw_sect_pr.as_deref(),
+            Some(raw),
+            "PAGE[x2t]: raw_sect_pr must survive the bridge byte-for-byte"
+        );
+        // The geometry facet matches too.
+        let geo = sect_geometry_of(&layout.sect_children).expect("geometry");
+        assert_eq!(geo.w, 12240);
+        assert_eq!(cm_of_twips(geo.h), "27.9400cm");
+    }
+
+    /// A sectPr-less body must not GAIN a sectPr through the bridge.
+    #[test]
+    fn no_sect_pr_stays_none_through_the_bridge() {
+        let body = DocxBody::default();
+        let doc = docx_body_to_odf(&body, OdfMetadata::default());
+        let OdfContent::Text { page_layouts, .. } = &doc.content else {
+            panic!("text content");
+        };
+        assert!(
+            page_layouts.iter().all(|l| l.sect_children.is_empty()),
+            "no sect children may appear for a sectPr-less body"
+        );
+        assert!(odf_to_docx_body(&doc).raw_sect_pr.is_none());
     }
 }

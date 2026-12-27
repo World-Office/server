@@ -347,6 +347,321 @@ pub struct OdfPageLayout {
     /// The default master page's running footer (`style:footer`).
     #[serde(default)]
     pub footer: Option<Vec<OdfTextContent>>,
+    /// The OOXML `w:sectPr` children the DocxBody↔OdfDocument bridge carries
+    /// verbatim (geometry, columns, doc grid, …) — the exact-shape carrier
+    /// that makes `DocxBody::raw_sect_pr` survive an ODT save/reload
+    /// byte-for-byte. The serializer emits them as foreign `w:`-namespace
+    /// elements inside the `style:page-layout` (ODF permits foreign elements
+    /// there), the parser reads them back, and the bridge rebuilds
+    /// `raw_sect_pr` from them. Empty for a plain ODF page layout.
+    #[serde(default)]
+    pub sect_children: Vec<OdfSectChild>,
+}
+
+/// One OOXML `w:sectPr` child, as the bridge carries it through the ODT
+/// package: the element's local name (the `w:` namespace's), its attributes
+/// in document order (full spelling — `w:w`, `r:id`, …, values decoded), and
+/// nested children (`w:col` inside `w:cols`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OdfSectChild {
+    /// The element's local name — `"pgSz"`, `"pgMar"`, `"cols"`, `"docGrid"`.
+    pub name: String,
+    /// `(full attribute name, decoded value)` in document order.
+    pub attrs: Vec<(String, String)>,
+    /// Nested elements (`w:col` children of `w:cols`).
+    #[serde(default)]
+    pub children: Vec<OdfSectChild>,
+}
+
+/// A `w:sectPr`'s geometry facets the ODF page-layout attributes mirror:
+/// `w:pgSz/@w:w|w:h` and `w:pgMar/@w:top|bottom|left|right`, twips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OdfSectGeometry {
+    /// `w:pgSz/@w:w` — page width.
+    pub w: i32,
+    /// `w:pgSz/@w:h` — page height.
+    pub h: i32,
+    /// `w:pgMar/@w:top`.
+    pub top: i32,
+    /// `w:pgMar/@w:bottom`.
+    pub bottom: i32,
+    /// `w:pgMar/@w:left`.
+    pub left: i32,
+    /// `w:pgMar/@w:right`.
+    pub right: i32,
+}
+
+impl OdfSectChild {
+    /// The attribute's decoded value by full name (`"w:w"`, `"r:id"`).
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The first nested child with the given local name (`"col"`).
+    pub fn child(&self, name: &str) -> Option<&OdfSectChild> {
+        self.children.iter().find(|c| c.name == name)
+    }
+
+    /// The element as OOXML spelling: `<w:name a="v"/>`, or
+    /// `<w:name a="v">children</w:name>`. Attribute values are re-escaped, so
+    /// the output is valid XML whose parsed form equals the carried child.
+    pub fn to_xml(&self) -> String {
+        let mut xml = format!("<w:{}", self.name);
+        for (n, v) in &self.attrs {
+            xml.push_str(&format!(" {}=\"{}\"", n, escape_attr(v)));
+        }
+        if self.children.is_empty() {
+            xml.push_str("/>");
+        } else {
+            xml.push('>');
+            for c in &self.children {
+                xml.push_str(&c.to_xml());
+            }
+            xml.push_str(&format!("</w:{}>", self.name));
+        }
+        xml
+    }
+
+    /// Scan the OOXML `w:sectPr` fragment's children — name, attributes in
+    /// document order, nested children — the exact input
+    /// [`OdfSectChild::sect_pr_xml`] needs to rebuild the fragment
+    /// byte-for-byte. Non-`w:` children are skipped; a fragment without a
+    /// `w:sectPr` wrapper yields nothing.
+    pub fn parse_sect_children(raw: &str) -> Vec<OdfSectChild> {
+        let raw = raw.trim();
+        let Some(gt) = raw.find('>') else {
+            return Vec::new();
+        };
+        // `<w:sectPr/>` (self-closed) or a wrapper that never opens: no children.
+        if raw[..gt].ends_with('/') {
+            return Vec::new();
+        }
+        let body = &raw[gt + 1..];
+        let body = match body.find("</w:sectPr") {
+            Some(at) => &body[..at],
+            None => body,
+        };
+        scan_sect_elements(body)
+    }
+
+    /// The children back as a `w:sectPr` fragment — the exact input spelling
+    /// [`OdfSectChild::parse_sect_children`] scanned, byte-for-byte. `None`
+    /// for an empty list (no stated section setup).
+    pub fn sect_pr_xml(children: &[OdfSectChild]) -> Option<String> {
+        if children.is_empty() {
+            return None;
+        }
+        let mut xml = String::from("<w:sectPr>");
+        for c in children {
+            xml.push_str(&c.to_xml());
+        }
+        xml.push_str("</w:sectPr>");
+        Some(xml)
+    }
+}
+
+/// The `w:sectPr` children's geometry: the `w:pgSz` / `w:pgMar` attribute
+/// values (`OdfSectChild::parse_sect_children`'s output), or `None` when the
+/// section states no size.
+pub fn sect_geometry_of(children: &[OdfSectChild]) -> Option<OdfSectGeometry> {
+    let sz = children.iter().find(|c| c.name == "pgSz")?;
+    let geo = |name: &str| sz.attr(name).and_then(twips_of_length);
+    let mar = children.iter().find(|c| c.name == "pgMar");
+    let mar_geo = |name: &str| mar.and_then(|m| m.attr(name)).and_then(twips_of_length);
+    Some(OdfSectGeometry {
+        w: geo("w:w")?,
+        h: geo("w:h")?,
+        top: mar_geo("w:top").unwrap_or(0),
+        bottom: mar_geo("w:bottom").unwrap_or(0),
+        left: mar_geo("w:left").unwrap_or(0),
+        right: mar_geo("w:right").unwrap_or(0),
+    })
+}
+
+/// Twips → an ODF `fo:` length ("21.5900cm"): 1440 twips = 1 in = 2.54 cm,
+/// written with four decimals. Neighbouring twip values differ by
+/// 127/72000 ≈ 0.00176 cm — twenty fourth-decimal units — so the string
+/// distinguishes every twip value and [`twips_of_length`] parses it back
+/// exactly (the round-trip error is < 0.03 twips, rounding restores the
+/// original).
+pub fn cm_of_twips(tw: i32) -> String {
+    format!("{:.4}cm", tw as f64 * 127.0 / 72_000.0)
+}
+
+/// An ODF/`fo:` length ("21.59cm", "25.4mm", "1in", "72pt", "6pc") → twips,
+/// rounded — 1440 twips = 1 in = 2.54 cm. `None` when the string carries no
+/// parsable length.
+pub fn twips_of_length(s: &str) -> Option<i32> {
+    let trimmed = s.trim();
+    let split = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+        .unwrap_or(trimmed.len());
+    let number = trimmed[..split].trim().parse::<f64>().ok()?;
+    let twips = match trimmed[split..].trim().to_ascii_lowercase().as_str() {
+        "cm" => number * 72_000.0 / 127.0,
+        "mm" => number * 7_200.0 / 127.0,
+        "in" | "\"" => number * 1440.0,
+        "pt" => number * 20.0,
+        "pc" => number * 240.0,
+        "twip" | "" => number,
+        _ => return None,
+    };
+    Some(twips.round() as i32)
+}
+
+/// XML-escape an attribute value (the scanner's values are decoded).
+fn escape_attr(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Scan a run of sibling XML elements into [`OdfSectChild`]s (only `w:`
+/// namespaced ones — other namespaces are skipped whole). A minimal
+/// string-level scan: attributes keep document order, values are decoded
+/// (`&amp;` et al), nested children (`w:cols`/`w:col`) recurse.
+fn scan_sect_elements(body: &str) -> Vec<OdfSectChild> {
+    let b = body.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if body[i..].starts_with("</") {
+            // A stray close tag (no matching open at this level): skip it.
+            match body[i..].find('>') {
+                Some(gt) => i += gt + 1,
+                None => break,
+            }
+            continue;
+        }
+        let Some(mut parse) = scan_one_element(body, i) else {
+            break;
+        };
+        i = parse.next;
+        if let Some(child) = parse.element.take() {
+            out.push(child);
+        }
+    }
+    out
+}
+
+/// One element scan at `at`: name (must be `w:` prefixed), attributes in
+/// order, nested children. Returns the element (None when the name is not
+/// `w:` — the caller skips it) and the offset after the element.
+fn scan_one_element(body: &str, at: usize) -> Option<ScanedElement> {
+    let b = body.as_bytes();
+    let mut i = at + 1; // past '<'
+    let name_start = i;
+    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'/' && b[i] != b'>' {
+        i += 1;
+    }
+    let full_name = &body[name_start..i];
+    let name = full_name.strip_prefix("w:")?;
+    let mut element = OdfSectChild {
+        name: name.to_string(),
+        attrs: Vec::new(),
+        children: Vec::new(),
+    };
+    // Attributes: name = "value" pairs until '/' or '>'.
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            return None;
+        }
+        if b[i] == b'/' || b[i] == b'>' {
+            break;
+        }
+        let an_start = i;
+        while i < b.len() && b[i] != b'=' && !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let attr_name = &body[an_start..i];
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() || b[i] != b'=' {
+            // Attribute without a value (not legal in the sectPr shapes): skip.
+            continue;
+        }
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() || (b[i] != b'"' && b[i] != b'\'') {
+            return None;
+        }
+        let quote = b[i];
+        i += 1;
+        let v_start = i;
+        while i < b.len() && b[i] != quote {
+            i += 1;
+        }
+        if i >= b.len() {
+            return None;
+        }
+        element
+            .attrs
+            .push((attr_name.to_string(), decode_entities(&body[v_start..i])));
+        i += 1; // past the closing quote
+    }
+    if b[i] == b'/' {
+        // Self-closed.
+        let gt = body[i..].find('>')?;
+        return Some(ScanedElement {
+            element: Some(element),
+            next: i + gt + 1,
+        });
+    }
+    i += 1; // past '>'
+    // Children until the matching close tag (absolute offset tracking — a
+    // mismatched close tag shifts the scan window without moving `base`).
+    let close = format!("</w:{}>", name);
+    let mut base = i;
+    loop {
+        let Some(rel) = body[base..].find("</w:") else {
+            return None;
+        };
+        let inner = &body[base..base + rel];
+        let mut kids = scan_sect_elements(inner);
+        element.children.append(&mut kids);
+        let after = &body[base + rel..];
+        if after.starts_with(&close) {
+            return Some(ScanedElement {
+                element: Some(element),
+                next: base + rel + close.len(),
+            });
+        }
+        // A different element's close tag: keep scanning past it.
+        let gt = after.find('>')?;
+        base += rel + gt + 1;
+    }
+}
+
+struct ScanedElement {
+    element: Option<OdfSectChild>,
+    next: usize,
+}
+
+/// Decode the five XML entities an attribute value may carry (numeric
+/// character references stay as-is — the sectPr values are numbers/enums).
+fn decode_entities(v: &str) -> String {
+    if !v.contains('&') {
+        return v.to_string();
+    }
+    v.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// ODP shape types.
@@ -396,4 +711,104 @@ pub struct OdpTransition {
     pub duration: Option<String>,
     pub direction: Option<String>,
     pub speed: Option<String>,
+}
+
+#[cfg(test)]
+mod sect_children_tests {
+    use super::*;
+    use crate::OdfParser;
+    use crate::OdfSerializer;
+
+    /// The boot fixture's shape plus every facet the ops can write: section
+    /// type, geometry, margins with header/footer/gutter, paper source, a
+    /// two-column setup with per-column widths, the doc grid.
+    const RAW: &str = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840" w:orient="landscape"/><w:pgMar w:top="1080" w:right="999" w:bottom="720" w:left="1234" w:header="666" w:footer="777" w:gutter="88"/><w:paperSrc w:val="7"/><w:cols w:num="2" w:space="720"><w:col w:w="3600" w:space="720"/><w:col w:w="3600" w:space="720"/></w:cols><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+
+    #[test]
+    fn scanner_rebuilds_the_fragment_byte_for_byte() {
+        let children = OdfSectChild::parse_sect_children(RAW);
+        assert_eq!(children.len(), 6, "every w: child must be scanned");
+        assert_eq!(
+            OdfSectChild::sect_pr_xml(&children).as_deref(),
+            Some(RAW),
+            "the scanned children must rebuild the fragment byte-for-byte"
+        );
+        // Attribute order and nested children survive the scan.
+        let cols = children.iter().find(|c| c.name == "cols").expect("cols");
+        assert_eq!(cols.attr("w:num"), Some("2"));
+        assert_eq!(cols.attr("w:space"), Some("720"));
+        assert_eq!(cols.children.len(), 2, "the w:col children must recurse");
+        assert_eq!(cols.children[0].attr("w:w"), Some("3600"));
+        // A fragment without a wrapper, and a self-closed one, yield nothing.
+        assert!(OdfSectChild::parse_sect_children("not xml at all").is_empty());
+        assert!(OdfSectChild::parse_sect_children("<w:sectPr/>").is_empty());
+    }
+
+    #[test]
+    fn sect_geometry_reads_pgsz_pgmar() {
+        let children = OdfSectChild::parse_sect_children(RAW);
+        let geo = sect_geometry_of(&children).expect("the pgSz must parse");
+        assert_eq!(
+            geo,
+            OdfSectGeometry {
+                w: 12240,
+                h: 15840,
+                top: 1080,
+                bottom: 720,
+                left: 1234,
+                right: 999,
+            }
+        );
+    }
+
+    #[test]
+    fn sect_children_and_geometry_survive_the_package() {
+        let children = OdfSectChild::parse_sect_children(RAW);
+        let geo = sect_geometry_of(&children).expect("geometry");
+        let doc = OdfDocument {
+            doc_type: OdfType::Text,
+            version: "1.2".to_string(),
+            metadata: Default::default(),
+            content: OdfContent::Text {
+                content: Vec::new(),
+                page_layouts: vec![OdfPageLayout {
+                    name: "Mpm1".to_string(),
+                    page_width: Some(cm_of_twips(geo.w)),
+                    page_height: Some(cm_of_twips(geo.h)),
+                    margin_top: Some(cm_of_twips(geo.top)),
+                    margin_bottom: Some(cm_of_twips(geo.bottom)),
+                    margin_left: Some(cm_of_twips(geo.left)),
+                    margin_right: Some(cm_of_twips(geo.right)),
+                    orientation: Some("landscape".to_string()),
+                    header: None,
+                    footer: None,
+                    sect_children: children,
+                }],
+                sections: vec![],
+            },
+            manifest: vec![],
+            fonts: vec![],
+            styles: vec![],
+            automatic_cell_styles: vec![],
+        };
+        let bytes = OdfSerializer::new().serialize(&doc).expect("serialize");
+        let parsed = OdfParser::new().parse(&bytes).expect("parse back");
+        let OdfContent::Text { page_layouts, .. } = &parsed.content else {
+            panic!("text content");
+        };
+        let layout = page_layouts
+            .iter()
+            .find(|l| !l.sect_children.is_empty())
+            .expect("the page layout must come back");
+        assert_eq!(layout.page_width.as_deref(), Some("21.5900cm"));
+        assert_eq!(layout.page_height.as_deref(), Some("27.9400cm"));
+        assert_eq!(layout.margin_top.as_deref(), Some("1.9050cm"));
+        assert_eq!(layout.margin_left.as_deref(), Some("2.1766cm"));
+        assert_eq!(layout.orientation.as_deref(), Some("landscape"));
+        assert_eq!(
+            OdfSectChild::sect_pr_xml(&layout.sect_children).as_deref(),
+            Some(RAW),
+            "the sectPr children must survive the package byte-for-byte"
+        );
+    }
 }

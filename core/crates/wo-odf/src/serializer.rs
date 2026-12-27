@@ -1360,6 +1360,8 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
          xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" \
          xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+         xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
          office:version=\"1.2\">\n\
          <office:styles>\n",
     );
@@ -1410,19 +1412,17 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
 
     xml.push_str(" </office:styles>\n");
 
-    // Master-page furniture: the running header/footer (insertHeaderFooter /
-    // insertPageNumber). The page layout lands in THIS document's
-    // automatic-styles, a master page references it and carries the
+    // Master-page + page layout: the page geometry (the page-geometry bridge:
+    // fo: attributes a reader renders, plus the verbatim `w:` sectPr children
+    // the reader rebuilds `raw_sect_pr` from) and the running header/footer
+    // (insertHeaderFooter / insertPageNumber). The page layout lands in THIS
+    // document's automatic-styles, a master page references it and carries the
     // style:header / style:footer paragraphs — the real ODF mechanism a
     // reader walks back.
     if let OdfContent::Text { page_layouts, .. } = &doc.content {
-        let furniture: Vec<&OdfPageLayout> = page_layouts
-            .iter()
-            .filter(|l| l.header.is_some() || l.footer.is_some())
-            .collect();
-        if !furniture.is_empty() {
+        if !page_layouts.is_empty() {
             xml.push_str(" <office:automatic-styles>\n");
-            for layout in &furniture {
+            for layout in page_layouts {
                 writeln!(
                     xml,
                     "  <style:page-layout style:name=\"{}\">",
@@ -1453,34 +1453,63 @@ fn build_styles_xml(doc: &OdfDocument) -> String {
                     }
                     writeln!(xml, "/>").unwrap();
                 }
+                // The verbatim OOXML sectPr children (raw_sect_pr's exact
+                // carrier): foreign `w:` elements on the page layout, in
+                // document order — ODF permits foreign elements, a reader
+                // that does not know them ignores them.
+                for child in &layout.sect_children {
+                    writeln!(xml, "   {}", child.to_xml()).unwrap();
+                }
                 writeln!(xml, "  </style:page-layout>").unwrap();
             }
             xml.push_str(" </office:automatic-styles>\n");
 
             xml.push_str(" <office:master-styles>\n");
-            for layout in &furniture {
-                // writeln! so the trailing newline lives in the macro, not the format
-                // string (clippy::write_with_newline, and -D warnings is a CI bar).
-                writeln!(
-                    xml,
-                    "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\">",
-                    escape_xml(&layout.name)
-                )
-                .unwrap();
-                for (tag, content) in [
-                    ("style:header", &layout.header),
-                    ("style:footer", &layout.footer),
-                ] {
-                    if let Some(items) = content {
-                        writeln!(xml, "   <{}>", tag).unwrap();
-                        let mut style_idx = 0u32;
-                        for item in items {
-                            serialize_text_content(item, &mut xml, 4, &mut style_idx, &doc.styles);
-                        }
-                        writeln!(xml, "   </{}>", tag).unwrap();
-                    }
+            for (idx, layout) in page_layouts.iter().enumerate() {
+                // One default master page ("Standard") references the first
+                // layout; further layouts get a master only when they carry
+                // furniture (duplicate style:name would be invalid ODF).
+                if idx > 0 && layout.header.is_none() && layout.footer.is_none() {
+                    continue;
                 }
-                writeln!(xml, "  </style:master-page>").unwrap();
+                let furniture = layout.header.is_some() || layout.footer.is_some();
+                if furniture {
+                    // writeln! so the trailing newline lives in the macro, not the format
+                    // string (clippy::write_with_newline, and -D warnings is a CI bar).
+                    writeln!(
+                        xml,
+                        "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\">",
+                        escape_xml(&layout.name)
+                    )
+                    .unwrap();
+                    for (tag, content) in [
+                        ("style:header", &layout.header),
+                        ("style:footer", &layout.footer),
+                    ] {
+                        if let Some(items) = content {
+                            writeln!(xml, "   <{}>", tag).unwrap();
+                            let mut style_idx = 0u32;
+                            for item in items {
+                                serialize_text_content(
+                                    item,
+                                    &mut xml,
+                                    4,
+                                    &mut style_idx,
+                                    &doc.styles,
+                                );
+                            }
+                            writeln!(xml, "   </{}>", tag).unwrap();
+                        }
+                    }
+                    writeln!(xml, "  </style:master-page>").unwrap();
+                } else {
+                    writeln!(
+                        xml,
+                        "  <style:master-page style:name=\"Standard\" style:page-layout-name=\"{}\"/>",
+                        escape_xml(&layout.name)
+                    )
+                    .unwrap();
+                }
             }
             xml.push_str(" </office:master-styles>\n");
         }
