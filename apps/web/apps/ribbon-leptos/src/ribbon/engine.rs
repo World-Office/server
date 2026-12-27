@@ -450,6 +450,13 @@ impl Doc {
         wo_renderer_wasm::get_selected_text(self.0).unwrap_or_default()
     }
 
+    /// The image at the caret as a data URL (the ocr plugin's input) — the engine's
+    /// `get_selected_image` (caret block, else the picture right after it). `Err` is the
+    /// engine's honest "no image at the caret".
+    pub fn selected_image(&self) -> Result<String, String> {
+        wo_renderer_wasm::get_selected_image(self.0)
+    }
+
     /// Delete the selection (cut, without the clipboard part).
     pub fn delete_selection(&self) -> Result<String, String> {
         let (s, o, m) = self.page();

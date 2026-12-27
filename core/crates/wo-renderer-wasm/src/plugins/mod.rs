@@ -56,14 +56,16 @@ impl PluginKind {
     }
 }
 
-/// A registered plugin: a read-only id/name/kind, a `run` stub and a mutable enabled flag
-/// (atomic — the entries live in a `static`).
+/// A registered plugin: a read-only id/name/kind, a `run` stub, a mutable enabled flag
+/// (atomic — the entries live in a `static`) and the WIRED mark (the panel has a real web
+/// build behind it — the AI plugins answer through `POST /ai/generate`).
 #[derive(Debug)]
 pub struct Plugin {
     id: &'static str,
     name: &'static str,
     kind: PluginKind,
     run: fn() -> &'static str,
+    wired: bool,
     enabled: AtomicBool,
 }
 
@@ -95,13 +97,19 @@ impl Plugin {
         next
     }
 
-    /// The plugin's `run` stub: what the editor does when a user opens it. A canned, honest
-    /// answer — the panel that opens is the real UI, and no plugin does more in this engine.
+    /// The plugin's `run` stub: what the editor does when a user opens it. For a WIRED plugin
+    /// it names the real action; an unwired one names exactly what is and is not wired.
     pub fn run(&self) -> &'static str {
         (self.run)()
     }
 
-    /// A registry literal.
+    /// Whether the plugin's panel carries a REAL action. `false` = the manager lists the
+    /// plugin `unavailable` and the panel's stub sentence names the gap — never a fake live.
+    pub fn wired(&self) -> bool {
+        self.wired
+    }
+
+    /// A registry literal (an UNWIRED plugin — the honest default).
     const fn new(
         id: &'static str,
         name: &'static str,
@@ -113,6 +121,25 @@ impl Plugin {
             name,
             kind,
             run,
+            wired: false,
+            enabled: AtomicBool::new(false),
+        }
+    }
+
+    /// A registry literal for a WIRED plugin — the panel's action really runs (the AI
+    /// plugins: translator, thesaurus, ocr, all through `POST /ai/generate`).
+    const fn wired_new(
+        id: &'static str,
+        name: &'static str,
+        kind: PluginKind,
+        run: fn() -> &'static str,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            run,
+            wired: true,
             enabled: AtomicBool::new(false),
         }
     }
@@ -139,17 +166,17 @@ static PLUGINS: [Plugin; 12] = [
     Plugin::new("youtube", "YouTube", PluginKind::Media, || {
         "embeds a YouTube video — the media panel (embedding is a read-only preview)"
     }),
-    Plugin::new("ocr", "OCR", PluginKind::Analysis, || {
-        "reads text from a scanned page — the OCR panel (no recognizer is wired)"
+    Plugin::wired_new("ocr", "OCR", PluginKind::Analysis, || {
+        "reads the picture at the selection through the vision model (/ai/generate)"
     }),
-    Plugin::new("translator", "Translator", PluginKind::Translation, || {
-        "translates the selection — the translator panel (no translation service is wired)"
+    Plugin::wired_new("translator", "Translator", PluginKind::Translation, || {
+        "translates the selection through /ai/generate (the litellm gateway)"
     }),
     Plugin::new("mendeley", "Mendeley", PluginKind::Reference, || {
         "queries your Mendeley library — the reference panel (no cloud library is wired)"
     }),
-    Plugin::new("thesaurus", "Thesaurus", PluginKind::Writing, || {
-        "finds synonyms — the thesaurus panel (no synonym model is wired)"
+    Plugin::wired_new("thesaurus", "Thesaurus", PluginKind::Writing, || {
+        "finds synonyms for the word at the selection (/ai/generate) and applies the pick"
     }),
     Plugin::new(
         "highlightCode",
@@ -234,8 +261,7 @@ mod tests {
 
     /// Lookup answers registered ids and misses everything else.
     #[test]
-    fn lookup_finds_registered_ids_only() {
-        assert_eq!(plugin("ocr").map(Plugin::id), Some("ocr"));
+    fn lookup_finds_registered_ids_only() {        assert_eq!(plugin("ocr").map(Plugin::id), Some("ocr"));
         assert_eq!(
             plugin("pluginManager").map(Plugin::name),
             Some("Plugin Manager")
@@ -269,5 +295,41 @@ mod tests {
         );
         // A blank id is an unknown id too.
         assert!(open("").is_none());
+    }
+
+    /// The WIRED mark: the AI plugins (translator, thesaurus, ocr — the panels with a real
+    /// `/ai/generate` action behind them) are wired; every external-surface plugin stays
+    /// honestly unwired. The wired entries' run stubs name the real action, never a stale
+    /// "no … is wired" sentence.
+    #[test]
+    fn the_ai_plugins_are_wired_and_the_rest_honest() {
+        for id in ["translator", "thesaurus", "ocr"] {
+            let p = plugin(id).expect("registered");
+            assert!(p.wired(), "`{id}` carries the wired mark");
+            assert!(
+                p.run().contains("/ai/generate") || p.run().contains("vision model"),
+                "`{id}`: the run stub names the real action — {}",
+                p.run()
+            );
+            assert!(!p.run().contains("no translation service"), "{}", p.run());
+            assert!(!p.run().contains("no synonym model"), "{}", p.run());
+            assert!(!p.run().contains("no recognizer"), "{}", p.run());
+        }
+        for id in [
+            "pluginManager",
+            "backgroundPlugins",
+            "photoEditor",
+            "youtube",
+            "mendeley",
+            "highlightCode",
+            "zotero",
+            "speech",
+            "speechInput",
+        ] {
+            let p = plugin(id).expect("registered");
+            assert!(!p.wired(), "`{id}` must stay honestly unwired");
+        }
+        // The count is the manager's live listing floor (X5): exactly the three AI plugins.
+        assert_eq!(plugins().iter().filter(|p| p.wired()).count(), 3);
     }
 }

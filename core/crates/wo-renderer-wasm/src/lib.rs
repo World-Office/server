@@ -3528,6 +3528,76 @@ pub fn get_selected_text(doc_handle: u32) -> Result<String, String> {
     Ok(get_selected_text_in(&body, anchor, cursor))
 }
 
+/// The image at the caret as a data URL (the ocr plugin's input). The caret's block when it
+/// IS a picture, else the block right after it — where the `insert-image` op lands a picture
+/// (an image block has no text, so the caret of a click "next to the picture" sits on the
+/// neighbouring paragraph, and that pairing is the selection the plugin means).
+/// `Err` names why there is no picture to read.
+#[wasm_bindgen]
+pub fn get_selected_image(doc_handle: u32) -> Result<String, String> {
+    let body = extract_body(doc_handle)?;
+    let cursor = get_cursor(doc_handle);
+    let pick = [cursor.para, cursor.para.saturating_add(1)]
+        .iter()
+        .filter_map(|&i| body.blocks.get(i))
+        .find_map(|b| match b {
+            DocxBlock::Image(img) if !img.bytes.is_empty() => Some(img.bytes.clone()),
+            _ => None,
+        });
+    let Some(bytes) = pick else {
+        return Err("no image at the caret".into());
+    };
+    Ok(format!(
+        "data:{};base64,{}",
+        image_mime(&bytes),
+        base64_encode(&bytes)
+    ))
+}
+
+/// The bytes' image mime, sniffed from the magic bytes (the formats `insert-image` decodes:
+/// PNG, JPEG, GIF, BMP). Anything else is `application/octet-stream` — the caller's honest
+/// shape, never a fake png.
+fn image_mime(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if b.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Standard base64 (padding included) — the data-URL payload of [`get_selected_image`].
+fn base64_encode(bytes: &[u8]) -> String {
+    const AL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(AL[(n >> 18) as usize & 63] as char);
+        out.push(AL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            AL[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            AL[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 /// Delete the active selection and re-layout.
 #[wasm_bindgen]
 pub fn delete_selection(
@@ -5066,8 +5136,15 @@ pub fn apply_structure_op_with_value(
     // A ranged apply consumed the selection, exactly like a ranged character format — except
     // the two LINK ops, which are range-scoped like run formatting and leave the selection
     // on the (un)linked text: Word keeps the hyperlink selected, so Edit Hyperlink reopens
-    // prefilled (the Link dialog's edit mode).
-    if ranged.is_some() && !matches!(op, "insert-hyperlink" | "remove-hyperlink") {
+    // prefilled (the Link dialog's edit mode). And except the plugins family's lifecycle ops
+    // (plugin-open/-toggle/-enable/-disable — they record/flip registry flags, they touch no
+    // text): the panel a `plugin-open` opens acts on the selection the user brought — the
+    // translator translates it, the thesaurus looks its word up — so opening a plugin panel
+    // must not silently swallow it (X5-WIRE: the AI plugins read `selected_text` at run time).
+    if ranged.is_some()
+        && !matches!(op, "insert-hyperlink" | "remove-hyperlink")
+        && !op.starts_with("plugin-")
+    {
         clear_anchor(doc_handle);
     }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -7391,6 +7468,8 @@ mod search_tests;
 mod selection_rects_tests;
 #[cfg(test)]
 mod selection_undo_tests;
+#[cfg(test)]
+mod plugin_selection_tests;
 #[cfg(test)]
 mod serialize_merge_tests;
 #[cfg(test)]

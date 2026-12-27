@@ -269,27 +269,125 @@ pub struct AiGenerateReq {
     pub prompt: String,
     #[serde(default)]
     pub format: String,
+    /// An image riding the request (the ocr plugin's vision path): a data URL
+    /// (`data:image/png;base64,…`) or bare base64. When present the provider call runs a
+    /// VISION-capable model (`AI_VISION_MODEL`, default glm-4.6V — the litellm gateway's
+    /// vision route) with the image as an image_url content part; the text prompt stays the
+    /// user turn. `None` = the plain text chat below, unchanged.
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// The vision model: `AI_VISION_MODEL`, else the litellm gateway's vision-capable default.
+fn ai_vision_model() -> String {
+    std::env::var("AI_VISION_MODEL").unwrap_or_else(|_| "glm-4.6V".into())
+}
+
+/// The image's provider content part: a data URL is passed through verbatim; bare base64 is
+/// wrapped as a png data URL (the op family's own insert-image convention: bare base64 means
+/// picture bytes, and png is the format every renderer and the seed lane produce).
+fn image_part(image: &str) -> Value {
+    let url = if image.starts_with("data:") {
+        image.to_string()
+    } else {
+        format!("data:image/png;base64,{}", image.trim())
+    };
+    json!({ "type": "image_url", "image_url": { "url": url } })
+}
+
+/// One provider chat call with an IMAGE: the vision model, the text prompt as the user
+/// turn's text part and the image as the image_url part (OpenAI-compatible vision shape,
+/// which litellm forwards to the vision-capable upstream).
+async fn chat_vision(system: &str, prompt: &str, image: &str) -> Result<String, AppError> {
+    let base = ai_base_url();
+    let model = ai_vision_model();
+    let key = ai_api_key();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| AppError::InternalError(e.to_string()))?;
+    let resp = {
+        let mut req = client
+            .post(format!("{base}/chat/completions"))
+            .json(&json!({
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        image_part(image),
+                    ]},
+                ],
+                "max_tokens": 2048,
+            }));
+        if !key.is_empty() {
+            req = req.bearer_auth(&key);
+        }
+        req.send()
+            .await
+            .map_err(|e| AppError::ServiceUnavailable(format!("AI provider unreachable: {e}")))?
+    };
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AppError::InternalError(format!(
+            "AI provider HTTP {status}: {}",
+            &text[..text.len().min(200)]
+        )));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::InternalError(e.to_string()))?;
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        return Err(AppError::InternalError(
+            "AI provider returned empty content".into(),
+        ));
+    }
+    Ok(content)
 }
 
 /// POST /ai/generate — F-152: LLM -> markdown -> docx generation.
 /// When format=docx, converts markdown to HTML then to DOCX via the conversion
 /// router (the converter half pinned by F-152b). When format=markdown (default),
-/// returns the raw markdown.
+/// returns the raw markdown. A request that carries `image` runs the vision route.
 pub async fn ai_generate(
     State(state): State<crate::AppState>,
     Json(req): Json<AiGenerateReq>,
 ) -> Result<Json<Value>, AppError> {
-    let model = ai_model();
+    let model = if req.image.is_some() {
+        ai_vision_model()
+    } else {
+        ai_model()
+    };
     let prompt = if req.prompt.trim().is_empty() {
         "Write a short markdown document describing World-Office.".to_string()
     } else {
         req.prompt
     };
-    let raw = chat(
-        "You are a document generator. Answer with markdown only, no preamble.",
-        &prompt,
-    )
-    .await?;
+    let raw = match req.image.as_deref() {
+        Some(img) if !img.trim().is_empty() => {
+            chat_vision(
+                "You are a document assistant. Answer with markdown only, no preamble.",
+                &prompt,
+                img,
+            )
+            .await?
+        }
+        _ => {
+            chat(
+                "You are a document generator. Answer with markdown only, no preamble.",
+                &prompt,
+            )
+            .await?
+        }
+    };
     let markdown = clean_markdown(&raw);
 
     if req.format == "docx" {
@@ -493,6 +591,30 @@ mod tests {
     fn clean_markdown_strips_fences() {
         assert_eq!(clean_markdown("```markdown\n# Hi\n```"), "# Hi");
         assert_eq!(clean_markdown("hello"), "hello");
+    }
+
+    // X5-WIRE: the vision route — the default vision model, the AI_VISION_MODEL override,
+    // and the image part's two shapes (a data URL verbatim, bare base64 wrapped as png).
+    #[test]
+    fn vision_model_default_and_image_part_shapes() {
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _g = ENV_LOCK.lock().unwrap();
+
+        let saved = std::env::var("AI_VISION_MODEL").ok();
+        std::env::remove_var("AI_VISION_MODEL");
+        assert_eq!(ai_vision_model(), "glm-4.6V");
+        std::env::set_var("AI_VISION_MODEL", "glm-4.7V");
+        assert_eq!(ai_vision_model(), "glm-4.7V");
+        match saved {
+            Some(v) => std::env::set_var("AI_VISION_MODEL", v),
+            None => std::env::remove_var("AI_VISION_MODEL"),
+        }
+
+        let p = image_part("data:image/jpeg;base64,ABC");
+        assert_eq!(p["type"], "image_url");
+        assert_eq!(p["image_url"]["url"], "data:image/jpeg;base64,ABC");
+        let bare = image_part(" Qk1T ");
+        assert_eq!(bare["image_url"]["url"], "data:image/png;base64,Qk1T");
     }
 
     // F-152: markdown_to_html converts headings, lists, and inline formatting

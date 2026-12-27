@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(plugin_registry::last_opened(), Some("ocr"));
         let p = plugin_registry::plugin("ocr").expect("registered");
         assert!(out.contains(p.run()), "{out}");
-        assert!(out.contains("no recognizer is wired"), "{out}");
+        assert!(p.wired(), "ocr is one of the wired AI plugins");
+        assert!(out.contains("vision model"), "{out}");
         let e = exec(&cmd("plugin-open", Some("ghost")), &ui())
             .unwrap()
             .expect_err("refused");
