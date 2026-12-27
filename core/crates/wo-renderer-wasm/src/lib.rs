@@ -7532,6 +7532,8 @@ mod navigation_tests;
 #[cfg(test)]
 mod odt_fidelity_tests;
 #[cfg(test)]
+mod odt_styles_tests;
+#[cfg(test)]
 mod odt_open_tests;
 #[cfg(test)]
 mod odt_save_tests;
