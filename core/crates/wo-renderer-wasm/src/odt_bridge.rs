@@ -98,11 +98,24 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                     // The reopened model carries the outline level the way
                     // the heading op writes it (1-based), so the level
                     // survives for the outline/TOC machinery too.
-                    properties: DocxParagraphProperties {
+                    properties: {
+                        let mut heading_props = DocxParagraphProperties {
                         outline_level: Some(h.level),
                         ..DocxParagraphProperties::default()
+                     };
+
+                        // A heading is a paragraph too: the direct formatting
+                        // the ops write (shading, borders, line spacing) rides
+                        // the same carrier styles as plain paragraphs, so the
+                        // reload must resolve them for headings as well.
+                        if let Some(direct) =
+                            styling::paragraph_direct_from_styles(styles, h.style_name.as_deref())
+                        {
+                            apply_paragraph_direct(&direct, &mut heading_props);
+                        }
+                        heading_props
                     },
-                    runs,
+                        runs,
                     ..DocxParagraph::default()
                 }));
             }
@@ -1190,7 +1203,7 @@ fn paragraph_heading(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> Option<TextH
     Some(TextHeading {
         text: runs_text(&para.runs),
         level,
-        style_name: None,
+        style_name: ctx.paragraph_carrier(&para.properties),
         spans: runs_to_spans(&para.runs, ctx),
     })
 }

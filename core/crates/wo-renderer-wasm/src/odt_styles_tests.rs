@@ -107,6 +107,7 @@ fn styles_body() -> DocxBody {
             // 2: paragraph formatting — shading + box borders + 1.5 line
             // spacing (360 240ths, NO rule: the line-spacing dialog's op).
             DocxBlock::Paragraph(DocxParagraph {
+            style_id: Some("Heading2".to_string()),
                 properties: DocxParagraphProperties {
                     shading: Some("D9D9D9".to_string()),
                     borders: Some(DocxParagraphBorders {
@@ -357,3 +358,6 @@ fn odt_line_spacing_rule_round_trips_both_ways() {
         "a stated lineRule rides the carrier"
     );
 }
+
+
+
