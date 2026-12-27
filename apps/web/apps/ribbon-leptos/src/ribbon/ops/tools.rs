@@ -391,7 +391,7 @@ async fn run_ai_plugin(id: &'static str, value: &str, ui: Ui) -> String {
             let prompt = "OCR this image. Reply with ONLY the text visible in the image — \
                           no commentary, no markdown fences."
                 .to_string();
-            match ai_generate_with_image(&base, &prompt, &img).await {
+            match ai_generate_with_image(&base, &prompt, Some(&img)).await {
                 Ok(md) => {
                     let out = md.trim().to_string();
                     if out.is_empty() {
