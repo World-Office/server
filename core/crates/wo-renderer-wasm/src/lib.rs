@@ -5136,8 +5136,15 @@ pub fn apply_structure_op_with_value(
     // A ranged apply consumed the selection, exactly like a ranged character format — except
     // the two LINK ops, which are range-scoped like run formatting and leave the selection
     // on the (un)linked text: Word keeps the hyperlink selected, so Edit Hyperlink reopens
-    // prefilled (the Link dialog's edit mode).
-    if ranged.is_some() && !matches!(op, "insert-hyperlink" | "remove-hyperlink") {
+    // prefilled (the Link dialog's edit mode). And except the plugins family's lifecycle ops
+    // (plugin-open/-toggle/-enable/-disable — they record/flip registry flags, they touch no
+    // text): the panel a `plugin-open` opens acts on the selection the user brought — the
+    // translator translates it, the thesaurus looks its word up — so opening a plugin panel
+    // must not silently swallow it (X5-WIRE: the AI plugins read `selected_text` at run time).
+    if ranged.is_some()
+        && !matches!(op, "insert-hyperlink" | "remove-hyperlink")
+        && !op.starts_with("plugin-")
+    {
         clear_anchor(doc_handle);
     }
     layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
@@ -7461,6 +7468,8 @@ mod search_tests;
 mod selection_rects_tests;
 #[cfg(test)]
 mod selection_undo_tests;
+#[cfg(test)]
+mod plugin_selection_tests;
 #[cfg(test)]
 mod serialize_merge_tests;
 #[cfg(test)]
