@@ -922,3 +922,261 @@ fn class_b_insert_ordered_list_survives_save_open() {
         "ODT fidelity [insertOrderedList]: the ordered numbering lost on save->open"
     );
 }
+
+// ── X6-PAGE: the page geometry (raw_sect_pr) rides the ODT lane both ways ──
+//
+// The docx lane keeps every page.* mutation (raw_sect_pr persists through
+// set_page_geometry_tw / set_cols_tw); the measured ODT drop register's 23-row
+// page bucket lost exactly `raw_sect_pr` on save→reload. These tests prove the
+// leg: the verbatim `w:` sectPr children ride the page layout (fo: attributes
+// for ODF readers + foreign `w:` elements for the exact shape), and the open
+// half rebuilds `raw_sect_pr` byte-for-byte.
+
+/// Save a one-paragraph body with the given raw sectPr as ODT (the real save
+/// path: create_document(docx) → serialize_document_to_odt).
+fn save_sect_pr_as_odt(raw_sect_pr: Option<String>) -> Vec<u8> {
+    let body = DocxBody {
+        blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![DocxRun {
+                text: "page".to_string(),
+                ..DocxRun::default()
+            }],
+            ..DocxParagraph::default()
+        })],
+        raw_sect_pr,
+        ..DocxBody::default()
+    };
+    let doc = OoxmlDocument {
+        format: OoxmlFormat::Docx,
+        version: "1.0".to_string(),
+        content_types: Vec::new(),
+        main_part: Some("word/document.xml".to_string()),
+        shared_strings: Vec::new(),
+        part_count: 1,
+        core_properties: CoreProperties::default(),
+        relationships: Vec::new(),
+        docx_body: Some(body),
+        xlsx_workbook: None,
+    };
+    let bytes = OoxmlSerializer::new()
+        .serialize(&doc)
+        .expect("serialize the docx fixture");
+    let handle = create_document(&bytes, "docx").expect("open the fixture");
+    serialize_document_to_odt(handle).expect("save as ODT")
+}
+
+/// The representative page-geometry shapes, spelled exactly the way the
+/// editor's own ops write them (set_page_geometry_tw / set_cols_tw surgery on
+/// the boot fixture's sectPr — `w:type` and `w:docGrid` ride along).
+fn representative_sect_prs() -> Vec<(&'static str, String)> {
+    let pg_sz = |w: i32, h: i32, orient: &str| {
+        format!(r#"<w:pgSz w:w="{w}" w:h="{h}" w:orient="{orient}"/>"#)
+    };
+    let pg_mar = |top: i32, right: i32, bottom: i32, left: i32| {
+        format!(
+            r#"<w:pgMar w:top="{top}" w:right="{right}" w:bottom="{bottom}" w:left="{left}" w:header="720" w:footer="720" w:gutter="0"/>"#
+        )
+    };
+    let wrap = |inner: String| format!("<w:sectPr><w:type w:val=\"nextPage\"/>{inner}<w:docGrid w:linePitch=\"360\"/></w:sectPr>");
+    vec![
+        (
+            "us-letter",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(12240, 15840, "portrait"),
+                pg_mar(1440, 1440, 1440, 1440),
+                r#"<w:cols w:space="720"/>"#
+            )),
+        ),
+        (
+            "a3",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(16838, 23811, "portrait"),
+                pg_mar(1440, 1440, 1440, 1440),
+                r#"<w:cols w:space="720"/>"#
+            )),
+        ),
+        (
+            "landscape",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(15840, 12240, "landscape"),
+                pg_mar(1440, 1440, 1440, 1440),
+                r#"<w:cols w:space="720"/>"#
+            )),
+        ),
+        (
+            "custom-margins",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(12240, 15840, "portrait"),
+                pg_mar(1080, 999, 720, 1234),
+                r#"<w:cols w:space="720"/>"#
+            )),
+        ),
+        (
+            "two-column",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(12240, 15840, "portrait"),
+                pg_mar(1440, 1440, 1440, 1440),
+                r#"<w:cols w:num="2" w:space="720"/>"#
+            )),
+        ),
+        (
+            "a4",
+            wrap(format!(
+                "{}{}{}",
+                pg_sz(11906, 16838, "portrait"),
+                pg_mar(1440, 1440, 1440, 1440),
+                r#"<w:cols w:space="720"/>"#
+            )),
+        ),
+    ]
+}
+
+#[test]
+fn page_geometry_raw_sect_pr_survives_save_open_exactly() {
+    for (row, raw) in representative_sect_prs() {
+        let odt = save_sect_pr_as_odt(Some(raw.clone()));
+        let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+        let body = extract_body(handle).expect("model registered");
+        assert_eq!(
+            body.raw_sect_pr.as_deref(),
+            Some(raw.as_str()),
+            "PAGE[{row}]: raw_sect_pr lost its exact shape through the ODT save/reboot (pre-save vs reloaded)"
+        );
+    }
+}
+
+#[test]
+fn page_geometry_gutter_and_paper_src_survive_save_open_exactly() {
+    // The Margins dialog's gutter field and the Size dialog's paper source
+    // ride w:pgMar/@w:gutter and w:paperSrc — same surgery, same exactness.
+    let raw = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\" w:orient=\"portrait\"/>\
+<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"666\" w:footer=\"777\" w:gutter=\"88\"/>\
+<w:paperSrc w:val=\"7\"/><w:cols w:space=\"720\"/></w:sectPr>";
+    let odt = save_sect_pr_as_odt(Some(raw.to_string()));
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    assert_eq!(body.raw_sect_pr.as_deref(), Some(raw));
+}
+
+#[test]
+fn page_geometry_none_stays_none_through_save_open() {
+    // A body with no stated sectPr must not GAIN one on the round trip —
+    // null == null is as exact as string equality.
+    let odt = save_sect_pr_as_odt(None);
+    let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
+    let body = extract_body(handle).expect("model registered");
+    assert!(
+        body.raw_sect_pr.is_none(),
+        "PAGE[none]: a sectPr-less body must stay sectPr-less (got {:?})",
+        body.raw_sect_pr
+    );
+}
+
+#[test]
+fn saved_odt_styles_xml_carries_the_page_layout() {
+    // Positive lane checks: the package really states the geometry (fo: cm
+    // attributes a reader renders) AND the verbatim w: children (the exact
+    // shape the reader rebuilds).
+    let raw = representative_sect_prs()
+        .into_iter()
+        .find(|(n, _)| *n == "us-letter")
+        .unwrap()
+        .1;
+    let odt = save_sect_pr_as_odt(Some(raw));
+    let styles = zip_entry(&odt, "styles.xml");
+    assert!(
+        styles.contains(r#"fo:page-width="21.5900cm""#),
+        "PAGE: styles.xml must state fo:page-width (2.54cm per inch)"
+    );
+    assert!(
+        styles.contains(r#"fo:page-height="27.9400cm""#),
+        "PAGE: styles.xml must state fo:page-height"
+    );
+    assert!(
+        styles.contains(r#"fo:margin-top="2.5400cm""#),
+        "PAGE: styles.xml must state fo:margin-top"
+    );
+    assert!(
+        styles.contains(r#"style:print-orientation="portrait""#),
+        "PAGE: styles.xml must state the orientation"
+    );
+    assert!(
+        styles.contains(r#"<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>"#),
+        "PAGE: styles.xml must carry the verbatim w:pgSz"
+    );
+    assert!(
+        styles.contains(r#"<w:docGrid w:linePitch="360"/>"#),
+        "PAGE: styles.xml must carry the verbatim w:docGrid"
+    );
+}
+
+#[test]
+fn foreign_odt_geometry_synthesizes_the_canonical_sect_pr() {
+    // A foreign ODT states its page setup ONLY as fo: attributes — the open
+    // half synthesizes the canonical fragment the editor itself writes, and
+    // the twips↔cm conversion is exact (1440 twips = 2.54 cm).
+    let layout = wo_odf::model::OdfPageLayout {
+        name: "Mpm1".to_string(),
+        page_width: Some("21.5900cm".to_string()),
+        page_height: Some("27.9400cm".to_string()),
+        margin_top: Some("1.2700cm".to_string()),
+        margin_bottom: Some("2.0000cm".to_string()),
+        margin_left: Some("1.0000cm".to_string()),
+        margin_right: Some("3.3300cm".to_string()),
+        orientation: Some("portrait".to_string()),
+        header: None,
+        footer: None,
+        sect_children: Vec::new(),
+    };
+    let doc = wo_odf::model::OdfDocument {
+        doc_type: wo_odf::model::OdfType::Text,
+        version: "1.2".to_string(),
+        metadata: wo_odf::model::OdfMetadata::default(),
+        content: wo_odf::model::OdfContent::Text {
+            content: Vec::new(),
+            page_layouts: vec![layout],
+            sections: vec![],
+        },
+        manifest: vec![],
+        fonts: vec![],
+        styles: vec![],
+        automatic_cell_styles: vec![],
+    };
+    let body = odt_bridge::odf_to_docx_body(&doc);
+    assert_eq!(
+        body.raw_sect_pr.as_deref(),
+        Some(
+            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/><w:pgMar w:top="720" w:right="1888" w:bottom="1134" w:left="567" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#
+        ),
+        "PAGE[foreign]: the fo:-only layout must synthesize the canonical sectPr with exact twips"
+    );
+}
+
+#[test]
+fn cm_twips_conversion_is_lossless_across_the_twip_range() {
+    // Every twip value a page geometry can carry must survive the cm string:
+    // 1440 twips = 1 in = 2.54 cm, four decimals, round-trip exact.
+    for tw in [1i32, 88, 360, 567, 720, 1134, 11906, 12240, 15840, 16838, 23811, 65535] {
+        let cm = wo_odf::model::cm_of_twips(tw);
+        assert_eq!(
+            wo_odf::model::twips_of_length(&cm),
+            Some(tw),
+            "PAGE[cm]: {tw} twips did not survive the ODF length {cm}"
+        );
+    }
+    assert_eq!(
+        wo_odf::model::twips_of_length("1in"),
+        Some(1440),
+        "PAGE[cm]: 1in must be 1440 twips"
+    );
+    assert_eq!(
+        wo_odf::model::twips_of_length("2.54cm"),
+        Some(1440),
+        "PAGE[cm]: 2.54cm must be 1440 twips"
+    );
+}

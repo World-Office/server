@@ -28,6 +28,9 @@ const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const SVG_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const PRESENTATION_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
+/// The OOXML word-processing namespace: the bridge's `w:sectPr` children ride
+/// the `style:page-layout` as foreign elements in exactly this namespace.
+const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 /// ODF parser.
 pub struct OdfParser;
@@ -1485,6 +1488,84 @@ impl OdfParser {
                         properties,
                     });
                 }
+            } else if node.has_tag_name((STYLE_NS, "page-layout")) {
+                // A page layout: the ODF geometry attributes (fo:page-width /
+                // fo:page-height / fo:margin-* / style:print-orientation) the
+                // page-geometry bridge mirrors, plus any foreign `w:`
+                // elements — the verbatim OOXML sectPr children the bridge
+                // rebuilds `DocxBody::raw_sect_pr` from.
+                let name = node
+                    .attribute((STYLE_NS, "name"))
+                    .unwrap_or("")
+                    .to_string();
+                let mut layout = OdfPageLayout {
+                    name,
+                    page_width: None,
+                    page_height: None,
+                    margin_top: None,
+                    margin_bottom: None,
+                    margin_left: None,
+                    margin_right: None,
+                    orientation: None,
+                    header: None,
+                    footer: None,
+                    sect_children: Vec::new(),
+                };
+                let ns_prefixes: std::collections::HashMap<&str, &str> = node
+                    .namespaces()
+                    .filter_map(|ns| ns.name().map(|p| (ns.uri(), p)))
+                    .collect();
+                fn child_of(
+                    n: roxmltree::Node,
+                    ns_prefixes: &std::collections::HashMap<&str, &str>,
+                ) -> OdfSectChild {
+                    OdfSectChild {
+                        name: n.tag_name().name().to_string(),
+                        attrs: n
+                            .attributes()
+                            .map(|a| {
+                                let full = match a.namespace().and_then(|u| ns_prefixes.get(u)) {
+                                    Some(prefix) => format!("{}:{}", prefix, a.name()),
+                                    None => a.name().to_string(),
+                                };
+                                (full, a.value().to_string())
+                            })
+                            .collect(),
+                        children: n
+                            .children()
+                            .filter(|c| c.tag_name().namespace() == Some(W_NS))
+                            .map(|c| child_of(c, ns_prefixes))
+                            .collect(),
+                    }
+                };
+                for child in node.children() {
+                    if child.has_tag_name((STYLE_NS, "page-layout-properties")) {
+                        layout.page_width = child
+                            .attribute((FO_NS, "page-width"))
+                            .map(|s| s.to_string());
+                        layout.page_height = child
+                            .attribute((FO_NS, "page-height"))
+                            .map(|s| s.to_string());
+                        layout.margin_top = child
+                            .attribute((FO_NS, "margin-top"))
+                            .map(|s| s.to_string());
+                        layout.margin_bottom = child
+                            .attribute((FO_NS, "margin-bottom"))
+                            .map(|s| s.to_string());
+                        layout.margin_left = child
+                            .attribute((FO_NS, "margin-left"))
+                            .map(|s| s.to_string());
+                        layout.margin_right = child
+                            .attribute((FO_NS, "margin-right"))
+                            .map(|s| s.to_string());
+                        layout.orientation = child
+                            .attribute((STYLE_NS, "print-orientation"))
+                            .map(|s| s.to_string());
+                    } else if child.tag_name().namespace() == Some(W_NS) {
+                        layout.sect_children.push(child_of(child, &ns_prefixes));
+                    }
+                }
+                page_layouts.push(layout);
             } else if node.has_tag_name((OFFICE_NS, "master-styles")) {
                 // Running page furniture: style:master-page → style:header /
                 // style:footer paragraphs (insertHeaderFooter's carrier, with
@@ -1527,7 +1608,24 @@ impl OdfParser {
                             *slot = Some(blocks);
                         }
                     }
-                    if header.is_some() || footer.is_some() {
+                    if header.is_none() && footer.is_none() {
+                        continue;
+                    }
+                    // Merge the furniture into the page layout the master
+                    // references (one layout carries geometry AND furniture —
+                    // the shape the serializer writes); a master pointing at
+                    // an unknown layout keeps its own furniture-only entry.
+                    let referenced = master
+                        .attribute((STYLE_NS, "page-layout-name"))
+                        .and_then(|name| {
+                            page_layouts
+                                .iter_mut()
+                                .find(|l| l.header.is_none() && l.footer.is_none() && l.name == name)
+                        });
+                    if let Some(layout) = referenced {
+                        layout.header = header;
+                        layout.footer = footer;
+                    } else {
                         page_layouts.push(OdfPageLayout {
                             name: master
                                 .attribute((STYLE_NS, "page-layout-name"))
@@ -1542,6 +1640,7 @@ impl OdfParser {
                             orientation: None,
                             header,
                             footer,
+                            sect_children: Vec::new(),
                         });
                     }
                 }

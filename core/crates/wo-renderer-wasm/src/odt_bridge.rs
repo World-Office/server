@@ -25,9 +25,10 @@
 use std::collections::HashMap;
 
 use wo_odf::model::{
-    CellType, OdfContent, OdfDocument, OdfImage, OdfList, OdfListItem, OdfListType, OdfMetadata,
-    OdfPageLayout, OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading,
-    TextParagraph, TextSpan, TextSpanField,
+    cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
+    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle, OdfTable,
+    OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
+    TextSpanField,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
@@ -190,13 +191,55 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
         });
     }
 
+    // Page geometry back into `raw_sect_pr` (X6-PAGE): the first layout
+    // carrying the verbatim `w:` sectPr children rebuilds the fragment
+    // byte-for-byte — the exact-shape contract the save half wrote. A layout
+    // with only fo: geometry (a foreign ODT) synthesizes the canonical
+    // fragment the editor itself writes (set_page_geometry_tw's spelling);
+    // no stated geometry keeps `raw_sect_pr` unset (None == None).
+    let raw_sect_pr = page_layouts
+        .iter()
+        .find(|l| !l.sect_children.is_empty())
+        .and_then(|l| OdfSectChild::sect_pr_xml(&l.sect_children))
+        .or_else(|| {
+            page_layouts
+                .iter()
+                .find(|l| l.page_width.is_some() && l.page_height.is_some())
+                .and_then(|l| canonical_sect_pr_from_fo(l))
+        });
+
     DocxBody {
         blocks,
         hyperlink_rels,
         header,
         footer,
+        raw_sect_pr,
         ..DocxBody::default()
     }
+}
+
+/// A layout that states only the ODF geometry (no verbatim `w:` children — a
+/// foreign ODT) yields the canonical `w:sectPr` fragment the editor itself
+/// writes: `w:pgSz` + `w:pgMar` in `set_page_geometry_tw`'s spelling, the
+/// fo: lengths parsed back to twips (1440 twips = 1 in = 2.54 cm; the cm
+/// strings carry four decimals, so the parse is exact).
+fn canonical_sect_pr_from_fo(layout: &OdfPageLayout) -> Option<String> {
+    let w = layout.page_width.as_deref().and_then(twips_of_length)?;
+    let h = layout.page_height.as_deref().and_then(twips_of_length)?;
+    let m = |v: Option<&str>| v.and_then(twips_of_length).unwrap_or(0);
+    let orient = layout
+        .orientation
+        .clone()
+        .unwrap_or_else(|| if w > h { "landscape".into() } else { "portrait".into() });
+    let pg_sz = format!(r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#, w, h, orient);
+    let pg_mar = format!(
+        r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        m(layout.margin_top.as_deref()),
+        m(layout.margin_right.as_deref()),
+        m(layout.margin_bottom.as_deref()),
+        m(layout.margin_left.as_deref()),
+    );
+    Some(format!("<w:sectPr>{pg_sz}{pg_mar}</w:sectPr>"))
 }
 
 /// One parsed ODF paragraph -> the editor-model paragraph: spans to runs,
@@ -644,18 +687,38 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
     // page-number fields inside), the ODF mechanism the reader walks back.
     let header = furniture_to_odf(&body.header, &mut ctx);
     let footer = furniture_to_odf(&body.footer, &mut ctx);
-    let page_layouts = if header.is_some() || footer.is_some() {
+    // Page geometry (X6-PAGE): the body's raw `sectPr` rides the page layout
+    // both ways — as the fo: attributes an ODF reader renders (page size,
+    // margins, orientation, cm with four decimals so 1440 twips = 2.54 cm
+    // round-trips losslessly), and as the VERBATIM `w:` sectPr children the
+    // open half rebuilds `raw_sect_pr` from, byte-for-byte.
+    let sect_children = OdfSectChild::parse_sect_children(
+        body.raw_sect_pr.as_deref().unwrap_or(""),
+    );
+    let sect_geo = sect_geometry_of(&sect_children);
+    let orientation = sect_children
+        .iter()
+        .find(|c| c.name == "pgSz")
+        .and_then(|sz| sz.attr("w:orient"))
+        .map(|o| o.to_string())
+        .or_else(|| {
+            sect_geo
+                .as_ref()
+                .map(|g| if g.w > g.h { "landscape" } else { "portrait" }.to_string())
+        });
+    let page_layouts = if !sect_children.is_empty() || header.is_some() || footer.is_some() {
         vec![OdfPageLayout {
             name: "Mpm1".to_string(),
-            page_width: None,
-            page_height: None,
-            margin_top: None,
-            margin_bottom: None,
-            margin_left: None,
-            margin_right: None,
-            orientation: None,
+            page_width: sect_geo.as_ref().map(|g| cm_of_twips(g.w)),
+            page_height: sect_geo.as_ref().map(|g| cm_of_twips(g.h)),
+            margin_top: sect_geo.as_ref().map(|g| cm_of_twips(g.top)),
+            margin_bottom: sect_geo.as_ref().map(|g| cm_of_twips(g.bottom)),
+            margin_left: sect_geo.as_ref().map(|g| cm_of_twips(g.left)),
+            margin_right: sect_geo.as_ref().map(|g| cm_of_twips(g.right)),
+            orientation,
             header,
             footer,
+            sect_children,
         }]
     } else {
         Vec::new()
