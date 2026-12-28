@@ -18,6 +18,14 @@ description = "The generic Leptos editor substrate behind the World-Office forma
 [lib]
 crate-type = ["rlib"]
 
+# X16: the paint benchmark — canvas::paint's drivable (host-side) half. Hand-rolled
+# median-of-N timing loop with harness = false: this track adds no new dependency,
+# one number per run on stdout.
+[[bench]]
+name = "paint_bench"
+path = "benches/paint_bench.rs"
+harness = false
+
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] }
 wasm-bindgen = "0.2"
