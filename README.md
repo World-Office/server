@@ -10,13 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="https://codeberg.org/World-Office/server">Repository</a> &
-  <a href="https://codeberg.org/World-Office">Organization</a> &
+  <a href="https://github.com/World-Office/server">Repository</a> &
+  <a href="https://codeberg.org/World-Office/server">Codeberg mirror</a> &
+  <a href="https://github.com/World-Office">Organization</a> &
   <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> &
   <a href="CONTRIBUTING.md">Contributing</a> &
   <a href="SECURITY.md">Security</a> <br>
   <a href="https://codecov.io/gh/World-Office/server"><img src="https://codecov.io/gh/World-Office/server/branch/main/graph/badge.svg?style=flat-square" alt="Codecov"></a>
-  <a href="https://codeberg.org/World-Office/server/actions"><img src="https://codeberg.org/World-Office/server/actions/workflows/ci.yml/badge.svg?style=flat-square" alt="CI"></a>
+  <a href="https://github.com/World-Office/server/actions"><img src="https://github.com/World-Office/server/actions/workflows/ci.yml/badge.svg?style=flat-square" alt="CI"></a>
 </p>
 
 ---
@@ -207,7 +208,8 @@ Available under separate commercial license (`LICENSE-COMMERCIAL`).
 
 ```bash
 # Clone the repository
-git clone https://codeberg.org/World-Office/server.git
+git clone https://github.com/World-Office/server.git
+# (a Codeberg mirror is kept in sync by scripts/push-mirrors.sh; GitHub is the source of truth)
 cd server
 
 # Build and start all cloud services
