@@ -178,6 +178,7 @@ fn model_json(ctx: &AppCtx) -> Value {
         json!({
             "active_sheet": d.active_sheet,
             "revision": d.revision,
+            "calc_mode": format!("{:?}", d.calc_mode),
             "defined_names": d.defined_names.iter().map(|n| json!({
                 "name": n.name, "refs": n.refs, "scope": n.scope,
             })).collect::<Vec<_>>(),
@@ -226,11 +227,13 @@ fn selected_json(ctx: &AppCtx) -> Value {
     })
 }
 
-/// The app's layout truth: zoom, gridlines, and each sheet's layout + canvas pixel size
+/// The app's layout truth: zoom, gridlines, the frozen header band (headings — what the
+/// layout tab's headings checkbox flips), and each sheet's layout + canvas pixel size
 /// (what the raster actually paints at, and what a zoom/col-width effect must move).
 fn layout_json(ctx: &AppCtx) -> Value {
     let zoom = ctx.zoom.get_untracked();
     let gridlines = ctx.gridlines.get_untracked();
+    let headings = ctx.headings.get_untracked();
     let sizes = ctx.pages.sizes.get_untracked();
     let pages: Vec<Value> = ctx.doc.with_untracked(|d| {
         d.sheets
@@ -248,7 +251,7 @@ fn layout_json(ctx: &AppCtx) -> Value {
             })
             .collect()
     });
-    json!({ "zoom": zoom, "gridlines": gridlines, "pages": pages })
+    json!({ "zoom": zoom, "gridlines": gridlines, "headings": headings, "pages": pages })
 }
 
 /// The app's render/session state: sparklines, wrapped cells, the open function host,
