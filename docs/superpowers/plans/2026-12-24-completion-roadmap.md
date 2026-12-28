@@ -291,7 +291,8 @@ take the prose on faith. The audit's rule stands: **measure, then claim**; a
 | benchmarks | **ONE** in the tree (`services/coauthoring-service/benches/crdt_bench.rs`); no criterion anywhere | `find . -type d -name benches` |
 | word wasm bundle | **8,168,268 B** raw; sheet 2,371,589 B | `ls -la apps/web/apps/*/dist/*_bg.wasm` |
 | **wasm-opt** | **NOT a win** — binaryen 120 on the shipped bundle: `-O2` **100.1%** (grew), `-O3` 100.3%, `-Os` 100.0%, `-Oz` **98.1%** | `wasm-opt dist/*_bg.wasm -Oz -o out && stat` |
-| **compression** | **gzip -9 = 3,147,456 B = 38.5% of raw (61.5% saved)** on the same bundle | `gzip -9 -c ... \| wc -c` |
+| **compression: gzip** | **gzip -9 = 3,147,456 B = 38.5% of raw (61.5% saved)** | `gzip -9 -c ... \| wc -c` |
+| **compression: brotli** | **brotli -q 11 = 2,211,570 B = 27.1% of raw (72.9% saved) — 29.7% FEWER bytes than gzip**, but **19 s to encode** (vs gzip's ~1 s): a BUILD-step concern, never a request-time one. `brotli` is installed on the host | `brotli -q 11 -c ... \| wc -c` |
 | **the serving gap** | `tower-http = { features = ["fs"] }` — **no `compression` feature, no `CompressionLayer` anywhere**; the 8 MB wasm ships **uncompressed** | `grep tower-http core/crates/wo-docserver/Cargo.toml` |
 
 ### THE FIRST PAINT, MEASURED IN A REAL BROWSER (the number X17 must beat)
@@ -385,8 +386,11 @@ Only what X16's numbers justify, each with a before/after in the artifact:
    form is pinned by measurement: **runtime `CompressionLayer` is FORBIDDEN** —
    it measured 1,635 ms vs raw 648 ms, a **2.5x REGRESSION** (compressing 8 MB
    per request costs more CPU than the wire saves on a fast link). What ships:
-   the build emits `<name>.wasm.gz` (and `.br` if the tool exists) beside each
-   bundle, and `wo-docserver` serves the precompressed file with
+   the build emits `<name>.wasm.gz` AND `<name>.wasm.br` beside each bundle
+   (BOTH measured: gz 38.5%, br 27.1% — br is 29.7% fewer bytes, so serve br
+   when the client offers it and gz as the fallback; the 19 s br encode belongs
+   in the build step, never in a request), and `wo-docserver` serves the
+   precompressed file with
    `Content-Encoding: gzip` + `Vary: Accept-Encoding` when the client offers it,
    falling back to the raw bytes otherwise (`ServeFile::with_precompressed_*` or
    the explicit-suffix approach in `static_files.rs`/`editor_serve.rs` —
