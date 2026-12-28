@@ -4,7 +4,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/) and the
 project uses [Conventional Commits](https://www.conventionalcommits.org/).
 
-## v1.0.0
+## v1.0.0 — WITHDRAWN 2026-12-28 (do not install, do not trust)
+
+> **This section describes a tag that no longer means what it claimed.** The
+> `v1.0.0` tag (and the GitHub Release published against it on 2026-12-06)
+> points at commit `a830e962` — **540 commits behind `main`**, dated 22 days
+> BEFORE the completion block (X1–X11) began. Two of its headline claims were
+> already false when measured against the merged HEAD:
+>
+> - *"Parity conformance: cross-editor parity rig at 0 command gaps across the
+>   five editors"* — the X11 audit measures **TOTAL gaps = 4** (sheet 1,
+>   presentation 2, visio 1; word and pdf 0), each gap named.
+> - *"ODT as the standard format"* — the ODT lane's honest keep-rate was
+>   **15/94** when the tag was cut; X6 raised it to **57/94** afterwards.
+>
+> The tag is being withdrawn (not silently re-pointed) and the release notes
+> below are kept ONLY as the historical record of what was claimed. A real
+> v1.0.0 requires the release track: **X22** (this correction), **X23** (close
+> the 5 open Rust advisories — `cargo audit` currently reports
+> `error: 5 vulnerabilities found!` and the weekly Security workflow has failed
+> on 12-15, 12-21 and 12-28), **X24** (audit the 4,604-line auth/WOPI surface,
+> which has 4 tests), then **X15** re-emits the audit. See
+> `docs/superpowers/plans/2026-12-24-completion-roadmap.md`, "The release
+> track".
+>
+> `Cargo.toml` says `version = "0.1.0"`, and that is the version this tree is.
+
+### Historical notes (claimed 2026-12-06, unverified at that commit)
 
 First stable release of the World Office Leptos/WASM suite. This milestone
 distills the 1,600+ conventional commits since v0.1.0 (865 `feat`, 382 `fix`)
