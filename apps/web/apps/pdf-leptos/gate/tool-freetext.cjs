@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Free text.
+// PDF-LEPTOS EFFECT PROBE — Comment > Free text (the survivor tool).
 // The toggle arms the tool (the engine's active-tool state), and a REAL page click places
 // a FreeText annotation through the app's own click handler. Setup through window.woSetup,
 // the control driven by a REAL bus click, the result read OUT OF THE ENGINE with
@@ -10,7 +10,7 @@ module.exports.meta = { key: 'Annotate:cmd-toggle-freetext', verdict: 'proved', 
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   L.assert((await L.render(page)).tool === null, 'no tool is active at boot');
-  await L.tab(page, 'Annotate');
+  await L.tab(page, 'Comment');
   await L.click(page, 'cmd-toggle-freetext');
   L.assert((await L.render(page)).tool === 'free text', `the engine holds the armed tool ("${(await L.render(page)).tool}")`);
   L.assert((await page.getAttribute('#cmd-toggle-freetext', 'aria-pressed')) === 'true', 'the toggle shows pressed');

@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Text note.
+// PDF-LEPTOS EFFECT PROBE — Comment > Text Comment (the spec placement).
 // The toggle arms the tool (the engine's active-tool state), and a REAL page click places
 // a Text annotation through the app's own click handler. Setup through window.woSetup,
 // the control driven by a REAL bus click, the result read OUT OF THE ENGINE with
@@ -10,10 +10,10 @@ module.exports.meta = { key: 'Annotate:cmd-toggle-textnote', verdict: 'proved', 
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   L.assert((await L.render(page)).tool === null, 'no tool is active at boot');
-  await L.tab(page, 'Annotate');
-  await L.click(page, 'cmd-toggle-textnote');
+  await L.tab(page, 'Comment');
+  await L.click(page, 'cmd-text-comment');
   L.assert((await L.render(page)).tool === 'text note', `the engine holds the armed tool ("${(await L.render(page)).tool}")`);
-  L.assert((await page.getAttribute('#cmd-toggle-textnote', 'aria-pressed')) === 'true', 'the toggle shows pressed');
+  L.assert((await page.getAttribute('#cmd-text-comment', 'aria-pressed')) === 'true', 'the toggle shows pressed');
   // The tool's REAL use: a page click places the annotation (the click handler's path).
   const placed = await L.clickPage(page);
   L.assert((placed || '').includes('addtext note ok'), `the click placed honestly ("${String(placed).slice(0, 70)}")`);
@@ -32,6 +32,6 @@ module.exports.probe = async (page, L) => {
   L.assert(a.contents === '', 'the note starts empty (editable)');
   L.assert(a.quad_points === null, 'a Text annot carries no markup quad points');
   // A second click of the toggle disarms the tool (clicks select again).
-  await L.click(page, 'cmd-toggle-textnote');
+  await L.click(page, 'cmd-text-comment');
   L.assert((await L.render(page)).tool === null, 'the second click disarms the tool');
 };

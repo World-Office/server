@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Highlight.
+// PDF-LEPTOS EFFECT PROBE — Comment > Highlight (the spec placement).
 // The toggle arms the tool (the engine's active-tool state), and a REAL page click places
 // a Highlight annotation through the app's own click handler. Setup through window.woSetup,
 // the control driven by a REAL bus click, the result read OUT OF THE ENGINE with
@@ -10,10 +10,10 @@ module.exports.meta = { key: 'Annotate:cmd-toggle-highlight', verdict: 'proved',
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   L.assert((await L.render(page)).tool === null, 'no tool is active at boot');
-  await L.tab(page, 'Annotate');
-  await L.click(page, 'cmd-toggle-highlight');
+  await L.tab(page, 'Comment');
+  await L.click(page, 'cmd-highlight');
   L.assert((await L.render(page)).tool === 'highlight', `the engine holds the armed tool ("${(await L.render(page)).tool}")`);
-  L.assert((await page.getAttribute('#cmd-toggle-highlight', 'aria-pressed')) === 'true', 'the toggle shows pressed');
+  L.assert((await page.getAttribute('#cmd-highlight', 'aria-pressed')) === 'true', 'the toggle shows pressed');
   // The tool's REAL use: a page click places the annotation (the click handler's path).
   const placed = await L.clickPage(page);
   L.assert((placed || '').includes('addhighlight ok'), `the click placed honestly ("${String(placed).slice(0, 70)}")`);
@@ -32,6 +32,6 @@ module.exports.probe = async (page, L) => {
   L.assert(Array.isArray(a.quad_points) && a.quad_points.length === 8, 'the markup quad points travel with it');
   L.assert((await L.markers(page, 'ann-Highlight')) >= 1, 'the overlay paints the marker');
   // A second click of the toggle disarms the tool (clicks select again).
-  await L.click(page, 'cmd-toggle-highlight');
+  await L.click(page, 'cmd-highlight');
   L.assert((await L.render(page)).tool === null, 'the second click disarms the tool');
 };

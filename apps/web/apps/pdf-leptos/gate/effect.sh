@@ -10,6 +10,14 @@ ROOT="$(git rev-parse --show-toplevel)"
 CRATE="$ROOT/apps/web/apps/pdf-leptos"
 E2E_NM="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 [ -d "$E2E_NM/@playwright/test" ] || { echo "effect: playwright not found at $E2E_NM (set WO_E2E_NODE_MODULES)"; exit 2; }
+# The shared browser install lives under the REAL user's cache; a redirected HOME (worker
+# sandboxes) would otherwise miss it. Only a fallback — an explicit PLAYWRIGHT_BROWSERS_PATH wins.
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ ! -d "$HOME/.cache/ms-playwright/chromium_headless_shell-1248" ]; then
+  REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  for c in "$REAL_HOME/.cache/ms-playwright" "/home/weiss/.cache/ms-playwright"; do
+    if [ -d "$c/chromium_headless_shell-1248" ]; then export PLAYWRIGHT_BROWSERS_PATH="$c"; break; fi
+  done
+fi
 
 # ── the docserver leg (X-DOCSERVER) ─────────────────────────────────────────────────────────
 # WO_DOCSERVER_URL (or the coedit stack's DOCSERVER_URL) names the LIVE wo-docserver the
