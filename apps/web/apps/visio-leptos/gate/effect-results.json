@@ -1,10 +1,10 @@
 {
-  "note": "visio-leptos EFFECT results — one probe per command-bar control (30). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver (save / svg / png export are docserver round-trips) or is deliberately not shipped (the find bar / document-wide format Monaco hosts) — the probe asserts the honest refusal and an untouched engine instead. With WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through the real save/reload round-trip) and the svg/png exports quote the server's own UnsupportedFormat answer (its /api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured live; the only vsdx targets the matrix has are identity flips, the x2t vsdm converter returns the bytes unchanged, and a JSON bridge dump, neither a real conversion, and no diagram render pipeline exists to build one); without the URL they assert the honest refusal.",
+  "note": "visio-leptos EFFECT results — one probe per command-bar control (35 — the X10-RIBBON reshaped bar: the 30 measured controls plus the 5 new spec commands toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar / show-left-panel, and cmd-export-svg re-homed File → View with its honest UnsupportedFormat gap intact). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render / bar). verdict \"proved\" = the effect was asserted in the engine (for the chrome Show toggles: in the DOM as well — the command bar / status line really hide and show); verdict \"gap\" = the control's effect does not exist in this app — the unshipped flowchart code-editor surface (editor mode), the absent left-panel surface, or the docserver's own UnsupportedFormat answer for the svg/png export round-trips — and the probe asserts the honest refusal and an untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through the real save/reload round-trip) and the svg/png exports quote the server's own UnsupportedFormat answer (its /api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured live; the only vsdx targets the matrix has are identity flips, the x2t vsdm converter returns the bytes unchanged, and a JSON bridge dump, neither a real conversion, and no diagram render pipeline exists to build one); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the visio-leptos effect cohort (gate/effects.cjs)",
   "counts": {
-    "controls": 30,
-    "proved": 28,
-    "gap": 2
+    "controls": 35,
+    "proved": 31,
+    "gap": 4
   },
   "controls": {
     "Edit:cmd-copy": {
@@ -34,10 +34,6 @@
     "File:cmd-export-png": {
       "verdict": "gap",
       "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to png is not supported\", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample"
-    },
-    "File:cmd-export-svg": {
-      "verdict": "gap",
-      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to svg is not supported\", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample"
     },
     "File:cmd-new": {
       "verdict": "proved",
@@ -95,6 +91,10 @@
       "verdict": "proved",
       "effect": "an ellipse inserted — one undo click — the engine holds 0 shapes again with the history moved to redo (depth 1); the nothing-to-undo refusal is honest"
     },
+    "View:cmd-export-svg": {
+      "verdict": "gap",
+      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to svg is not supported\", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server from the View tab (the X10-RIBBON re-home), asserts that refusal and an untouched 4-shape sample"
+    },
     "View:cmd-fit-page": {
       "verdict": "proved",
       "effect": "zoom moved off the default first — one click — the layout zoom equals the min-of-fits the command computes and the canvas fits the window"
@@ -107,6 +107,18 @@
       "verdict": "proved",
       "effect": "one click — the layout flag flips to shown AND the .minimap canvas mounts in the DOM; the second click removes both"
     },
+    "View:cmd-show-left-panel": {
+      "verdict": "gap",
+      "effect": "GAP (the honest refusal): no left-panel surface exists in this port to show — the click answers \"showLeftPanel — left panel — no left-panel surface exists in this port to show (the shapes palette lives on the Home tab; the minimap is the Code Editor group's own control)\", and the engine is untouched"
+    },
+    "View:cmd-show-statusbar": {
+      "verdict": "proved",
+      "effect": "one click — the chrome statusbar flag flips false AND the .app frame carries no-statusbar so the status line computes display:none — yet commands still report (the toggle's own ack moved the hidden line's text); the second click restores the flag, drops the class and the line is visible again"
+    },
+    "View:cmd-show-toolbar": {
+      "verdict": "proved",
+      "effect": "one click — the chrome toolbar flag flips false AND the .app frame carries no-toolbar so the command bar computes display:none (the controls stay mounted — a DOM click on the hidden checkbox drives the same handler); the second click restores the flag, drops the class and the bar is visible again"
+    },
     "View:cmd-snap": {
       "verdict": "proved",
       "effect": "a shape nudged OFF the grid (x 4.56) — snap on — the next nudge lands the shape EXACTLY on the 0.25 in grid (x 5.0), where snap-off would leave 5.06"
@@ -114,6 +126,14 @@
     "View:cmd-theme": {
       "verdict": "proved",
       "effect": "one click — the layout dark flag flips true AND the body carries the dark-canvas class (the canvases invert); the second click removes both"
+    },
+    "View:cmd-toggle-editor-mode": {
+      "verdict": "gap",
+      "effect": "GAP (the honest refusal): this port has no flowchart code-editor surface to toggle — the click answers \"toggleEditorMode — editor mode — this port has no flowchart code-editor surface to toggle (the React app's editor mode reveals a Monaco-based code editor over the flowchart; the canvas diagram editor is the only mode here)\", and the engine is untouched (no mode plane exists to flip)"
+    },
+    "View:cmd-toggle-word-wrap": {
+      "verdict": "proved",
+      "effect": "one click — the store wordWrap flag flips true→false and back (read off woProbe bar chrome — the store flip is the whole effect, parity with the React app's own store-only setWordWrap), the ack names the unmounted Monaco code-editor surface the flag would wrap, and the document plus the undo stack are untouched (a store flip is not a document mutation)"
     },
     "View:cmd-zoom": {
       "verdict": "proved",

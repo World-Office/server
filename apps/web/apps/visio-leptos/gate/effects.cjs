@@ -1,16 +1,22 @@
 'use strict';
 // effects.cjs — THE visio-leptos effect cohort: one probe per command-bar control
-// (30), each of which (1) sets the state the control needs through window.woSetup, (2)
-// drives the control through the REAL bus (a click / a selectOption), and (3) reads the
-// RESULT out of the engine with window.woProbe — never out of the status string alone.
+// (35 — the reshaped X10-RIBBON bar: the 30 measured controls plus the 5 new spec
+// commands toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar /
+// show-left-panel, and cmd-export-svg re-homed File → View with its honest
+// UnsupportedFormat gap intact), each of which (1) sets the state the control needs
+// through window.woSetup, (2) drives the control through the REAL bus (a click / a
+// selectOption), and (3) reads the RESULT out of the engine with window.woProbe — never
+// out of the status string alone.
 //
 // The 24 fluid controls live in their own gate/<name>.cjs files (standalone-runnable);
-// the remaining 6 are defined here: the four docserver-dependent file verbs (proved
+// the remaining 11 are defined here: the four docserver-dependent file verbs (proved
 // through the LIVE server when WO_DOCSERVER_URL answers, honest refusals when it does
-// not) and the two Edit hosts E-FORMAT-HONESTY turned from declared gaps into proved
-// controls (find, formatDocument). The full run writes
-// gate/effect-results.json — sorted keys, static strings, no timestamps — the file the
-// multi-editor-truth ledger consumes.
+// not), the two Edit hosts E-FORMAT-HONESTY turned from declared gaps into proved
+// controls (find, formatDocument), and the 5 X10-RIBBON spec controls (the two chrome
+// Show toggles PROVED against the real DOM, the word-wrap store flip PROVED off the
+// probe's bar chrome, and the two unshipped-surface commands as honest GAPS). The full
+// run writes gate/effect-results.json — sorted keys, static strings, no timestamps —
+// the file the multi-editor-truth ledger consumes.
 //
 //   usage:  node gate/effects.cjs <served-url> [Home:cmd-add-slide ...]  (filter = skip the results write)
 
@@ -39,11 +45,12 @@ const FILES = [
 const DS = L.DOCSERVER_URL;
 
 // The shared-page honest refusal (no docserver): the app refuses truthfully, the engine is
-// untouched, and the refusal names the real boundary. Byte-for-byte the pre-X-DOCSERVER probe.
-const fileRefusal = (id, refusal) => async (page) => {
+// untouched, and the refusal names the real boundary. Byte-for-byte the pre-X-DOCSERVER
+// probe. (tabName: the control's tab — X10-RIBBON re-homed cmd-export-svg File → View.)
+const fileRefusal = (id, refusal, tabName = 'File') => async (page) => {
   await L.reset(page);
   await L.setup(page, 'fixture');
-  await L.tab(page, 'File');
+  await L.tab(page, tabName);
   const d = await L.doc(page);
   L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
   const st = await L.click(page, id, 15000);
@@ -92,12 +99,12 @@ const cmdSaveDs = async (page, L2, base) => {
 // File > Export SVG/PNG against the LIVE docserver: the server's own formats table has no
 // vsdx→svg and no vsdx→png pair (measured: /api/conversion/formats), so the conversion
 // endpoint refuses — and the probe asserts the server's ACTUAL answer, not a fabricated one.
-const exportRefusalDs = (id, verb, fmt) => async (page, L2, base) => {
+const exportRefusalDs = (id, verb, fmt, tabName = 'File') => async (page, L2, base) => {
   const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
   try {
     await L.open(p, base);
     await L.setup(p, 'fixture');
-    await L.tab(p, 'File');
+    await L.tab(p, tabName);
     const d = await L.doc(p);
     L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
     const st = await L.click(p, id, 20000);
@@ -123,12 +130,15 @@ const CONTROLS = [
     probe: DS ? cmdSaveDs : fileRefusal('cmd-save', 'saveDocument —'),
   },
   {
+    // X10-RIBBON re-homed export-svg file → view (the spec's view/export group — the
+    // census's one placement finding). The key follows the control's REAL tab; the move is
+    // not a behavior change, so the verdict stays the same honest docserver-conversion gap.
     meta: DS
-      ? { key: 'File:cmd-export-svg', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
-      : { key: 'File:cmd-export-svg', verdict: 'gap',
+      ? { key: 'View:cmd-export-svg', verdict: 'gap',
+          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server from the View tab (the X10-RIBBON re-home), asserts that refusal and an untouched 4-shape sample' }
+      : { key: 'View:cmd-export-svg', verdict: 'gap',
           effect: 'GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
-    probe: DS ? exportRefusalDs('cmd-export-svg', 'exportSvg', 'svg') : fileRefusal('cmd-export-svg', 'exportSvg —'),
+    probe: DS ? exportRefusalDs('cmd-export-svg', 'exportSvg', 'svg', 'View') : fileRefusal('cmd-export-svg', 'exportSvg —', 'View'),
   },
   {
     meta: DS
@@ -200,6 +210,126 @@ const CONTROLS = [
     L.assert((await L.doc(page)).shapes === 4, 'the document shape count is untouched');
   },
 },
+
+// ── View: the 5 X10-RIBBON spec controls — the reshaped bar's new commands ──────────────
+// The verdict contract holds: PROVED = the real effect asserted (chrome flips read off the
+// DOM + the probe's bar chrome; the word-wrap store flip), GAP = the unshipped surface,
+// the HONEST refusal asserted and the engine untouched. Never fake a surface.
+{
+  meta: { key: 'View:cmd-show-toolbar', verdict: 'proved',
+    effect: 'one click — the chrome toolbar flag flips false AND the .app frame carries no-toolbar so the command bar computes display:none (the controls stay mounted — a DOM click on the hidden checkbox drives the same handler); the second click restores the flag, drops the class and the bar is visible again' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.tab(page, 'View');
+    L.assert((await L.bar(page)).chrome.toolbar === true, 'the command bar starts shown');
+    const cls = () => page.evaluate(() => document.querySelector('.app').classList.contains('no-toolbar'));
+    const shown = () => page.evaluate(() => getComputedStyle(document.querySelector('.appframe-commandbar')).display !== 'none');
+    L.assert((await cls()) === false, 'no no-toolbar class on the frame');
+    L.assert((await shown()) === true, 'the command bar computes visible');
+    const st = await L.click(page, 'cmd-show-toolbar');
+    L.assert((st || '').startsWith('showToolbar ok — command bar hidden'),
+      `the ack names the hide (${String(st).slice(0, 80)})`);
+    L.assert((await L.bar(page)).chrome.toolbar === false, 'the chrome toolbar flag flipped false');
+    L.assert((await cls()) === true, 'the frame carries no-toolbar');
+    L.assert((await shown()) === false, 'the command bar computes display:none');
+    // The checkbox itself lives in the hidden bar — the DOM click is the same handler.
+    await page.$eval('#cmd-show-toolbar', (el) => el.click());
+    await page.waitForTimeout(80);
+    L.assert((await L.status(page)).startsWith('showToolbar ok — command bar shown'),
+      `the re-show ack names it (${String(await L.status(page)).slice(0, 70)})`);
+    L.assert((await L.bar(page)).chrome.toolbar === true, 'the chrome toolbar flag is back true');
+    L.assert((await cls()) === false, 'no-toolbar is gone from the frame');
+    L.assert((await shown()) === true, 'the command bar computes visible again');
+  },
+},
+{
+  meta: { key: 'View:cmd-show-statusbar', verdict: 'proved',
+    effect: 'one click — the chrome statusbar flag flips false AND the .app frame carries no-statusbar so the status line computes display:none — yet commands still report (the toggle\'s own ack moved the hidden line\'s text); the second click restores the flag, drops the class and the line is visible again' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.tab(page, 'View');
+    L.assert((await L.bar(page)).chrome.statusbar === true, 'the status line starts shown');
+    const cls = () => page.evaluate(() => document.querySelector('.app').classList.contains('no-statusbar'));
+    const shown = () => page.evaluate(() => getComputedStyle(document.querySelector('.statusbar')).display !== 'none');
+    L.assert((await cls()) === false, 'no no-statusbar class on the frame');
+    L.assert((await shown()) === true, 'the status line computes visible');
+    const st = await L.click(page, 'cmd-show-statusbar');
+    L.assert((st || '').startsWith('showStatusbar ok — status bar hidden'),
+      `the ack names the hide (${String(st).slice(0, 80)})`);
+    L.assert((await L.bar(page)).chrome.statusbar === false, 'the chrome statusbar flag flipped false');
+    L.assert((await cls()) === true, 'the frame carries no-statusbar');
+    L.assert((await shown()) === false, 'the status line computes display:none');
+    // The line is invisible but alive: the checkbox (in the still-shown command bar) drove
+    // it, and its text moved — commands report even when the sentence is not visible.
+    const st2 = await L.click(page, 'cmd-show-statusbar');
+    L.assert((st2 || '').startsWith('showStatusbar ok — status bar shown'),
+      `the hidden line still reported and the re-show ack names it (${String(st2).slice(0, 70)})`);
+    L.assert((await L.bar(page)).chrome.statusbar === true, 'the chrome statusbar flag is back true');
+    L.assert((await cls()) === false, 'no-statusbar is gone from the frame');
+    L.assert((await shown()) === true, 'the status line computes visible again');
+  },
+},
+{
+  meta: { key: 'View:cmd-toggle-word-wrap', verdict: 'proved',
+    effect: 'one click — the store wordWrap flag flips true→false and back (read off woProbe bar chrome — the store flip is the whole effect, parity with the React app\'s own store-only setWordWrap), the ack names the unmounted Monaco code-editor surface the flag would wrap, and the document plus the undo stack are untouched (a store flip is not a document mutation)' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.tab(page, 'View');
+    const wrap = async () => (await L.bar(page)).chrome.word_wrap;
+    L.assert((await wrap()) === true, 'the store starts wrapped (the React store default wordWrap = true)');
+    const shapes0 = (await L.doc(page)).shapes;
+    const st = await L.click(page, 'cmd-toggle-word-wrap');
+    L.assert((st || '').startsWith('toggleWordWrap ok — word wrap off'),
+      `the ack names the flip (${String(st).slice(0, 80)})`);
+    L.assert((st || '').includes('the Monaco code-editor surface is not mounted in this port'),
+      'the ack names the unmounted surface the flag would wrap');
+    L.assert((await wrap()) === false, 'the store wordWrap flag flipped false');
+    const st2 = await L.click(page, 'cmd-toggle-word-wrap');
+    L.assert((st2 || '').startsWith('toggleWordWrap ok — word wrap on'),
+      `the second click flips it back (${String(st2).slice(0, 70)})`);
+    L.assert((await wrap()) === true, 'the store wordWrap flag is back true');
+    L.assert((await L.doc(page)).shapes === shapes0, 'the document is untouched by the store flip');
+    L.assert((await L.render(page)).undo_depth === 0, 'no undo entry — a store flip is not a document mutation');
+  },
+},
+{
+  meta: { key: 'View:cmd-toggle-editor-mode', verdict: 'gap',
+    effect: 'GAP (the honest refusal): this port has no flowchart code-editor surface to toggle — the click answers "toggleEditorMode — editor mode — this port has no flowchart code-editor surface to toggle (the React app\'s editor mode reveals a Monaco-based code editor over the flowchart; the canvas diagram editor is the only mode here)", and the engine is untouched (no mode plane exists to flip)' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.tab(page, 'View');
+    const before = await L.doc(page);
+    const zoom0 = (await L.layout(page)).zoom;
+    const st = await L.click(page, 'cmd-toggle-editor-mode');
+    L.assert((st || '').startsWith('toggleEditorMode — editor mode — this port has no flowchart code-editor surface to toggle'),
+      `the honest refusal names the unshipped plane (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes('the canvas diagram editor is the only mode here'),
+      'the refusal names what IS here (the canvas editor is the only mode)');
+    const after = await L.doc(page);
+    L.assert(after.shapes === before.shapes && after.page_count === before.page_count,
+      'the engine is untouched by the refused command');
+    L.assert((await L.layout(page)).zoom === zoom0, 'no mode plane moved — the layout is untouched');
+    L.assert((await L.render(page)).undo_depth === 0, 'no undo entry — the refusal is not a mutation');
+  },
+},
+{
+  meta: { key: 'View:cmd-show-left-panel', verdict: 'gap',
+    effect: 'GAP (the honest refusal): no left-panel surface exists in this port to show — the click answers "showLeftPanel — left panel — no left-panel surface exists in this port to show (the shapes palette lives on the Home tab; the minimap is the Code Editor group\'s own control)", and the engine is untouched' },
+  probe: async (page) => {
+    await L.reset(page);
+    await L.tab(page, 'View');
+    const before = await L.doc(page);
+    const st = await L.click(page, 'cmd-show-left-panel');
+    L.assert((st || '').startsWith('showLeftPanel — left panel — no left-panel surface exists in this port to show'),
+      `the honest refusal names the absent surface (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes('the shapes palette lives on the Home tab'),
+      'the refusal names where the surfaces actually live');
+    const after = await L.doc(page);
+    L.assert(after.shapes === before.shapes && after.page_count === before.page_count,
+      'the engine is untouched by the refused command');
+    L.assert((await L.render(page)).undo_depth === 0, 'no undo entry — the refusal is not a mutation');
+  },
+},
 ];
 
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
@@ -246,22 +376,28 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
 
   if (!want) {
     L.writeResults(
-      'visio-leptos EFFECT results — one probe per command-bar control (30). Each probe ' +
+      'visio-leptos EFFECT results — one probe per command-bar control (35 — the ' +
+      'X10-RIBBON reshaped bar: the 30 measured controls plus the 5 new spec commands ' +
+      'toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar / ' +
+      'show-left-panel, and cmd-export-svg re-homed File → View with its honest ' +
+      'UnsupportedFormat gap intact). Each probe ' +
       'sets the state the control needs through window.woSetup (the app\'s own op paths), ' +
       'drives the control through the REAL bus (a click / selectOption), and reads the ' +
       'RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / ' +
-      'connectors / layout / render). verdict "proved" = the effect was asserted in the ' +
-      'engine; verdict "gap" = the control\'s effect does not exist without the docserver ' +
-      '(save / svg / png export are docserver round-trips) or is deliberately not shipped ' +
-      '(the find bar / document-wide format Monaco hosts) — the probe asserts the honest ' +
-      'refusal and an untouched engine instead. With WO_DOCSERVER_URL set the save control ' +
-      'drives the LIVE docserver (proved through the real save/reload round-trip) and the ' +
-      'svg/png exports quote the server\'s own UnsupportedFormat answer (its ' +
+      'connectors / layout / render / bar). verdict "proved" = the effect was asserted in ' +
+      'the engine (for the chrome Show toggles: in the DOM as well — the command bar / ' +
+      'status line really hide and show); verdict "gap" = the control\'s effect does not ' +
+      'exist in this app — the unshipped flowchart code-editor surface (editor mode), the ' +
+      'absent left-panel surface, or the docserver\'s own UnsupportedFormat answer for the ' +
+      'svg/png export round-trips — and the probe asserts the honest refusal and an ' +
+      'untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save ' +
+      'control drives the LIVE docserver (proved through the real save/reload round-trip) ' +
+      'and the svg/png exports quote the server\'s own UnsupportedFormat answer (its ' +
       '/api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured ' +
-      'live; the only vsdx targets the matrix has are identity flips, the x2t vsdm converter ' +
-      'returns the bytes unchanged, and a JSON bridge dump, neither a real conversion, and ' +
-      'no diagram render pipeline exists to build one); without the URL they ' +
-      'assert the honest refusal.',
+      'live; the only vsdx targets the matrix has are identity flips, the x2t vsdm ' +
+      'converter returns the bytes unchanged, and a JSON bridge dump, neither a real ' +
+      'conversion, and no diagram render pipeline exists to build one); without the URL ' +
+      'they assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);
