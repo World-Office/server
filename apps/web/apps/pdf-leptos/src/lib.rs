@@ -348,7 +348,7 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     view! {
         <div class="app" class:no-toolbar=move || !toolbar_on.get() class:no-statusbar=move || !statusbar_on.get()>
             {move || {
-                let tabs = ops::bar_tabs_visible(edit_mode.get_untracked());
+                let tabs = ops::bar_tabs_visible(edit_mode.get());
                 view! { <CommandBar tabs=tabs on_command=on_command.clone() /> }
             }}
             <SearchBox ctx=ctx.clone() />
