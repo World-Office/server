@@ -1,18 +1,89 @@
 {
-  "generated": "2026-10-27T12:43:01.393Z",
-  "convert_url": "http://192.168.42.42:8086/api/conversion/convert",
-  "editor_dir": "/home/weiss/git/World-Office/server/apps/web/apps/documenteditor-wysiwyg",
-  "probed": 13,
-  "survived": 13,
+  "generated": "2026-12-28T21:51:18.395Z",
+  "run": "leptos roundtrip 2026-12-28",
+  "convert_url": "http://127.0.0.1:8137/api/conversion/convert",
+  "editor_dir": "/home/weiss/.local/state/agentflow/campaigns/wo-roundtrip-honest/worktrees/X13-REGRESS/apps/web/apps/ribbon-leptos/dist",
+  "probed": 28,
+  "survived": 28,
   "entries": [
+    {
+      "key": "applyHeading1",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"outline_level\"\\s*:\\s*1/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":1,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":1,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"Heading1\\\"/><w:outlineLvl w:val=\\\"1\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":nu",
+      "engine_docx_save": true,
+      "ms": 1424,
+      "features": [
+        "shortcut.applyheading1",
+        "formatting.heading-1"
+      ]
+    },
+    {
+      "key": "applyHeading1-relevel",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"outline_level\"\\s*:\\s*3/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":3,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":3,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"Heading3\\\"/><w:outlineLvl w:val=\\\"3\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":nu",
+      "engine_docx_save": true,
+      "ms": 1473,
+      "features": [
+        "shortcut.applyheading3",
+        "formatting.heading-3"
+      ]
+    },
+    {
+      "key": "applyHeading2",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"outline_level\"\\s*:\\s*2/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":2,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":2,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"Heading2\\\"/><w:outlineLvl w:val=\\\"2\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":nu",
+      "engine_docx_save": true,
+      "ms": 1396,
+      "features": [
+        "shortcut.applyheading2",
+        "formatting.heading-2"
+      ]
+    },
+    {
+      "key": "applyHeading2-styled-run",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /(?=[\\s\\S]*\"outline_level\"\\s*:\\s*2)(?=[\\s\\S]*\"italic\"\\s*:\\s*true)/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":2,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":2,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"Heading2\\\"/><w:outlineLvl w:val=\\\"2\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":nu",
+      "engine_docx_save": true,
+      "ms": 1424,
+      "features": [
+        "formatting.heading-2"
+      ]
+    },
+    {
+      "key": "applyHeading3",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"outline_level\"\\s*:\\s*3/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":3,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":3,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"Heading3\\\"/><w:outlineLvl w:val=\\\"3\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":nu",
+      "engine_docx_save": true,
+      "ms": 1379,
+      "features": [
+        "shortcut.applyheading3",
+        "formatting.heading-3"
+      ]
+    },
     {
       "key": "bold",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<(b|strong)\\b|font-weight\\s*:\\s*(bold|[6-9]00)/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP <b>sentinel</b> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP <strong>sentinel</strong> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5474,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"bold\"\\s*:\\s*true/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":true,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":true,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null",
+      "engine_docx_save": true,
+      "ms": 1542,
       "features": [
         "formatting.bold-ctrl-b"
       ]
@@ -21,14 +92,14 @@
       "key": "btn-datetime",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker \"2026-10-27\" survived html->docx->html",
-      "html1": "<p>ROUNDTRIP 2026-10-27 alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP 2026-10-27 alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5434,
+      "detail": "leptos roundtrip 2026-12-28: marker /DATE|\\d{4}/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1481,
       "features": [
         "insert.date-time",
         "headerfooter.date-time",
-        "insert.dlg-date-time",
         "headerfooter.dlg-date-time"
       ]
     },
@@ -36,86 +107,220 @@
       "key": "btn-symbol",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker \"§\" survived html->docx->html",
-      "html1": "<p>ROUNDTRIP § alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP § alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5403,
+      "detail": "leptos roundtrip 2026-12-28: marker /©/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1448,
       "features": [
         "insert.symbol",
         "insert.more-symbols",
-        "insert.symbols",
-        "insert.dlg-symbol"
+        "insert.symbols"
       ]
     },
     {
       "key": "btn-table",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<table\\b/ survived html->docx->html",
-      "html1": "<table><tbody><tr><td><br></td><td><br></td><td><br></td></tr><tr><td><br></td><td><br></td><td><br></td></tr></tbody></table><p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p><table> <tbody><tr> <td> </td> <td> </td> <td> </td> </tr> <tr> <td> </td> <td> </td> <td> </td> </tr> </tbody></table>",
-      "ms": 5731,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"kind\"\\s*:\\s*\"table\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1445,
       "features": [
         "table.table",
-        "table.insert-custom-table"
+        "table.insert-custom-table",
+        "dialog.table-dialog.l4"
       ]
+    },
+    {
+      "key": "c2-3-ol-start",
+      "ok": true,
+      "phase": "roundtrip",
+      "detail": "leptos roundtrip 2026-12-28: ol start=5 -> w:startValue -> <ol start=\"5\"> (converter API, editor-independent)",
+      "ms": 11
     },
     {
       "key": "changeCase",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /SENTINEL/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP SENTINEL alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP SENTINEL alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5387,
+      "detail": "leptos roundtrip 2026-12-28: marker /SENTINEL/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1437,
       "features": [
         "formatting.change-case"
       ]
     },
     {
-      "key": "convertTextToTable",
+      "key": "indent",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<table\\b/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><table><tbody><tr><td>alpha</td><td>beta</td><td>gamma</td></tr></tbody></table><p></p>",
-      "html3": " <p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><table> <tbody><tr> <td>alpha</td> <td>beta</td> <td>gamma</td> </tr> </tbody></table>",
-      "ms": 5753,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"ilvl\"\\s*:\\s*1|margin-left/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":1,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"fie",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":1,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":450,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"ListParagraph\\\"/><w:numPr><w:ilvl w:val=\\\"1\\\"/><w:numId w:val=\\\"1\\\"/></w:numPr><w:ind w:left=\\\"450\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alte",
+      "engine_docx_save": true,
+      "ms": 1405,
       "features": [
-        "table.convert-text-to-table"
+        "formatting.increase-indent-ctrl-m"
       ]
     },
     {
       "key": "insertHeaderFooter",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /page-header|page-footer|wo-hf/ survived html->docx->html",
-      "html1": "<header class=\"page-header\" style=\"padding-top: 12.5mm;\">Header text</header><p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p><footer class=\"page-footer\" style=\"padding-bottom: 12.5mm;\">Footer text</footer>",
-      "html3": " <header class=\"page-header\"><p>Header text</p></header><p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p><footer class=\"page-footer\"><p>Footer text</p></footer>",
-      "ms": 5749,
+      "detail": "leptos roundtrip 2026-12-28: marker /WO RT header text/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1404,
       "features": [
         "headerfooter.header-footer"
+      ]
+    },
+    {
+      "key": "insertOrderedList",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"num_id\"\\s*:\\s*[1-9]/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":2,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"fie",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":2,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"ListParagraph\\\"/><w:numPr><w:ilvl w:val=\\\"0\\\"/><w:numId w:val=\\\"2\\\"/></w:numPr></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"b",
+      "engine_docx_save": true,
+      "ms": 1381,
+      "features": [
+        "formatting.numbering"
+      ]
+    },
+    {
+      "key": "insertPageNumber",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /PAGE/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1420,
+      "features": [
+        "insert.page-number",
+        "headerfooter.page-number",
+        "dialog.pagenumber-dialog.l4"
+      ]
+    },
+    {
+      "key": "insertUnorderedList",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"num_id\"\\s*:\\s*[1-9]/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"fie",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"ListParagraph\\\"/><w:numPr><w:ilvl w:val=\\\"0\\\"/><w:numId w:val=\\\"1\\\"/></w:numPr></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"b",
+      "engine_docx_save": true,
+      "ms": 1418,
+      "features": [
+        "formatting.bullets"
       ]
     },
     {
       "key": "italic",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<(i|em)\\b|font-style\\s*:\\s*italic/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP <i>sentinel</i> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP <em>sentinel</em> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5480,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"italic\"\\s*:\\s*true/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1601,
       "features": [
         "formatting.italic-ctrl-i"
+      ]
+    },
+    {
+      "key": "justifyCenter",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"alignment\"\\s*:\\s*\"Center\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Center\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\"",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Center\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:jc w:val=\\\"center\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"",
+      "engine_docx_save": true,
+      "ms": 1374,
+      "features": [
+        "formatting.align-center-ctrl-e"
+      ]
+    },
+    {
+      "key": "justifyFull",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"alignment\"\\s*:\\s*\"Both\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Both\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":n",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Both\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:jc w:val=\\\"both\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"doub",
+      "engine_docx_save": true,
+      "ms": 1424,
+      "features": [
+        "formatting.justified-ctrl-j"
+      ]
+    },
+    {
+      "key": "justifyLeft",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /sentinel/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Left\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":n",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1449,
+      "features": [
+        "formatting.align-left-ctrl-l"
+      ]
+    },
+    {
+      "key": "justifyRight",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"alignment\"\\s*:\\s*\"Right\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Right\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":\"Right\",\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:jc w:val=\\\"right\\\"/></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"do",
+      "engine_docx_save": true,
+      "ms": 1379,
+      "features": [
+        "formatting.align-right-ctrl-r"
+      ]
+    },
+    {
+      "key": "link",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"hyperlink_rid\"\\s*:\\s*\"rId|example\\.com/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1462,
+      "features": [
+        "insert.link",
+        "references.link"
+      ]
+    },
+    {
+      "key": "outdent",
+      "ok": true,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /sentinel/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":null,\"fie",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":0,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":1,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":\"<w:pPr><w:pStyle w:val=\\\"ListParagraph\\\"/><w:numPr><w:ilvl w:val=\\\"0\\\"/><w:numId w:val=\\\"1\\\"/></w:numPr></w:pPr>\",\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"b",
+      "engine_docx_save": true,
+      "ms": 1549,
+      "features": [
+        "formatting.decrease-indent-ctrl-shift-m"
       ]
     },
     {
       "key": "removeFormat",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /sentinel/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5794,
+      "detail": "leptos roundtrip 2026-12-28: marker /sentinel/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1514,
       "features": [
         "formatting.clear-style"
       ]
@@ -124,10 +329,11 @@
       "key": "strikeThrough",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<(s|strike|del)\\b|line-through/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP <strike>sentinel</strike> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP <s>sentinel</s> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5414,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"strikethrough\"\\s*:\\s*true/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1461,
       "features": [
         "formatting.strikethrough-ctrl-5"
       ]
@@ -135,11 +341,12 @@
     {
       "key": "subscript",
       "ok": true,
-      "phase": "persisted-docx-xml",
-      "detail": "marker /w:vertAlign[^>]*subscript/ preserved in docx word/document.xml; production docx->html decoder drops it on re-emission (documented gap): expect /<sub\\b|vertical-align[^>]*\\bsub\\b/ missing after roundtrip",
-      "html1": "<p>ROUNDTRIP <sub>sentinel</sub> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5484,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"vertical_alignment\"\\s*:\\s*\"Subscript\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1491,
       "features": [
         "formatting.subscript-ctrl"
       ]
@@ -147,11 +354,12 @@
     {
       "key": "superscript",
       "ok": true,
-      "phase": "persisted-docx-xml",
-      "detail": "marker /w:vertAlign[^>]*superscript/ preserved in docx word/document.xml; production docx->html decoder drops it on re-emission (documented gap): expect /<sup\\b|vertical-align[^>]*super/ missing after roundtrip",
-      "html1": "<p>ROUNDTRIP <sup>sentinel</sup> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5449,
+      "phase": "persisted",
+      "detail": "leptos roundtrip 2026-12-28: marker /\"vertical_alignment\"\\s*:\\s*\"Superscript\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1487,
       "features": [
         "formatting.superscript-ctrl"
       ]
@@ -160,13 +368,18 @@
       "key": "underline",
       "ok": true,
       "phase": "persisted",
-      "detail": "marker /<u\\b|text-decoration[^>]*underline/ survived html->docx->html",
-      "html1": "<p>ROUNDTRIP <u>sentinel</u> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "html3": " <p>ROUNDTRIP <u>sentinel</u> alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p>",
-      "ms": 5489,
+      "detail": "leptos roundtrip 2026-12-28: marker /\"underline\"\\s*:\\s*\"Single\"/ survived editor model -> canonical ODT save -> odt->html -> html->docx -> fresh editor model",
+      "html1": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "html3": "{\"blocks\":[{\"fields\":[],\"kind\":\"paragraph\",\"properties\":{\"alignment\":null,\"bidi\":false,\"contextual_spacing\":false,\"ilvl\":null,\"indent_first_line\":null,\"indent_hanging\":null,\"indent_left\":null,\"indent_right\":null,\"keep_lines\":false,\"keep_next\":false,\"num_id\":null,\"outline_level\":null,\"page_break_before\":false,\"spacing_after\":null,\"spacing_before\":null,\"spacing_line\":null,\"spacing_line_rule\":null,\"tab_stops\":[]},\"raw_flds\":[],\"raw_ppr\":null,\"runs\":[{\"all_caps\":false,\"alternate_content\":null,\"bold\":false,\"bookmark\":null,\"color\":null,\"comment_anchor\":null,\"double_strikethrough\":false,\"drawing\":nul",
+      "engine_docx_save": true,
+      "ms": 1589,
       "features": [
         "formatting.underline-ctrl-u"
       ]
     }
-  ]
+  ],
+  "not_driven": {
+    "convertTextToTable": "no Convert-Text-to-Table control on the Leptos ribbon (the React probe clicked cmd convertTextToTable + #ttt-sep dialog)",
+    "applyHeading1-demote": "no Body/Normal demote control in the Leptos style gallery (only #heading1/2/3) — H1->P not drivable"
+  }
 }
