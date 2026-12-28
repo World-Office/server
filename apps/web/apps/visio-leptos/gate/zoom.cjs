@@ -11,7 +11,7 @@ module.exports.probe = async (page, L) => {
   await L.tab(page, 'View');
   L.assert((await L.layout(page)).zoom === 100, 'the layout starts at zoom 100');
   L.assert((await L.layout(page)).canvas_px[0] === 816, 'the canvas starts at 816 px wide');
-  await L.choose(page, 'cmd-zoom', '150');
+  await L.choose(page, 'cmd-zoom-level', '150');
   const l = await L.layout(page);
   L.assert(l.zoom === 150, `zoom 150 in the layout (${l.zoom})`);
   L.assert(l.canvas_px[0] === 1224 && l.canvas_px[1] === 1584,

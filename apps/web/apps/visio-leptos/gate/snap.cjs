@@ -13,7 +13,7 @@ module.exports.probe = async (page, L) => {
   let sh = await L.shape(page, '1');
   L.assert(sh.x_in === 4.56, `the seed nudge leaves the shape OFF the grid (x ${sh.x_in})`);
   await L.tab(page, 'View');
-  await L.click(page, 'cmd-snap');
+  await L.click(page, 'cmd-snap-to-grid');
   L.assert((await L.layout(page)).snap === true, 'the engine snap flag is on');
   await L.tab(page, 'Home');
   await L.click(page, 'cmd-move'); // a real nudge with snap active

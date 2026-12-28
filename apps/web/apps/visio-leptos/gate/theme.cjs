@@ -11,10 +11,10 @@ module.exports.probe = async (page, L) => {
   L.assert((await L.layout(page)).dark === false, 'the theme starts light');
   const hasClass = () => page.evaluate(() => document.body.classList.contains('dark-canvas'));
   L.assert((await hasClass()) === false, 'no dark-canvas class on the body');
-  await L.click(page, 'cmd-theme');
+  await L.click(page, 'cmd-interface-theme');
   L.assert((await L.layout(page)).dark === true, 'the engine dark flag is true');
   L.assert((await hasClass()) === true, 'the body carries dark-canvas');
-  await L.click(page, 'cmd-theme');
+  await L.click(page, 'cmd-interface-theme');
   L.assert((await L.layout(page)).dark === false, 'light again');
   L.assert((await hasClass()) === false, 'the class is gone');
 };

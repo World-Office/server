@@ -53,7 +53,7 @@ const ok = (m) => console.log('smoke ok: ' + m)
 
   // ── the zoom combo (a select control) repaints at the new size ──
   await page.click('.bar-tab:has-text("View")')
-  await page.selectOption('#cmd-zoom', '150')
+  await page.selectOption('#cmd-zoom-level', '150')
   await page.waitForFunction(
     () => document.querySelector('.statusbar')?.textContent?.includes('zoom 150%'),
     null, { timeout: 10000 },
