@@ -32,4 +32,16 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 [ -f "$OUT/index.html" ] || { echo "build-word-wasm: no index.html in $OUT" >&2; exit 1; }
 ls "$OUT"/*_bg.wasm >/dev/null 2>&1 || { echo "build-word-wasm: no *_bg.wasm in $OUT" >&2; exit 1; }
 
+# X17-COMPRESS: emit the PRECOMPRESSED bundle — <name>.wasm.gz (gzip -9) beside
+# each bundle (measured 38.5% of raw: 3,147,483 / 8,168,268 B). Safety against
+# a stale .gz is structural, both sides: `rm -rf $OUT` above means every build
+# stages a fresh dir (nothing old survives), and the hashed bundle names mean
+# a new build is a new filename — so a stale .gz can never be served for a new
+# bundle, and wo-docserver serves a .gz ONLY as a variant of an existing raw
+# file (raw gone → 404, never the orphaned .gz). `-c` keeps the raw bundle.
+for w in "$OUT"/*_bg.wasm; do
+  gzip -9 -c "$w" > "$w.gz" \
+    || { echo "build-word-wasm: gzip -9 FAILED for $w" >&2; exit 1; }
+done
+
 echo "build-word-wasm: staged wasm word/ in $OUT ($(ls "$OUT" | wc -l) files)"

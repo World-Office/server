@@ -70,4 +70,13 @@ PYCHK
 
 ls "$OUT"/*_bg.wasm >/dev/null 2>&1 || { echo "build-editor-wasm: no *_bg.wasm in $OUT" >&2; exit 1; }
 
+# X17-COMPRESS: emit the PRECOMPRESSED bundle - <name>.wasm.gz (gzip -9) beside
+# each bundle, same as build-word-wasm.sh (measured 38.5% of raw). Every editor
+# build runs `rm -rf $OUT` first and the bundle names are hashed, so a stale
+# .gz can never be served for a new bundle; `-c` keeps the raw bundle.
+for w in "$OUT"/*_bg.wasm; do
+  gzip -9 -c "$w" > "$w.gz" \
+    || { echo "build-editor-wasm: gzip -9 FAILED for $w" >&2; exit 1; }
+done
+
 echo "build-editor-wasm: staged wasm $APP_NAME in $OUT ($(ls "$OUT" | wc -l) files)"
