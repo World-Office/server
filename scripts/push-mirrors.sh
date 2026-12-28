@@ -25,7 +25,11 @@ force=""
 [ "${1:-}" = "--force" ] && force="--force-with-lease"
 
 echo "== pushing $BRANCH to codeberg (source of truth) =="
-git push codeberg "$BRANCH"
+for i in 1 2 3 4 5 6 7 8; do
+    git push codeberg "$BRANCH" && break
+    echo "codeberg push retry $i (504s are transient)" >&2
+    sleep 15
+done
 
 echo "== pushing $BRANCH to github mirror =="
 if ! git push $force "$GH_REMOTE" "$BRANCH" 2>&1; then
