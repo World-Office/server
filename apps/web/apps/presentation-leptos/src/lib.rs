@@ -351,7 +351,10 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
         }
     });
 
-    let tabs = ops::bar_tabs();
+    // The bar renders at the spec's own ctx gate (presentation-ribbon.ts gates insert +
+    // design on ctx.isEditMode). A LOCAL boot IS an editing session — edit_mode starts ON —
+    // so the seven tabs are live; the flag honors the spec's predicate without deleting it.
+    let tabs = ops::bar_tabs_visible(ctx.edit_mode.get_untracked());
 
     // Reactive visibility + the TextPanel's argument — the clones happen BEFORE the `move`
     // closures capture their own copies (the visio port's ordering lesson).

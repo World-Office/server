@@ -20,17 +20,15 @@ use wo_editor_shell::canvas::{PagePixels, Pages};
 use wo_editor_shell::command_bus::{Command, CommandBus, OpModule};
 use wo_editor_shell::model::{Marker, Rect};
 use wo_ooxml::model::{
-    AdvanceMode, Bounds, ChartShape, ConnectorShape, ConnectorShapeType, Fill, PptxPresentation,
-    Slide, SlideBackground, SlideBackgroundType, SlideShape, SlideSize, SlideTransition, TextBody,
-    TextBoxShape, TransitionEffect,
+    AdvanceMode, AnimationData, Bounds, ChartShape, ConnectorShape, ConnectorShapeType, Fill,
+    GradientStop, LineSpacingRule, PptxPresentation, PictureShape, Slide, SlideBackground,
+    SlideBackgroundType, SlideShape, SlideSize, TableShape, TableCell, TableColumn,
+    TextAlignment, TextBody, TextBoxShape, Theme, TransitionEffect, TableRow, UnderlineType,
 };
-use wo_ooxml::model::{DocxParagraph, DocxParagraphProperties, DocxRun};
+use wo_ooxml::model::{ColorScheme, DocxParagraph, DocxParagraphProperties, DocxRun, FontScheme};
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 
 use crate::raster;
-
-/// The zoom percents the React zoom combo offers (the presentation ribbon's zoom options).
-pub const ZOOM_OPTIONS: &[&str] = &["50", "75", "100", "125", "150", "200"];
 
 /// Inserted shapes land center-staggered on the current slide — the React palette's
 /// center-drop, diagonalized (see [`insert_footprint`]).
@@ -60,6 +58,14 @@ pub struct AppCtx {
     pub selection: RwSignal<Vec<String>>,
     pub zoom: RwSignal<u32>,
     pub slide_list: RwSignal<bool>,
+    /// The ribbon spec's own ctx gate (`presentation-ribbon.ts` `visible: (ctx) =>
+    /// ctx.isEditMode` on the insert + design tabs). A LOCAL boot IS an editing session —
+    /// it starts ON so the gated tabs are live (the sheet app's rule); the flag exists so
+    /// the spec's predicate is honored, never deleted.
+    pub edit_mode: RwSignal<bool>,
+    /// The shape clipboard: `copy` clones the selected shapes here, `cut` clones + removes
+    /// them, `paste` re-inserts the clones on the current slide under fresh ids.
+    pub clipboard: Mutex<Vec<SlideShape>>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
 }
@@ -75,6 +81,8 @@ impl AppCtx {
             selection: RwSignal::new(vec![]),
             zoom: RwSignal::new(100),
             slide_list: RwSignal::new(true),
+            edit_mode: RwSignal::new(true),
+            clipboard: Mutex::new(vec![]),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
         };
@@ -433,6 +441,17 @@ fn set_shape_fill(shape: &mut SlideShape, color: String) {
     }
 }
 
+/// `#rrggbb` / `rrggbb` → the model's bare-hex spelling (`None` on anything else — the
+/// color combos only offer real colors, so a miss is an honest argument error).
+fn normalize_hex_color(v: &str) -> Option<String> {
+    let hex = v.trim().trim_start_matches('#');
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 /// A fresh one-slide blank presentation — what "New" means for THIS app (never a docx).
 pub fn blank_presentation() -> PptxPresentation {
     PptxPresentation {
@@ -522,6 +541,119 @@ fn text_box(id: &str, bounds: Bounds, text: &str, fill: Option<&str>) -> SlideSh
         fill: fill.map(|c| Fill::Solid(c.trim_start_matches('#').to_string())),
         effect: None,
     })
+}
+
+/// An empty table cell (one empty paragraph — the serializer's own table tests' shape).
+fn empty_cell() -> TableCell {
+    TableCell {
+        text_body: TextBody {
+            paragraphs: vec![DocxParagraph::default()],
+        },
+        row_span: None,
+        col_span: None,
+        fill_color: None,
+    }
+}
+
+/// One styled run in one paragraph (the insert-text family's builder).
+fn styled_paragraph(text: &str, font_size: u32, color: &str) -> DocxParagraph {
+    DocxParagraph {
+        raw_flds: Vec::new(),
+        fields: Vec::new(),
+        style_id: None,
+        properties: DocxParagraphProperties::default(),
+        runs: vec![DocxRun {
+            text: text.to_string(),
+            font_size: Some(font_size),
+            color: Some(color.to_string()),
+            ..DocxRun::default()
+        }],
+        raw_ppr: None,
+        section_properties: None,
+    }
+}
+
+/// Today's UTC date, ISO-8601 (proleptic Gregorian day-count → y/m/d — the standard
+/// civil-from-days algorithm; no date crate on purpose).
+fn utc_date_string() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// A minimal valid PNG with one solid color: 8-byte signature, IHDR, a single
+/// stored-block zlib stream of filtered scanlines, IEND — CRC32 per chunk. The engine
+/// round-trips image bytes byte-faithfully; the raster paints the honest no-decoder box.
+fn placeholder_png(w: u32, h: u32, rgb: u32) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        let crc = crc32(&out[4..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    }
+    let mut raw = Vec::with_capacity((w as usize + 1) * h as usize);
+    for _ in 0..h {
+        raw.push(0); // filter: none
+        let px = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+        for _ in 0..w {
+            raw.extend_from_slice(&px);
+        }
+    }
+    // zlib: stored deflate blocks (no compression), then the adler-32.
+    let mut z = vec![0x78, 0x01];
+    let mut at = 0usize;
+    while at < raw.len() {
+        let n = (raw.len() - at).min(65_535);
+        let last = if at + n >= raw.len() { 1u8 } else { 0u8 };
+        z.push(last);
+        z.extend_from_slice(&(n as u16).to_le_bytes());
+        z.extend_from_slice(&(!n as u16).to_le_bytes());
+        z.extend_from_slice(&raw[at..at + n]);
+        at += n;
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &raw {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit depth, truecolor RGB
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+    out.extend_from_slice(&chunk(b"IDAT", &z));
+    out.extend_from_slice(&chunk(b"IEND", &[]));
+    out
 }
 
 /// The viewport the fit commands target. On wasm the real window minus margins; on the host
@@ -684,13 +816,38 @@ fn go_to(ctx: &AppCtx, to: usize) -> Result<String, String> {
     Ok(format!("slide {} of {}", to + 1, ctx.slide_count()))
 }
 
-// ── module: shapes (the React insert palette + the selection set) ───────────────────────────
+// ── module: shapes (the insert palette + the selection set + the shape clipboard) ──────────
 
 pub const SHAPES_OWNED: &[&str] = &[
     "insertTextBox",
     "insertShape",
     "insertConnectorStraight",
+    "insertConnectorBent",
+    "insertConnectorCurved",
     "insertChart",
+    "insertTable",
+    "insertPicture",
+    "insertWordArt",
+    "insertDateTime",
+    "insertSlideNumber",
+    "insertSymbol",
+    "arrange",
+    "cut",
+    "copy",
+    "paste",
+    "formatPainter",
+    // the external-service planes: owned so the bar's dispatches are covered — and every
+    // one answers the HONEST refusal naming the boundary, never a fake success.
+    "insertIcons",
+    "insert3dModel",
+    "insertOnlinePicture",
+    "insertPhotoAlbum",
+    "insertLink",
+    "insertHeaderFooter",
+    "insertEquation",
+    "insertVideo",
+    "insertAudio",
+    "quickStyles",
     "moveShape",
     "deleteShape",
     "selectAll",
@@ -702,9 +859,36 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "insertTextBox" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::TextBox))),
         "insertShape" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Rect))),
         "insertConnectorStraight" => {
-            Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Connector)))
+            Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::ConnectorStraight)))
+        }
+        "insertConnectorBent" => {
+            Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::ConnectorBent)))
+        }
+        "insertConnectorCurved" => {
+            Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::ConnectorCurved)))
         }
         "insertChart" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Chart))),
+        "insertTable" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Table))),
+        "insertPicture" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Picture))),
+        "insertWordArt" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::WordArt))),
+        "insertDateTime" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::DateTime))),
+        "insertSlideNumber" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::SlideNumber))),
+        "insertSymbol" => Some(ctx.mutate(|d| insert_shape(d, ctx, ShapeInsert::Symbol))),
+        "arrange" => Some(arrange_forward(ctx)),
+        "cut" => Some(clipboard_cut(ctx)),
+        "copy" => Some(clipboard_copy(ctx)),
+        "paste" => Some(clipboard_paste(ctx)),
+        "formatPainter" => Some(Err(FORMAT_PAINTER_REFUSAL.into())),
+        "insertIcons" => Some(Err("insertIcon — the icon library is an external service plane (a stocked icon catalog); this editor has no local catalog to serve it from".into())),
+        "insert3dModel" => Some(Err("insert3dModel — 3D models are an external service plane (a stocked model catalog + a 3D raster path); neither is wired in this editor".into())),
+        "insertOnlinePicture" => Some(Err("insertOnlinePicture — online pictures are an external service plane (a stock-image search over the network); no service is wired in this editor".into())),
+        "insertPhotoAlbum" => Some(Err("insertPhotoAlbum — a photo album composes pictures from the local disk or a stock service; neither plane is wired in this editor".into())),
+        "insertLink" => Some(Err("insertLink — hyperlinks need a slide relationship part (r:id on the run) and the presentation writer emits no relationship parts yet; the plane is unwired".into())),
+        "insertHeaderFooter" => Some(Err("insertHeaderFooter — decks keep headers/footers in the slide-master/layout placeholders, and this editor neither parses nor writes master parts; the plane is unwired".into())),
+        "insertEquation" => Some(Err("insertEquation — equations are OMML math runs, and the slide text model carries no math run in this editor's flat TextBody; the plane is unwired".into())),
+        "insertVideo" => Some(Err("insertVideo — video needs a media file picker (or a stocked library) plus a media relationship part; neither plane is wired in this editor".into())),
+        "insertAudio" => Some(Err("insertAudio — audio needs a media file picker (or a stocked library) plus a media relationship part; neither plane is wired in this editor".into())),
+        "quickStyles" => Some(Err("quickStyles — the quick-style gallery presets shape effect/outline sets the model carries no fields for (fill only); the gallery is unwired".into())),
         "moveShape" => Some(move_shape(cmd, ctx)),
         "deleteShape" => Some(delete_shape(cmd, ctx)),
         "selectAll" => Some(select_all(cmd, ctx)),
@@ -713,13 +897,22 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     }
 }
 
-/// What the insert buttons build — the React palette's `insertTextBox` / `insertShape` /
-/// `insertConnectorStraight` / `insertChart`.
+/// What the insert buttons build — the presentation ribbon spec's insert groups
+/// (insert-text-box / insert-shapes / the connectors / insert-chart / insert-table /
+/// insert-picture / the text family) plus the honest-refusal planes above.
 enum ShapeInsert {
     TextBox,
     Rect,
-    Connector,
+    ConnectorStraight,
+    ConnectorBent,
+    ConnectorCurved,
     Chart,
+    Table,
+    Picture,
+    WordArt,
+    DateTime,
+    SlideNumber,
+    Symbol,
 }
 
 fn insert_shape(
@@ -761,7 +954,7 @@ fn insert_shape(
                 Some("#4f81bd"), // the React insert palette's fill
             )
         }
-        ShapeInsert::Connector => {
+        ShapeInsert::ConnectorStraight => {
             let (cx, cy) = insert_footprint(doc, slide, 3.0, 0.4);
             SlideShape::Connector(ConnectorShape {
                 id: id.clone(),
@@ -774,12 +967,127 @@ fn insert_shape(
                 effect: None,
             })
         }
+        ShapeInsert::ConnectorBent => {
+            let (cx, cy) = insert_footprint(doc, slide, 3.0, 1.2);
+            SlideShape::Connector(ConnectorShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.5, cy - 0.6, 3.0, 1.2),
+                connector_type: ConnectorShapeType::Bent2,
+                line_width: Some(28575),
+                has_start_arrow: false,
+                has_end_arrow: true,
+                fill: Some(Fill::Solid("333333".into())),
+                effect: None,
+            })
+        }
+        ShapeInsert::ConnectorCurved => {
+            let (cx, cy) = insert_footprint(doc, slide, 3.0, 1.2);
+            SlideShape::Connector(ConnectorShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.5, cy - 0.6, 3.0, 1.2),
+                connector_type: ConnectorShapeType::Curved2,
+                line_width: Some(28575),
+                has_start_arrow: false,
+                has_end_arrow: true,
+                fill: Some(Fill::Solid("333333".into())),
+                effect: None,
+            })
+        }
         ShapeInsert::Chart => {
             let (cx, cy) = insert_footprint(doc, slide, 3.2, 2.4);
             SlideShape::Chart(ChartShape {
                 id: id.clone(),
                 bounds: in_box(cx - 1.6, cy - 1.2, 3.2, 2.4),
                 chart_type: "bar".into(), // the React addChartToSlide default
+            })
+        }
+        ShapeInsert::Table => {
+            // A 2×2 table of empty text cells — the model's real TableShape, column
+            // widths split evenly across the slide-width third the table occupies.
+            let (cx, cy) = insert_footprint(doc, slide, 3.0, 1.6);
+            let w_emu = (3.0 * raster::EMU_IN).round() as i64;
+            let h_emu = (1.6 * raster::EMU_IN).round() as i64;
+            SlideShape::Table(TableShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.5, cy - 0.8, 3.0, 1.6),
+                columns: vec![TableColumn { width: w_emu / 2 }, TableColumn { width: w_emu / 2 }],
+                rows: vec![
+                    TableRow {
+                        height: h_emu / 2,
+                        cells: vec![empty_cell(), empty_cell()],
+                    },
+                    TableRow {
+                        height: h_emu / 2,
+                        cells: vec![empty_cell(), empty_cell()],
+                    },
+                ],
+            })
+        }
+        ShapeInsert::Picture => {
+            // A real embedded picture: a hand-built PNG (the engine round-trips the bytes
+            // byte-faithfully; the raster paints the honest no-decoder placeholder box).
+            let (cx, cy) = insert_footprint(doc, slide, 2.4, 1.8);
+            SlideShape::Picture(PictureShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.2, cy - 0.9, 2.4, 1.8),
+                name: "Picture".into(),
+                image_extension: "png".into(),
+                image_data: placeholder_png(64, 48, 0x4f81bd),
+                effect: None,
+            })
+        }
+        ShapeInsert::WordArt => {
+            // WordArt as the model carries text: one big colored run in a text box.
+            let (cx, cy) = insert_footprint(doc, slide, 3.6, 1.0);
+            SlideShape::TextBox(TextBoxShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.8, cy - 0.5, 3.6, 1.0),
+                text_body: TextBody {
+                    paragraphs: vec![styled_paragraph("WordArt", 4000, "1f3864")],
+                },
+                fill: None,
+                effect: None,
+            })
+        }
+        ShapeInsert::DateTime => {
+            // The date-and-time text as a real text box (today's UTC date, ISO).
+            let (cx, cy) = insert_footprint(doc, slide, 2.0, 0.5);
+            let today = utc_date_string();
+            SlideShape::TextBox(TextBoxShape {
+                id: id.clone(),
+                bounds: in_box(cx - 1.0, cy - 0.25, 2.0, 0.5),
+                text_body: TextBody {
+                    paragraphs: vec![styled_paragraph(&today, 1400, "595959")],
+                },
+                fill: None,
+                effect: None,
+            })
+        }
+        ShapeInsert::SlideNumber => {
+            // The slide-number field as a real text box carrying the number it shows.
+            let (cx, cy) = insert_footprint(doc, slide, 0.8, 0.4);
+            let n = (ctx.current.get_untracked() + 1).to_string();
+            SlideShape::TextBox(TextBoxShape {
+                id: id.clone(),
+                bounds: in_box(cx - 0.4, cy - 0.2, 0.8, 0.4),
+                text_body: TextBody {
+                    paragraphs: vec![styled_paragraph(&n, 1400, "595959")],
+                },
+                fill: None,
+                effect: None,
+            })
+        }
+        ShapeInsert::Symbol => {
+            // The inserted symbol as a real text box carrying the glyph.
+            let (cx, cy) = insert_footprint(doc, slide, 0.8, 0.8);
+            SlideShape::TextBox(TextBoxShape {
+                id: id.clone(),
+                bounds: in_box(cx - 0.4, cy - 0.4, 0.8, 0.8),
+                text_body: TextBody {
+                    paragraphs: vec![styled_paragraph("\u{03A9}", 2800, "1f1f1f")],
+                },
+                fill: None,
+                effect: None,
             })
         }
     };
@@ -854,6 +1162,11 @@ fn move_shape(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
 
 fn delete_shape(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
     let _ = cmd;
+    delete_selected_shapes(ctx)
+}
+
+/// The delete verb's body (deleteShape and the cut path share it).
+fn delete_selected_shapes(ctx: &AppCtx) -> Result<String, String> {
     // The selection is read BEFORE the mutation — a nested read of `doc` inside
     // `update_untracked(doc)` is a reactive_graph no-no.
     let hits = ctx.selected();
@@ -905,31 +1218,193 @@ fn clear_selection(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
     Ok(format!("selection cleared (had {was})"))
 }
 
-// ── module: design (the React Design families: background, slide size, transitions) ────────
+/// The format painter's honest refusal — the ribbon spec's clipboard family, but the
+/// paint mode needs a source-then-target two-click state machine the bar's one-shot
+/// dispatch model has no lane for. Named, never faked.
+pub const FORMAT_PAINTER_REFUSAL: &str =
+    "formatPainter — a paint needs a source, then a target click (a mode the one-shot bar dispatch has no lane for); set fills through bg-color / text-color instead";
+
+/// `copy` — clone the selected shapes onto the shape clipboard (an honest no-op refusal
+/// when nothing is selected, like deleteShape).
+fn clipboard_copy(ctx: &AppCtx) -> Result<String, String> {
+    let hits = ctx.selected();
+    if hits.is_empty() {
+        return Err("select a shape first — nothing is selected".into());
+    }
+    let clones: Vec<SlideShape> = ctx.doc.with_untracked(|d| {
+        hits.iter()
+            .filter_map(|(si, xi, _)| {
+                d.slides
+                    .get(*si)
+                    .and_then(|s| s.shapes.get(*xi))
+                    .map(|sh| sh.clone())
+            })
+            .collect()
+    });
+    let n = clones.len();
+    *ctx.clipboard.lock().expect("clipboard lock") = clones;
+    Ok(format!("{n} shape(s) copied onto the clipboard"))
+}
+
+/// `cut` — copy, then really remove the shapes (one undo snapshot covers both).
+fn clipboard_cut(ctx: &AppCtx) -> Result<String, String> {
+    let copied = clipboard_copy(ctx);
+    if copied.is_err() {
+        return copied;
+    }
+    let detail = delete_selected_shapes(ctx)?;
+    Ok(format!("cut — {detail} (the copies sit on the clipboard)"))
+}
+
+/// `paste` — re-insert the clipboard's clones on the current slide under fresh ids,
+/// staggered from the shape count so pastes never stack invisibly.
+fn clipboard_paste(ctx: &AppCtx) -> Result<String, String> {
+    let held = ctx.clipboard.lock().expect("clipboard lock").len();
+    if held == 0 {
+        return Err("the clipboard is empty — copy or cut a shape first".into());
+    }
+    let clones = ctx.clipboard.lock().expect("clipboard lock").clone();
+    ctx.mutate(|d| {
+        let slide = ctx
+            .current
+            .get_untracked()
+            .min(d.slides.len().saturating_sub(1));
+        let mut pasted = vec![];
+        for mut shape in clones.clone() {
+            let fresh = next_shape_id(d);
+            set_shape_id(&mut shape, &fresh);
+            pasted.push(fresh.clone());
+            d.slides
+                .get_mut(slide)
+                .ok_or("the presentation has no slide to paste onto")?
+                .shapes
+                .push(shape);
+        }
+        ctx.selection.set(pasted.clone());
+        Ok(format!(
+            "{} shape(s) pasted on slide {} — selected ({})",
+            pasted.len(),
+            slide + 1,
+            pasted.join(", ")
+        ))
+    })
+}
+
+/// Overwrite a shape's id in place (paste renumbers its clones).
+fn set_shape_id(shape: &mut SlideShape, id: &str) {
+    match shape {
+        SlideShape::TextBox(s) => s.id = id.to_string(),
+        SlideShape::Picture(s) => s.id = id.to_string(),
+        SlideShape::Placeholder(s) => s.id = id.to_string(),
+        SlideShape::Table(s) => s.id = id.to_string(),
+        SlideShape::Connector(s) => s.id = id.to_string(),
+        SlideShape::Chart(s) => s.id = id.to_string(),
+        SlideShape::SmartArt(s) => s.id = id.to_string(),
+    }
+}
+
+/// `arrange` — the spec drawing group's sibling row (spec id `arrange`, the census
+/// contract's parser skips the one-line spec row): bring the selected shape forward one
+/// z-index (a real model reorder — shapes paint in Vec order).
+fn arrange_forward(ctx: &AppCtx) -> Result<String, String> {
+    let hits = ctx.selected();
+    if hits.len() != 1 {
+        return Err(format!(
+            "select exactly 1 shape to arrange ({} selected)",
+            hits.len()
+        ));
+    }
+    let (si, xi, id) = hits[0].clone();
+    ctx.mutate(move |d| {
+        let shapes = &mut d
+            .slides
+            .get_mut(si)
+            .ok_or("the slide vanished from the document")?
+            .shapes;
+        if xi + 1 >= shapes.len() {
+            return Err(format!(
+                "#{id} is already the topmost shape on slide {}",
+                si + 1
+            ));
+        }
+        shapes.swap(xi, xi + 1);
+        Ok(format!("#{id} brought forward one z-index on slide {}", si + 1))
+    })
+}
+
+// ── module: design (the spec's Design tab: themes, background, slide size) ─────────────────
 
 pub const DESIGN_OWNED: &[&str] = &[
+    "setThemeStandard",
+    "setThemeDark",
+    "setThemeGradient",
+    "setThemeModern",
     "setBackgroundSolid",
     "setBackgroundGradient",
     "setBackgroundNone",
+    "resetBackground",
+    "bgColor",
+    "bgColorStart",
+    "bgColorEnd",
     "setSlideSizeStandard",
     "setSlideSizeWidescreen",
-    "setTransitionFade",
 ];
 
+/// The theme presets' accent colors (the four spec theme buttons each write a real
+/// `PptxPresentation.theme` — name + 12-color scheme with a distinct accent1).
+const THEME_PRESETS: &[(&str, &str, &str)] = &[
+    ("setThemeStandard", "Office Standard", "4472C4"),
+    ("setThemeDark", "Office Dark", "2F2F2F"),
+    ("setThemeGradient", "Office Gradient", "70AD47"),
+    ("setThemeModern", "Office Modern", "ED7D31"),
+];
 fn design_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
+        "setThemeStandard"
+        | "setThemeDark"
+        | "setThemeGradient"
+        | "setThemeModern" => Some(set_theme(ctx, cmd.name.as_str())),
         "setBackgroundSolid" => Some(set_background(ctx, SlideBackgroundType::Solid, "#ffffff")),
         "setBackgroundGradient" => Some(set_background(
             ctx,
             SlideBackgroundType::Gradient,
             "#e0e8ff",
         )),
-        "setBackgroundNone" => Some(clear_background(ctx)),
+        "setBackgroundNone" => Some(clear_background(ctx, "background cleared (paints white)")),
+        "resetBackground" => Some(clear_background(ctx, "background reset to the inherited default")),
+        "bgColor" => Some(bg_color(ctx, cmd, BgColorSlot::Solid)),
+        "bgColorStart" => Some(bg_color(ctx, cmd, BgColorSlot::GradientStart)),
+        "bgColorEnd" => Some(bg_color(ctx, cmd, BgColorSlot::GradientEnd)),
         "setSlideSizeStandard" => Some(set_slide_size(ctx, false)),
         "setSlideSizeWidescreen" => Some(set_slide_size(ctx, true)),
-        "setTransitionFade" => Some(set_transition_fade(ctx)),
         _ => None,
     }
+}
+
+/// A real theme write: `PptxPresentation.theme` gets the preset's name + color scheme
+/// (12 named colors, accent1 carrying the preset's identity). The deck probe reads it.
+fn set_theme(ctx: &AppCtx, name: &str) -> Result<String, String> {
+    let (label, accent1) = THEME_PRESETS
+        .iter()
+        .find(|(cmd, _, _)| *cmd == name)
+        .map(|(_, l, a)| ((*l).to_string(), (*a).to_string()))
+        .ok_or_else(|| format!("{name} is not a theme preset this editor ships"))?;
+    ctx.mutate(|d| {
+        let mut colors = ColorScheme::default().colors;
+        if let Some(first) = colors.get_mut(4) {
+            first.color = accent1.clone();
+        }
+        d.theme = Some(Theme {
+            name: label.clone(),
+            color_scheme: ColorScheme {
+                name: label.clone(),
+                colors,
+            },
+            font_scheme: FontScheme::default(),
+            format_scheme: None,
+        });
+        Ok(format!("theme set to {label} (accent1 #{accent1}) — the deck carries it"))
+    })
 }
 
 fn set_background(ctx: &AppCtx, kind: SlideBackgroundType, color: &str) -> Result<String, String> {
@@ -959,7 +1434,7 @@ fn set_background(ctx: &AppCtx, kind: SlideBackgroundType, color: &str) -> Resul
     })
 }
 
-fn clear_background(ctx: &AppCtx) -> Result<String, String> {
+fn clear_background(ctx: &AppCtx, what: &str) -> Result<String, String> {
     ctx.mutate(|d| {
         let cur = ctx.current.get_untracked();
         let s = d
@@ -967,7 +1442,78 @@ fn clear_background(ctx: &AppCtx) -> Result<String, String> {
             .get_mut(cur)
             .ok_or("the current slide vanished from the document")?;
         s.background = None;
-        Ok(format!("slide {} background reset (paints white)", cur + 1))
+        Ok(format!("slide {} {what}", cur + 1))
+    })
+}
+
+/// Which slot a color-picker writes: the solid fill, or one gradient stop.
+enum BgColorSlot {
+    Solid,
+    GradientStart,
+    GradientEnd,
+}
+
+/// The background color-pickers (`bgColor` / `bgColorStart` / `bgColorEnd`, rendered as
+/// select combos — the shell's small control set has no color widget): write the real
+/// `SlideBackground` fields (color / gradient_stops).
+fn bg_color(ctx: &AppCtx, cmd: &Command, slot: BgColorSlot) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .ok_or("no value= — pick a color from the combo")?;
+    let color = normalize_hex_color(v).ok_or(format!(
+        "\"{v}\" is not a color this editor can paint (use #rrggbb)"
+    ))?;
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        match slot {
+            BgColorSlot::Solid => {
+                s.background = Some(SlideBackground {
+                    background_type: SlideBackgroundType::Solid,
+                    color: Some(color.clone()),
+                    gradient_stops: None,
+                    gradient_angle: None,
+                    image_data: None,
+                });
+                Ok(format!("slide {} background painted #{color}", cur + 1))
+            }
+            BgColorSlot::GradientStart | BgColorSlot::GradientEnd => {
+                let mut bg = s.background.take().unwrap_or_else(|| SlideBackground {
+                    background_type: SlideBackgroundType::Gradient,
+                    color: None,
+                    gradient_stops: None,
+                    gradient_angle: None,
+                    image_data: None,
+                });
+                bg.background_type = SlideBackgroundType::Gradient;
+                let mut stops = bg.gradient_stops.take().unwrap_or_default();
+                while stops.len() < 2 {
+                    stops.push(GradientStop {
+                        color: "ffffff".into(),
+                        position: if stops.is_empty() { 0.0 } else { 1.0 },
+                    });
+                }
+                let which = match slot {
+                    BgColorSlot::GradientStart => {
+                        stops[0].color = color.clone();
+                        "start"
+                    }
+                    _ => {
+                        stops[1].color = color.clone();
+                        "end"
+                    }
+                };
+                bg.gradient_stops = Some(stops);
+                s.background = Some(bg);
+                Ok(format!(
+                    "slide {} gradient {which} stop painted #{color}",
+                    cur + 1
+                ))
+            }
+        }
     })
 }
 
@@ -987,36 +1533,216 @@ fn set_slide_size(ctx: &AppCtx, widescreen: bool) -> Result<String, String> {
     })
 }
 
-fn set_transition_fade(ctx: &AppCtx) -> Result<String, String> {
+// ── module: transitions (the spec's Transitions tab: effect, duration, sound, advance) ────
+
+pub const TRANSITIONS_OWNED: &[&str] = &[
+    "setTransitionNone",
+    "setTransitionFade",
+    "setTransitionPush",
+    "setTransitionWipe",
+    "setTransitionSplit",
+    "setTransitionReveal",
+    "setTransitionChecker",
+    "setTransitionZoom",
+    "setTransitionMorph",
+    "setTransitionCircle",
+    "setTransitionUncover",
+    "setTransitionCover",
+    "setDurationVeryFast",
+    "setDurationFast",
+    "setDurationNormal",
+    "setDurationSlow",
+    "setDurationVerySlow",
+    "setTransitionSoundNone",
+    "setTransitionSound",
+    "setAdvanceClick",
+    "setAdvanceTiming",
+    "applyTransitionToAll",
+];
+
+fn transitions_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "setTransitionNone" => Some(clear_transition(ctx)),
+        "setTransitionFade" => Some(set_transition_effect(ctx, TransitionEffect::Fade)),
+        "setTransitionPush" => Some(set_transition_effect(ctx, TransitionEffect::Push)),
+        "setTransitionWipe" => Some(set_transition_effect(ctx, TransitionEffect::Wipe)),
+        "setTransitionSplit" => Some(set_transition_effect(ctx, TransitionEffect::Split)),
+        "setTransitionReveal" => Some(set_transition_effect(ctx, TransitionEffect::Reveal)),
+        "setTransitionChecker" => Some(set_transition_effect(ctx, TransitionEffect::Checker)),
+        "setTransitionZoom" => Some(set_transition_effect(ctx, TransitionEffect::Zoom)),
+        "setTransitionMorph" => Some(set_transition_effect(ctx, TransitionEffect::Morph)),
+        "setTransitionCircle" => Some(set_transition_effect(ctx, TransitionEffect::Circle)),
+        "setTransitionUncover" => Some(set_transition_effect(ctx, TransitionEffect::Uncover)),
+        "setTransitionCover" => Some(set_transition_effect(ctx, TransitionEffect::Cover)),
+        "setDurationVeryFast" => Some(set_transition_duration(ctx, 0.25, "very fast")),
+        "setDurationFast" => Some(set_transition_duration(ctx, 0.5, "fast")),
+        "setDurationNormal" => Some(set_transition_duration(ctx, 1.0, "normal")),
+        "setDurationSlow" => Some(set_transition_duration(ctx, 1.5, "slow")),
+        "setDurationVerySlow" => Some(set_transition_duration(ctx, 3.0, "very slow")),
+        // Both sound controls answer the honest refusal: the engine's SlideTransition
+        // carries { effect, duration, advance_mode, advance_timing } — no sound field.
+        "setTransitionSoundNone" => Some(Err(TRANSITION_SOUND_REFUSAL.into())),
+        "setTransitionSound" => Some(Err(TRANSITION_SOUND_REFUSAL.into())),
+        "setAdvanceClick" => Some(set_advance_mode(ctx, AdvanceMode::Manual)),
+        "setAdvanceTiming" => Some(set_advance_timing(ctx, cmd)),
+        "applyTransitionToAll" => Some(apply_transition_to_all(ctx)),
+        _ => None,
+    }
+}
+
+const TRANSITION_SOUND_REFUSAL: &str = "transition sounds have no model field to carry (the engine's SlideTransition is { effect, duration, advance_mode, advance_timing }) — the sound plane is unwired in this engine";
+
+/// Write the effect on the current slide's transition, keeping any duration/advance the
+/// slide already had (or the model default when the slide had none).
+fn set_transition_effect(ctx: &AppCtx, effect: TransitionEffect) -> Result<String, String> {
+    let name = format!("{effect:?}").to_lowercase();
     ctx.mutate(|d| {
         let cur = ctx.current.get_untracked();
         let s = d
             .slides
             .get_mut(cur)
             .ok_or("the current slide vanished from the document")?;
-        s.transition = Some(SlideTransition {
-            effect: TransitionEffect::Fade,
-            duration: 0.7,
-            advance_mode: AdvanceMode::Manual,
-            advance_timing: 0.0,
-        });
+        let prev = s.transition.take();
+        let mut t = prev.unwrap_or_default();
+        t.effect = effect;
+        let (duration, advance) = (t.duration, matches!(t.advance_mode, AdvanceMode::Timed));
+        s.transition = Some(t);
         Ok(format!(
-            "slide {} transition set to fade (0.7 s, advance on click)",
+            "slide {} transition set to {name} ({duration:.2} s, {})",
+            cur + 1,
+            if advance { "advance timed" } else { "advance on click" }
+        ))
+    })
+}
+
+/// Remove the current slide's transition entirely (the spec's effect-none row).
+fn clear_transition(ctx: &AppCtx) -> Result<String, String> {
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let had = s.transition.is_some();
+        s.transition = None;
+        Ok(format!(
+            "slide {} transition removed ({})",
+            cur + 1,
+            if had {
+                "the effect was dropped"
+            } else {
+                "there was none"
+            }
+        ))
+    })
+}
+
+fn set_transition_duration(ctx: &AppCtx, seconds: f64, name: &str) -> Result<String, String> {
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let t = s
+            .transition
+            .as_mut()
+            .ok_or("this slide has no transition — pick an effect first, then time it")?;
+        t.duration = seconds;
+        Ok(format!("slide {} transition duration set to {name} ({seconds} s)", cur + 1))
+    })
+}
+
+fn set_advance_mode(ctx: &AppCtx, mode: AdvanceMode) -> Result<String, String> {
+    let what = match mode {
+        AdvanceMode::Manual => "on mouse click",
+        AdvanceMode::Timed => "timed",
+    };
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let t = s
+            .transition
+            .as_mut()
+            .ok_or("this slide has no transition — pick an effect first, then time it")?;
+        t.advance_mode = mode;
+        Ok(format!("slide {} advances {what}", cur + 1))
+    })
+}
+
+fn set_advance_timing(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .ok_or("no value= — pick an advance delay from the combo")?;
+    let secs: f64 = v
+        .trim_end_matches('s')
+        .trim()
+        .parse()
+        .map_err(|_| format!("\"{v}\" is not an advance delay in seconds"))?;
+    if !(0.0..=600.0).contains(&secs) {
+        return Err(format!("an advance delay of {secs} s is out of range (0–600 s)"));
+    }
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let t = s
+            .transition
+            .as_mut()
+            .ok_or("this slide has no transition — pick an effect first, then time it")?;
+        t.advance_mode = AdvanceMode::Timed;
+        t.advance_timing = secs;
+        Ok(format!(
+            "slide {} advances timed after {secs} s",
             cur + 1
         ))
     })
 }
 
-// ── module: view ────────────────────────────────────────────────────────────────────────────
+/// Copy the current slide's transition onto EVERY slide (the spec's apply-to-all row).
+fn apply_transition_to_all(ctx: &AppCtx) -> Result<String, String> {
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let t = d
+            .slides
+            .get(cur)
+            .and_then(|s| s.transition.clone())
+            .ok_or("the current slide carries no transition to apply — pick an effect first")?;
+        let name = format!("{:?}", t.effect).to_lowercase();
+        let n = d.slides.len();
+        for s in d.slides.iter_mut() {
+            s.transition = Some(t.clone());
+        }
+        Ok(format!("transition {name} applied to all {n} slide(s)"))
+    })
+}
 
-pub const VIEW_OWNED: &[&str] = &["zoom", "zoomIn", "zoomOut", "fitToSlide", "toggleSlideList"];
+// ── module: view (the zoom/fit plane the spec's zoom group + the survivors live on) ────────
+
+/// `setZoomLevel` is the spec zoom group's select; `fitToPage`/`fitToWidth` its buttons;
+/// `zoomIn`/`zoomOut`/`toggleSlideList` are the old view tab's survivors (declared
+/// divergences — the spec pins no zoom-step or slide-list rows).
+pub const VIEW_OWNED: &[&str] = &[
+    "setZoomLevel",
+    "zoomIn",
+    "zoomOut",
+    "fitToPage",
+    "fitToWidth",
+    "toggleSlideList",
+];
 
 fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
-        "zoom" => Some(zoom_to(cmd, ctx)),
+        "setZoomLevel" => Some(zoom_to(cmd, ctx)),
         "zoomIn" => Some(zoom_step(cmd, ctx, 25)),
         "zoomOut" => Some(zoom_step(cmd, ctx, -25)),
-        "fitToSlide" => Some(fit_slide(cmd, ctx)),
+        "fitToPage" => Some(fit_slide(cmd, ctx, false)),
+        "fitToWidth" => Some(fit_slide(cmd, ctx, true)),
         "toggleSlideList" => Some(toggle_bool(
             cmd,
             ctx,
@@ -1065,7 +1791,7 @@ fn zoom_step(cmd: &Command, ctx: &AppCtx, delta: i32) -> Result<String, String> 
     Ok(set_zoom(ctx, next))
 }
 
-fn fit_slide(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
+fn fit_slide(cmd: &Command, ctx: &AppCtx, width_only: bool) -> Result<String, String> {
     let _ = cmd;
     let (vw, vh) = viewport_px();
     let (sw, sh) = ctx.doc.with_untracked(|d| {
@@ -1075,7 +1801,11 @@ fn fit_slide(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
         )
     });
     let fit_w = vw / (sw * DPI);
-    let fit = fit_w.min(vh / (sh * DPI));
+    let fit = if width_only {
+        fit_w
+    } else {
+        fit_w.min(vh / (sh * DPI))
+    };
     let pct = (fit * 100.0).round().clamp(10.0, 400.0) as u32;
     Ok(set_zoom(ctx, pct))
 }
@@ -1091,6 +1821,648 @@ fn toggle_bool(
     let now = !sig.get_untracked();
     sig.set(now);
     Ok(format!("{what} {}", if now { on } else { off }))
+}
+
+// ── module: text (the spec's font + paragraph groups + the editing search pair) ────────────
+//
+// The slide text model is `TextBody { paragraphs: Vec<DocxParagraph> }` over
+// `DocxRun { bold, italic, underline, strikethrough, font_size, color, highlight, … }`
+// and `DocxParagraphProperties { alignment, indent_*, spacing_line, bidi, … }`. Every
+// control below maps onto one of those REAL fields and is wired; the vertical-anchor /
+// distribute / bullet / numbering planes have no field in the flat body (anchors and
+// bullets live in the typed `SlideTextBody` view this editor does not install) and answer
+// the honest refusal instead.
+
+pub const TEXT_OWNED: &[&str] = &[
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "increaseFontSize",
+    "decreaseFontSize",
+    "textColor",
+    "highlight",
+    "bulletList",
+    "orderedList",
+    "alignLeft",
+    "alignCenter",
+    "alignRight",
+    "alignTop",
+    "alignMiddle",
+    "alignBottom",
+    "distributeHorizontally",
+    "distributeVertically",
+    "outdent",
+    "indent",
+    "lineSpacing",
+    "textDirection",
+    "find",
+    "replace",
+];
+
+fn text_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "bold" => Some(toggle_run_flag(ctx, "bold", |r| &mut r.bold)),
+        "italic" => Some(toggle_run_flag(ctx, "italic", |r| &mut r.italic)),
+        "underline" => Some(toggle_run_underline(ctx)),
+        "strike" => Some(toggle_run_flag(ctx, "strikethrough", |r| &mut r.strikethrough)),
+        "increaseFontSize" => Some(step_font_size(ctx, 200)),
+        "decreaseFontSize" => Some(step_font_size(ctx, -200)),
+        "textColor" => Some(set_run_color(ctx, cmd, RunColorSlot::Color)),
+        "highlight" => Some(set_run_color(ctx, cmd, RunColorSlot::Highlight)),
+        "bulletList" => Some(Err(BULLET_REFUSAL.into())),
+        "orderedList" => Some(Err(BULLET_REFUSAL.into())),
+        "alignLeft" => Some(set_alignment(ctx, TextAlignment::Left)),
+        "alignCenter" => Some(set_alignment(ctx, TextAlignment::Center)),
+        "alignRight" => Some(set_alignment(ctx, TextAlignment::Right)),
+        "alignTop" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
+        "alignMiddle" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
+        "alignBottom" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
+        "distributeHorizontally" | "distributeVertically" => Some(Err(DISTRIBUTE_REFUSAL.into())),
+        "outdent" => Some(step_indent(ctx, -360)),
+        "indent" => Some(step_indent(ctx, 360)),
+        "lineSpacing" => Some(cycle_line_spacing(ctx)),
+        "textDirection" => Some(toggle_bidi(ctx)),
+        "find" => Some(find_text(ctx, cmd)),
+        "replace" => Some(replace_text(ctx, cmd)),
+        _ => None,
+    }
+}
+
+const BULLET_REFUSAL: &str = "bullets live in the typed slide text body (a:buChar / a:buAutoNum on SlideParagraph), which this editor's flat TextBody does not install — the bullet/numbering plane is unwired";
+const VERTICAL_ANCHOR_REFUSAL: &str = "vertical alignment is the text frame's bodyPr anchor (a:bodyPr anchor=), carried by the typed slide text body this editor does not install — the anchor plane is unwired";
+const DISTRIBUTE_REFUSAL: &str = "distribution needs a paragraph box to spread runs across (a:pPr with algn=\"dist\"), which the flat slide text model does not carry — the plane is unwired";
+
+/// The selected shapes' text bodies, one at a time (text frames and text-bearing
+/// placeholders; the other kinds carry no editable text — the same rule the slide-text
+/// panel applies). `f` runs per body; handlers accumulate their own counters.
+fn for_each_selected_text_body(
+    d: &mut PptxPresentation,
+    hits: &[(usize, usize, String)],
+    mut f: impl FnMut(&mut TextBody),
+) {
+    for (si, xi, _) in hits {
+        let shape = d.slides.get_mut(*si).and_then(|s| s.shapes.get_mut(*xi));
+        match shape {
+            Some(SlideShape::TextBox(tb)) => f(&mut tb.text_body),
+            Some(SlideShape::Placeholder(p)) => {
+                if let Some(b) = p.text_body.as_mut() {
+                    f(b)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn selected_text_shape_ok(hits: &[(usize, usize, String)]) -> Result<(), String> {
+    if hits.is_empty() {
+        return Err("select a shape first — nothing is selected".into());
+    }
+    Ok(())
+}
+
+fn toggle_run_flag(
+    ctx: &AppCtx,
+    what: &str,
+    pick: impl Fn(&mut DocxRun) -> &mut bool,
+) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    let n = hits.len();
+    ctx.mutate(move |d| {
+        let mut flips = vec![];
+        let mut turned_on = 0usize;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                for r in p.runs.iter_mut() {
+                    let flag = pick(r);
+                    *flag = !*flag;
+                    if *flag {
+                        turned_on += 1;
+                    }
+                    flips.push(r.text.chars().take(12).collect::<String>());
+                }
+            }
+        });
+        if flips.is_empty() {
+            return Err("the selected text shape has no runs to format".into());
+        }
+        Ok(format!(
+            "{what} toggled over {} run(s) in {n} shape(s) ({turned_on} now on): {}",
+            flips.len(),
+            flips.join(", ")
+        ))
+    })
+}
+
+fn toggle_run_underline(ctx: &AppCtx) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    let n = hits.len();
+    ctx.mutate(move |d| {
+        let mut was_on = 0usize;
+        let mut runs = 0usize;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                for r in p.runs.iter_mut() {
+                    runs += 1;
+                    r.underline = match r.underline {
+                        Some(_) => {
+                            was_on += 1;
+                            None
+                        }
+                        None => Some(UnderlineType::Single),
+                    };
+                }
+            }
+        });
+        if runs == 0 {
+            return Err("the selected text shape has no runs to format".into());
+        }
+        Ok(format!(
+            "underline toggled over {runs} run(s) in {n} shape(s) ({was_on} were on)",
+        ))
+    })
+}
+
+fn step_font_size(ctx: &AppCtx, delta: i32) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    ctx.mutate(move |d| {
+        let mut sizes = vec![];
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                for r in p.runs.iter_mut() {
+                    let cur = r.font_size.unwrap_or(1800) as i32;
+                    let next = (cur + delta).clamp(400, 9600) as u32;
+                    r.font_size = Some(next);
+                    sizes.push(next / 100);
+                }
+            }
+        });
+        if sizes.is_empty() {
+            return Err("the selected text shape has no runs to size".into());
+        }
+        Ok(format!(
+            "font size stepped {delta:+} → {} pt over {} run(s)",
+            sizes.iter().map(|pt| pt.to_string() + "pt").collect::<Vec<_>>().join(", "),
+            sizes.len()
+        ))
+    })
+}
+
+enum RunColorSlot {
+    Color,
+    Highlight,
+}
+
+fn set_run_color(ctx: &AppCtx, cmd: &Command, slot: RunColorSlot) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .ok_or("no value= — pick a color from the combo")?;
+    let color = normalize_hex_color(v)
+        .ok_or(format!("\"{v}\" is not a color this editor can paint (use #rrggbb)"))?;
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    ctx.mutate(move |d| {
+        let mut runs = 0usize;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                for r in p.runs.iter_mut() {
+                    runs += 1;
+                    match slot {
+                        RunColorSlot::Color => r.color = Some(color.clone()),
+                        RunColorSlot::Highlight => r.highlight = Some(color.clone()),
+                    }
+                }
+            }
+        });
+        if runs == 0 {
+            return Err("the selected text shape has no runs to paint".into());
+        }
+        Ok(format!(
+            "{} #{color} painted over {runs} run(s)",
+            match slot {
+                RunColorSlot::Color => "text color",
+                RunColorSlot::Highlight => "highlight",
+            }
+        ))
+    })
+}
+
+fn set_alignment(ctx: &AppCtx, align: TextAlignment) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    let name = format!("{align:?}").to_lowercase();
+    ctx.mutate(move |d| {
+        let mut paras = 0usize;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                p.properties.alignment = Some(align);
+                paras += 1;
+            }
+        });
+        if paras == 0 {
+            return Err("the selected text shape has no paragraphs to align".into());
+        }
+        Ok(format!(
+            "{name} alignment set on {paras} paragraph(s) — the deck text carries it"
+        ))
+    })
+}
+
+fn step_indent(ctx: &AppCtx, delta_twips: i32) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    let what = if delta_twips > 0 { "indented" } else { "outdented" };
+    ctx.mutate(move |d| {
+        let mut paras = 0usize;
+        let mut depth = 0i32;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                let cur = p.properties.indent_left.unwrap_or(0);
+                let next = (cur + delta_twips).clamp(0, 7920);
+                p.properties.indent_left = Some(next);
+                depth = next;
+                paras += 1;
+            }
+        });
+        if paras == 0 {
+            return Err("the selected text shape has no paragraphs to indent".into());
+        }
+        Ok(format!(
+            "{what} {paras} paragraph(s) — left indent now {depth} twips ({:.2} in)",
+            f64::from(depth) / 1440.0
+        ))
+    })
+}
+
+/// Cycle line spacing: default → 1.5 lines → double → default (the real
+/// `spacing_line` field, 240ths of a line with the Auto rule).
+fn cycle_line_spacing(ctx: &AppCtx) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    ctx.mutate(move |d| {
+        let mut next = (0, String::new());
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                let (val, name) = match p.properties.spacing_line {
+                    None => (360, "1.5 lines".to_string()),
+                    Some(360) => (480, "double".to_string()),
+                    Some(_) => (240, "single".to_string()),
+                };
+                p.properties.spacing_line = Some(val);
+                p.properties.spacing_line_rule = Some(LineSpacingRule::Auto);
+                next = (val, name);
+            }
+        });
+        if next.1.is_empty() {
+            return Err("the selected text shape has no paragraphs to space".into());
+        }
+        Ok(format!(
+            "line spacing set to {} ({} 240ths-of-a-line units)",
+            next.1, next.0
+        ))
+    })
+}
+
+fn toggle_bidi(ctx: &AppCtx) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    ctx.mutate(move |d| {
+        let mut now_rtl = false;
+        let mut paras = 0usize;
+        for_each_selected_text_body(d, &hits, |body| {
+            for p in body.paragraphs.iter_mut() {
+                p.properties.bidi = !p.properties.bidi;
+                now_rtl = p.properties.bidi;
+                paras += 1;
+            }
+        });
+        if paras == 0 {
+            return Err("the selected text shape has no paragraphs to direct".into());
+        }
+        Ok(format!(
+            "text direction set to {} on {paras} paragraph(s)",
+            if now_rtl { "right-to-left" } else { "left-to-right" }
+        ))
+    })
+}
+
+/// `find` — count real matches across the deck's shape texts (a read, no mutation).
+fn find_text(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
+    let needle = cmd
+        .get("value")
+        .ok_or("no value= — what should I find?")?
+        .to_lowercase();
+    if needle.is_empty() {
+        return Err("an empty find term matches everything — give me a real word".into());
+    }
+    let (shapes, slides, total) = ctx.doc.with_untracked(|d| {
+        let mut shapes = 0usize;
+        let mut slides_hit = std::collections::BTreeSet::new();
+        let mut total = 0usize;
+        for (si, s) in d.slides.iter().enumerate() {
+            for sh in &s.shapes {
+                let text = raster::shape_text(sh).join(" ").to_lowercase();
+                let hits = text.matches(&needle).count();
+                if hits > 0 {
+                    shapes += 1;
+                    slides_hit.insert(si);
+                    total += hits;
+                }
+            }
+        }
+        (shapes, slides_hit.len(), total)
+    });
+    if total == 0 {
+        Ok(format!("no shape text on any slide contains \"{needle}\""))
+    } else {
+        Ok(format!(
+            "\"{needle}\" found {total} time(s) in {shapes} shape(s) across {slides} slide(s)"
+        ))
+    }
+}
+
+/// `replace` — rewrite every matching run's text across the deck (a real mutate).
+fn replace_text(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
+    let needle = cmd
+        .get("value")
+        .ok_or("no value= — what should I replace?")?
+        .to_string();
+    let with = cmd.get("with").unwrap_or("").to_string();
+    if needle.trim().is_empty() {
+        return Err("an empty replace term replaces nothing — give me a real word".into());
+    }
+    let needle_c = needle.clone();
+    ctx.mutate(move |d| {
+        let mut hits = 0usize;
+        let mut shapes = 0usize;
+        for s in d.slides.iter_mut() {
+            for sh in &mut s.shapes {
+                let bodies: Vec<&mut TextBody> = match sh {
+                    SlideShape::TextBox(tb) => vec![&mut tb.text_body],
+                    SlideShape::Placeholder(p) => p.text_body.iter_mut().collect(),
+                    _ => vec![],
+                };
+                let mut touched = false;
+                for body in bodies {
+                    for p in body.paragraphs.iter_mut() {
+                        for r in p.runs.iter_mut() {
+                            let count = count_casefold(&r.text, &needle_c);
+                            if count > 0 {
+                                hits += count;
+                                touched = true;
+                                r.text = replace_casefold(&r.text, &needle_c, &with);
+                            }
+                        }
+                    }
+                }
+                if touched {
+                    shapes += 1;
+                }
+            }
+        }
+        if hits == 0 {
+            return Err(format!(
+                "no shape text contains \"{needle_c}\" — nothing replaced"
+            ));
+        }
+        Ok(format!(
+            "replaced {hits} occurrence(s) of \"{needle_c}\" with \"{with}\" in {shapes} shape(s)",
+        ))
+    })
+}
+
+/// Case-insensitive match count of `needle` in `haystack` (ASCII-folded).
+fn count_casefold(haystack: &str, needle: &str) -> usize {
+    haystack.to_lowercase().matches(&needle.to_lowercase()).count()
+}
+
+/// Case-insensitive literal replace: scan the folded string for matches, copy the
+/// original bytes elsewhere (an ASCII needle keeps the byte alignment exact).
+fn replace_casefold(haystack: &str, needle: &str, with: &str) -> String {
+    let lower = haystack.to_lowercase();
+    let n = needle.to_lowercase();
+    let bytes = lower.as_bytes();
+    let n_bytes = n.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < haystack.len() {
+        if !n_bytes.is_empty() && bytes[i..].starts_with(n_bytes) {
+            out.push_str(with);
+            i += n_bytes.len();
+        } else {
+            let ch_len = haystack[i..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            out.push_str(&haystack[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+    out
+}
+
+// ── module: animation (the spec's Animation tab: categories, timing, duration, delay) ─────
+
+pub const ANIMATION_OWNED: &[&str] = &[
+    "setAnimationCategoryNone",
+    "setAnimationEntrance",
+    "setAnimationEmphasis",
+    "setAnimationExit",
+    "setAnimationMotionPath",
+    "openAnimationPane",
+    "setStartOnClick",
+    "setStartWithPrevious",
+    "setStartAfterPrevious",
+    "setAnimDurationFast",
+    "setAnimDurationNormal",
+    "setAnimDurationSlow",
+    "setAnimDurationVerySlow",
+    "setAnimationDelay",
+];
+
+fn animation_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "setAnimationCategoryNone" => Some(animation_category(ctx, "none")),
+        "setAnimationEntrance" => Some(animation_category(ctx, "entrance")),
+        "setAnimationEmphasis" => Some(animation_category(ctx, "emphasis")),
+        "setAnimationExit" => Some(animation_category(ctx, "exit")),
+        "setAnimationMotionPath" => Some(animation_category(ctx, "path")),
+        "openAnimationPane" => Some(Err(
+            "openAnimationPane — there is no animation pane in this editor (the slide probe's animation list is the honest view of what the deck carries)".into(),
+        )),
+        "setStartOnClick" => Some(animation_start(ctx, "onClick")),
+        "setStartWithPrevious" => Some(animation_start(ctx, "withPrevious")),
+        "setStartAfterPrevious" => Some(animation_start(ctx, "afterPrevious")),
+        "setAnimDurationFast" => Some(animation_duration(ctx, 0.5, "fast")),
+        "setAnimDurationNormal" => Some(animation_duration(ctx, 1.0, "normal")),
+        "setAnimDurationSlow" => Some(animation_duration(ctx, 1.5, "slow")),
+        "setAnimDurationVerySlow" => Some(animation_duration(ctx, 2.5, "very slow")),
+        "setAnimationDelay" => Some(animation_delay(ctx, cmd)),
+        _ => None,
+    }
+}
+
+/// The selected shape's animation record (the model: `Slide.animations` carrying
+/// `AnimationData { category, effect, target, start, duration, delay }`).
+fn animation_category(ctx: &AppCtx, category: &str) -> Result<String, String> {
+    let hits = ctx.selected();
+    if hits.len() != 1 {
+        return Err(format!(
+            "select exactly 1 shape to animate ({} selected)",
+            hits.len()
+        ));
+    }
+    let (_, _, target) = hits[0].clone();
+    let cur = ctx.current.get_untracked();
+    ctx.mutate(move |d| {
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        if category == "none" {
+            let before = s.animations.len();
+            s.animations.retain(|a| a.target != target);
+            let dropped = before - s.animations.len();
+            return Ok(format!(
+                "animation removed from #{target} on slide {} ({dropped} record(s) dropped)",
+                cur + 1
+            ));
+        }
+        let effect = match category {
+            "entrance" => "appear",
+            "emphasis" => "pulse",
+            "exit" => "disappear",
+            _ => "lines",
+        };
+        match s.animations.iter_mut().find(|a| a.target == target) {
+            Some(a) => {
+                a.category = category.to_string();
+                a.effect = effect.to_string();
+            }
+            None => {
+                let id = (s.animations.len() + 1).to_string();
+                s.animations.push(AnimationData {
+                    id,
+                    effect: effect.to_string(),
+                    category: category.to_string(),
+                    target: target.clone(),
+                    start: "onClick".into(),
+                    duration: 1.0,
+                    delay: 0.0,
+                });
+            }
+        }
+        Ok(format!(
+            "#{target} on slide {} carries the {category} animation ({effect})",
+            cur + 1
+        ))
+    })
+}
+
+fn animation_start(ctx: &AppCtx, start: &str) -> Result<String, String> {
+    let hits = ctx.selected();
+    if hits.len() != 1 {
+        return Err(format!(
+            "select exactly 1 shape to time ({} selected)",
+            hits.len()
+        ));
+    }
+    let (_, _, target) = hits[0].clone();
+    let cur = ctx.current.get_untracked();
+    ctx.mutate(move |d| {
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let a = s
+            .animations
+            .iter_mut()
+            .find(|a| a.target == target)
+            .ok_or(format!(
+                "#{target} carries no animation — give it a category first, then time it"
+            ))?;
+        a.start = start.to_string();
+        Ok(format!(
+            "#{target}'s animation now starts {start} on slide {}",
+            cur + 1
+        ))
+    })
+}
+
+fn animation_duration(ctx: &AppCtx, secs: f64, name: &str) -> Result<String, String> {
+    let hits = ctx.selected();
+    if hits.len() != 1 {
+        return Err(format!(
+            "select exactly 1 shape to time ({} selected)",
+            hits.len()
+        ));
+    }
+    let (_, _, target) = hits[0].clone();
+    let cur = ctx.current.get_untracked();
+    ctx.mutate(move |d| {
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let a = s
+            .animations
+            .iter_mut()
+            .find(|a| a.target == target)
+            .ok_or(format!(
+                "#{target} carries no animation — give it a category first, then time it"
+            ))?;
+        a.duration = secs;
+        Ok(format!(
+            "#{target}'s animation duration set to {name} ({secs} s) on slide {}",
+            cur + 1
+        ))
+    })
+}
+
+fn animation_delay(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
+    let v = cmd
+        .get("value")
+        .ok_or("no value= — pick a delay from the combo")?;
+    let secs: f64 = v
+        .trim_end_matches('s')
+        .trim()
+        .parse()
+        .map_err(|_| format!("\"{v}\" is not a delay in seconds"))?;
+    if !(0.0..=60.0).contains(&secs) {
+        return Err(format!("an animation delay of {secs} s is out of range (0–60 s)"));
+    }
+    let hits = ctx.selected();
+    if hits.len() != 1 {
+        return Err(format!(
+            "select exactly 1 shape to time ({} selected)",
+            hits.len()
+        ));
+    }
+    let (_, _, target) = hits[0].clone();
+    let cur = ctx.current.get_untracked();
+    ctx.mutate(move |d| {
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let a = s
+            .animations
+            .iter_mut()
+            .find(|a| a.target == target)
+            .ok_or(format!(
+                "#{target} carries no animation — give it a category first, then delay it"
+            ))?;
+        a.delay = secs;
+        Ok(format!(
+            "#{target}'s animation delayed {secs} s on slide {}",
+            cur + 1
+        ))
+    })
 }
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
@@ -1150,26 +2522,217 @@ fn redo(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
 
 // ── the bus + the bar ───────────────────────────────────────────────────────────────────────
 
-/// The bus as the app ships it: six modules, disjoint ownership, exactly the bar's 33
-/// commands (the React toolbar's command set, presentation-commands.ts + the inline
-/// navigation five + the insert palette).
+/// The bus as the app ships it: nine modules, disjoint ownership, exactly the bar's
+/// command set (the pinned presentation-ribbon spec + the declared-divergence survivors).
 pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
     CommandBus::from_modules(vec![
         OpModule::new("slides", SLIDES_OWNED, slides_exec),
         OpModule::new("shapes", SHAPES_OWNED, shapes_exec),
         OpModule::new("design", DESIGN_OWNED, design_exec),
+        OpModule::new("transitions", TRANSITIONS_OWNED, transitions_exec),
+        OpModule::new("animation", ANIMATION_OWNED, animation_exec),
+        OpModule::new("text", TEXT_OWNED, text_exec),
         OpModule::new("view", VIEW_OWNED, view_exec),
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
     ])
 }
 
+// ── the pinned ribbon spec table (the census contract) ──────────────────────────────────────
+
+/// One row of the app's OWN pinned ribbon spec (`packages/editor-common/src/ribbon/
+/// specs/presentation-ribbon.ts`, sha256 91bb1e3b…, the wo-test-harness census/ledger
+/// contract for this app): where the spec puts a control and what it dispatches.
+pub struct BarSpecRow {
+    pub tab: &'static str,
+    pub group: &'static str,
+    pub id: &'static str,
+    pub command: &'static str,
+}
+
+/// The spec's VISIBLE controls (111) at their spec tab/group/command — the five tabs the
+/// census scores (`visibleControls = 111` in the census artifact: home 40 + insert 22 +
+/// design 13 + transitions 22 + animation 14). The 4 contextual animation controls
+/// (anim-preview-play/stop, move-earlier/move-later — spec groups gated
+/// `visible: () => false`) are NOT here: they stay unrendered, the census's declared
+/// divergence. The two one-line spec rows the census parser skips: `arrange`
+/// (home/drawing) is rendered as a sibling below (driven, reported separately, never
+/// counted); `bg-angle` (design/background) carries `command: ""` in the spec itself —
+/// there is nothing honest to dispatch, so nothing renders.
+pub const BAR_SPEC: &[BarSpecRow] = &[
+    // ── home (40) ──
+    BarSpecRow { tab: "home", group: "clipboard", id: "cut", command: "cut" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "copy", command: "copy" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "paste", command: "paste" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "format-painter", command: "formatPainter" },
+    BarSpecRow { tab: "home", group: "slides", id: "new-slide", command: "addSlide" },
+    BarSpecRow { tab: "home", group: "slides", id: "first-slide", command: "goToFirstSlide" },
+    BarSpecRow { tab: "home", group: "slides", id: "prev-slide", command: "goToPrevSlide" },
+    BarSpecRow { tab: "home", group: "slides", id: "next-slide", command: "goToNextSlide" },
+    BarSpecRow { tab: "home", group: "slides", id: "last-slide", command: "goToLastSlide" },
+    BarSpecRow { tab: "home", group: "font", id: "bold", command: "bold" },
+    BarSpecRow { tab: "home", group: "font", id: "italic", command: "italic" },
+    BarSpecRow { tab: "home", group: "font", id: "underline", command: "underline" },
+    BarSpecRow { tab: "home", group: "font", id: "strikethrough", command: "strike" },
+    BarSpecRow { tab: "home", group: "font", id: "font-size-increase", command: "increaseFontSize" },
+    BarSpecRow { tab: "home", group: "font", id: "font-size-decrease", command: "decreaseFontSize" },
+    BarSpecRow { tab: "home", group: "font", id: "text-color", command: "textColor" },
+    BarSpecRow { tab: "home", group: "font", id: "highlight", command: "highlight" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "bullets", command: "bulletList" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "numbering", command: "orderedList" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-left", command: "alignLeft" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-center", command: "alignCenter" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-right", command: "alignRight" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-top", command: "alignTop" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-middle", command: "alignMiddle" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "align-bottom", command: "alignBottom" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "distribute-h", command: "distributeHorizontally" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "distribute-v", command: "distributeVertically" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "indent-decrease", command: "outdent" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "indent-increase", command: "indent" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "line-spacing", command: "lineSpacing" },
+    BarSpecRow { tab: "home", group: "paragraph", id: "text-direction", command: "textDirection" },
+    BarSpecRow { tab: "home", group: "drawing", id: "shapes", command: "insertShape" },
+    BarSpecRow { tab: "home", group: "drawing", id: "quick-styles", command: "quickStyles" },
+    BarSpecRow { tab: "home", group: "drawing", id: "select-all", command: "selectAll" },
+    BarSpecRow { tab: "home", group: "slideshow", id: "start-slideshow", command: "startPresentation" },
+    BarSpecRow { tab: "home", group: "editing", id: "find", command: "find" },
+    BarSpecRow { tab: "home", group: "editing", id: "replace", command: "replace" },
+    BarSpecRow { tab: "home", group: "zoom", id: "zoom-level", command: "setZoomLevel" },
+    BarSpecRow { tab: "home", group: "zoom", id: "fit-to-page", command: "fitToPage" },
+    BarSpecRow { tab: "home", group: "zoom", id: "fit-to-width", command: "fitToWidth" },
+    // ── insert (22; the spec gates the tab on ctx.isEditMode) ──
+    BarSpecRow { tab: "insert", group: "insert-slides", id: "insert-new-slide", command: "addSlide" },
+    BarSpecRow { tab: "insert", group: "insert-tables", id: "insert-table", command: "insertTable" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-shapes", command: "insertShape" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-connector-straight", command: "insertConnectorStraight" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-connector-bent", command: "insertConnectorBent" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-connector-curved", command: "insertConnectorCurved" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-chart", command: "insertChart" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-icons", command: "insertIcon" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-3d", command: "insert3dModel" },
+    BarSpecRow { tab: "insert", group: "insert-images", id: "insert-picture", command: "insertPicture" },
+    BarSpecRow { tab: "insert", group: "insert-images", id: "insert-online-picture", command: "insertOnlinePicture" },
+    BarSpecRow { tab: "insert", group: "insert-images", id: "insert-photo-album", command: "insertPhotoAlbum" },
+    BarSpecRow { tab: "insert", group: "insert-links", id: "insert-link", command: "insertLink" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-text-box", command: "insertTextBox" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-wordart", command: "insertWordArt" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-header-footer", command: "insertHeaderFooter" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-date-time", command: "insertDateTime" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-slide-number", command: "insertSlideNumber" },
+    BarSpecRow { tab: "insert", group: "insert-media", id: "insert-video", command: "insertVideo" },
+    BarSpecRow { tab: "insert", group: "insert-media", id: "insert-audio", command: "insertAudio" },
+    BarSpecRow { tab: "insert", group: "insert-symbols", id: "insert-equation", command: "insertEquation" },
+    BarSpecRow { tab: "insert", group: "insert-symbols", id: "insert-symbol", command: "insertSymbol" },
+    // ── design (13; the spec gates the tab on ctx.isEditMode) ──
+    BarSpecRow { tab: "design", group: "themes", id: "theme-standard", command: "setThemeStandard" },
+    BarSpecRow { tab: "design", group: "themes", id: "theme-dark", command: "setThemeDark" },
+    BarSpecRow { tab: "design", group: "themes", id: "theme-gradient", command: "setThemeGradient" },
+    BarSpecRow { tab: "design", group: "themes", id: "theme-modern", command: "setThemeModern" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-none", command: "setBackgroundNone" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-solid", command: "setBackgroundSolid" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-gradient", command: "setBackgroundGradient" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-reset", command: "resetBackground" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-color", command: "bgColor" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-color-start", command: "bgColorStart" },
+    BarSpecRow { tab: "design", group: "background", id: "bg-color-end", command: "bgColorEnd" },
+    BarSpecRow { tab: "design", group: "slide-size", id: "slide-size-standard", command: "setSlideSizeStandard" },
+    BarSpecRow { tab: "design", group: "slide-size", id: "slide-size-widescreen", command: "setSlideSizeWidescreen" },
+    // ── transitions (22) ──
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-none", command: "setTransitionNone" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-fade", command: "setTransitionFade" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-push", command: "setTransitionPush" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-wipe", command: "setTransitionWipe" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-split", command: "setTransitionSplit" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-reveal", command: "setTransitionReveal" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-checker", command: "setTransitionChecker" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-zoom", command: "setTransitionZoom" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-morph", command: "setTransitionMorph" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-circle", command: "setTransitionCircle" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-uncover", command: "setTransitionUncover" },
+    BarSpecRow { tab: "transitions", group: "transition-effect", id: "effect-cover", command: "setTransitionCover" },
+    BarSpecRow { tab: "transitions", group: "transition-duration", id: "duration-very-fast", command: "setDurationVeryFast" },
+    BarSpecRow { tab: "transitions", group: "transition-duration", id: "duration-fast", command: "setDurationFast" },
+    BarSpecRow { tab: "transitions", group: "transition-duration", id: "duration-normal", command: "setDurationNormal" },
+    BarSpecRow { tab: "transitions", group: "transition-duration", id: "duration-slow", command: "setDurationSlow" },
+    BarSpecRow { tab: "transitions", group: "transition-duration", id: "duration-very-slow", command: "setDurationVerySlow" },
+    BarSpecRow { tab: "transitions", group: "transition-sound", id: "sound-none", command: "setTransitionSoundNone" },
+    BarSpecRow { tab: "transitions", group: "transition-sound", id: "sound-select", command: "setTransitionSound" },
+    BarSpecRow { tab: "transitions", group: "advance-slide", id: "advance-click", command: "setAdvanceClick" },
+    BarSpecRow { tab: "transitions", group: "advance-slide", id: "advance-after", command: "setAdvanceTiming" },
+    BarSpecRow { tab: "transitions", group: "apply-to-all", id: "apply-transition-all", command: "applyTransitionToAll" },
+    // ── animation (14 rendered; the 4 contextual controls stay unrendered) ──
+    BarSpecRow { tab: "animation", group: "anim-category", id: "anim-none", command: "setAnimationCategoryNone" },
+    BarSpecRow { tab: "animation", group: "anim-category", id: "anim-entrance", command: "setAnimationEntrance" },
+    BarSpecRow { tab: "animation", group: "anim-category", id: "anim-emphasis", command: "setAnimationEmphasis" },
+    BarSpecRow { tab: "animation", group: "anim-category", id: "anim-exit", command: "setAnimationExit" },
+    BarSpecRow { tab: "animation", group: "anim-category", id: "anim-motion-path", command: "setAnimationMotionPath" },
+    BarSpecRow { tab: "animation", group: "anim-advanced", id: "anim-pane", command: "openAnimationPane" },
+    BarSpecRow { tab: "animation", group: "anim-timing", id: "timing-onclick", command: "setStartOnClick" },
+    BarSpecRow { tab: "animation", group: "anim-timing", id: "timing-with-previous", command: "setStartWithPrevious" },
+    BarSpecRow { tab: "animation", group: "anim-timing", id: "timing-after-previous", command: "setStartAfterPrevious" },
+    BarSpecRow { tab: "animation", group: "anim-duration", id: "duration-fast", command: "setAnimDurationFast" },
+    BarSpecRow { tab: "animation", group: "anim-duration", id: "duration-normal", command: "setAnimDurationNormal" },
+    BarSpecRow { tab: "animation", group: "anim-duration", id: "duration-slow", command: "setAnimDurationSlow" },
+    BarSpecRow { tab: "animation", group: "anim-duration", id: "duration-very-slow", command: "setAnimDurationVerySlow" },
+    BarSpecRow { tab: "animation", group: "anim-delay", id: "delay-select", command: "setAnimationDelay" },
+];
+
+/// The DOM id a spec control renders at (the probes' contract: `cmd-<spec-id>`; the
+/// census pairs spec ids against the live bar id-first — the X7/X8 precedent).
+pub fn bar_control_id(spec_id: &str) -> String {
+    format!("cmd-{spec_id}")
+}
+
+/// The spec's contextual animation groups that NEVER render (`visible: () => false` —
+/// "visible when animations exist — toggle via context not available"): their 4 controls
+/// stay unrendered, the census's declared divergence.
+pub const CONTEXTUAL_CONTROLS: &[&str] =
+    &["anim-preview-play", "anim-preview-stop", "move-earlier", "move-later"];
+
+/// The tabs the spec itself gates on `ctx.isEditMode` (presentation-ribbon.ts `visible:`
+/// on the insert + design tabs) — hidden until [`AppCtx::edit_mode`] is on. A LOCAL boot
+/// IS an editing session: `edit_mode` starts ON (the sheet app's rule).
+pub const EDIT_GATED_TABS: &[&str] = &["insert", "design"];
+
+/// The bar at the given edit-mode state: ON (a local editing boot) shows all seven tabs,
+/// OFF drops the spec's gated insert + design tabs.
+pub fn bar_tabs_visible(edit_mode: bool) -> Vec<BarTab> {
+    bar_tabs()
+        .into_iter()
+        .filter(|t| edit_mode || !EDIT_GATED_TABS.contains(&t.id))
+        .collect()
+}
+
+/// The zoom percents the spec's zoom-level select offers (presentation-ribbon.ts :366).
+pub const ZOOM_LEVELS: &[&str] = &["50", "75", "100", "125", "150", "175", "200"];
+
+/// The ink palette the color combos offer (the spec's color-pickers are selects in the
+/// shell's small control set; every option is a real color the bus accepts).
+pub const INK_COLORS: &[&str] =
+    &["#1f1f1f", "#c00000", "#2f5496", "#4f81bd", "#70ad47", "#ed7d31", "#ffffff"];
+
+/// The highlight palette (ink colors minus near-black, plus the classic yellows).
+pub const HIGHLIGHT_COLORS: &[&str] =
+    &["#ffff00", "#00ff00", "#00ffff", "#ff00ff", "#c00000", "#2f5496", "#4f81bd"];
+
+/// The delay seconds the spec's delay select offers (:1090-1095).
+pub const ANIM_DELAYS: &[&str] = &["0", "0.25", "0.5", "1"];
+
+/// The advance delays the spec's advance-after select offers (:916-922).
+pub const ADVANCE_DELAYS: &[&str] = &["0", "2", "3", "5", "10"];
+
 /// The command bar spec — plain data, `&'static str` all the way down. The ids are the
-/// probes' contract (`#cmd-…`); the commands are the bus's owners. Modeled on the React
-/// toolbar: File (new/save/export), Home (slide navigation + slide ops), Insert (the
-/// palette), Design (background/slide size/transition), View (zoom/fit/slide list).
+/// probes' contract (`cmd-<spec-id>`); the commands are the bus's owners. The five scored
+/// tabs render the app's OWN pinned ribbon spec ([`BAR_SPEC`], 111 visible controls at
+/// their spec tab/group/id/command, spec order preserved); the file/view tabs carry the
+/// declared-divergence survivors (live commands with no spec row — named in the gate's
+/// divergence list, never deleted), and home/insert weave the surviving deck verbs into
+/// their natural spec groups.
 pub fn bar_tabs() -> Vec<BarTab> {
     vec![
+        // ── survivor tab: the file verbs (declared divergence — the spec defers file
+        //    operations to the WOPI-gated cloud tab, outside the census contract) ──
         BarTab {
             id: "file",
             label: "File",
@@ -1182,82 +2745,202 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-export-pptx", "Download PPTX", "exportPptx"),
             ],
         },
+        // ── home: the spec's seven groups at spec order (+ the surviving deck verbs) ──
         BarTab {
             id: "home",
             label: "Home",
             controls: vec![
-                BarControl::button("cmd-add-slide", "Add Slide", "addSlide"),
+                // clipboard (spec) — the shape clipboard + the named painter refusal
+                BarControl::button("cmd-cut", "Cut", "cut"),
+                BarControl::button("cmd-copy", "Copy", "copy"),
+                BarControl::button("cmd-paste", "Paste", "paste"),
+                BarControl::button("cmd-format-painter", "Painter", "formatPainter"),
+                BarControl::separator(),
+                // slides (spec) + the deck-verb survivors
+                BarControl::button("cmd-new-slide", "New Slide", "addSlide"),
                 BarControl::button("cmd-duplicate-slide", "Duplicate Slide", "duplicateSlide"),
                 BarControl::button("cmd-delete-slide", "Delete Slide", "deleteSlide"),
                 BarControl::button("cmd-move-slide-up", "Move Slide Up", "moveSlideUp"),
                 BarControl::separator(),
-                BarControl::button("cmd-first-slide", "First Slide", "goToFirstSlide"),
-                BarControl::button("cmd-prev-slide", "Previous Slide", "goToPrevSlide"),
-                BarControl::button("cmd-next-slide", "Next Slide", "goToNextSlide"),
-                BarControl::button("cmd-last-slide", "Last Slide", "goToLastSlide"),
+                BarControl::button("cmd-first-slide", "First", "goToFirstSlide"),
+                BarControl::button("cmd-prev-slide", "Previous", "goToPrevSlide"),
+                BarControl::button("cmd-next-slide", "Next", "goToNextSlide"),
+                BarControl::button("cmd-last-slide", "Last", "goToLastSlide"),
                 BarControl::separator(),
+                // font (spec)
+                BarControl::button("cmd-bold", "Bold", "bold"),
+                BarControl::button("cmd-italic", "Italic", "italic"),
+                BarControl::button("cmd-underline", "Underline", "underline"),
+                BarControl::button("cmd-strikethrough", "Strikethrough", "strike"),
+                BarControl::button("cmd-font-size-increase", "A+", "increaseFontSize"),
+                BarControl::button("cmd-font-size-decrease", "A-", "decreaseFontSize"),
+                BarControl::select("cmd-text-color", "Text color", "textColor", INK_COLORS),
+                BarControl::select("cmd-highlight", "Highlight", "highlight", HIGHLIGHT_COLORS),
+                BarControl::separator(),
+                // paragraph (spec)
+                BarControl::button("cmd-bullets", "Bullets", "bulletList"),
+                BarControl::button("cmd-numbering", "Numbering", "orderedList"),
+                BarControl::button("cmd-align-left", "Align Left", "alignLeft"),
+                BarControl::button("cmd-align-center", "Align Center", "alignCenter"),
+                BarControl::button("cmd-align-right", "Align Right", "alignRight"),
+                BarControl::button("cmd-align-top", "Align Top", "alignTop"),
+                BarControl::button("cmd-align-middle", "Align Middle", "alignMiddle"),
+                BarControl::button("cmd-align-bottom", "Align Bottom", "alignBottom"),
+                BarControl::button("cmd-distribute-h", "Distribute H", "distributeHorizontally"),
+                BarControl::button("cmd-distribute-v", "Distribute V", "distributeVertically"),
+                BarControl::button("cmd-indent-decrease", "Outdent", "outdent"),
+                BarControl::button("cmd-indent-increase", "Indent", "indent"),
+                BarControl::button("cmd-line-spacing", "Line Spacing", "lineSpacing"),
+                BarControl::button("cmd-text-direction", "Text Direction", "textDirection"),
+                BarControl::separator(),
+                // drawing (spec) + the selection survivors
+                BarControl::button("cmd-shapes", "Insert Shape", "insertShape"),
+                BarControl::button("cmd-arrange", "Arrange", "arrange"),
+                BarControl::button("cmd-quick-styles", "Quick Styles", "quickStyles"),
+                BarControl::button("cmd-select-all", "Select all", "selectAll"),
                 BarControl::button("cmd-move-shape", "Nudge selected", "moveShape"),
                 BarControl::button("cmd-delete-shape", "Delete selected", "deleteShape"),
-                BarControl::button("cmd-select-all", "Select all", "selectAll"),
                 BarControl::button("cmd-clear-selection", "Clear selection", "clearSelection"),
                 BarControl::separator(),
+                // slideshow (spec)
+                BarControl::button("cmd-start-slideshow", "Start Slideshow", "startPresentation"),
+                BarControl::separator(),
+                // editing (spec) + the history survivors
+                BarControl::button("cmd-find", "Find", "find"),
+                BarControl::button("cmd-replace", "Replace", "replace"),
                 BarControl::button("cmd-undo", "Undo", "undo"),
                 BarControl::button("cmd-redo", "Redo", "redo"),
+                BarControl::separator(),
+                // zoom (spec; the level combo re-homed here from the old view tab)
+                BarControl::select("cmd-zoom-level", "Zoom", "setZoomLevel", ZOOM_LEVELS),
+                BarControl::button("cmd-fit-to-page", "Fit Page", "fitToPage"),
+                BarControl::button("cmd-fit-to-width", "Fit Width", "fitToWidth"),
             ],
         },
+        // ── insert: the spec's eight groups at spec order (ctx-gated; both twins of the
+        //    shared commands ship VERBATIM — cmd-insert-new-slide here, cmd-shapes above) ──
         BarTab {
             id: "insert",
             label: "Insert",
             controls: vec![
-                BarControl::button("cmd-insert-textbox", "Insert Text Box", "insertTextBox"),
-                BarControl::button("cmd-insert-shape", "Insert Shape", "insertShape"),
+                BarControl::button("cmd-insert-new-slide", "New Slide", "addSlide"),
+                BarControl::button("cmd-insert-table", "Table", "insertTable"),
                 BarControl::separator(),
-                BarControl::button(
-                    "cmd-insert-connector",
-                    "Insert Straight Connector",
-                    "insertConnectorStraight",
-                ),
-                BarControl::button("cmd-insert-chart", "Insert Chart", "insertChart"),
+                BarControl::button("cmd-insert-shapes", "Shapes", "insertShape"),
+                BarControl::button("cmd-insert-connector-straight", "Straight Connector", "insertConnectorStraight"),
+                BarControl::button("cmd-insert-connector-bent", "Bent Connector", "insertConnectorBent"),
+                BarControl::button("cmd-insert-connector-curved", "Curved Connector", "insertConnectorCurved"),
+                BarControl::button("cmd-insert-chart", "Chart", "insertChart"),
+                BarControl::button("cmd-insert-icons", "Icons", "insertIcon"),
+                BarControl::button("cmd-insert-3d", "3D Models", "insert3dModel"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-picture", "Picture", "insertPicture"),
+                BarControl::button("cmd-insert-online-picture", "Online Picture", "insertOnlinePicture"),
+                BarControl::button("cmd-insert-photo-album", "Photo Album", "insertPhotoAlbum"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-link", "Link", "insertLink"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-text-box", "Text Box", "insertTextBox"),
+                BarControl::button("cmd-insert-wordart", "WordArt", "insertWordArt"),
+                BarControl::button("cmd-insert-header-footer", "Header & Footer", "insertHeaderFooter"),
+                BarControl::button("cmd-insert-date-time", "Date & Time", "insertDateTime"),
+                BarControl::button("cmd-insert-slide-number", "Slide Number", "insertSlideNumber"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-video", "Video", "insertVideo"),
+                BarControl::button("cmd-insert-audio", "Audio", "insertAudio"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-equation", "Equation", "insertEquation"),
+                BarControl::button("cmd-insert-symbol", "Symbol", "insertSymbol"),
             ],
         },
+        // ── design: the spec's three groups at spec order (ctx-gated) ──
         BarTab {
             id: "design",
             label: "Design",
             controls: vec![
-                BarControl::button("cmd-bg-solid", "Background Solid", "setBackgroundSolid"),
-                BarControl::button(
-                    "cmd-bg-gradient",
-                    "Background Gradient",
-                    "setBackgroundGradient",
-                ),
+                BarControl::button("cmd-theme-standard", "Theme Standard", "setThemeStandard"),
+                BarControl::button("cmd-theme-dark", "Theme Dark", "setThemeDark"),
+                BarControl::button("cmd-theme-gradient", "Theme Gradient", "setThemeGradient"),
+                BarControl::button("cmd-theme-modern", "Theme Modern", "setThemeModern"),
+                BarControl::separator(),
                 BarControl::button("cmd-bg-none", "Background None", "setBackgroundNone"),
+                BarControl::button("cmd-bg-solid", "Background Solid", "setBackgroundSolid"),
+                BarControl::button("cmd-bg-gradient", "Background Gradient", "setBackgroundGradient"),
+                BarControl::button("cmd-bg-reset", "Reset Background", "resetBackground"),
+                BarControl::select("cmd-bg-color", "Background color", "bgColor", INK_COLORS),
+                BarControl::select("cmd-bg-color-start", "Gradient start", "bgColorStart", INK_COLORS),
+                BarControl::select("cmd-bg-color-end", "Gradient end", "bgColorEnd", INK_COLORS),
                 BarControl::separator(),
-                BarControl::button(
-                    "cmd-size-standard",
-                    "Slide Size Standard (4:3)",
-                    "setSlideSizeStandard",
-                ),
-                BarControl::button(
-                    "cmd-size-widescreen",
-                    "Slide Size Widescreen (16:9)",
-                    "setSlideSizeWidescreen",
-                ),
-                BarControl::separator(),
-                BarControl::button(
-                    "cmd-transition-fade",
-                    "Transition Fade",
-                    "setTransitionFade",
-                ),
+                BarControl::button("cmd-slide-size-standard", "Slide Size 4:3", "setSlideSizeStandard"),
+                BarControl::button("cmd-slide-size-widescreen", "Slide Size 16:9", "setSlideSizeWidescreen"),
             ],
         },
+        // ── transitions: the spec's own tab (re-homed from the old design tab) ──
+        BarTab {
+            id: "transitions",
+            label: "Transitions",
+            controls: vec![
+                BarControl::button("cmd-effect-none", "None", "setTransitionNone"),
+                BarControl::button("cmd-effect-fade", "Fade", "setTransitionFade"),
+                BarControl::button("cmd-effect-push", "Push", "setTransitionPush"),
+                BarControl::button("cmd-effect-wipe", "Wipe", "setTransitionWipe"),
+                BarControl::button("cmd-effect-split", "Split", "setTransitionSplit"),
+                BarControl::button("cmd-effect-reveal", "Reveal", "setTransitionReveal"),
+                BarControl::button("cmd-effect-checker", "Checker", "setTransitionChecker"),
+                BarControl::button("cmd-effect-zoom", "Zoom", "setTransitionZoom"),
+                BarControl::button("cmd-effect-morph", "Morph", "setTransitionMorph"),
+                BarControl::button("cmd-effect-circle", "Circle", "setTransitionCircle"),
+                BarControl::button("cmd-effect-uncover", "Uncover", "setTransitionUncover"),
+                BarControl::button("cmd-effect-cover", "Cover", "setTransitionCover"),
+                BarControl::separator(),
+                BarControl::button("cmd-duration-very-fast", "V.Fast", "setDurationVeryFast"),
+                BarControl::button("cmd-duration-fast", "Fast", "setDurationFast"),
+                BarControl::button("cmd-duration-normal", "Normal", "setDurationNormal"),
+                BarControl::button("cmd-duration-slow", "Slow", "setDurationSlow"),
+                BarControl::button("cmd-duration-very-slow", "V.Slow", "setDurationVerySlow"),
+                BarControl::separator(),
+                BarControl::button("cmd-sound-none", "No Sound", "setTransitionSoundNone"),
+                BarControl::button("cmd-sound-select", "Sound", "setTransitionSound"),
+                BarControl::separator(),
+                BarControl::button("cmd-advance-click", "On Click", "setAdvanceClick"),
+                BarControl::select("cmd-advance-after", "After", "setAdvanceTiming", ADVANCE_DELAYS),
+                BarControl::separator(),
+                BarControl::button("cmd-apply-transition-all", "Apply to All", "applyTransitionToAll"),
+            ],
+        },
+        // ── animation: the spec's five rendered groups (the two contextual groups —
+        //    anim-preview, anim-reorder — obey their own `visible: () => false`) ──
+        BarTab {
+            id: "animation",
+            label: "Animation",
+            controls: vec![
+                BarControl::button("cmd-anim-none", "None", "setAnimationCategoryNone"),
+                BarControl::button("cmd-anim-entrance", "Entrance", "setAnimationEntrance"),
+                BarControl::button("cmd-anim-emphasis", "Emphasis", "setAnimationEmphasis"),
+                BarControl::button("cmd-anim-exit", "Exit", "setAnimationExit"),
+                BarControl::button("cmd-anim-motion-path", "Paths", "setAnimationMotionPath"),
+                BarControl::separator(),
+                BarControl::button("cmd-anim-pane", "Pane", "openAnimationPane"),
+                BarControl::separator(),
+                BarControl::button("cmd-timing-onclick", "On Click", "setStartOnClick"),
+                BarControl::button("cmd-timing-with-previous", "With Prev", "setStartWithPrevious"),
+                BarControl::button("cmd-timing-after-previous", "After Prev", "setStartAfterPrevious"),
+                BarControl::separator(),
+                BarControl::button("cmd-duration-fast", "Fast", "setAnimDurationFast"),
+                BarControl::button("cmd-duration-normal", "Normal", "setAnimDurationNormal"),
+                BarControl::button("cmd-duration-slow", "Slow", "setAnimDurationSlow"),
+                BarControl::button("cmd-duration-very-slow", "V.Slow", "setAnimDurationVerySlow"),
+                BarControl::separator(),
+                BarControl::select("cmd-delay-select", "Delay", "setAnimationDelay", ANIM_DELAYS),
+            ],
+        },
+        // ── survivor tab: the view plane (zoom steps + the slide list — no spec rows) ──
         BarTab {
             id: "view",
             label: "View",
             controls: vec![
-                BarControl::select("cmd-zoom", "Zoom", "zoom", ZOOM_OPTIONS),
                 BarControl::button("cmd-zoom-in", "Zoom in", "zoomIn"),
                 BarControl::button("cmd-zoom-out", "Zoom out", "zoomOut"),
-                BarControl::button("cmd-fit-slide", "Fit Slide", "fitToSlide"),
                 BarControl::separator(),
                 BarControl::checkbox("cmd-slide-list", "Slide List", "toggleSlideList"),
             ],
