@@ -9432,3 +9432,184 @@ mod oform_tests {
         assert_eq!(signers.len(), 1);
     }
 }
+
+/// X13-REGRESS: the engine half of the walk's three named regressions. The
+/// converter half is pinned in wo-x2t; these pin the ENGINE's own model and
+/// save/reload truth (the walk's `engine_docx_save` leg) for indent/outdent
+/// and insertPageNumber.
+#[cfg(test)]
+mod x13_engine_regressions {
+    use super::*;
+    use wo_ooxml::model::{DocxBlock, DocxField, DocxRun, OoxmlDocument};
+
+    fn seeded_handle(id: u32) -> u32 {
+        let doc_handle = id;
+        let text_para = |t: &str| {
+            let mut p = DocxParagraph::default();
+            p.runs.push(DocxRun {
+                text: t.into(),
+                ..Default::default()
+            });
+            DocxBlock::Paragraph(p)
+        };
+        DOC_MODEL_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                doc_handle,
+                OoxmlDocument {
+                    format: wo_ooxml::model::OoxmlFormat::Unknown,
+                    version: "1.0".to_string(),
+                    content_types: Vec::new(),
+                    main_part: None,
+                    shared_strings: Vec::new(),
+                    part_count: 0,
+                    core_properties: Default::default(),
+                    relationships: Vec::new(),
+                    docx_body: Some(DocxBody {
+                        blocks: vec![text_para("a"), text_para("b"), text_para("c")],
+                        ..Default::default()
+                    }),
+                    xlsx_workbook: None,
+                },
+            );
+        doc_handle
+    }
+
+    fn select_all(h: u32) {
+        let at = |para: usize| CursorPos {
+            page: 0,
+            para,
+            line: 0,
+            char_idx: 1,
+            x: 104.0,
+            y: 96.0,
+        };
+        set_cursor(h, at(2));
+        set_anchor(h, at(0));
+    }
+
+    fn ilvls(h: u32) -> Vec<Option<u8>> {
+        extract_body(h)
+            .expect("body")
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p.properties.ilvl),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// indent then outdent over the whole selection: the paragraphs end at
+    /// level 0 and the engine's own DOCX save keeps them there — no level-1
+    /// PARAGRAPH may reappear after a reload (the walk's outdent survive
+    /// assertion; the numbering part's level DEFINITIONS are not paragraphs
+    /// and may legitimately define levels 0..8).
+    #[test]
+    fn x13_indent_then_outdent_leaves_no_level_1_paragraph() {
+        let h = seeded_handle(9131);
+        select_all(h);
+
+        apply_structure_op(h, "indent", "A4", "portrait", 72.0).expect("indent");
+        assert_eq!(
+            ilvls(h),
+            [Some(1), Some(1), Some(1)],
+            "the indent levels every selected paragraph"
+        );
+        // The engine's own DOCX save keeps the level (the walk's engine_docx_save).
+        let saved = serialize_document(h).expect("save");
+        let h2 = create_document(&saved, "docx").expect("reopen");
+        assert_eq!(
+            ilvls(h2),
+            [Some(1), Some(1), Some(1)],
+            "level 1 survives the save"
+        );
+        release_document(h2).ok();
+
+        select_all(h);
+        apply_structure_op(h, "outdent", "A4", "portrait", 72.0).expect("outdent");
+        assert_eq!(
+            ilvls(h),
+            [Some(0), Some(0), Some(0)],
+            "every paragraph is back at level 0"
+        );
+        let saved = serialize_document(h).expect("save");
+        let h3 = create_document(&saved, "docx").expect("reopen");
+        let levels = ilvls(h3);
+        release_document(h3).ok();
+        release_document(h).ok();
+        assert!(
+            levels.iter().all(|l| *l != Some(1)),
+            "no level-1 paragraph may reappear after the outdent save/reload: {levels:?}"
+        );
+    }
+
+    /// insertPageNumber's engine op ("insert-page-number") builds the
+    /// "Page PAGE of NUMPAGES" header; the engine's own save/reload keeps the
+    /// header part with both instructions — the fresh model the walk pins
+    /// (`"instruction": "…PAGE`) reads exactly this.
+    #[test]
+    fn x13_page_number_header_survives_the_engine_save_reload() {
+        let h = seeded_handle(9132);
+        apply_structure_op_with_value(h, "insert-page-number", "", "A4", "portrait", 72.0)
+            .expect("insert-page-number");
+        let header = extract_body(h)
+            .expect("body")
+            .header
+            .expect("the op creates the header");
+        let instructions: Vec<String> = header
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p
+                    .fields
+                    .iter()
+                    .map(|f: &DocxField| f.instruction.clone())
+                    .collect::<Vec<_>>(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(
+            instructions.iter().any(|i| i.contains("PAGE")),
+            "the PAGE field: {instructions:?}"
+        );
+        assert!(
+            instructions.iter().any(|i| i.contains("NUMPAGES")),
+            "the NUMPAGES half of `Page PAGE of NUMPAGES`: {instructions:?}"
+        );
+
+        let saved = serialize_document(h).expect("save");
+        release_document(h).ok();
+        let h2 = create_document(&saved, "docx").expect("reopen");
+        let body = extract_body(h2).expect("body");
+        release_document(h2).ok();
+        let header = body.header.expect("the header survives the save/reload");
+        let text: String = header
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p.runs.iter().map(|r| r.text.clone()).collect(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(text.contains("Page "), "the visible line: {text:?}");
+        let fields: Vec<&DocxField> = header
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p.fields.iter().collect(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(
+            fields.iter().any(|f| f.instruction.contains("PAGE")),
+            "PAGE survives: {fields:?}"
+        );
+        assert!(
+            fields.iter().any(|f| f.instruction.contains("NUMPAGES")),
+            "NUMPAGES survives: {fields:?}"
+        );
+    }
+}
