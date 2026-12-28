@@ -689,6 +689,10 @@ pub const SLIDES_OWNED: &[&str] = &[
     "goToPrevSlide",
     "goToNextSlide",
     "goToLastSlide",
+    // the spec's slideshow row: owned so the bar's dispatch is covered — the player
+    // plane (full-screen staged advance driving each slide's transition) is not built,
+    // and the answer is the honest refusal, never a fake success.
+    "startPresentation",
 ];
 
 fn slides_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
@@ -701,6 +705,7 @@ fn slides_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "goToPrevSlide" => Some(go_to(ctx, ctx.current.get_untracked().saturating_sub(1))),
         "goToNextSlide" => Some(go_to(ctx, ctx.current.get_untracked() + 1)),
         "goToLastSlide" => Some(go_to(ctx, ctx.slide_count().saturating_sub(1))),
+        "startPresentation" => Some(Err("startPresentation — the slideshow player (a full-screen staged advance that drives each slide's transition and animation) is not built in this editor; the plane is unwired".into())),
         _ => None,
     }
 }
@@ -838,7 +843,7 @@ pub const SHAPES_OWNED: &[&str] = &[
     "formatPainter",
     // the external-service planes: owned so the bar's dispatches are covered — and every
     // one answers the HONEST refusal naming the boundary, never a fake success.
-    "insertIcons",
+    "insertIcon",
     "insert3dModel",
     "insertOnlinePicture",
     "insertPhotoAlbum",
@@ -879,7 +884,7 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "copy" => Some(clipboard_copy(ctx)),
         "paste" => Some(clipboard_paste(ctx)),
         "formatPainter" => Some(Err(FORMAT_PAINTER_REFUSAL.into())),
-        "insertIcons" => Some(Err("insertIcon — the icon library is an external service plane (a stocked icon catalog); this editor has no local catalog to serve it from".into())),
+        "insertIcon" => Some(Err("insertIcon — the icon library is an external service plane (a stocked icon catalog); this editor has no local catalog to serve it from".into())),
         "insert3dModel" => Some(Err("insert3dModel — 3D models are an external service plane (a stocked model catalog + a 3D raster path); neither is wired in this editor".into())),
         "insertOnlinePicture" => Some(Err("insertOnlinePicture — online pictures are an external service plane (a stock-image search over the network); no service is wired in this editor".into())),
         "insertPhotoAlbum" => Some(Err("insertPhotoAlbum — a photo album composes pictures from the local disk or a stock service; neither plane is wired in this editor".into())),
@@ -3002,7 +3007,71 @@ mod tests {
             audit.unowned_dispatched,
             audit.owned_undispatched
         );
-        assert_eq!(dispatched.len(), 34, "the bar ships the React 33 commands + the ODP export the conversion matrix reaches");
+        // 111 spec commands + 17 declared-divergence survivors (the file verbs, the deck
+        // verbs, the selection/history/zoom-step plane), deduped across tabs.
+        assert_eq!(
+            dispatched.len(),
+            126,
+            "the bar ships the pinned 111-control spec + the 17 named survivors"
+        );
+    }
+
+    #[test]
+    fn the_bar_renders_every_pinned_spec_row_at_its_spec_tab_in_spec_order() {
+        let tabs = bar_tabs();
+        // the live walk, flattened in render order (separators skipped — they carry no id)
+        // the control ids ARE the DOM ids: `cmd-<spec-id>` (see [`bar_control_id`])
+        let live: Vec<(&str, &str, &str)> = tabs
+            .iter()
+            .flat_map(|t| {
+                t.controls
+                    .iter()
+                    .filter(|c| !c.id.is_empty())
+                    .map(move |c| (t.id, c.id, c.command().unwrap_or("")))
+            })
+            .collect();
+        // every spec row renders at its spec tab, in spec order, dispatching the spec
+        // command (the census pairs spec ids against the live bar id-first)
+        let mut at = 0usize;
+        for row in BAR_SPEC {
+            let want = bar_control_id(row.id);
+            let hit = live[at..]
+                .iter()
+                .position(|(tab, id, cmd)| *tab == row.tab && *id == want && *cmd == row.command);
+            assert!(
+                hit.is_some(),
+                "spec row {}/{}/{} (cmd {}) is missing or out of order in the live bar",
+                row.tab,
+                row.group,
+                row.id,
+                row.command
+            );
+            at += hit.unwrap() + 1;
+        }
+        // the spec's four contextual animation controls NEVER render (visible: () => false)
+        for ctx_id in CONTEXTUAL_CONTROLS {
+            let want = bar_control_id(ctx_id);
+            assert!(
+                !live.iter().any(|(_, id, _)| *id == want),
+                "contextual control {ctx_id} must stay unrendered"
+            );
+        }
+        // 111 visible spec rows + the declared-divergence survivors = the live bar
+        let spec_ids: Vec<String> = BAR_SPEC.iter().map(|r| bar_control_id(r.id)).collect();
+        let extra: Vec<&str> = live
+            .iter()
+            .filter(|(_, id, _)| !spec_ids.contains(&id.to_string()))
+            .map(|(_, id, _)| *id)
+            .collect();
+        assert_eq!(
+            extra.len(),
+            17,
+            "the survivors are named declared divergences: {extra:?}"
+        );
+        // the spec's five tabs are all present (file/view are the app's survivor tabs)
+        for tab in ["home", "insert", "design", "transitions", "animation"] {
+            assert!(tabs.iter().any(|t| t.id == tab), "spec tab {tab} missing");
+        }
     }
 
     #[test]
@@ -3255,7 +3324,8 @@ mod tests {
             .doc
             .with_untracked(|d| d.slides[1].transition.clone().expect("transition"));
         assert_eq!(t.effect, TransitionEffect::Fade);
-        assert!((t.duration - 0.7).abs() < 1e-9);
+        // no prior transition on the slide → the model default (1.0 s, advance on click)
+        assert!((t.duration - 1.0).abs() < 1e-9);
         assert!(ctx.doc.with_untracked(|d| d.slides[0].transition.is_none()));
     }
 
@@ -3298,22 +3368,22 @@ mod tests {
         assert_eq!(ctx.zoom.get_untracked(), 125);
         ok("zoomOut", &ctx);
         assert_eq!(ctx.zoom.get_untracked(), 100);
-        ok_arg("zoom", "value", "150", &ctx);
+        ok_arg("setZoomLevel", "value", "150", &ctx);
         assert_eq!(ctx.zoom.get_untracked(), 150);
         let (w, h) = ctx.pages.sizes.get_untracked()[0];
         let cx = ctx.doc.with_untracked(|d| d.slide_size.cx);
         let cy = ctx.doc.with_untracked(|d| d.slide_size.cy);
         assert_eq!(w, (cx as f64 / raster::EMU_IN * DPI * 1.5).round() as u32);
         assert_eq!(h, (cy as f64 / raster::EMU_IN * DPI * 1.5).round() as u32);
-        assert!(refused("zoom", &ctx).contains("no value="));
+        assert!(refused("setZoomLevel", &ctx).contains("no value="));
         let bad = build_bus()
             .expect("bus builds")
-            .exec(&Command::new("zoom").arg("value", "banana"), &ctx)
+            .exec(&Command::new("setZoomLevel").arg("value", "banana"), &ctx)
             .expect("owned");
         assert!(bad.unwrap_err().contains("not a zoom percent"));
         let big = build_bus()
             .expect("bus builds")
-            .exec(&Command::new("zoom").arg("value", "999"), &ctx)
+            .exec(&Command::new("setZoomLevel").arg("value", "999"), &ctx)
             .expect("owned");
         assert!(big.unwrap_err().contains("out of range"));
     }
@@ -3321,7 +3391,7 @@ mod tests {
     #[test]
     fn fit_and_slide_list_answer_with_real_effects() {
         let ctx = ctx();
-        let detail = ok("fitToSlide", &ctx);
+        let detail = ok("fitToPage", &ctx);
         assert!(detail.contains("zoom"), "{detail}");
         let host_fit =
             ((960.0 / (40.0 / 3.0 * DPI)).min(640.0 / (7.5 * DPI)) * 100.0).round() as u32;
