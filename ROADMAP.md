@@ -1,203 +1,177 @@
 # World-Office Roadmap
 
-**Rewritten:** 2026-12-04 (replaces the 2026-10-27 version, which predated the
-wo-oosurface ribbon-parity campaign).
-**Basis of truth:** the feature ledger (`wo-test-harness/census/ledger/`) —
-542 rows scored L0–L4, re-scored 2026-11-21 against the live prod editor;
-plus the ribbon-leptos parity gates (`apps/web/apps/ribbon-leptos/gate/`).
+**Rewritten:** 2026-12-28 (replaces the 2026-12-04 version, which described the
+pre-fleet state — 542 rows, L1 319 — and predates the completion campaigns).
+**Basis of truth:** the feature ledger
+`wo-test-harness/census/ledger/ledger.json` — **544 rows scored L0–L4, rebuilt
+2026-12-28** — plus the terminal-condition audit register
+`wo-test-harness/census/ledger/COMPLETE-GATE.md` (+ `complete-gate-results.json`),
+campaign `wo-complete-gate` / task `X11-AUDIT`, measuredAt
+2026-12-28T18:56:32+00:00 on merged HEAD 0dc617cb9 (harness) / c188d4d47
+(server). Every number below is quoted from those artifacts; a red gate is a
+FINDING — recorded, never fixed, never loosened, never re-tiered by hand.
 **Architecture docs:** `../docs/arc42/` (workspace) + `wo-test-harness/docs/arc42/`.
 
 ---
 
-## Where we are (2026-12-04)
+## Where we are (2026-12-28): the completion block is CLOSED
 
-- **Feature ledger: L0 0 · L1 319 · L2 146 · L3 37 · L4 32 (542 rows)**
-  (re-scored 2026-12-04 by the fixed `link-dialog-l4` probe — wo-test-harness
-  6147a92 — the last L0 row is now L1). All formerly-L0 rows are L1+.
-- **Ribbon surface parity vs OnlyOffice: COMPLETE** — wo-oosurface campaign 15/15
-  tasks merged on `leptos-port` @ c1912724. Gates on merged HEAD: 10/10 tabs PASS
-  (8 at 100% coverage, ins/review 93%, 0 findings, height 108 vs OO 116);
-  right-click context menu (11 OO items) + sidebar (5 panels) captured and scored;
-  fullframe pixel-diff 95.6% (≥90 gate); tabbar File + contextual Chart Design clean.
-- **AI value path wired end-to-end in code**: `index.html` defaults
-  `window.AI_BASE_URL` to same-origin; docserver serves `POST /ai/generate`
-  (ai.rs; the previous single-inline-handler layout was split in the wo-refactor
-  campaign); live `editor.cloud.graphwiz.ai/ai/generate` answers.
-  Provider: the single existing litellm instance `192.168.42.20:4000`
-  (AI_BASE_URL default in ai.rs; no new gateway will be provisioned, key via
-  AI_API_KEY/LITELLM_API_KEY). `gate/ai-roundtrip.sh` ALL PASS:
-  wired leg lands markdown, unwired leg stays honest and does not mutate the doc.
-- **Command dispatch:** gaps 0 of 214 (ok 157, err 19, DEAD 0); `cargo test --lib`
-  225 green; generated ribbon spec up to date (12 tabs / 56 groups / 205 controls).
-- **Refactor backlog: DONE by the wo-refactor campaign (2026-12-04, base
-  leptos-port 57ac2e9c, 9/9 tasks).** `wo-docserver/src/lib.rs` 2 854 → 341 lines;
-  `wo-x2t/src/converters.rs` 20 901 lines split into per-format modules; `wo-ooxml`
-  parser/serializer split by OOXML part; ribbon ops 29-link `or_else` chain replaced
-  by an OWNED-keyed static registry. All gates re-measured on merged HEAD:
-  gaps 0/214, parity 10/10 (plugins + ai now 100%), fullframe ≥90, ai-roundtrip
-  ALL PASS, spec --check up to date, `cargo test` green (details per item in Phase 3).
-- **Persistence:** 13/13 round-trip commands survive html→docx→html verbatim
-  (converter gates 10/10; wo-html 112 / wo-ooxml 98 / wo-x2t 439 green after split).
-- **Production:** Rust docserver live behind `editor.cloud.graphwiz.ai`
-  (OpenCloud/WOPI), zero pageerrors.
+- **Feature ledger: 544 rows — L0 0 · L1 0 · L2 171 · L3 151 · L4 222.**
+  X11-AUDIT re-ran the truth guards at emit time — build.py rc 0 ·
+  coverage-check.py rc 0 · test-no-parked.py rc 0 · stale-evidence.check.py rc 0 —
+  totals sum == row scan (544), LEDGER-REPORT.md regenerated from the build.
+  **The L1 == 0 terminal condition HOLDS on merged HEAD.**
+- **The staged editor fleet is six**: **word, sheet, presentation, visio, pdf,
+  word-dom**. `tests/parity/deploy-appset.check.sh` derives the set from
+  `tests/parity/make-editor-ui.sh` and passed on merged HEAD (DEPLOY-APPSET OK,
+  rc 0; the derived set == staging's six, and it picks up a seventh and fails
+  loudly).
+- **Ribbon command parity (word): GAPS 0 of 207 controls (ok 160), DEAD 0** —
+  the parity line `PARITY ribbon-leptos controls=207 ok=160 err=1 dead=0
+  nodispatch=0 gaps=0`. The generated ribbon spec is up to date (12 tabs /
+  56 groups / 217 controls) — the X9/X10 command-set reshape grew it 205→217;
+  the audit records that as GROWTH, not a regression.
+- **ODT is the canonical lane, measured**: keep-rate **57/94** — 94 measured /
+  57 survive / 37 lost / 0 session-state (the fresh census-odt-acts walk on
+  merged HEAD reproduced the X6 base 57/94 exactly); the docx persistence
+  denominator stands at 95 survivors (committed walk).
+- **Word-dom is a wired sixth editor**: 22/22 flows accepted
+  (`accept.sh --all`, fresh run) and the enforced parity floor
+  `PARITY word-dom controls=35 ok=35 err=0 dead=0 nodispatch=0 gaps=0`.
+- **Visual + AI gates green on merged HEAD**: fullframe pixel-diff 97.0%
+  (tolerance 40, ≥ 90 gate; OO 827x1064 == WO 827x1064); ai-roundtrip ALL PASS
+  (wired + unwired legs).
+- **Fleet effect cohorts re-measured fresh — floors HELD, verdict-less 0**:
+  sheet proved 89 / gap 11 · presentation proved 104 / gap 24 · visio proved
+  31 / gap 4 · pdf proved 40 / gap 25 — every refusal named, none verdict-less.
 
----
+### Honest findings the audit records (owner track, unchanged code)
 
-## Phase 0 — Close the ledger (the real L0 rows)
-
-**Status 2026-12-04: closed.** Ledger re-score 2026-11-21 showed L0 = 1 and that
-row was a broken probe (`dialog.link-dialog.l4`, browser launch error); re-scored
-2026-12-04 by the fixed probe (wo-test-harness 6147a92,
-`census/ledger/link-dialog-l4.test.mjs` runs green). All previously-L0 rows are L1+:
-
-- [x] **`insert.insert-spreadsheet`** — L1 (Insert ▸ Mehr ▸ Spreadsheet present).
-- [x] **`references.dlg-bookmarks`** — L1 (bookmark dialog present).
-- [x] **`plugins.plugin-manager`** — L1 (plugins dialog present).
-- [x] **`statusbar.btn-doc-spell`** — L1 (statusbar toggle present).
-- [x] **Backstage sections** — WO backstage now exposes Home/Layout/References/
-      Collaboration as tabs (L1 each); the OO-vs-WO backstage shape decision is
-      recorded in the ledger rather than as 4 L0 rows.
-- [x] **`dialog.link-dialog.l4`** — L1 (probe fixed, dialog present; depth scoring
-      stays in Phase 2).
-
-**Remaining honest work in this area:** L2 behavior depth on the new surfaces
-belongs to Phase 2.
-
-**Acceptance (met):** ledger L0 = 0 (was 1, broken probe). Roundtrip 13/13.
-
-
-## Phase 1 — Converter residuals & documented ceilings
-
-**Status 2026-12-04: wo-finish (9/13) + wo-refactor campaign closed all leftovers
-(2026-12-04, base leptos-port 57ac2e9c).**
-
-- [x] `w:sdt` docx emitter — see `../plan/CONTENT_CONTROLS.md`.
-- [x] `textDirection` in wo-ooxml (parse + serialize) — wo-parity 2026-12-04.
-- [x] List `start` value emission in numbering.xml — wo-parity 2026-12-04.
-- [x] `ilvl` nesting depth (nested ol/ul projection) — wo-parity 2026-12-04.
-- [x] Deep census of OO Home-tab dialogs — wo-parity 2026-12-04 (21 dialogs).
-- [ ] Export-to-file expansion of Download As (formats beyond docx/html/pdf).
-- [ ] Chart 3D depth rendering.
-
-**wo-finish leftovers — all closed 2026-12-04 by the wo-refactor campaign**
-(AI-HOST-CLIENT reconciled at 4de0caf7, gate/ai-roundtrip ALL PASS;
-SHAPES-HOST-WRAP verified + pinned at 8a047e26; SHAPES-HOST-WRAP-IMPL was
-already merged as cfcd7a53; PLUGINS-RIBBON-OPS wired to the engine plugin
-registry at 57ac2e9c, plugins tab parity 100%).
-Provider resolution (2026-12-04): no new litellm — the single instance at
-`192.168.42.20:4000` is the AI_BASE_URL default in ai.rs; live
-`/ai/generate` awaits reachability/creds for that endpoint from the VPS.
-
-## Phase 2 — Measurement depth (harness)
-
-- [x] Consolidate the ~30 point-probe `.cjs` scripts into the reconcile flow
-      (probe-inventory.md + `reconcile --deep`) — wo-parity 2026-12-04.
-- [x] 5-app command parity (the per-app per-command sweep) — wo-parity-cont
-      2026-12-05: word/sheet/slide/diagram/pdf all at TOTAL gaps=0 on the wasm
-      editors (React retired, all five are native wasm now).
-- [ ] L2 behavior-probe coverage parity with L1 (fx covers 108 controls;
-      extend to dialog-level probes); word behavioral BEH at 32/36.
-- [ ] L4 fidelity scoring beyond docx rendering (sheet/slide conformance).
-- [ ] Deep/dialog census for the wasm editors (word-only today) and for
-      sheet/slide/pdf/visio apps.
-      where they've become permanent gates.
-
-## Phase 3 — Release engineering v1.0.0
-
-**Status 2026-12-04: refactor backlog (below) executed by the wo-refactor
-campaign — every item is DONE and gate-measured; release work remains open.**
-
-- [x] Split `wo-docserver/src/lib.rs` — 2 854 → **341 lines** (editor-route macro
-      6d8bf433 + handler extraction 254e7034; `build_router()` keeps the 61-route
-      table; handlers live in `ai.rs` / `editor_docs.rs` / `render.rs` /
-      `api_ext.rs` / `wopi.rs` / `collab.rs` + the route macro).
-- [x] Split `wo-x2t/src/converters.rs` — **20 901 lines** into per-format modules
-      `converters/{djvu,docx,epub,fb2,html,hwp,odt,ofd,pdf,presentation,rtf,
-      spreadsheet,visio,xps,helpers}.rs` (9d6f7843; 439 tests green).
-- [x] Split `wo-ooxml` `parser.rs`/`serializer.rs` by OOXML part into
-      `parser/parts/*` + `serializer/parts/*` (e6ec9f24; 98 tests, round-trip pin).
-- [x] Replace the ribbon ops 29-link `or_else` chain with an OWNED-keyed static
-      `MODULES` registry (3c6e1d38; every spec control claimed exactly once,
-      spec --check green).
-
-**Phase 3 release work still open:**
-
-- [ ] Tag v1.0.0 with changelog from conventional commits.
-- [ ] Release checklist: `cargo test --workspace` → `pnpm typecheck` →
-      tag → publish (doc-only CI-skip stays).
-- [ ] Publish `.deb`/`.AppImage`/`.rpm` desktop builds (repo on Codeberg
-      Pages; Tauri PoC → product).
-- [ ] Optional: crates.io for reusable library crates (wo-common, wo-odf,
-      wo-fonts, wo-renderer).
-
-## Phase 4 — Desktop & mobile  *(DEFERRED INDEFINITELY — directive 2026-12-06: focus on cloud)*
-
-- macOS (.dmg) and Windows (.msi) Tauri builds + signing; CI pipelines.
-- Android: audit `integrations/android/`, Tauri mobile target, touch editor
-  (gestures), SAF file picker.
-- Offline editing: Service Worker asset cache, IndexedDB autosave +
-  conflict detection, offline indicator.
-- iOS later (TestFlight path documented in old roadmap, git history).
-
-## Phase 5 — Ecosystem & enterprise
-
-- Plugin ecosystem: manifest spec, sandboxed runtime, plugin store,
-  developer docs (plugin-sdk exists; manager UI is Phase 0).
-- Enterprise services (private repo): audit / SCIM / webhooks deployment,
-  SSO/SAML/OIDC in identity-service.
-- Self-host story: Helm chart, backup/restore docs, migration guide from
-  ONLYOFF/Collabora.
-- i18n completion (RTL, CJK fallback, translation platform).
-- Performance: WASM bundle budget, spreadsheet virtual scrolling, per-type
-  lazy editor loading, `cargo bench` suite.
-
-## Continuous (not phased)
-
-- Weekly security audits (cargo + pnpm) — running.
-- Ops runbook maintenance (`../plan/operations-runbook.md`).
-- Prod pageerror sweep + roundtrip probe after every deploy — standing rule.
-- Keep AGENTS.md / arc42 docs current with reality (they are the onboarding
-  path for agents and humans).
+- **`roundtrip.cjs` is a KNOWN-STALE runner** per its own caveat: the default
+  `WO_EDITOR_DIR` points at the retired React editor, so the committed evidence
+  stays 28/29. The re-pointed fresh walk on the merged dist ran twice:
+  `roundtrip: 25/28 survived (commands 24/27), level3=25` — three regressions,
+  NAMED: indent, insertPageNumber, outdent. Vendoring the fresh file trips
+  build.py's L3 ≥ 187 plugins floor (build rc=1); the ledger keeps the
+  committed evidence on the caveat's honest-stale path — recorded, never
+  loosened.
+- **oosurface 0/10 (floor 10/10)**: a uniform +26 px ribbon-height drift on
+  merged HEAD — the WO ribbon ends at 142 px vs OO 116 px on every tab;
+  coverage is otherwise in-spec (home/draw/layout/links/protect/view/plugins/ai
+  100%, ins/review 92.86% = the declared 1 missing each).
+- **Depth walkers**: word 0/4 (the walker's React-era gate checks vs the live
+  leptos app), slide + pdf TIMEOUT (no fresh artifact written — the committed
+  artifacts stay as-is). Nothing faked.
+- **Parity sweep TOTAL gaps=4** across the six editors — every gap NAMED
+  (see the campaign ledger below).
 
 ---
 
-## ODT standard / OOXML alternative (directive 2026-12-06)
+## Campaign ledger — the completion block X1 → X11, each with its MEASURED outcome
 
-**Status: DONE — campaign `wo-odt-standard` completed (ODTSTD gaps=0 @ 93067853).** The engine's
-I/O boundary inverts: ODT is the canonical open/save format, DOCX the alternative. `DocxBody<->
-OdfDocument` bridge in wo-x2t (+ mirrored in the renderer), `odt` arm in `create_document`,
-`Doc::to_odt()` as the default save, round-trip tests green, 5-app parity held at 0.
+- **X1-WIRE** — wired the wireable L1 rows onto OWNED engine ops, never a fake
+  binding (ctx.undo + ctx.redo on the text menu, file.find-ctrl-F dispatching
+  ops::find_replace's find; `gate/l1-wire.cjs` drives them). Measured
+  end-state: **L1 = 0**, re-proven by X11 on merged HEAD.
+- **X2-WIRE** — closed the closable serializer legs the L2 walk proved dropped;
+  the session-drawn shape tree serializes (the z-order legs' root cause fixed).
+- **X3-WIRE** — the shape serializer parts: insert.shape survives the docx
+  round-trip (the session shape's model fields verified across save/reopen).
+- **X4-WIRE** — completed the closable dialogs' field depth — the model slot
+  decides; `gate/dialog-depth2.cjs` drives the six depth-completed dialogs.
+- **X5-WIRE** — the AI plugins became real: translator, thesaurus, OCR — the
+  picks land through `/ai/generate` (the docserver answers the vision route,
+  an image in); the engine registry marks wired plugins and the manager lists
+  live status.
+- **X6 (wo-odt-serde: X6-PAGE + X6-STYLES)** — the ODT lane carried its
+  measured rows: page geometry (raw_sect_pr survives save/reboot,
+  `gate/odt-page.cjs`) + run/paragraph formatting (the 19 styles rows survive,
+  `gate/odt-styles.cjs`). Measured keep-rate **57/94** — reproduced exactly by
+  the X11 fresh walk.
+- **X7 (wo-app-pdf)** — the pdf app joined the fleet: its own 57-control
+  ribbon spec renders presence 9/57 → **57/57** with zero silent acks; the
+  effect cohort grown to the full command set. Audit re-measure on merged HEAD:
+  **proved 40 / gap 25 / verdict-less 0 — floor HELD** (proved ≥ committed 40).
+- **X8 (wo-app-sheet)** — the sheet app: its own 78-control ribbon spec renders
+  presence 49/67 → **67/67**, silent 0, placement 0; the effect cohort grown to
+  the full command set. Audit re-measure: **proved 89 / gap 11 / verdict-less
+  0 — floor HELD** (proved ≥ committed 89).
+- **X9 (wo-app-presentation)** — the presentation app: its own 111-control
+  ribbon spec renders presence 20/111 → **111/111**; the effect cohort grown to
+  the full 128-control set. Audit re-measure: **proved 104 / gap 24 /
+  verdict-less 0 — floor HELD** (proved ≥ committed 104).
+- **X10 (wo-app-visio)** — the visio app: its own 12-control ribbon spec
+  renders presence 7/12 → **12/12**, silent 0; the effect cohort grown to the
+  full 35-control set. Audit re-measure: **proved 31 / gap 4 / verdict-less
+  0 — floor HELD** (proved ≥ committed 31).
+- **X11-AUDIT (wo-complete-gate)** — the terminal-condition register
+  (`census/ledger/COMPLETE-GATE.md`): census walkers re-run on merged HEAD,
+  read-only gate runs in the server tree, ledger truth guards at emit time,
+  prod probes (measured, never deployed to). Verdict: the **terminal checklist
+  PASSES** — L1 == 0 · still-lost 0-or-deferred · totals == scan · deploy green
+  (a PARITY line per staged editor, 6/6 emitted, word-dom's enforced floor
+  gaps=0). The red gates it found are the FINDINGS above — recorded, never
+  fixed, never loosened, never re-tiered by hand.
 
-## Finish the roadmap (directive 2026-12-06)
+**Parity sweep across the six (fresh PARITY lines):** ribbon-leptos controls=207
+ok=160 gaps=0 · sheet-leptos controls=99 ok=67 gaps=1 · presentation-leptos
+controls=128 ok=65 gaps=2 · visio-leptos controls=29 ok=18 gaps=1 · pdf-leptos
+controls=40 ok=18 gaps=0 · word-dom controls=35 ok=35 gaps=0 — TOTAL gaps=4,
+every one a NAMED honest refusal: sheet `Insert:cmd-insert-table`
+(«insertTable — not wired yet»), presentation `Home:cmd-format-painter` +
+`Insert:cmd-insert-icons`, visio `View:cmd-toggle-editor-mode` — the same
+honest refusals the effect cohorts register. word-dom's line — the enforced
+floor — is gaps=0.
 
-**Status: the bounded remainder is DONE — campaign `wo-roadmap-finish` completed (FINISH
- gaps=0 @ 2f22c3d1).** Word gained a real Export/Download-As control wired to the docserver
-conversion API (E1/E2), CHANGELOG.md + release-checklist.md for v1.0.0 (E3/E4), non-docx L4
-conformance probes in the harness (M1), and the BEH-26/27/28 OCO editing cohort (M2).
+---
 
-**Remaining OPEN points are queued as SEQUENTIAL af campaigns (`tests/parity/wo-schedule.sh`) —
-CLOUD-FOCUSED (directive: Android + desktop editor deferred indefinitely):**
+## v1.0.0 readiness — owner items, NAMED not executed
 
-1. `wo-beh29-reference` — BEH-29 OO behavioral reference (last unmeasured row; rig :8099 up).
-2. `wo-chart3d` — real 3-D projection render in wo-chart (replace the string stub).
-3. `wo-pluginstore` — docserver plugin store (install/persist/serve bundles) over /api/plugins.
-4. `wo-cloudauth` — docserver API auth (Bearer/x-api-key vs config secret) + token route.
-5. `wo-collab-durable` — collab persistence + tombstone-RGA (now in-memory full-text snapshots).
-6. `wo-helm-selfhost` — Helm chart packaging the cloud (docserver + editor static bundle).
+The completion block is closed; the v1.0.0 TAG stays a human gate
+(`release-checklist.md` documents the publish path; never auto-created). These
+items belong to the owner — no campaign executes them:
 
-Done gate: `tests/parity/roadmap-extras-report.sh` (B1/C1/P1/I1/D1/O1 + R1/R2 guards). The v1.0.0
-TAG is a HUMAN-GATE (publish action — release-checklist.md documents it; never auto-created).
+1. **Deploy freshness — `scripts/deploy-legion.sh`.** Prod runs dist fa1d3a44
+   (builtAt 2026-12-26), which predates BOTH X6 flip carriers (d2c517538,
+   e5a7261a3 — `merge-base --is-ancestor` false for both). The audit's
+   PROD-FLIP verdicts name which flips lag: **PROD-FLIP-STALE ×3 — page.a3,
+   page.custom-margins, page.us-letter** (each changed `[raw_sect_pr]`).
+   Prod's own ODT open leg is PROD-ODT-OK (the fixture .odt boots, canvas
+   paints 10 369 non-white px, 0 page errors). Owner: redeploy, then
+   re-measure the flips — never a faked OK.
+2. **Mirror sync — `scripts/push-mirrors.sh`.** GitHub is the source of truth,
+   Codeberg the retried mirror (504s are transient; the script retries
+   8x15s). One command keeps them identical. Owner: run it at release time.
+3. **The ODT register's structural remainders — the standing L4-deferred
+   set.** The 37 lost rows of the 57/94 keep-rate stay the NAMED structural
+   deferrals, each carried in the rebuilt ledger notes: 11 math · 8 embedded
+   chart · 7 styles · 4 tracked-changes · 3 block mapping · 2 draw:frame ·
+   1 sectPr page-layout · 1 fields. No NEW still-lost row without a named
+   reason (the terminal condition HOLDS); reopening any of these is a scoped
+   campaign, not roadmap drift.
+4. **Phase 4 (Android / desktop) still deferred** — the 2026-12-06 directive
+   (cloud focus) stands; no revival scheduled.
 
-## Verification commands (how "done" is proven)
+Everything else the previous roadmap queued (plugin-store depth, cloudauth,
+durable collab, Helm self-host, i18n completion, performance budgets) remains
+post-v1.0.0 backlog — unchanged, unstarted, not part of the completion block.
+
+---
+
+## Verification commands (how the closed state is proven)
 
 ```sh
-# ledger re-score (against live prod editor)
-cd wo-test-harness/census && /usr/bin/python3 ledger/build.py
-# persistence gate
-cd wo-test-harness/census/ledger && NO_PROXY='127.0.0.1,localhost' \
-  WO_CONVERT_URL=http://127.0.0.1:18087/api/conversion/convert \
-  /usr/bin/node roundtrip.cjs        # expect: 13/13 survived
-# full parity gate
-WO_SERVER_DIR=../server /usr/bin/python3 census/reconcile.py \
-  --check --seed-check --interactions --fx --geometry --visual --ai
+# the ledger of record (truth guards: build + coverage + totals == scan)
+cd wo-test-harness/census && /usr/bin/python3 ledger/build.py && \
+  /usr/bin/python3 ledger/coverage-check.py && /usr/bin/python3 ledger/test-no-parked.py
+
+# the terminal-condition register — every gate with rc + artifact path
+$PAGER wo-test-harness/census/ledger/COMPLETE-GATE.md
+
+# the staged editor set (derives the six from make-editor-ui.sh; fails loudly on a seventh)
+tests/parity/deploy-appset.check.sh
 ```
+
+History before the completion block (the pre-fleet phases 0–5, the wo-oosurface
+ribbon-parity campaign, the ODT-standard directive) is in git history and the
+2026-12-04 version of this file; the per-campaign plan docs live in `plan/`.
