@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Edit:cmd-paste', verdict: 'proved', effect: 'copy A1:A2 (9,8), active B5 — one paste click — B5=9 and B6=8 in the engine' };
+module.exports.meta = { key: 'Home:cmd-paste', verdict: 'proved', effect: 'copy A1:A2 (9,8), active B5 — one paste click — B5=9 and B6=8 in the engine' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 9', 'set A2 8', 'range A1:A2');
-  await L.tab(page, 'Edit');
+  await L.tab(page, 'Home');
   await L.click(page, 'cmd-copy');
   await L.setup(page, 'active B5');
   await L.click(page, 'cmd-paste');

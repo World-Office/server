@@ -1,11 +1,13 @@
 'use strict';
-// effects.cjs — THE sheet-leptos effect cohort: one probe per command-bar control (82),
-// each of which (1) sets the state the control needs through window.woSetup, (2) drives
-// the control through the REAL bus (a click / a selectOption), and (3) reads the RESULT
-// out of the engine with window.woProbe — never out of the status string alone.
+// effects.cjs — THE sheet-leptos effect cohort: one probe per command-bar control (the
+// FULL command set the reshaped bar carries — 99 live controls + the honest record of
+// the control the pinned-spec reshape retired), each of which (1) sets the state the
+// control needs through window.woSetup, (2) drives the control through the REAL bus (a
+// click / a selectOption), and (3) reads the RESULT out of the engine with
+// window.woProbe — never out of the status string alone.
 //
 // The 34 flagship controls live in their own gate/<name>.cjs files (standalone-runnable);
-// the remaining 48 are defined here. The full run writes gate/effect-results.json —
+// the remaining 66 are defined here. The full run writes gate/effect-results.json —
 // sorted keys, static strings, no timestamps — the file the multi-editor-truth ledger
 // consumes. A control whose effect cannot be proved in this browser-level gate is
 // asserted as its HONEST refusal and recorded with verdict "gap".
@@ -72,12 +74,13 @@ const align = (key, id, want) => ({
 });
 
 // An aggregate-formula click (=FUNC over the used block, evaluated by the engine).
+// The function-library controls live on the spec's formula tab.
 const aggregate = (key, id, func, effect) => ({
   meta: { key, verdict: 'proved', effect },
   probe: async (page) => {
     await L.reset(page);
     await L.setup(page, 'set A2 2', 'set A3 3', 'set A4 4', 'range A1:A4');
-    await L.tab(page, 'Data');
+    await L.tab(page, 'Formula');
     await L.click(page, id);
     const c = await L.cell(page, 'A1');
     L.assert((c.formula || '').startsWith(`=${func}(`), `the ${func}() formula is stored (${c.formula})`);
@@ -86,13 +89,15 @@ const aggregate = (key, id, func, effect) => ({
   },
 });
 
-// A structural insert/delete whose effect is the CELLS that moved.
-const structure = (key, id, setupReqs, checkRef, wantRaw, goneRef, effect) => ({
+// A structural insert/delete whose effect is the CELLS that moved. The row/col verbs
+// live on the Data tab; the cell-level verbs (insert-cells/delete-cells) re-homed to the
+// spec's home/cells group — the tab label is per-row, the effect contract is shared.
+const structure = (key, id, tab, setupReqs, checkRef, wantRaw, goneRef, effect) => ({
   meta: { key, verdict: 'proved', effect },
   probe: async (page) => {
     await L.reset(page);
     await L.setup(page, ...setupReqs);
-    await L.tab(page, 'Data');
+    await L.tab(page, tab);
     await L.click(page, id);
     const moved = await L.cell(page, checkRef);
     L.assert(moved.raw === wantRaw, `the neighbour slid into ${checkRef} (${moved.raw})`);
@@ -101,16 +106,17 @@ const structure = (key, id, setupReqs, checkRef, wantRaw, goneRef, effect) => ({
   },
 });
 
-// View-tab clicks whose effect is the per-sheet print model (None → a real record).
-const printSet = (key, id, effect) => ({
+// The layout tab's three page-setup SELECTS: one choose puts the per-sheet print model
+// in the engine (None → a real record the xlsx serializer honours).
+const printSet = (key, id, value, effect) => ({
   meta: { key, verdict: 'proved', effect },
   probe: async (page) => {
     await L.reset(page);
     await L.setup(page, 'set A1 x');
-    await L.tab(page, 'View');
+    await L.tab(page, 'Layout');
     const before = await L.probe(page, 'sheet');
     L.assert(!before.print, 'the sheet starts with no print setup');
-    await L.click(page, id);
+    await L.choose(page, id, value);
     const after = await L.probe(page, 'sheet');
     L.assert(!!after.print, `the engine holds the per-sheet print model now (${JSON.stringify(after.print)})`);
   },
@@ -129,17 +135,17 @@ const printSet = (key, id, effect) => ({
 const twoCharts = async (page) => {
   await L.reset(page);
   await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set E1 7');
-  await L.tab(page, 'Edit');
-  await L.click(page, 'cmd-chart-col'); // chart 1 @ A1
+  await L.tab(page, 'Insert');
+  await L.click(page, 'cmd-column-chart'); // chart 1 @ A1
   await L.setup(page, 'active E1');
-  await L.click(page, 'cmd-chart-line'); // chart 2 @ E1
+  await L.click(page, 'cmd-line-chart'); // chart 2 @ E1
   const before = await L.probe(page, 'charts');
   L.assertArr(before.draw_order, ['A1', 'E1'], 'the fixture layer: two charts, draw order A1,E1');
 };
 const threeCharts = async (page) => {
   await twoCharts(page);
   await L.setup(page, 'set I1 5', 'active I1');
-  await L.click(page, 'cmd-chart-pie'); // chart 3 @ I1
+  await L.click(page, 'cmd-pie-chart'); // chart 3 @ I1
   const before = await L.probe(page, 'charts');
   L.assertArr(before.draw_order, ['A1', 'E1', 'I1'], 'the fixture layer: three charts');
 };
@@ -148,10 +154,10 @@ const threeCharts = async (page) => {
 const alignFixture = async (page) => {
   await L.reset(page);
   await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set E5 9');
-  await L.tab(page, 'Edit');
-  await L.click(page, 'cmd-chart-col'); // @ A1
+  await L.tab(page, 'Insert');
+  await L.click(page, 'cmd-column-chart'); // @ A1
   await L.setup(page, 'active E5');
-  await L.click(page, 'cmd-chart-line'); // @ E5
+  await L.click(page, 'cmd-line-chart'); // @ E5
   const before = await L.probe(page, 'charts');
   L.assertArr(before.draw_order, ['A1', 'E5'], 'the align fixture: charts at A1 and E5');
 };
@@ -159,6 +165,7 @@ const arrangeProbe = (key, id, opts) => ({
   meta: { key, verdict: 'proved', effect: opts.effect },
   probe: async (page) => {
     await (opts.fixture || twoCharts)(page);
+    await L.tab(page, 'Layout'); // the arrange verbs re-homed to the spec's layout/arrange group
     if (opts.prepare) await opts.prepare(page);
     if (opts.select) {
       await L.setup(page, `chart-sel ${opts.select}`);
@@ -177,7 +184,7 @@ const spark = (key, id, kind, effect) => ({
   probe: async (page) => {
     await L.reset(page);
     await L.setup(page, 'set A1 1', 'set A2 2', 'set A3 3');
-    await L.tab(page, 'Edit');
+    await L.tab(page, 'Insert');
     await L.click(page, id);
     const r = await L.probe(page, 'render');
     const s = (r.sparks || [])[0];
@@ -199,7 +206,7 @@ const chartInsert = (key, id, kind, effect) => ({
     await L.reset(page);
     await L.setup(page, 'set A1 Sales', 'set A2 2', 'set A3 3', 'set A4 4',
       'set B1 Costs', 'set B2 1', 'set B3 5', 'set B4 2');
-    await L.tab(page, 'Edit');
+    await L.tab(page, 'Insert');
     const st = await L.click(page, id);
     L.assert((st || '').includes('ok'), `the click answers ok (${String(st).slice(0, 80)})`);
     const c = await L.probe(page, 'charts');
@@ -343,27 +350,27 @@ const CONTROLS = [
   // ── Home: styles and formats (flagship files above; the rest here) ──
   styleToggle('Home:cmd-underline', 'cmd-underline', 'underline',
     'one click — cell A1 style.underline=true in the engine'),
-  styleToggle('Home:cmd-strike', 'cmd-strike', 'strikethrough',
+  styleToggle('Home:cmd-strikethrough', 'cmd-strikethrough', 'strikethrough',
     'one click — cell A1 style.strikethrough=true in the engine'),
   {
-    meta: { key: 'Home:cmd-font-plus', verdict: 'proved', effect: 'one click on the blank default — cell A1 style.font_size is 12 pt in the engine' },
+    meta: { key: 'Home:cmd-increase-font-size', verdict: 'proved', effect: 'one click on the blank default — cell A1 style.font_size is 12 pt in the engine' },
     probe: async (page) => {
       await L.reset(page);
       await L.setup(page, 'set A1 v');
       await L.tab(page, 'Home');
-      await L.click(page, 'cmd-font-plus');
+      await L.click(page, 'cmd-increase-font-size');
       const c = await L.cell(page, 'A1');
       L.assert(c.style && c.style.font_size === 12, `font_size 12 in the engine (${c.style && c.style.font_size})`);
     },
   },
   {
-    meta: { key: 'Home:cmd-font-minus', verdict: 'proved', effect: 'font-plus then font-minus — cell A1 style.font_size is back to 11 pt in the engine' },
+    meta: { key: 'Home:cmd-decrease-font-size', verdict: 'proved', effect: 'increase then decrease — cell A1 style.font_size is back to 11 pt in the engine' },
     probe: async (page) => {
       await L.reset(page);
       await L.setup(page, 'set A1 v');
       await L.tab(page, 'Home');
-      await L.click(page, 'cmd-font-plus'); // deterministic anchor: blank default → 12
-      await L.click(page, 'cmd-font-minus');
+      await L.click(page, 'cmd-increase-font-size'); // deterministic anchor: blank default → 12
+      await L.click(page, 'cmd-decrease-font-size');
       const c = await L.cell(page, 'A1');
       L.assert(c.style && c.style.font_size === 11, `font_size 11 in the engine (${c.style && c.style.font_size})`);
     },
@@ -393,35 +400,24 @@ const CONTROLS = [
   align('Home:cmd-align-left', 'cmd-align-left', 'left'),
   align('Home:cmd-align-center', 'cmd-align-center', 'center'),
   align('Home:cmd-align-right', 'cmd-align-right', 'right'),
-  numberFormat('Home:cmd-percent', 'cmd-percent', '0.00%',
+  numberFormat('Home:cmd-percent-format', 'cmd-percent-format', '0.00%',
     'one click — cell A1 style.number_format is 0.00% in the engine'),
-  numberFormat('Home:cmd-decimal-plus', 'cmd-decimal-plus', '#,##0.0',
-    'one click on the blank default — cell A1 style.number_format is #,##0.0 in the engine'),
+  numberFormat('Home:cmd-decimal-format', 'cmd-decimal-format', '#,##0.00',
+    'one click on the blank default — cell A1 style.number_format is #,##0.00 in the engine (the spec\u2019s one decimal command; the retired increase/decrease-decimal stepper pair it replaces is recorded honestly below)'),
   {
-    meta: { key: 'Home:cmd-decimal-minus', verdict: 'proved', effect: 'decimal-plus then decimal-minus — cell A1 style.number_format is #,##0 in the engine' },
+    // HONEST REFUSAL (X8-RIBBON's reshape): the pinned spec retired the clear-formatting
+    // control — there is no live control to drive, so the probe asserts the ABSENCE out
+    // of the engine (woProbe('bar') is every visible tab's live control list) instead of
+    // faking an effect.
+    meta: { key: 'Home:cmd-clear-format', verdict: 'gap',
+      effect: 'GAP: the pinned-spec reshape (spreadsheet-ribbon.ts sha256 526c2823…) retired the clear-formatting control — the probe reads woProbe("bar") and asserts no tab carries cmd-clear-format and BAR_SPEC has no clear-format row, i.e. no live command clears a cell\u2019s style; the honest answer is the named absence' },
     probe: async (page) => {
-      await L.reset(page);
-      await L.setup(page, 'set A1 5');
-      await L.tab(page, 'Home');
-      await L.click(page, 'cmd-decimal-plus'); // deterministic anchor: #,##0.0
-      await L.click(page, 'cmd-decimal-minus');
-      const c = await L.cell(page, 'A1');
-      L.assert(c.style && c.style.number_format === '#,##0', `number_format #,##0 in the engine (${c.style && c.style.number_format})`);
-    },
-  },
-  {
-    meta: { key: 'Home:cmd-clear-format', verdict: 'proved', effect: 'bold + fill via clicks, then clear-format — the cell style is back to default in the engine' },
-    probe: async (page) => {
-      await L.reset(page);
-      await L.setup(page, 'set A1 v');
-      await L.tab(page, 'Home');
-      await L.click(page, 'cmd-bold');
-      await L.choose(page, 'cmd-fill-color', '#cfe0f5');
-      const styled = await L.cell(page, 'A1');
-      L.assert(styled.style && styled.style.bold === true && styled.style.background_color === '#cfe0f5', 'the setup styles landed');
-      await L.click(page, 'cmd-clear-format');
-      const c = await L.cell(page, 'A1');
-      L.assert(!c.style || (!c.style.bold && !c.style.background_color), `the style is cleared in the engine (${JSON.stringify(c.style)})`);
+      const bar = await L.probe(page, 'bar');
+      const ids = (bar.tabs || []).flatMap((t) => (t.controls || []).map((c) => c.id));
+      L.assert(!ids.includes('cmd-clear-format'), 'the reshaped bar carries no cmd-clear-format on any tab');
+      L.assert(!(bar.spec || []).some((r) => r.id === 'clear-format'), 'the pinned BAR_SPEC carries no clear-format row');
+      L.assert((bar.spec || []).some((r) => r.id === 'cell-styles' && r.tab === 'home'),
+        'the spec\u2019s styles group is real (cell-styles at home) — the retirement is a spec decision, not a render bug');
     },
   },
 
@@ -450,40 +446,41 @@ const CONTROLS = [
         `sorted descending in the engine (${['A1', 'A2', 'A3', 'A4'].map((k) => c[k].raw).join(',')})`);
     },
   },
-  structure('Data:cmd-insert-row', 'cmd-insert-row',
+  structure('Data:cmd-insert-row', 'cmd-insert-row', 'Data',
     ['set A1 1', 'set A2 2', 'set A3 3', 'active A2'],
     'A4', '3', 'A3',
     'rows A1:A3 = 1,2,3, active A2 — one click — the old row 3 is at row 4 in the engine (a row went in)'),
-  structure('Data:cmd-delete-row', 'cmd-delete-row',
+  structure('Data:cmd-delete-row', 'cmd-delete-row', 'Data',
     ['set A1 1', 'set A2 2', 'set A3 3', 'set A4 4', 'active A3'],
     'A3', '4', 'A4',
     'rows A1:A4 = 1,2,3,4, active A3 — one click — the old row 4 is at row 3 in the engine (row 3 is gone)'),
-  structure('Data:cmd-insert-col', 'cmd-insert-col',
+  structure('Data:cmd-insert-col', 'cmd-insert-col', 'Data',
     ['set A1 1', 'set B1 2', 'set C1 3', 'active B1'],
     'D1', '3', 'C1',
     'row A1:C1 = 1,2,3, active B1 — one click — the old column C is at column D in the engine'),
-  structure('Data:cmd-delete-col', 'cmd-delete-col',
+  structure('Data:cmd-delete-col', 'cmd-delete-col', 'Data',
     ['set A1 1', 'set B1 2', 'set C1 3', 'set D1 4', 'active C1'],
     'C1', '4', 'D1',
     'row A1:D1 = 1,2,3,4, active C1 — one click — the old column D is at column C in the engine'),
-  structure('Data:cmd-insert-cells', 'cmd-insert-cells',
+  structure('Home:cmd-insert-cells', 'cmd-insert-cells', 'Home',
     ['set A1 1', 'set A2 2', 'set A3 3', 'range A2:A2'],
     'A4', '3', 'A2',
     'A1:A3 = 1,2,3, selection A2 — one click, shift down — the old A3 is at A4 and A2 is empty in the engine'),
-  structure('Data:cmd-delete-cells', 'cmd-delete-cells',
+  structure('Home:cmd-delete-cells', 'cmd-delete-cells', 'Home',
     ['set A1 1', 'set A2 2', 'set A3 3', 'range A2:A2'],
     'A2', '3', 'A3',
     'A1:A3 = 1,2,3, selection A2 — one click, shift up — the old A3 is at A2 and A3 is empty in the engine'),
-  aggregate('Data:cmd-average', 'cmd-average', 'AVERAGE',
+  aggregate('Formula:cmd-func-average', 'cmd-func-average', 'AVERAGE',
     'A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =AVERAGE(A1:A4) (stored; range-arg evaluation is not wired into this app)'),
-  aggregate('Data:cmd-count', 'cmd-count', 'COUNT',
+  aggregate('Formula:cmd-func-count', 'cmd-func-count', 'COUNT',
     'A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =COUNT(A1:A4) (stored; range-arg evaluation is not wired into this app)'),
-  aggregate('Data:cmd-min', 'cmd-min', 'MIN',
+  aggregate('Formula:cmd-func-min', 'cmd-func-min', 'MIN',
     'A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =MIN(A1:A4) (stored; range-arg evaluation is not wired into this app)'),
-  aggregate('Data:cmd-max', 'cmd-max', 'MAX',
+  aggregate('Formula:cmd-func-max', 'cmd-func-max', 'MAX',
     'A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =MAX(A1:A4) (stored; range-arg evaluation is not wired into this app)'),
 
-  // ── View: zoom steps, row height, print setup ──
+  // ── View: zoom steps + row height (the page-setup selects re-homed to the spec's
+  //    layout tab — the census's four placement findings fixed) ──
   zoomStep('View:cmd-zoom-in', 'cmd-zoom-in', 125, 'one click from 100 — the layout reports zoom 125'),
   zoomStep('View:cmd-zoom-out', 'cmd-zoom-out', 75, 'one click from 100 — the layout reports zoom 75'),
   {
@@ -497,47 +494,47 @@ const CONTROLS = [
       L.assert(s.row_heights && s.row_heights['1'] === 20, `row 1 is 20 pt in the engine (${s.row_heights && s.row_heights['1']})`);
     },
   },
-  printSet('View:cmd-margins', 'cmd-margins',
-    'one click — the engine holds the per-sheet margins model (pageSetup material)'),
+  printSet('Layout:cmd-margins', 'cmd-margins', 'wide',
+    'select value=wide — the engine holds the per-sheet margins model (pageSetup material)'),
   {
-    meta: { key: 'View:cmd-orientation', verdict: 'proved', effect: 'one click — the engine holds print.orientation landscape' },
+    meta: { key: 'Layout:cmd-orientation', verdict: 'proved', effect: 'select value=landscape — the engine holds print.orientation landscape' },
     probe: async (page) => {
       await L.reset(page);
       await L.setup(page, 'set A1 x');
-      await L.tab(page, 'View');
-      await L.click(page, 'cmd-orientation');
+      await L.tab(page, 'Layout');
+      await L.choose(page, 'cmd-orientation', 'landscape');
       const s = await L.probe(page, 'sheet');
       L.assert(!!s.print, 'the engine holds the print model');
       L.assert(/landscape/i.test(JSON.stringify(s.print.orientation || '')), `orientation is landscape (${JSON.stringify(s.print.orientation)})`);
     },
   },
-  printSet('View:cmd-page-size', 'cmd-page-size',
-    'one click — the engine holds the per-sheet paper model (pageSetup material)'),
+  printSet('Layout:cmd-size', 'cmd-size', 'a4',
+    'select value=a4 — the engine holds the per-sheet paper model (pageSetup material)'),
 
   // ── Edit: the six chart inserts (REAL session-held wo-chart models — the save leg is
   // declared deferred and the model says so), extra sparklines, arrange (no floating
   // objects) ──
-  chartInsert('Edit:cmd-chart-col', 'cmd-chart-col', 'column',
+  chartInsert('Insert:cmd-column-chart', 'cmd-column-chart', 'column',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Column chart (ChartKind "column", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  chartInsert('Edit:cmd-chart-line', 'cmd-chart-line', 'line',
+  chartInsert('Insert:cmd-line-chart', 'cmd-line-chart', 'line',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Line chart (ChartKind "line", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  chartInsert('Edit:cmd-chart-pie', 'cmd-chart-pie', 'pie',
+  chartInsert('Insert:cmd-pie-chart', 'cmd-pie-chart', 'pie',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Pie chart (ChartKind "pie", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  chartInsert('Edit:cmd-chart-bar', 'cmd-chart-bar', 'bar',
+  chartInsert('Insert:cmd-bar-chart', 'cmd-bar-chart', 'bar',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Bar chart (ChartKind "bar", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  chartInsert('Edit:cmd-chart-area', 'cmd-chart-area', 'area',
+  chartInsert('Insert:cmd-area-chart', 'cmd-area-chart', 'area',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds an Area chart (ChartKind "area", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  chartInsert('Edit:cmd-chart-scatter', 'cmd-chart-scatter', 'scatter',
+  chartInsert('Insert:cmd-scatter-chart', 'cmd-scatter-chart', 'scatter',
     'A1:B4 = Sales 2,3,4 / Costs 1,5,2 — one click — the session model holds a Scatter chart (ChartKind "scatter", wo-chart serde) anchored at A1 over A1:B4: 2 series, 6 points; session-only, the xlsx drawing leg is declared deferred (the save/reload loss is host-test-pinned)'),
-  spark('Edit:cmd-spark-col', 'cmd-spark-col', 'Column',
+  spark('Insert:cmd-column-sparkline', 'cmd-column-sparkline', 'Column',
     'A1:A3 = 1,2,3 — one click — the engine holds a Column sparkline at A1 over A1:A3'),
-  spark('Edit:cmd-spark-winloss', 'cmd-spark-winloss', 'Win/loss',
+  spark('Insert:cmd-win-loss-sparkline', 'cmd-win-loss-sparkline', 'Win/loss',
     'A1:A3 = 1,2,3 — one click — the engine holds a Win/loss sparkline at A1 over A1:A3'),
   // ── Edit: the seven arrange verbs (G-SHEET-ARRANGE, PATH A — REAL verbs over the
   // sheet's object layer). OO Calc's toolbar carries these for placed images/shapes/
   // charts; WO's sheet object layer is the session charts (the raster paints them at
   // their anchors in list order = draw order). The probes read the moved z back.
-  arrangeProbe('Edit:cmd-bring-forward', 'cmd-bring-forward', {
+  arrangeProbe('Layout:cmd-bring-forward', 'cmd-bring-forward', {
     select: 'A1',
     effect: 'A1,E1 charts, A1 selected — one click — the draw order flips to E1,A1 (z(A1) 0→1); the pixel claim behind it (the later entry paints over the earlier one, a z-move flips the overlap ink) is host-test-pinned in raster.rs',
     check: async (_page, after) => {
@@ -546,7 +543,7 @@ const CONTROLS = [
       L.assert(after.charts.find((c) => c.anchor === 'E1').z === 0, 'z(E1) reads 0');
     },
   }),
-  arrangeProbe('Edit:cmd-send-backward', 'cmd-send-backward', {
+  arrangeProbe('Layout:cmd-send-backward', 'cmd-send-backward', {
     select: 'E1',
     effect: 'A1,E1 charts, E1 selected (z1) — one click — E1 steps over A1 toward the back: draw order E1,A1 (z(E1) 1→0)',
     check: async (_page, after) => {
@@ -554,7 +551,7 @@ const CONTROLS = [
       L.assert(after.charts.find((c) => c.anchor === 'E1').z === 0, 'z(E1) reads 0');
     },
   }),
-  arrangeProbe('Edit:cmd-bring-front', 'cmd-bring-front', {
+  arrangeProbe('Layout:cmd-bring-to-front', 'cmd-bring-to-front', {
     fixture: threeCharts,
     select: 'A1',
     effect: 'A1,E1,I1 charts, A1 selected — one click — A1 jumps the whole stack to the front: draw order E1,I1,A1 (with two charts indistinguishable from one step; three pins the whole-stack semantics)',
@@ -563,7 +560,7 @@ const CONTROLS = [
       L.assert(after.charts[after.charts.length - 1].anchor === 'A1', 'A1 is the last-painted chart');
     },
   }),
-  arrangeProbe('Edit:cmd-send-back', 'cmd-send-back', {
+  arrangeProbe('Layout:cmd-send-to-back', 'cmd-send-to-back', {
     fixture: threeCharts,
     select: 'I1',
     effect: 'A1,E1,I1 charts, I1 selected — one click — I1 jumps to the back: draw order I1,A1,E1',
@@ -571,7 +568,7 @@ const CONTROLS = [
       L.assertArr(after.draw_order, ['I1', 'A1', 'E1'], 'sendToBack moved I1 to the back of three');
     },
   }),
-  arrangeProbe('Edit:cmd-align-objects', 'cmd-align-objects', {
+  arrangeProbe('Layout:cmd-align', 'cmd-align', {
     fixture: alignFixture,
     select: 'A1+E5',
     effect: 'charts at A1 and E5 (different rows), both selected — one click — both anchors land in column A (E5 folds left to A5), rows stay; a same-row pair would fold onto one anchor and the command refuses (one chart per anchor)',
@@ -580,27 +577,29 @@ const CONTROLS = [
       L.assert(st.includes('left edge — column A'), `the status names the align (${st})`);
     },
   }),
-  arrangeProbe('Edit:cmd-group', 'cmd-group', {
+  arrangeProbe('Layout:cmd-group', 'cmd-group', {
     select: 'A1+E1',
     effect: 'A1,E1 grouped into g1 (members read back through the probe), then a pie in front and ONE bring-forward click on a member moves the group as one unit: draw order I1,A1,E1 with member order preserved',
     check: async (page) => {
       const grouped = await L.probe(page, 'charts');
       L.assert(grouped.groups.length === 1 && grouped.groups[0].id === 'g1', 'group g1 exists');
       L.assertArr(grouped.groups[0].members, ['A1', 'E1'], 'g1 holds the selected pair');
-      // a pie chart in front of the group, then one member moves the whole group
+      // a pie chart in front of the group (insert tab), then one member moves the whole group (layout tab)
+      await L.tab(page, 'Insert');
       await L.setup(page, 'set I1 5', 'active I1');
-      await L.click(page, 'cmd-chart-pie');
+      await L.click(page, 'cmd-pie-chart');
+      await L.tab(page, 'Layout');
       await L.setup(page, 'chart-sel A1');
       await L.click(page, 'cmd-bring-forward');
       const moved = await L.probe(page, 'charts');
       L.assertArr(moved.draw_order, ['I1', 'A1', 'E1'], 'the group moved as one unit (member order kept)');
     },
   }),
-  arrangeProbe('Edit:cmd-ungroup', 'cmd-ungroup', {
+  arrangeProbe('Layout:cmd-ungroup', 'cmd-ungroup', {
     select: 'E1',
     prepare: async (page) => {
       await L.setup(page, 'chart-sel A1+E1');
-      await L.click(page, 'cmd-group'); // build the group the verb dissolves
+      await L.click(page, 'cmd-group'); // build the group the verb dissolves (layout tab)
     },
     effect: 'A1,E1 grouped into g1 — one ungroup click on a member dissolves g1 (the probe reads groups = []), the charts keep their anchors and their draw order',
     check: async (_page, after) => {
@@ -608,6 +607,189 @@ const CONTROLS = [
       L.assertArr(after.draw_order, ['A1', 'E1'], 'anchors and draw order survive the dissolve');
     },
   }),
+
+  // ── the reshaped bar's NEW spec controls (X8-RIBBON): home styles/cells, the insert
+  //    planes, layout/sheet-options, formula/defined-names + calculation. Every one is
+  //    driven through the REAL bus with the state it needs armed first; a plane this
+  //    app has not wired asserts its HONEST refusal (verdict "gap", reason named). ──
+
+  // format-painter: copies the ACTIVE cell's full style across the selection. The
+  // `range` setup makes the range's START the active cell, so the styled anchor A1 is
+  // armed first (a real select) and the anchored range A1:A2 keeps A1 active.
+  {
+    meta: { key: 'Home:cmd-format-painter', verdict: 'proved',
+      effect: 'A1 filled #cfe0f5 by a real select, A1:A2 anchored (the styled cell is the active anchor) — one format-painter click — A2 holds style.background_color #cfe0f5 in the engine (the anchor cell\'s full style painted across the selection)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 v');
+      await L.tab(page, 'Home');
+      await L.choose(page, 'cmd-fill-color', '#cfe0f5'); // arm the ACTIVE cell's style
+      const anchor = await L.cell(page, 'A1');
+      L.assert(anchor.style && anchor.style.background_color === '#cfe0f5', 'the anchor cell carries the style to paint');
+      await L.setup(page, 'range A1:A2'); // active stays A1 (the styled anchor), A1:A2 the target
+      await L.click(page, 'cmd-format-painter');
+      const a2 = await L.cell(page, 'A2');
+      L.assert(a2.style && a2.style.background_color === '#cfe0f5',
+        `A2 holds the painted style (${a2.style && a2.style.background_color})`);
+      const a1 = await L.cell(page, 'A1');
+      L.assert(a1.style && a1.style.background_color === '#cfe0f5', 'the anchor keeps its style');
+    },
+  },
+
+  // cell-styles: the gallery's built-in "Good" preset (green fill + bold ink) as a real SetStyle.
+  {
+    meta: { key: 'Home:cmd-cell-styles', verdict: 'proved',
+      effect: 'A1:A2 armed with values — one cell-styles click — both cells hold style.background_color #e2efda (the Good fill) and style.bold=true in the engine' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 1', 'set A2 2', 'range A1:A2');
+      await L.tab(page, 'Home');
+      await L.click(page, 'cmd-cell-styles');
+      const a1 = await L.cell(page, 'A1');
+      const a2 = await L.cell(page, 'A2');
+      L.assert(a1.style && a1.style.background_color === '#e2efda' && a1.style.bold === true,
+        `A1 carries the Good preset (${JSON.stringify(a1.style)})`);
+      L.assert(a2.style && a2.style.background_color === '#e2efda' && a2.style.bold === true,
+        `A2 carries the Good preset (${JSON.stringify(a2.style)})`);
+    },
+  },
+
+  // format-cells: the dialog's number leg — a real SetStyle to General over the selection.
+  {
+    meta: { key: 'Home:cmd-format-cells', verdict: 'proved',
+      effect: 'A1 carries 0.00% from a real percent click — one format-cells click — cell A1 style.number_format is General in the engine' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 5');
+      await L.tab(page, 'Home');
+      await L.click(page, 'cmd-percent-format'); // arm a non-default number format first
+      const armed = await L.cell(page, 'A1');
+      L.assert(armed.style && armed.style.number_format === '0.00%', 'the armed format landed');
+      await L.click(page, 'cmd-format-cells');
+      const c = await L.cell(page, 'A1');
+      L.assert(c.style && c.style.number_format === 'General', `number_format is General in the engine (${c.style && c.style.number_format})`);
+    },
+  },
+
+  // headings: the spec's layout sheet-options checkbox — the frozen header band.
+  {
+    meta: { key: 'Layout:cmd-headings', verdict: 'proved',
+      effect: 'the header band starts shown — one click — layout.headings false in the render probe; a second click brings it back to true' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 x');
+      await L.tab(page, 'Layout');
+      const before = await L.probe(page, 'layout');
+      L.assert(before.headings === true, `the header band starts shown (${before.headings})`);
+      await L.click(page, 'cmd-headings');
+      const off = await L.probe(page, 'layout');
+      L.assert(off.headings === false, `headings off in the layout probe (${off.headings})`);
+      await L.click(page, 'cmd-headings');
+      const on = await L.probe(page, 'layout');
+      L.assert(on.headings === true, `the second click shows the band again (${on.headings})`);
+    },
+  },
+
+  // formula tab: the function library's Σ Sum (a REAL aggregate write, like its siblings).
+  aggregate('Formula:cmd-func-sum', 'cmd-func-sum', 'SUM',
+    'A2:A4 = 2,3,4 with A1:A4 anchored — one click — A1 holds =SUM(A1:A4) (stored; range-arg evaluation is not wired into this app)'),
+
+  // defined names: create-from-selection is a REAL engine write; name-manager reports
+  // the workbook's REAL list (its effect read back against woProbe('model')).
+  {
+    meta: { key: 'Formula:cmd-create-from-selection', verdict: 'proved',
+      effect: 'A1:A2 anchored — one click — the engine holds a defined name whose refs are Sheet1!A1:A2 (the selected range became a named range, read back through woProbe("model").defined_names)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 1', 'set A2 2', 'range A1:A2');
+      await L.tab(page, 'Formula');
+      const before = await L.probe(page, 'model');
+      L.assert((before.defined_names || []).length === 0, 'the workbook starts with no defined names');
+      await L.click(page, 'cmd-create-from-selection');
+      const m = await L.probe(page, 'model');
+      const names = m.defined_names || [];
+      L.assert(names.length === 1, `the engine holds exactly one defined name (${names.length})`);
+      L.assert(names[0] && names[0].refs === 'Sheet1!A1:A2', `the named range covers Sheet1!A1:A2 (${names[0] && names[0].refs})`);
+      L.assert(!!names[0].name, `the name is derived from the selection (${names[0].name})`);
+    },
+  },
+  {
+    meta: { key: 'Formula:cmd-name-manager', verdict: 'proved',
+      effect: 'a real create-from-selection click first, then one name-manager click — the report names exactly the defined name the engine holds (woProbe("model").defined_names), i.e. the control reports the workbook\'s REAL list, not a canned string' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 1', 'set A2 2', 'range A1:A2');
+      await L.tab(page, 'Formula');
+      await L.click(page, 'cmd-create-from-selection'); // arm a real name through the app's own path
+      const m = await L.probe(page, 'model');
+      L.assert((m.defined_names || []).length === 1, 'the armed defined name is in the engine');
+      const st = await L.click(page, 'cmd-name-manager');
+      const held = (m.defined_names || [])[0];
+      L.assert((st || '').includes('1 defined name'), `the report counts the engine's list (${String(st || '').slice(0, 80)})`);
+      L.assert((st || '').includes(held.name), 'the report names the engine\'s own defined name');
+    },
+  },
+
+  // calculation mode: REAL workbook state (wo-sheet CalcMode), read off the model probe.
+  {
+    meta: { key: 'Formula:cmd-calculate-manual', verdict: 'proved',
+      effect: 'the workbook starts Automatic — one click — woProbe("model").calc_mode is Manual in the engine' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Formula');
+      const before = await L.probe(page, 'model');
+      L.assert(before.calc_mode === 'Automatic', `the workbook starts Automatic (${before.calc_mode})`);
+      await L.click(page, 'cmd-calculate-manual');
+      const after = await L.probe(page, 'model');
+      L.assert(after.calc_mode === 'Manual', `calc_mode is Manual in the engine (${after.calc_mode})`);
+    },
+  },
+  {
+    meta: { key: 'Formula:cmd-calculate-automatic', verdict: 'proved',
+      effect: 'a real calc-manual click first (calc_mode Manual in the engine) — one calc-automatic click — calc_mode is back to Automatic' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Formula');
+      await L.click(page, 'cmd-calculate-manual'); // arm the non-default through the app's own path
+      const armed = await L.probe(page, 'model');
+      L.assert(armed.calc_mode === 'Manual', `the armed mode is Manual (${armed.calc_mode})`);
+      await L.click(page, 'cmd-calculate-automatic');
+      const after = await L.probe(page, 'model');
+      L.assert(after.calc_mode === 'Automatic', `calc_mode is Automatic in the engine (${after.calc_mode})`);
+    },
+  },
+
+  // ── the insert planes + formula auditing: HONEST GAPS. The controls render at their
+  //    spec tabs per the ribbon contract; the app's bus owns the commands and refuses
+  //    them by name ("not wired yet — <plane> is an unwired plane in this app"). The
+  //    probe drives the REAL control over a real data block, asserts the refusal names
+  //    the plane, and asserts the engine is untouched (revision unchanged). ──
+  ...[
+    ['Insert:cmd-insert-table', 'cmd-insert-table', 'Insert', 'the worksheet-table object layer (the wo-sheet model has no table object yet)'],
+    ['Insert:cmd-insert-picture', 'cmd-insert-picture', 'Insert', 'the picture object layer (no image drawing part in this app\'s save leg)'],
+    ['Insert:cmd-online-pictures', 'cmd-online-pictures', 'Insert', 'the online-pictures service (a stock-image provider this local boot has none of)'],
+    ['Insert:cmd-insert-shape', 'cmd-insert-shape', 'Insert', 'the shape object layer (no vector shapes over the grid yet)'],
+    ['Insert:cmd-insert-link', 'cmd-insert-link', 'Insert', 'the hyperlink layer (wo-sheet cells carry no link field yet)'],
+    ['Insert:cmd-insert-header', 'cmd-insert-header', 'Insert', 'the page header (print header text is a SheetPrint field this dialog-plane writes elsewhere)'],
+    ['Insert:cmd-insert-footer', 'cmd-insert-footer', 'Insert', 'the page footer (print footer text is a SheetPrint field this dialog-plane writes elsewhere)'],
+    ['Insert:cmd-insert-icons', 'cmd-insert-icons', 'Insert', 'the icon library (a stock-icon picker this local boot has none of)'],
+    ['Formula:cmd-trace-precedents', 'cmd-trace-precedents', 'Formula', 'the trace-arrow overlay (precedent/dependent visualization over the grid)'],
+    ['Formula:cmd-trace-dependents', 'cmd-trace-dependents', 'Formula', 'the trace-arrow overlay (precedent/dependent visualization over the grid)'],
+  ].map(([key, id, tab, plane]) => ({
+    meta: { key, verdict: 'gap',
+      effect: `GAP: not wired yet — ${plane}. The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)` },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 1', 'set A2 2', 'set B1 3', 'set B2 4', 'range A1:B2');
+      await L.tab(page, tab);
+      const before = await L.probe(page, 'model');
+      const st = await L.click(page, id);
+      L.assert((st || '').includes('not wired yet'), `the honest refusal names the unwired plane (${String(st || '').slice(0, 90)})`);
+      L.assert((st || '').includes('unwired plane'), `the refusal carries its named reason (${String(st || '').slice(0, 90)})`);
+      const after = await L.probe(page, 'model');
+      L.assert(after.revision === before.revision, `the engine is untouched by the refused command (revision ${before.revision} -> ${after.revision})`);
+    },
+  })),
 ];
 
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
@@ -654,17 +836,21 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
 
   if (!want) {
     L.writeResults(
-      'sheet-leptos EFFECT results — one probe per command-bar control. Each probe sets the ' +
-      'state the control needs through window.woSetup (the app\'s own op path), drives the ' +
-      'control through the REAL bus (a click / selectOption), and reads the RESULT out of the ' +
-      'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts). ' +
+      'sheet-leptos EFFECT results — one probe per command-bar control of the reshaped bar\'s ' +
+      'FULL command set (X8-RIBBON\'s pinned 78-control spec plus the survivor tabs). Each probe ' +
+      'sets the state the control needs through window.woSetup (the app\'s own op path), drives ' +
+      'the control through the REAL bus (a click / selectOption), and reads the RESULT out of the ' +
+      'engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts / bar). ' +
       'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
       'effect does not exist in this app and the probe asserts the honest refusal instead ' +
       '(the six chart inserts are real session-held ' +
       'wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is ' +
       'host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the ' +
       'sheet\'s chart-object layer (draw order = list order, read back through woProbe("charts")); ' +
-      'save/pdf need the docserver). ' +
+      'save/pdf need the docserver; the ten insert-plane/trace-arrow commands are UNWIRED — the ' +
+      'bus refuses them by name and the probes assert that refusal over a real data block with ' +
+      'the revision unchanged; Home:cmd-clear-format is the control the pinned-spec reshape ' +
+      'RETIRED — its honest record is the asserted absence in woProbe("bar") and BAR_SPEC). ' +
       'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
       'through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app ' +
       'serialises the workbook to ODS (wo-sheet\'s own writer) and sends source_format=ods (xlsx→pdf ' +

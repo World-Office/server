@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Data:cmd-filter', verdict: 'proved', effect: 'header + 2 data rows — one click puts autofilter range A1:B3 in the engine, a second click removes it' };
+module.exports.meta = { key: 'Home:cmd-filter', verdict: 'proved', effect: 'header + 2 data rows — one click puts autofilter range A1:B3 in the engine, a second click removes it' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 Item', 'set B1 Qty', 'set A2 pads', 'set B2 1', 'set A3 pens', 'set B3 2');
-  await L.tab(page, 'Data');
+  await L.tab(page, 'Home');
   await L.click(page, 'cmd-filter');
   const on = await L.probe(page, 'sheet');
   L.assert(on.autofilter && on.autofilter.range === 'A1:B3', `autofilter range in the engine (${on.autofilter && on.autofilter.range})`);

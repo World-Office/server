@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Edit:cmd-find', verdict: 'proved', effect: 'A1=zz, C9=zz, active C9 — one click — the engine reports A1 active (the first match)' };
+module.exports.meta = { key: 'Home:cmd-find', verdict: 'proved', effect: 'A1=zz, C9=zz, active C9 — one click — the engine reports A1 active (the first match)' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 zz', 'set C9 zz', 'active C9');
-  await L.tab(page, 'Edit');
+  await L.tab(page, 'Home');
   const sel = await L.probe(page, 'selected');
   L.assert(sel.active === 'C9', `the probe starts away from the first match (${sel.active})`);
   await L.click(page, 'cmd-find');

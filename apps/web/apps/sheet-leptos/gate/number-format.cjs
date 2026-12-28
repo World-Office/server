@@ -6,12 +6,12 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Home:cmd-currency', verdict: 'proved', effect: 'A1=5 — one click — cell A1 style.number_format is $#,##0.00 in the engine' };
+module.exports.meta = { key: 'Home:cmd-currency-format', verdict: 'proved', effect: 'A1=5 — one click — cell A1 style.number_format is $#,##0.00 in the engine' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 5');
   await L.tab(page, 'Home');
-  await L.click(page, 'cmd-currency');
+  await L.click(page, 'cmd-currency-format');
   const c = await L.cell(page, 'A1');
   L.assert(c.style && c.style.number_format === '$#,##0.00', `the format code is in the engine (${c.style && c.style.number_format})`);
 };

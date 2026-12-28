@@ -6,12 +6,12 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Home:cmd-cond-format', verdict: 'proved', effect: 'block 1,2,3,10 — after one click cell A4 (above the 4-average) carries background #e2efda in the engine, A1 carries none' };
+module.exports.meta = { key: 'Home:cmd-conditional-formatting', verdict: 'proved', effect: 'block 1,2,3,10 — after one click cell A4 (above the 4-average) carries background #e2efda in the engine, A1 carries none' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 1', 'set A2 2', 'set A3 3', 'set A4 10', 'range A1:A4');
   await L.tab(page, 'Home');
-  await L.click(page, 'cmd-cond-format');
+  await L.click(page, 'cmd-conditional-formatting');
   const hot = await L.cell(page, 'A4');
   L.assert(hot.style && hot.style.background_color === '#e2efda', `the above-average cell carries the accent fill (${hot.style && hot.style.background_color})`);
   const cold = await L.cell(page, 'A1');

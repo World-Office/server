@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Data:cmd-func-if', verdict: 'proved', effect: 'B2=12 — host filled B2>10,1,0 and confirmed — cell A1 holds formula IF(B2>10,1,0), evaluated to 1' };
+module.exports.meta = { key: 'Formula:cmd-func-if', verdict: 'proved', effect: 'B2=12 — host filled B2>10,1,0 and confirmed — cell A1 holds formula IF(B2>10,1,0), evaluated to 1' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set B2 12');
-  await L.tab(page, 'Data');
+  await L.tab(page, 'Formula');
   await L.click(page, 'cmd-func-if');
   await L.fillFuncPanel(page, ['B2>10', '1', '0']);
   const c = await L.cell(page, 'A1');
