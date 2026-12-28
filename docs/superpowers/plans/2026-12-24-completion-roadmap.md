@@ -644,12 +644,48 @@ with the 540-commit gap quoted; `Cargo.toml` version and the CHANGELOG agree;
 `git tag -l` no longer claims a v1.0.0 that does not exist. Zero invented
 release notes.
 
-## X23 wo-dep-advisories — close the 5 vulnerabilities (server, the real work)
+## X23 wo-dep-advisories — contain the 5 vulnerabilities (server, the real work)
 
-Bump or replace each affected dependency so `cargo audit` reports **0
-vulnerabilities**; for each of the 9 `unmaintained` warnings, either bump to a
-maintained release or record an ALLOW with a one-line reason (the audit's
-`allowed warnings` mechanism is the honest home for "no fix exists yet").
+**MEASURED 2026-12-28 — the floor is CONTAINMENT, not elimination.**
+`cargo audit --json` says every one of the five advisories has
+**`NO FIX YET`** (no patched release exists upstream):
+
+| crate | version | advisory | upstream fix |
+|---|---|---|---|
+| curve25519-dalek | 5.0.0 | RUSTSEC-2026-0620 (AVX-512 scalar-mul bug) | **none available** |
+| serde_json | 1.0.149 | RUSTSEC-2026-0650 / 0659 / 0649 | **none available** |
+| url | 2.5.8 | RUSTSEC-2026-0592 (nested `blob:` stack overflow) | **none available** |
+
+So "bump until 0 vulnerabilities" is an IMPOSSIBLE floor, and a campaign that
+promised it would either fail forever or fake it. The honest goal, and the
+reachability measurement that makes it concrete:
+
+- `curve25519-dalek` reaches ONLY through `ed25519-dalek -> openidconnect ->
+  identity-service` (the optional `oidc` feature) — a SERVER-only path, absent
+  from the wasm bundle.
+- `url` reaches only `identity-service` (and its `ldap3`/`oauth2` deps) — again
+  server-only.
+- `serde_json` is workspace-wide (12+ crates) and IS in the wasm bundle, where a
+  stack overflow on untrusted input actually bites a browser.
+
+THE WORK, in that order of value: (1) prove reachability per advisory (the
+`cargo tree -i` evidence above is the starting point, extended to the core and
+wasm workspaces); (2) for each advisory that IS reachable in the shipped wasm
+bundle, contain it — bound the untrusted-input path (depth/size limits before
+the parser), or pin/vendor a safe fork where one exists; (3) for the server-only
+ones, record the exposure with its reverse-dependency evidence and the
+`cargo-audit` allow entry carrying the RUSTSEC ID + the reason + the reachability
+proof (the audit's own `allowed warnings` mechanism is the honest home for "no
+upstream fix exists"); (4) the 10 `unmaintained`/`yanked` warnings get the same
+treatment — allow-with-reason or bump.
+
+Floor: **every one of the 5 advisories is dispositioned** — contained in code
+(with a test proving the bound) or allowed WITH its RUSTSEC ID, reason and
+reachability evidence — and `cargo audit` exits clean under that disposition;
+`cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets --
+-D warnings` = 0 errors (CI green, as of a213e8149); all workspace lib tests
+pass; the wasm bundle still builds. An advisory left genuinely open is a
+recorded FINDING in the CHANGELOG and X15's verdict — never a silent ignore.
 
 The work is dependency surgery on a 324k-LOC tree: `serde_json` (3 advisories)
 and `url` are transitive-heavy; `curve25519-dalek` reaches through the crypto
