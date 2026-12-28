@@ -472,3 +472,100 @@ No open choices remain in this plan: X16's dead-code method is pinned (below),
 X17's floors are the measurements minus margin, X18's dispositions are the
 output of X16's list. A campaign that finds its floor unsatisfiable records a
 FINDING (the audit's rule) — it does not skip, loosen, or re-tier.
+
+---
+
+# The residual track — what the measures found and no campaign covered (X19–X21)
+
+Added 2026-12-28 after the review track was planned. Every candidate below was
+MEASURED first; anything that turned out not to be a real gap was dropped (and
+the drop is recorded — that is the point of measuring before queueing).
+
+## Candidate review — what was checked and REJECTED (so nobody re-proposes it)
+
+| candidate | verdict | the measurement that settled it |
+|---|---|---|
+| remove the retired React apps from the tree | **REJECTED — nothing to remove** | `git ls-files apps/web/apps/*-react` = **0 files**; AGENTS.md:5 records the removal 2026-11-27. The 68 MB `documenteditor-react` dir on disk is UNTRACKED build residue, not repo content — a `git clean` question, not a campaign |
+| CI is red / lint debt | **REJECTED — already paid, by hand, today** | the fmt+clippy debt is fixed (commits d259c1f39, 16fad113d, 7403faa62); CI run 52382879184 = **success, all 9 jobs**. What remains is the GATE GAP, which X21 below owns |
+| wasm-opt the bundle | **REJECTED** | measured: `-Oz` 98.1% (1.9%), `-O2` 100.1% (grew). The bundle is already trunk-release tuned |
+| runtime CompressionLayer | **REJECTED** | measured 1635 ms vs raw 648 ms — a 2.5x REGRESSION. Precompressed only (X17 owns it) |
+| close the 4 named parity gaps as one campaign | **DEFERRED to the owner** | the gaps are `insertTable` (sheet), `formatPainter` + `insertIcons` (presentation), `toggleEditorMode` (visio — the port has no flowchart engine). Each needs a PRODUCT decision (build the object model? port the paint? build a flowchart engine?), not a coding task. Queueing them would buy fake progress |
+| staging deploy proof | **NOT QUEUEABLE from here** | the staging host is unreachable from this machine (`curl` → 000); prod IS reachable and verified serving the leptos bundle (`/word/` returns `_bg.wasm` + ribbon markers). A campaign cannot prove an unreachable surface — it would have to fake the artifact |
+
+## X19 wo-brotli-serve — finish the compression win (server, small)
+
+X17 ships gzip (measured 38.5% of raw). **brotli is measured and better:
+2,211,570 B = 27.1% of raw — 29.7% fewer bytes than gzip**, at the cost of a
+**19 s encode** (vs gzip's ~1 s), so it belongs in the BUILD step and the
+server's content negotiation, never in a request path.
+
+The work: the build emits `.wasm.br` beside `.wasm.gz`; `wo-docserver` negotiates
+`br` > `gzip` > identity on `Accept-Encoding`, sets `Content-Encoding` + `Vary:
+Accept-Encoding`, and falls back correctly. Keep X17's floors and add br's.
+
+Floor: a brotli-offering client receives br at **<= 30% of raw** (measured
+27.1%); a gzip-only client still gets gz (<= 45%); an identity client gets
+byte-identical raw; the house boot check stays **<= 450 ms median**; CI stays
+green (fmt + `clippy -D warnings`); the six-editor parity TOTAL gaps stay <= 4.
+
+## X20 wo-cold-cache-paint — the number nobody has measured (server+harness)
+
+X17's 246 ms baseline was measured with a **warm browser profile**. The number
+that decides a real user's first impression is the **cold** one: no HTTP cache,
+no compiled-wasm cache, first navigation. That has never been measured here.
+
+The work: a cold-cache first-paint harness — a fresh Playwright context per run
+(`browser.newContext()` with an empty storage state, `--disable-http-cache`,
+response interception asserting zero cache hits), 5 runs, median AND p90, for
+each of raw / gz / br. Then a **budget**: a committed
+`census/ledger/bundle-budget.json` carrying the byte sizes (raw, gz, br) and the
+three boot timings per app, so any future change that regresses the bundle is
+caught by a number instead of a complaint.
+
+Floor: cold-cache medians recorded for all three encodings on the word app (and
+at least one non-word app to prove the harness generalises); the budget file
+committed; the harness re-runs green. If cold-vs-warm turns out to be within
+noise, that IS the finding — recorded with the numbers.
+
+## X21 wo-ci-gate — close the gate gap that let CI rot (harness, small)
+
+The root cause of a red CI for a whole completion block: **no af gate ran
+`cargo fmt --check` or `clippy -D warnings`**. Every gate ran `cargo test
+--lib`, which passes on unformatted, lint-broken code. It cost a human an
+afternoon and a false green badge.
+
+The work: a shared house gate script (`census/ledger/ci-gate.sh`, or the
+parity-common convention) running `cargo fmt --all --check` + `cargo clippy
+--workspace --all-targets -- -D warnings` (CI-EXACT, with `-D warnings` — the
+local toolchain is OLDER than CI's, so a locally-clean clippy does NOT prove
+CI-clean: `clippy::get_first` fired only in CI) + `gh run list --workflow
+ci.yml --limit 1` conclusion == success. Wire it into the census so X15-style
+audits and every future campaign can call it, and document it in GATES.md with
+the red-CI incident as the reason.
+
+Floor: the script exists, runs green on merged HEAD, and FAILS on a deliberately
+unformatted temp file (a gate that cannot fail is not a gate); GATES.md names
+the incident.
+
+## The execution order (dependency-true)
+
+```
+X17 review-tune ─→ X19 brotli-serve ─→ X20 cold-cache-paint ─┐
+                                                             ├─→ X15 v1-readiness (LAST)
+X21 ci-gate (independent, can run any time) ─────────────────┘
+```
+
+X19 follows X17 (it extends X17's compression work). X20 follows X19 (it
+measures what X19 ships, cold). X21 is independent — it guards CI, it does not
+touch the bundle — and SHOULD run early so every later campaign inherits the
+gate. X15 stays last: it re-emits the audit, so it must see every track.
+
+## What is deliberately NOT queued (and why — the honest list)
+
+- **the 4 named parity gaps** — product decisions, not code tasks (above).
+- **staging proof** — the surface is unreachable from here; faking it is worse
+  than leaving it named.
+- **the 68 MB untracked React residue** — `git clean`, not a campaign.
+- **more campaigns for their own sake** — the roadmap's value is that every
+  queue entry has a measured floor. When the measures run out, the queue should
+  be EMPTY and the verdict should say so.
