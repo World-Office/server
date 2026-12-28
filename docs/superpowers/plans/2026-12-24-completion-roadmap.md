@@ -269,3 +269,121 @@ X12 and X13 are file-adjacent in the server repo but touch different surfaces
 concurrently; X14 is harness-only and can run in parallel with both. X15 is
 strictly last and serial (it re-emits everything). The ledger-writing
 serialization rule still applies to X15.
+
+---
+
+# The review track — code review, optimization and tuning (X16–X18)
+
+Added 2026-12-28 on the measured state of merged HEAD (server main, harness
+main). Every number below was measured 2026-12-28 — read the commands, don't
+take the prose on faith. The audit's rule stands: **measure, then claim**; a
+"win" that the artifacts do not show is a finding, not a result.
+
+## The measured base (what a review actually finds)
+
+| axis | measured | command |
+|---|---|---|
+| scale | 39 core crates + 6 wasm apps, **323,646 tracked Rust LOC** | `git ls-files '*.rs' \| xargs wc -l` |
+| tests | **2,831** `#[test]`/`#[tokio::test]` in core crates | `grep -rn '#\[test\]\|#\[tokio::test\]' core/crates/*/src/*.rs \| wc -l` |
+| debt markers | **3** TODO/FIXME/todo!/unimplemented! in the whole tree | `git ls-files '*.rs' \| xargs grep -c ...` |
+| clippy | **33** warnings across `--workspace --all-targets` — 13 of them **unused dependencies** (10 + 3 workspace), the rest redundant_closure / unnecessary_map_or / question_mark / needless_question_mark / trailing semicolon | `cargo clippy --workspace --all-targets` |
+| release profile | already tuned: `opt-level=3, lto="thin", codegen-units=1, strip=true` | `Cargo.toml [profile.release]` |
+| benchmarks | **ONE** in the tree (`services/coauthoring-service/benches/crdt_bench.rs`); no criterion anywhere | `find . -type d -name benches` |
+| word wasm bundle | **8,168,268 B** raw; sheet 2,371,589 B | `ls -la apps/web/apps/*/dist/*_bg.wasm` |
+| **wasm-opt** | **NOT a win** — binaryen 120 on the shipped bundle: `-O2` **100.1%** (grew), `-O3` 100.3%, `-Os` 100.0%, `-Oz` **98.1%** | `wasm-opt dist/*_bg.wasm -Oz -o out && stat` |
+| **compression** | **gzip -9 = 3,147,456 B = 38.5% of raw (61.5% saved)** on the same bundle | `gzip -9 -c ... \| wc -c` |
+| **the serving gap** | `tower-http = { features = ["fs"] }` — **no `compression` feature, no `CompressionLayer` anywhere**; the 8 MB wasm ships **uncompressed** | `grep tower-http core/crates/wo-docserver/Cargo.toml` |
+
+**The review's headline, from measurement:** the folklore "run wasm-opt for a
+30% win" is FALSE for this tree — the bundle is already trunk-release
+optimized, and wasm-opt's best level (`-Oz`) buys **1.9%** while risking
+semantic drift in a 324k-LOC codebase. The real, measured, zero-risk win is
+**transport compression: 61.5% off the wire** for an 8 MB first paint, and the
+server does not do it. Tune where the measurement points.
+
+## X16 wo-review-audit — the review itself (harness-only, first)
+
+A **measurement campaign**: a comprehensive review artifact, not a refactor.
+Produce `census/ledger/review-audit-results.json` + a human-readable
+`census/ledger/REVIEW.md`, every figure emitted from a command:
+
+- **dead code** — every `pub fn` with zero callers in the workspace (use
+  `cargo +nightly udeps`-class analysis or the existing cgc/dead-code tooling;
+  name each one with its crate), the 13 unused deps clippy already names, and
+  any crate in the 39 not reachable from a wasm app or a service binary.
+- **clippy debt** — the 33 warnings triaged: FIX (mechanical, safe), ACCEPT
+  (a deliberate pattern), or DEFER (needs care). Counted, not hand-waved.
+- **complexity hot spots** — the largest functions/files by LOC with a named
+  reason (parser tables are legitimately big; a 900-line fn is not).
+- **test-health** — the 2,831 tests: how many are the 28 core-crate libs vs
+  services vs apps; which crates have ZERO tests (named); the roundtrip/parity
+  coverage map.
+- **the perf surface, MEASURED** — baseline numbers X17 must beat: word first
+  paint (the 8,168,268 B bundle, uncompressed), the wasm-opt level sweep
+  (already run above, quoted), and ONE new benchmark of a real hot path
+  (`wo-editor-shell::canvas::paint` — the per-frame paint) so X17's tuning has
+  a baseline to tune against. This is the tree's SECOND bench and its first
+  for the render path.
+
+Floor: the artifact emits, every number carries its command, REVIEW.md states
+the dead-code list by name, and a `paint` benchmark exists and runs. Zero
+invented numbers, zero code changed (a review does not refactor).
+
+## X17 wo-review-tune — the tuning, gated on the measurement (server)
+
+Only what X16's numbers justify, each with a before/after in the artifact:
+
+1. **Transport compression (the measured 61.5%)** — `tower-http` gains the
+   `compression` feature; a `CompressionLayer` (gzip + br, `preset_compressed`
+   for the immutable hashed bundles) wraps the editor-bundle and ServeDir
+   routes in `wo-docserver`. The 8 MB wasm must serve as ~3.1 MB gzip (or
+   better with brotli) to a browser that offers it, and byte-identical to a
+   client that does not. `Content-Encoding` + `Vary: Accept-Encoding` + the
+   existing cache-aware headers (`editor_serve.rs`) must stay coherent.
+2. **The 13 unused dependencies** — removed from the manifests clippy named,
+   `cargo build --workspace` green after each removal group.
+3. **The mechanical clippy fixes** — the safe lint class only
+   (redundant_closure, unnecessary_map_or, question_mark, trailing semicolon).
+   Every fix keeps its tests green; the ACCEPT/DEFER triage from X16 is
+   recorded, not silently "fixed".
+4. **`wo-editor-shell::canvas::paint`** — profile it against X16's bench; tune
+   only what the profile shows (allocations per frame, redundant passes).
+   **No wasm-opt in the pipeline** — the measurement says it buys 1.9% and
+   risks drift; if X17 disagrees it must re-run the sweep and quote it.
+
+Floor: the served bundle is **<= 45% of the raw size** over gzip (measured
+38.5% — the floor is the measurement minus margin, not a hope); a real browser
+request returns the wasm compressed and a non-offering client gets raw bytes;
+`cargo clippy --workspace --all-targets` warning count **<= 20** (from 33);
+all 2,831 tests still pass; the `paint` bench does not regress (it may improve);
+the six-editor parity sweep stays at TOTAL gaps <= 4 (X11's number — tuning may
+not cost a single parity gap).
+
+## X18 wo-review-ledger — the review lands (harness-only, last)
+
+Record the outcome honestly: the dead-code list (removed vs accepted vs
+deferred, by name), the clippy delta (33 -> N, each remaining warning with its
+reason), the measured before/after for compression and paint, and the v1.0.0
+note — what this track changed and what it deliberately did NOT (wasm-opt,
+hand-refactors, "for later" abstractions). Regenerate the ledger + GATES; the
+invariants hold (544 rows, L1 0, totals == scan).
+
+Floor: REVIEW.md + review-audit-results.json committed and regenerated from
+the post-tuning state; the dead-code names are each dispositioned; the clippy
+delta is quoted from a fresh run; no row re-tiered by hand.
+
+## The execution order (dependency-true)
+
+```
+X11 complete-gate (DONE) ─┬─→ X12 ribbon-height ─┐
+                          ├─→ X13 roundtrip-honest ├─→ X15 v1-readiness
+                          ├─→ X14 depth-walkers ──┘
+                          └─→ X16 review-audit ─→ X17 review-tune ─→ X18 review-ledger ─┐
+                                                                                         │
+X15 v1-readiness ────────────────────────────────────────────────────────────────────────┴─→ v1.0.0
+```
+
+X16 is measurement-first and blocks X17 (tuning without a baseline is guesswork).
+X17 blocks X18. The review track is independent of the owner track (X12–X14)
+except for the final v1.0.0 verdict: **X15 must run last, after both tracks**,
+because it re-emits the whole audit.
