@@ -121,6 +121,11 @@ async function layout(page) {
 async function render(page) {
   return probe(page, 'render');
 }
+// The live command bar's structured truth (tabs/controls + the chrome flags the View >
+// Show checkboxes drive + the word-wrap store flag) — the X10-RIBBON probe arm.
+async function bar(page) {
+  return probe(page, 'bar');
+}
 
 // Non-white pixel count of the first page canvas — the paint truth (smoke.cjs's census).
 async function ink(page) {
@@ -307,7 +312,7 @@ async function docserverPage(browser, base) {
 
 module.exports = {
   RESULTS, assert, open, status, reset, setup, tab, click, choose,
-  probe, doc, pageArm, shape, selection, connectors, layout, render, ink,
+  probe, doc, pageArm, shape, selection, connectors, layout, render, bar, ink,
   record, runControl, solo, writeResults,
   DOCSERVER_URL, preflightDocserver, installDocserverBridge,
   docserverDoc, docserverContents, docserverConvert, docserverPage,

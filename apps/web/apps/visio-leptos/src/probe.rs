@@ -347,11 +347,16 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
             Err(e) => format!("setup — reopen failed: {e}"),
             Ok(detail) => {
                 // The view state is app-local (the doc carries none of it): restore the
-                // boot defaults so every probe starts identical.
+                // boot defaults so every probe starts identical — the chrome flags too
+                // (X10-RIBBON's View > Show checkboxes), so a chrome probe that died
+                // mid-toggle cannot hide the bar out from under the rest of the cohort.
                 ctx.zoom.set(100);
                 ctx.snap.set(false);
                 ctx.minimap.set(false);
                 ctx.dark.set(false);
+                ctx.toolbar.set(true);
+                ctx.statusbar.set(true);
+                ctx.word_wrap.set(true);
                 let _ = crate::ops::apply_dark_class(false);
                 ctx.session.clear();
                 format!("setup ok — blank diagram reopened ({detail})")
@@ -364,6 +369,9 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 ctx.snap.set(false);
                 ctx.minimap.set(false);
                 ctx.dark.set(false);
+                ctx.toolbar.set(true);
+                ctx.statusbar.set(true);
+                ctx.word_wrap.set(true);
                 let _ = crate::ops::apply_dark_class(false);
                 format!("setup ok — sample diagram reopened ({detail})")
             }

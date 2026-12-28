@@ -9,6 +9,14 @@ NAME="${1:?usage: effect-one.sh <basename-without-.cjs>}"
 E2E_NM="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 [ -f "$CRATE/gate/$NAME.cjs" ] || { echo "effect-one: no gate/$NAME.cjs"; exit 2; }
 [ -d "$E2E_NM/@playwright/test" ] || { echo "effect-one: playwright not found at $E2E_NM"; exit 2; }
+# The shared browser install fallback (gate/effect.sh's idiom): a redirected HOME (worker
+# sandboxes) misses the real user's ms-playwright cache. An explicit PLAYWRIGHT_BROWSERS_PATH wins.
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ ! -d "$HOME/.cache/ms-playwright/chromium_headless_shell-1248" ]; then
+  REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+  for c in "$REAL_HOME/.cache/ms-playwright" "/home/weiss/.cache/ms-playwright"; do
+    if [ -d "$c/chromium_headless_shell-1248" ]; then export PLAYWRIGHT_BROWSERS_PATH="$c"; break; fi
+  done
+fi
 # X-DOCSERVER plumbing: WO_DOCSERVER_URL (or DOCSERVER_URL) names the live docserver the
 # file-path controls drive when the FULL cohort runs (gate/effect.sh preflights /health).
 # The standalone controls are local-effect probes and never touch the docserver.
