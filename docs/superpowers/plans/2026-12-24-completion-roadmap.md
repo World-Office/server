@@ -286,7 +286,7 @@ take the prose on faith. The audit's rule stands: **measure, then claim**; a
 | scale | 39 core crates + 6 wasm apps, **323,646 tracked Rust LOC** | `git ls-files '*.rs' \| xargs wc -l` |
 | tests | **2,831** `#[test]`/`#[tokio::test]` in core crates | `grep -rn '#\[test\]\|#\[tokio::test\]' core/crates/*/src/*.rs \| wc -l` |
 | debt markers | **3** TODO/FIXME/todo!/unimplemented! in the whole tree | `git ls-files '*.rs' \| xargs grep -c ...` |
-| clippy | **33** warnings across `--workspace --all-targets` — 13 of them **unused dependencies** (10 + 3 workspace), the rest redundant_closure / unnecessary_map_or / question_mark / needless_question_mark / trailing semicolon | `cargo clippy --workspace --all-targets` |
+| clippy | **CLEAN under CI's `-D warnings` as of 7403faa62** — was 33 warnings. Fixed 2026-12-28: `cargo fmt --all` (242 files), `clippy --fix` (mechanical class), wo-ooxml `OpenField` private→pub(crate), 3 unused workspace deps removed (cxx/dirs/rustc-hash), `get_mut(0)`→`first_mut()`. **CI IS GREEN** (run 52382879184, all 9 jobs) — the first green since the block; before this, every commit since X8 failed the Rust Lint job while the README badge claimed green | `cargo clippy --workspace --all-targets -- -D warnings` |
 | release profile | already tuned: `opt-level=3, lto="thin", codegen-units=1, strip=true` | `Cargo.toml [profile.release]` |
 | benchmarks | **ONE** in the tree (`services/coauthoring-service/benches/crdt_bench.rs`); no criterion anywhere | `find . -type d -name benches` |
 | word wasm bundle | **8,168,268 B** raw; sheet 2,371,589 B | `ls -la apps/web/apps/*/dist/*_bg.wasm` |
@@ -397,16 +397,22 @@ Only what X16's numbers justify, each with a before/after in the artifact:
    gets byte-identical raw content.
 2. **The 13 unused dependencies** — removed from the manifests clippy named,
    `cargo build --workspace` green after each removal group.
-3. **The mechanical clippy fixes** — the safe lint class only
-   (redundant_closure, unnecessary_map_or, question_mark, trailing semicolon).
-   Every fix keeps its tests green; the ACCEPT/DEFER triage from X16 is
-   recorded, not silently "fixed".
+3. **The mechanical clippy fixes — ALREADY LANDED 2026-12-28** (fmt + the fix
+   class + OpenField + 3 unused deps + get_first; CI green at 7403faa62). X17
+   must NOT redo it: verify CI is still green at its base and record that, then
+   spend its lint budget on what REMAINS — the unused-dep notices in the
+   *service* manifests that clippy raises for non-default feature builds
+   (identity-service `openidconnect` is optional behind `oidc`, which main.rs
+   uses 31x — a FALSE positive, do NOT remove it; record that instead). The
+   ACCEPT/DEFER triage from X16 is recorded, not silently "fixed".
 4. **`wo-editor-shell::canvas::paint`** — profile it against X16's bench; tune
    only what the profile shows (allocations per frame, redundant passes).
    **No wasm-opt in the pipeline** — the measurement says it buys 1.9% and
    risks drift; if X17 disagrees it must re-run the sweep and quote it.
 
-Floor: the served bundle is **<= 45% of the raw size** over gzip (measured
+Floor: **CI green at the campaign's base** (`gh run list --workflow ci.yml`
+conclusion success — it is green as of 7403faa62, so a red base is a REGRESSION
+to record, not to inherit); the served bundle is **<= 45% of the raw size** over gzip (measured
 38.5%, 3,147,483 / 8,168,268 = 38.5% — the floor is the measurement minus
 margin, not a hope); a real browser request returns the wasm compressed and a
 non-offering client gets raw bytes; **AND the house boot check on the served
