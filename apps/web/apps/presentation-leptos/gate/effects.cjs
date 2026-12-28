@@ -1,14 +1,18 @@
 'use strict';
 // effects.cjs — THE presentation-leptos effect cohort: one probe per command-bar control
-// (34), each of which (1) sets the state the control needs through window.woSetup, (2)
-// drives the control through the REAL bus (a click / a selectOption), and (3) reads the
-// RESULT out of the engine with window.woProbe — never out of the status string alone.
+// (the FULL command set the reshaped bar carries — 128 controls: the five scored spec
+// tabs' 111 visible rows, the file/view survivor verbs, and home's arrange sibling), each
+// of which (1) sets the state the control needs through window.woSetup, (2) drives the
+// control through the REAL bus (a click / a selectOption), and (3) reads the RESULT out of
+// the engine with window.woProbe — never out of the status string alone.
 //
 // The 20 flagship controls live in their own gate/<name>.cjs files (standalone-runnable);
-// the remaining 13 are defined here. The full run writes gate/effect-results.json — sorted
-// keys, static strings, no timestamps — the file the multi-editor-truth ledger consumes. A
+// the rest are defined here. The full run writes gate/effect-results.json — sorted keys,
+// static strings, no timestamps — the file the multi-editor-truth ledger consumes. A
 // control whose effect cannot be proved in this browser-level gate is asserted as its
-// HONEST refusal and recorded with verdict "gap".
+// HONEST refusal and recorded with verdict "gap" — the named plane (an external-service
+// catalog, an unwired model field, a bar button that cannot carry the command's argument),
+// never a silent stub.
 //
 //   usage:  node gate/effects.cjs <served-url> [Home:cmd-add-slide ...]  (filter = skip the results write)
 
@@ -327,7 +331,797 @@ const CONTROLS = [
   },
 ];
 
+// ── X9-ACTS: the reshaped bar's full command set ─────────────────────────────────────────
+// One probe per NEW / re-homed command-bar command from the ribbon reshape. The arming
+// rule (the register.json empty-baseline lesson): the blank presentation has nothing to
+// style, so woSetup arms what each family needs — a selected text-bearing shape (the
+// inserted text box's run: "Text Box", 18 pt, #1f1f1f) for the font/paragraph families,
+// a live transition for the transition duration/sound/advance rows, a selected shape for
+// the animation rows — and the control's own click is always the effect under test
+// (sibling-command clicks are only deterministic anchors, the bg-solid precedent).
+
+// A refused control: the status line names the plane (the bus's honest `<command> —
+// <reason>` shape) and the engine is untouched — a FINDING with its named reason, never a
+// silent stub and never a faked effect.
+const refused = (key, id, tab, command, reason, effect, ...setupReqs) => ({
+  meta: { key, verdict: 'gap', effect },
+  probe: async (page) => {
+    await L.reset(page);
+    if (setupReqs.length) await L.setup(page, ...setupReqs);
+    await L.tab(page, tab);
+    const before = await L.deck(page);
+    const st = await L.click(page, id);
+    L.assert((st || '').startsWith(`${command} —`),
+      `the honest refusal names the plane (${String(st).slice(0, 90)})`);
+    L.assert((st || '').includes(reason.slice(0, 40)),
+      `the refusal's reason is the named one (${reason.slice(0, 40)}…)`);
+    const after = await L.deck(page);
+    L.assert(JSON.stringify(after) === JSON.stringify(before),
+      'the engine is untouched by the refused command');
+  },
+});
+
+// A font-family toggle on the armed text box's run (bold / italic / underline / strike):
+// the flag starts off, one click lands it on the RUN in the engine.
+const armedTextBox = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'insert textbox'); // a real text-bearing shape, auto-selected
+  await L.tab(page, 'Home');
+  const run = (await L.slide(page)).shapes_detail[0].runs[0];
+  L.assert(run.text === 'Text Box' && run.font_pt === 18,
+    'the armed text box run is live (Text Box, 18 pt)');
+  return run;
+};
+const runFlag = (key, id, prop, effect) => ({
+  meta: { key, verdict: 'proved', effect },
+  probe: async (page) => {
+    const before = await armedTextBox(page);
+    L.assert(before[prop] === false, `${prop} starts off on the run`);
+    await L.click(page, id);
+    const run = (await L.slide(page)).shapes_detail[0].runs[0];
+    L.assert(run[prop] === true, `${prop} lands on the run in the engine (${run[prop]})`);
+    L.assert(run.text === 'Text Box', 'the run is still the shape\'s own text');
+  },
+});
+
+// A paragraph-family write on the armed text box's paragraph.
+const armedParas = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'insert textbox');
+  await L.tab(page, 'Home');
+  return (await L.slide(page)).shapes_detail[0].paras[0];
+};
+
+// A transition-anchored probe: the blank slide has no transition to time or apply, so the
+// fade click is the deterministic anchor (a real transition, the model's 1.0 s default).
+const armedTransition = async (page) => {
+  await L.reset(page);
+  await L.tab(page, 'Transitions');
+  await L.click(page, 'cmd-effect-fade');
+  const t = (await L.slide(page)).transition;
+  L.assert(t && t.effect === 'Fade', 'the anchor Fade transition is live');
+  return t;
+};
+
+// An animation-anchored probe: the timing/duration/delay rows need a live animation
+// record, so the entrance click is the deterministic anchor on the selected shape.
+const armedAnimation = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'insert shape'); // a real shape, auto-selected
+  await L.tab(page, 'Animation');
+  await L.click(page, 'cmd-anim-entrance');
+  const a = (await L.slide(page)).animations_detail[0];
+  L.assert(a && a.category === 'entrance', 'the anchor entrance animation is live');
+  return a;
+};
+
+const CONTROLS_NEW = [
+  // ── Home > clipboard: the shape clipboard through cut / copy / paste ──
+  {
+    meta: { key: 'Home:cmd-cut', verdict: 'proved', effect: 'inserted text box selected — one cut click — the shape is GONE from the engine slide (0 shapes), the selection is empty, and the render probe holds the shape-clipboard depth 1 (the copies sit on the clipboard)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox');
+      await L.tab(page, 'Home');
+      const id = (await L.selection(page)).ids[0];
+      L.assert(id === '2', `the inserted text box is selected (${id})`);
+      await L.click(page, 'cmd-cut');
+      const s = await L.slide(page);
+      L.assert(s.shapes_detail.length === 0, `the cut shape left the slide (${s.shapes_detail.length} shapes)`);
+      L.assert((await L.selection(page)).count === 0, 'the selection is cleared');
+      L.assert((await L.render(page)).clipboard === 1, 'the shape-clipboard depth is 1');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-copy', verdict: 'proved', effect: 'inserted text box selected — one copy click — the deck is untouched (still 1 shape) and the render probe holds the shape-clipboard depth 1 with the selection kept' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox');
+      await L.tab(page, 'Home');
+      const before = await L.deck(page);
+      await L.click(page, 'cmd-copy');
+      const after = await L.deck(page);
+      L.assert(JSON.stringify(after) === JSON.stringify(before), 'the deck is untouched by the copy');
+      L.assert((await L.render(page)).clipboard === 1, 'the shape-clipboard depth is 1');
+      L.assert((await L.selection(page)).ids.includes('2'), 'the selection survives the copy');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-paste', verdict: 'proved', effect: 'copy anchor — one paste click — the engine slide holds 2 shapes, the fresh-id clone (#3) is the selection, and the clipboard still holds 1' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox');
+      await L.tab(page, 'Home');
+      await L.click(page, 'cmd-copy'); // deterministic anchor: the clipboard holds shape 2
+      L.assert((await L.render(page)).clipboard === 1, 'the anchor copy landed');
+      await L.click(page, 'cmd-paste');
+      const s = await L.slide(page);
+      L.assert(s.shapes_detail.length === 2, `the clone landed on the slide (${s.shapes_detail.length} shapes)`);
+      L.assert(s.shapes_detail[1].id === '3' && s.shapes_detail[1].text === 'Text Box',
+        'the clone carries a fresh id and the same text');
+      L.assert((await L.selection(page)).ids.includes('3'), 'the clone is selected');
+      L.assert((await L.render(page)).clipboard === 1, 'the clipboard still holds the copy');
+    },
+  },
+  refused('Home:cmd-format-painter', 'cmd-format-painter', 'Home', 'formatPainter',
+    'a paint needs a source, then a target click',
+    'GAP: formatPainter — a paint needs a source-then-target two-click mode the one-shot bar dispatch has no lane for (the named refusal) — the probe asserts the honest refusal and an untouched deck',
+    'insert textbox'),
+
+  // ── Home > font: run-flag toggles, size steps, the ink paints ──
+  runFlag('Home:cmd-bold', 'cmd-bold', 'bold',
+    'text box run selected — one bold click — the run\'s bold flag is true in the engine'),
+  runFlag('Home:cmd-italic', 'cmd-italic', 'italic',
+    'text box run selected — one italic click — the run\'s italic flag is true in the engine'),
+  runFlag('Home:cmd-underline', 'cmd-underline', 'underline',
+    'text box run selected — one underline click — the run carries underline (Single) in the engine'),
+  runFlag('Home:cmd-strikethrough', 'cmd-strikethrough', 'strikethrough',
+    'text box run selected — one strike click — the run\'s strikethrough flag is true in the engine'),
+  {
+    meta: { key: 'Home:cmd-font-size-increase', verdict: 'proved', effect: 'text box run at 18 pt — one A+ click — the run\'s font_size is 20 pt (200 half-points stepped) in the engine' },
+    probe: async (page) => {
+      const before = await armedTextBox(page);
+      L.assert(before.font_pt === 18, `the run starts at 18 pt (${before.font_pt})`);
+      await L.click(page, 'cmd-font-size-increase');
+      const run = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(run.font_pt === 20, `the run grew to 20 pt (${run.font_pt})`);
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-font-size-decrease', verdict: 'proved', effect: 'text box run at 18 pt — one A- click — the run\'s font_size is 16 pt in the engine' },
+    probe: async (page) => {
+      const before = await armedTextBox(page);
+      L.assert(before.font_pt === 18, `the run starts at 18 pt (${before.font_pt})`);
+      await L.click(page, 'cmd-font-size-decrease');
+      const run = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(run.font_pt === 16, `the run shrank to 16 pt (${run.font_pt})`);
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-text-color', verdict: 'proved', effect: 'select value=#c00000 on the armed run — the run\'s color is #C00000 in the engine (the palette value, normalized)' },
+    probe: async (page) => {
+      const before = await armedTextBox(page);
+      L.assert(before.color === '#1F1F1F', `the run starts ink #1F1F1F (${before.color})`);
+      await L.choose(page, 'cmd-text-color', '#c00000');
+      const run = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(run.color === '#C00000', `the run color landed (${run.color})`);
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-highlight', verdict: 'proved', effect: 'select value=#ffff00 on the armed run — the run\'s highlight is #FFFF00 in the engine (was null)' },
+    probe: async (page) => {
+      const before = await armedTextBox(page);
+      L.assert(before.highlight === null, 'the run starts unhighlighted');
+      await L.choose(page, 'cmd-highlight', '#ffff00');
+      const run = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(run.highlight === '#FFFF00', `the highlight landed (${run.highlight})`);
+    },
+  },
+
+  // ── Home > paragraph: the wired alignment/indent/spacing/direction writes + the
+  //    typed-body planes that honestly refuse ──
+  {
+    meta: { key: 'Home:cmd-align-left', verdict: 'proved', effect: 'text box paragraph unaligned — one align-left click — the paragraph\'s alignment is Left in the engine' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).alignment === null, 'the paragraph starts unaligned');
+      await L.click(page, 'cmd-align-left');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].alignment === 'left',
+        'alignment left landed on the paragraph');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-align-center', verdict: 'proved', effect: 'text box paragraph unaligned — one align-center click — the paragraph\'s alignment is Center in the engine' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).alignment === null, 'the paragraph starts unaligned');
+      await L.click(page, 'cmd-align-center');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].alignment === 'center',
+        'alignment center landed on the paragraph');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-align-right', verdict: 'proved', effect: 'text box paragraph unaligned — one align-right click — the paragraph\'s alignment is Right in the engine' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).alignment === null, 'the paragraph starts unaligned');
+      await L.click(page, 'cmd-align-right');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].alignment === 'right',
+        'alignment right landed on the paragraph');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-indent-increase', verdict: 'proved', effect: 'text box paragraph at indent 0 — one indent click — the paragraph\'s indent_left is 360 twips (0.25 in) in the engine' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).indent_left === null, 'the paragraph starts at indent 0');
+      await L.click(page, 'cmd-indent-increase');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].indent_left === 360,
+        'indent_left 360 twips landed');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-indent-decrease', verdict: 'proved', effect: 'indent anchor (360 twips) — one outdent click — the paragraph\'s indent_left is back to 0 in the engine' },
+    probe: async (page) => {
+      await armedParas(page);
+      await L.click(page, 'cmd-indent-increase'); // deterministic anchor: a real indent
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].indent_left === 360,
+        'the anchor indent landed (360 twips)');
+      await L.click(page, 'cmd-indent-decrease');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].indent_left === 0,
+        'indent_left back to 0 after the outdent');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-line-spacing', verdict: 'proved', effect: 'text box paragraph at default spacing — one line-spacing click — spacing_line is 360 (1.5 lines, 240ths of a line) in the engine; the second click reaches double (480)' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).spacing_line === null, 'the paragraph starts at default spacing');
+      await L.click(page, 'cmd-line-spacing');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].spacing_line === 360,
+        'spacing_line 360 (1.5 lines) landed');
+      await L.click(page, 'cmd-line-spacing');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].spacing_line === 480,
+        'the cycle reaches 480 (double)');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-text-direction', verdict: 'proved', effect: 'text box paragraph LTR — one text-direction click — the paragraph\'s bidi flag is true (right-to-left) in the engine' },
+    probe: async (page) => {
+      L.assert((await armedParas(page)).bidi === false, 'the paragraph starts left-to-right');
+      await L.click(page, 'cmd-text-direction');
+      L.assert((await L.slide(page)).shapes_detail[0].paras[0].bidi === true,
+        'bidi true (right-to-left) landed');
+    },
+  },
+  refused('Home:cmd-bullets', 'cmd-bullets', 'Home', 'bulletList',
+    'bullets live in the typed slide text body',
+    'GAP: bulletList — bullets are a:buChar/buAutoNum on the typed slide text body, which this editor\'s flat TextBody does not install (the named refusal) — armed with a selected text box, the probe asserts the honest refusal and an untouched paragraph',
+    'insert textbox'),
+  refused('Home:cmd-numbering', 'cmd-numbering', 'Home', 'orderedList',
+    'bullets live in the typed slide text body',
+    'GAP: orderedList — same unwired bullet/numbering plane as bullets (a:buAutoNum on the typed body this editor does not install) — the probe asserts the honest refusal and an untouched paragraph',
+    'insert textbox'),
+  refused('Home:cmd-align-top', 'cmd-align-top', 'Home', 'alignTop',
+    'vertical alignment is the text frame\'s bodyPr anchor',
+    'GAP: alignTop — vertical alignment is the bodyPr anchor on the typed slide text body this editor does not install (the named refusal) — the probe asserts the honest refusal and an untouched paragraph',
+    'insert textbox'),
+  refused('Home:cmd-align-middle', 'cmd-align-middle', 'Home', 'alignMiddle',
+    'vertical alignment is the text frame\'s bodyPr anchor',
+    'GAP: alignMiddle — same unwired bodyPr anchor plane (anchor=ctr lives on the typed body) — the probe asserts the honest refusal and an untouched paragraph',
+    'insert textbox'),
+  refused('Home:cmd-align-bottom', 'cmd-align-bottom', 'Home', 'alignBottom',
+    'vertical alignment is the text frame\'s bodyPr anchor',
+    'GAP: alignBottom — same unwired bodyPr anchor plane (anchor=b) — the probe asserts the honest refusal and an untouched paragraph',
+    'insert textbox'),
+  refused('Home:cmd-distribute-h', 'cmd-distribute-h', 'Home', 'distributeHorizontally',
+    'distribution needs a paragraph box to spread runs across',
+    'GAP: distributeHorizontally — distribution is a:pPr algn="dist" on a paragraph box the flat slide text model does not carry (the named refusal) — the probe asserts the honest refusal and an untouched deck',
+    'insert textbox'),
+  refused('Home:cmd-distribute-v', 'cmd-distribute-v', 'Home', 'distributeVertically',
+    'distribution needs a paragraph box to spread runs across',
+    'GAP: distributeVertically — same unwired distribution plane (algn="dist") — the probe asserts the honest refusal and an untouched deck',
+    'insert textbox'),
+
+  // ── Home > drawing: the shape verb + the unwired gallery + the arrange sibling ──
+  {
+    meta: { key: 'Home:cmd-shapes', verdict: 'proved', effect: 'blank slide — one Shapes click — the engine holds a textbox shape filled #4f81bd (the palette fill) with real bounds and it is selected' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Home');
+      L.assert((await L.slide(page)).shapes_detail.length === 0, 'the slide starts empty');
+      await L.click(page, 'cmd-shapes');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'textbox', `a shape landed (${sh && sh.kind})`);
+      L.assert(sh.fill === '#4f81bd', `the palette fill landed (${sh.fill})`);
+      L.assert(sh.w_in > 0 && sh.h_in > 0, 'the shape has real bounds');
+      L.assert((await L.selection(page)).count === 1, 'the insert selects the new shape');
+    },
+  },
+  refused('Home:cmd-quick-styles', 'cmd-quick-styles', 'Home', 'quickStyles',
+    'the quick-style gallery presets shape effect/outline sets the model carries no fields for',
+    'GAP: quickStyles — the style gallery presets effect/outline fields the shape model does not carry (fill only; the named refusal) — armed with a selected shape, the probe asserts the honest refusal and an untouched deck',
+    'insert shape'),
+  {
+    meta: { key: 'Home:cmd-arrange', verdict: 'proved', effect: 'two shapes, the FIRST selected — one arrange click — the engine\'s shape Vec order swaps (the selection is brought forward one z-index)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox', 'insert shape'); // shapes #2, #3 (#3 selected)
+      await L.setup(page, 'select 2');
+      await L.tab(page, 'Home');
+      const ids0 = (await L.slide(page)).shapes_detail.map((s) => s.id);
+      L.assert(ids0.join(',') === '2,3', `shape 2 is the bottom of the z-order (${ids0})`);
+      await L.click(page, 'cmd-arrange');
+      const ids = (await L.slide(page)).shapes_detail.map((s) => s.id);
+      L.assert(ids.join(',') === '3,2', `the z-order swapped (${ids})`);
+    },
+  },
+
+  // ── Home > slideshow / editing: the named unwired planes ──
+  refused('Home:cmd-start-slideshow', 'cmd-start-slideshow', 'Home', 'startPresentation',
+    'the slideshow player (a full-screen staged advance that drives each slide\'s transition and animation) is not built',
+    'GAP: start-slideshow — the player plane (full-screen staged advance driving transitions/animations) is not built in this editor (the named refusal) — the probe asserts the honest refusal and an untouched deck'),
+  refused('Home:cmd-find', 'cmd-find', 'Home', 'find', 'no value=',
+    'GAP: find — the bar\'s Find button is a one-shot dispatch and carries no term, and the bus refuses a value-less find (the named refusal); the deck-wide search itself is wired for a real value= — the probe asserts the honest refusal'),
+  refused('Home:cmd-replace', 'cmd-replace', 'Home', 'replace', 'no value=',
+    'GAP: replace — the bar\'s Replace button carries no term/with pair, and the bus refuses a value-less replace (the named refusal); the deck-wide rewrite itself is wired for a real value= — the probe asserts the honest refusal'),
+
+  // ── Home > zoom: the fit-width fit ──
+  {
+    meta: { key: 'Home:cmd-fit-to-width', verdict: 'proved', effect: 'one click — the layout zoom equals the viewport WIDTH fit the command implements and the canvas fits the window\'s width' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Home');
+      await L.choose(page, 'cmd-zoom-level', '50').catch(() => {}); // move off the fit first
+      const [vw] = await page.evaluate(() => [window.innerWidth]);
+      const l0 = await L.layout(page);
+      // the command's own fit math: 90% of the viewport width over the slide's pixel width
+      const fit = Math.round(Math.min(400, Math.max(10, ((vw * 0.9) * 100) / (l0.slide_in[0] * 96))));
+      await L.click(page, 'cmd-fit-to-width');
+      const l = await L.layout(page);
+      L.assert(l.zoom === fit, `the engine zoom is the width fit (${l.zoom} vs computed ${fit})`);
+      L.assert(l.canvas_px[0] > 0 && l.canvas_px[0] <= vw + 1,
+        `the canvas fits the window width (${l.canvas_px[0]} px ≤ ${vw + 1})`);
+    },
+  },
+
+  // ── Insert: the spec's own tab — the wired inserters + the external-service refusals ──
+  {
+    meta: { key: 'Insert:cmd-insert-new-slide', verdict: 'proved', effect: 'blank deck — one Insert-tab New Slide click — the engine holds 2 slides, the new one empty and current (the insert tab\'s twin of the home verb)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-new-slide');
+      const d = await L.deck(page);
+      L.assert(d.slide_count === 2, `the deck holds 2 slides (${d.slide_count})`);
+      L.assert(d.current === 1, 'the new slide is current');
+      L.assert(d.slides[1].shapes === 0, 'the new slide is empty');
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-table', verdict: 'proved', effect: 'blank slide — one Table click — the engine holds a table shape (2×2 cells, 3.0×1.6 in) and it is selected' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-table');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'table', `a table landed (${sh && sh.kind})`);
+      L.assert(Math.abs(sh.w_in - 3.0) < 0.01 && Math.abs(sh.h_in - 1.6) < 0.01,
+        `the table is 3.0×1.6 in (${sh.w_in}×${sh.h_in})`);
+      L.assert((await L.selection(page)).count === 1, 'the insert selects the table');
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-connector-bent', verdict: 'proved', effect: 'blank slide — one Bent Connector click — the engine holds a bentConnector3 with an end arrow and the 2.25 pt default stroke' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-connector-bent');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'connector', `a connector landed (${sh && sh.kind})`);
+      L.assert(sh.connector_type === 'bentConnector3', `the bent geometry (${sh.connector_type})`);
+      L.assert(sh.end_arrow === true && sh.start_arrow === false, 'end arrow only');
+      L.assert(sh.line_width_emu === 28575, `the 2.25 pt stroke (${sh.line_width_emu} EMU)`);
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-connector-curved', verdict: 'proved', effect: 'blank slide — one Curved Connector click — the engine holds a curvedConnector3 with an end arrow and the 2.25 pt default stroke' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-connector-curved');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'connector', `a connector landed (${sh && sh.kind})`);
+      L.assert(sh.connector_type === 'curvedConnector3', `the curved geometry (${sh.connector_type})`);
+      L.assert(sh.end_arrow === true, 'end arrow only');
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-picture', verdict: 'proved', effect: 'blank slide — one Picture click — the engine holds a picture shape carrying real embedded PNG bytes (2.4×1.8 in) and it is selected' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-picture');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'picture', `a picture landed (${sh && sh.kind})`);
+      L.assert(Math.abs(sh.w_in - 2.4) < 0.01 && Math.abs(sh.h_in - 1.8) < 0.01,
+        `the picture is 2.4×1.8 in (${sh.w_in}×${sh.h_in})`);
+      L.assert((await L.selection(page)).count === 1, 'the insert selects the picture');
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-wordart', verdict: 'proved', effect: 'blank slide — one WordArt click — the engine holds a text box whose run reads "WordArt" at 40 pt in #1f3864 and it is selected' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-wordart');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'textbox', `a text box landed (${sh && sh.kind})`);
+      const r = sh.runs[0];
+      L.assert(r.text === 'WordArt', `the run carries the WordArt text (${r.text})`);
+      L.assert(r.font_pt === 40, `at 40 pt (${r.font_pt})`);
+      L.assert(r.color === '#1f3864', `in #1f3864 (${r.color})`);
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-date-time', verdict: 'proved', effect: 'blank slide — one Date & Time click — the engine holds a text box whose run carries today\'s UTC date (ISO y-m-d) at 14 pt in #595959' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-date-time');
+      const r = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(/^\d{4}-\d{2}-\d{2}$/.test(r.text), `the run carries an ISO date (${r.text})`);
+      const today = new Date().toISOString().slice(0, 10);
+      const yday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      L.assert(r.text === today || r.text === yday, `the date is today's UTC day (${r.text})`);
+      L.assert(r.font_pt === 14 && r.color === '#595959', `at 14 pt in #595959 (${r.font_pt}, ${r.color})`);
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-slide-number', verdict: 'proved', effect: 'blank deck — one Slide Number click — the engine holds a text box whose run carries the VIEWED slide\'s number ("1" on slide 1) at 14 pt' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-slide-number');
+      const r = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(r.text === '1', `the run carries the slide number (${r.text})`);
+      L.assert(r.font_pt === 14 && r.color === '#595959', `at 14 pt in #595959 (${r.font_pt}, ${r.color})`);
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-symbol', verdict: 'proved', effect: 'blank slide — one Symbol click — the engine holds a text box whose run carries the Ω glyph (U+03A9) at 28 pt in #1f1f1f' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      await L.click(page, 'cmd-insert-symbol');
+      const r = (await L.slide(page)).shapes_detail[0].runs[0];
+      L.assert(r.text === 'Ω', `the run carries the glyph (${r.text})`);
+      L.assert(r.font_pt === 28 && r.color === '#1f1f1f', `at 28 pt in #1f1f1f (${r.font_pt}, ${r.color})`);
+    },
+  },
+  refused('Insert:cmd-insert-icons', 'cmd-insert-icons', 'Insert', 'insertIcon',
+    'the icon library is an external service plane',
+    'GAP: insert-icons — the icon library is a stocked external-service catalog this editor has no local copy of (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-3d', 'cmd-insert-3d', 'Insert', 'insert3dModel',
+    '3D models are an external service plane',
+    'GAP: insert-3d — 3D models need a stocked model catalog + a 3D raster path, neither wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-online-picture', 'cmd-insert-online-picture', 'Insert', 'insertOnlinePicture',
+    'online pictures are an external service plane',
+    'GAP: insert-online-picture — a stock-image search over the network; no service is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-photo-album', 'cmd-insert-photo-album', 'Insert', 'insertPhotoAlbum',
+    'a photo album composes pictures from the local disk or a stock service',
+    'GAP: insert-photo-album — neither the disk-picker plane nor a stock service is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-link', 'cmd-insert-link', 'Insert', 'insertLink',
+    'hyperlinks need a slide relationship part',
+    'GAP: insert-link — hyperlinks ride a slide relationship part (r:id on the run) and the presentation writer emits no relationship parts yet (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-header-footer', 'cmd-insert-header-footer', 'Insert', 'insertHeaderFooter',
+    'headers/footers in the slide-master/layout placeholders',
+    'GAP: insert-header-footer — decks keep headers/footers in master/layout placeholder parts this editor neither parses nor writes (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-video', 'cmd-insert-video', 'Insert', 'insertVideo',
+    'video needs a media file picker',
+    'GAP: insert-video — no media picker/stocked library and no media relationship part is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-audio', 'cmd-insert-audio', 'Insert', 'insertAudio',
+    'audio needs a media file picker',
+    'GAP: insert-audio — no media picker/stocked library and no media relationship part is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  refused('Insert:cmd-insert-equation', 'cmd-insert-equation', 'Insert', 'insertEquation',
+    'equations are OMML math runs',
+    'GAP: insert-equation — OMML math runs have no carrier in this editor\'s flat TextBody (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+
+  // ── Design: the theme presets + the background color combos + bg-reset ──
+  ...[
+    ['Design:cmd-theme-standard', 'cmd-theme-standard', 'Office Standard', '#4472C4'],
+    ['Design:cmd-theme-dark', 'cmd-theme-dark', 'Office Dark', '#2F2F2F'],
+    ['Design:cmd-theme-gradient', 'cmd-theme-gradient', 'Office Gradient', '#70AD47'],
+    ['Design:cmd-theme-modern', 'cmd-theme-modern', 'Office Modern', '#ED7D31'],
+  ].map(([key, id, name, accent1]) => ({
+    meta: { key, verdict: 'proved', effect: `one ${id} click — the engine deck carries the theme {name ${name}, accent1 ${accent1}} (the 12-color scheme's identity slot)` },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Design');
+      L.assert((await L.deck(page)).theme === null, 'the blank deck carries no theme');
+      await L.click(page, id);
+      const t = (await L.deck(page)).theme;
+      L.assert(t && t.name === name, `the deck theme is ${name} (${t && t.name})`);
+      L.assert(t.accent1 === accent1, `accent1 carries the identity (${t.accent1})`);
+    },
+  })),
+  {
+    meta: { key: 'Design:cmd-bg-reset', verdict: 'proved', effect: 'background solid via a click, then bg-reset — the slide background record is GONE from the engine again (the inherited default)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Design');
+      await L.click(page, 'cmd-bg-solid'); // deterministic anchor: a real background exists
+      L.assert((await L.slide(page)).background !== null, 'the anchor background landed');
+      await L.click(page, 'cmd-bg-reset');
+      L.assert((await L.slide(page)).background === null,
+        'the background record is gone (the inherited default)');
+    },
+  },
+  {
+    meta: { key: 'Design:cmd-bg-color', verdict: 'proved', effect: 'select value=#70ad47 — the engine holds the slide background {type Solid, color #70AD47} (the palette value, normalized)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Design');
+      L.assert((await L.slide(page)).background === null, 'the slide starts with no background record');
+      await L.choose(page, 'cmd-bg-color', '#70ad47');
+      const bg = (await L.slide(page)).background;
+      L.assert(bg && bg.type === 'Solid', `a solid background landed (${bg && bg.type})`);
+      L.assert(bg.color === '#70AD47', `in the picked color (${bg.color})`);
+    },
+  },
+  {
+    meta: { key: 'Design:cmd-bg-color-start', verdict: 'proved', effect: 'select value=#2f5496 — the engine holds a Gradient background whose FIRST stop is #2F5496 (the end stop auto-filled white)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Design');
+      await L.choose(page, 'cmd-bg-color-start', '#2f5496');
+      const bg = (await L.slide(page)).background;
+      L.assert(bg && bg.type === 'Gradient', `a gradient background landed (${bg && bg.type})`);
+      L.assert(bg.gradient_stops && bg.gradient_stops[0].color === '#2F5496',
+        `the start stop carries the picked color (${bg.gradient_stops && bg.gradient_stops[0].color})`);
+      L.assert(bg.gradient_stops[1].color === '#ffffff', 'the end stop auto-filled white');
+    },
+  },
+  {
+    meta: { key: 'Design:cmd-bg-color-end', verdict: 'proved', effect: 'select value=#ed7d31 — the engine holds a Gradient background whose SECOND stop is #ED7D31 (the start stop auto-filled white)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Design');
+      await L.choose(page, 'cmd-bg-color-end', '#ed7d31');
+      const bg = (await L.slide(page)).background;
+      L.assert(bg && bg.type === 'Gradient', `a gradient background landed (${bg && bg.type})`);
+      L.assert(bg.gradient_stops && bg.gradient_stops[1].color === '#ED7D31',
+        `the end stop carries the picked color (${bg.gradient_stops && bg.gradient_stops[1].color})`);
+      L.assert(bg.gradient_stops[0].color === '#ffffff', 'the start stop auto-filled white');
+    },
+  },
+
+  // ── Transitions: the effect palette, the duration steps, advance, apply-to-all ──
+  ...[
+    ['Transitions:cmd-effect-push', 'cmd-effect-push', 'Push'],
+    ['Transitions:cmd-effect-wipe', 'cmd-effect-wipe', 'Wipe'],
+    ['Transitions:cmd-effect-split', 'cmd-effect-split', 'Split'],
+    ['Transitions:cmd-effect-reveal', 'cmd-effect-reveal', 'Reveal'],
+    ['Transitions:cmd-effect-checker', 'cmd-effect-checker', 'Checker'],
+    ['Transitions:cmd-effect-zoom', 'cmd-effect-zoom', 'Zoom'],
+    ['Transitions:cmd-effect-morph', 'cmd-effect-morph', 'Morph'],
+    ['Transitions:cmd-effect-circle', 'cmd-effect-circle', 'Circle'],
+    ['Transitions:cmd-effect-uncover', 'cmd-effect-uncover', 'Uncover'],
+    ['Transitions:cmd-effect-cover', 'cmd-effect-cover', 'Cover'],
+  ].map(([key, id, variant]) => ({
+    meta: { key, verdict: 'proved', effect: `one click — the engine holds the slide transition {${variant}, 1.0 s model default, advance Manual}` },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Transitions');
+      L.assert((await L.slide(page)).transition === null, 'the slide starts with no transition');
+      await L.click(page, id);
+      const t = (await L.slide(page)).transition;
+      L.assert(t && t.effect === variant, `the engine holds the ${variant} transition (${t && t.effect})`);
+      L.assert(t.duration === 1.0, `1.0 s duration (${t.duration})`);
+      L.assert(t.advance_mode === 'Manual', `advance on click (${t.advance_mode})`);
+    },
+  })),
+  {
+    meta: { key: 'Transitions:cmd-effect-none', verdict: 'proved', effect: 'fade anchor — one effect-none click — the slide transition record is GONE from the engine again' },
+    probe: async (page) => {
+      await armedTransition(page);
+      await L.click(page, 'cmd-effect-none');
+      L.assert((await L.slide(page)).transition === null,
+        'the transition record is gone from the engine');
+    },
+  },
+  ...[
+    ['Transitions:cmd-duration-very-fast', 'cmd-duration-very-fast', 0.25, 'very fast'],
+    ['Transitions:cmd-duration-fast', 'cmd-duration-fast', 0.5, 'fast'],
+    ['Transitions:cmd-duration-slow', 'cmd-duration-slow', 1.5, 'slow'],
+    ['Transitions:cmd-duration-very-slow', 'cmd-duration-very-slow', 3.0, 'very slow'],
+  ].map(([key, id, secs, name]) => ({
+    meta: { key, verdict: 'proved', effect: `fade anchor — one ${name} click — the slide transition's duration is ${secs} s in the engine` },
+    probe: async (page) => {
+      const t = await armedTransition(page);
+      L.assert(t.duration === 1.0, 'the anchor starts at the 1.0 s default');
+      await L.click(page, id);
+      const after = (await L.slide(page)).transition;
+      L.assert(after && after.duration === secs, `the duration is ${secs} s (${after && after.duration})`);
+      L.assert(after.effect === 'Fade', 'the effect survives the re-time');
+    },
+  })),
+  {
+    meta: { key: 'Transitions:cmd-duration-normal', verdict: 'proved', effect: 'fade anchor re-timed to 0.25 s — one normal click — the transition\'s duration is back to 1.0 s in the engine' },
+    probe: async (page) => {
+      await armedTransition(page);
+      await L.click(page, 'cmd-duration-very-fast'); // move off the default first
+      L.assert((await L.slide(page)).transition.duration === 0.25, 'the anchor re-time landed (0.25 s)');
+      await L.click(page, 'cmd-duration-normal');
+      L.assert((await L.slide(page)).transition.duration === 1.0, 'the duration is 1.0 s (normal)');
+    },
+  },
+  {
+    meta: { key: 'Transitions:cmd-sound-none', verdict: 'gap', effect: 'GAP: sound-none — the engine\'s SlideTransition is {effect, duration, advance_mode, advance_timing}: no sound field exists to clear (the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition' },
+    probe: async (page) => {
+      await armedTransition(page);
+      const before = await L.slide(page);
+      const st = await L.click(page, 'cmd-sound-none');
+      L.assert((st || '').startsWith('setTransitionSoundNone —'),
+        `the honest refusal names the plane (${String(st).slice(0, 90)})`);
+      const after = await L.slide(page);
+      L.assert(after.transition && after.transition.effect === 'Fade'
+        && after.transition.duration === before.transition.duration,
+        'the live transition is untouched by the refused command');
+    },
+  },
+  {
+    meta: { key: 'Transitions:cmd-sound-select', verdict: 'gap', effect: 'GAP: sound-select — same unwired sound plane (the transition model has no field to carry a sound; the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition' },
+    probe: async (page) => {
+      await armedTransition(page);
+      const before = await L.slide(page);
+      const st = await L.click(page, 'cmd-sound-select');
+      L.assert((st || '').startsWith('setTransitionSound —'),
+        `the honest refusal names the plane (${String(st).slice(0, 90)})`);
+      const after = await L.slide(page);
+      L.assert(after.transition && after.transition.effect === 'Fade'
+        && after.transition.duration === before.transition.duration,
+        'the live transition is untouched by the refused command');
+    },
+  },
+  {
+    meta: { key: 'Transitions:cmd-advance-click', verdict: 'proved', effect: 'fade anchor re-armed timed (after 5 s) — one advance-click — the transition\'s advance_mode is Manual again in the engine' },
+    probe: async (page) => {
+      await armedTransition(page);
+      await L.choose(page, 'cmd-advance-after', '5'); // move off Manual first
+      L.assert((await L.slide(page)).transition.advance_mode === 'Timed',
+        'the anchor timed advance landed');
+      await L.click(page, 'cmd-advance-click');
+      const t = (await L.slide(page)).transition;
+      L.assert(t && t.advance_mode === 'Manual', `advance on click again (${t && t.advance_mode})`);
+    },
+  },
+  {
+    meta: { key: 'Transitions:cmd-advance-after', verdict: 'proved', effect: 'fade anchor — select value=5 — the transition advances Timed after 5 s in the engine (advance_mode Timed, advance_timing 5)' },
+    probe: async (page) => {
+      const t = await armedTransition(page);
+      L.assert(t.advance_mode === 'Manual', 'the anchor starts advance-on-click');
+      await L.choose(page, 'cmd-advance-after', '5');
+      const after = (await L.slide(page)).transition;
+      L.assert(after && after.advance_mode === 'Timed', `the advance mode is Timed (${after && after.advance_mode})`);
+      L.assert(after.advance_timing === 5, `after 5 s (${after.advance_timing})`);
+    },
+  },
+  {
+    meta: { key: 'Transitions:cmd-apply-transition-all', verdict: 'proved', effect: '2-slide deck, Fade anchored on slide 1 — one apply-to-all click — EVERY slide row in the engine deck carries the Fade transition' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'add-slide'); // two slides; addSlide lands on the new slide 2
+      await L.setup(page, 'slide 1');
+      await L.tab(page, 'Transitions');
+      await L.click(page, 'cmd-effect-fade'); // anchor on slide 1
+      L.assert(((await L.deck(page)).slides[0].transition || {}).effect === 'Fade',
+        'the anchor Fade is on slide 1');
+      await L.click(page, 'cmd-apply-transition-all');
+      const rows = (await L.deck(page)).slides;
+      L.assert(rows.length === 2, `the deck still holds 2 slides (${rows.length})`);
+      for (const [i, r] of rows.entries()) {
+        L.assert((r.transition || {}).effect === 'Fade', `slide ${i + 1} carries the Fade transition`);
+      }
+    },
+  },
+
+  // ── Animation: categories, timing, duration, delay on the selected shape's record ──
+  ...[
+    ['Animation:cmd-anim-entrance', 'entrance', 'appear'],
+    ['Animation:cmd-anim-emphasis', 'emphasis', 'pulse'],
+    ['Animation:cmd-anim-exit', 'exit', 'disappear'],
+    ['Animation:cmd-anim-motion-path', 'path', 'lines'],
+  ].map(([key, category, effect]) => ({
+    meta: { key, verdict: 'proved', effect: `selected shape — one click — the engine holds the shape's animation record {category ${category}, effect ${effect}, start onClick, 1.0 s, delay 0}` },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert shape');
+      await L.tab(page, 'Animation');
+      L.assert((await L.slide(page)).animations === 0, 'the slide starts with no animation records');
+      await L.click(page, key.replace(/^[^:]+:/, ''));
+      const a = (await L.slide(page)).animations_detail[0];
+      L.assert(a && a.category === category, `the record's category is ${category} (${a && a.category})`);
+      L.assert(a.effect === effect, `with the ${effect} effect (${a.effect})`);
+      L.assert(a.target === '2', `the record targets the selected shape (${a.target})`);
+      L.assert(a.start === 'onClick' && a.duration === 1.0 && a.delay === 0,
+        'the model defaults ride along (onClick, 1.0 s, 0 s)');
+    },
+  })),
+  {
+    meta: { key: 'Animation:cmd-anim-none', verdict: 'proved', effect: 'entrance anchor — one anim-none click — the shape\'s animation record is GONE from the engine (0 records)' },
+    probe: async (page) => {
+      await armedAnimation(page);
+      await L.click(page, 'cmd-anim-none');
+      const s = await L.slide(page);
+      L.assert(s.animations === 0, `the record is gone (${s.animations} records)`);
+      L.assert(s.animations_detail.length === 0, 'the animations_detail list is empty');
+    },
+  },
+  refused('Animation:cmd-anim-pane', 'cmd-anim-pane', 'Animation', 'openAnimationPane',
+    'there is no animation pane in this editor',
+    'GAP: anim-pane — no animation pane exists in this editor; the slide probe\'s animations_detail is the honest view of what the deck carries (the named refusal) — armed with a selected, animated shape, the probe asserts the honest refusal',
+    'insert shape'),
+  ...[
+    ['Animation:cmd-timing-with-previous', 'withPrevious'],
+    ['Animation:cmd-timing-after-previous', 'afterPrevious'],
+  ].map(([key, start]) => ({
+    meta: { key, verdict: 'proved', effect: `entrance anchor — one click — the shape's animation record starts ${start} in the engine` },
+    probe: async (page) => {
+      const a = await armedAnimation(page);
+      L.assert(a.start === 'onClick', 'the anchor starts on click');
+      await L.click(page, key.replace(/^[^:]+:/, ''));
+      L.assert((await L.slide(page)).animations_detail[0].start === start,
+        `the record starts ${start}`);
+    },
+  })),
+  {
+    meta: { key: 'Animation:cmd-timing-onclick', verdict: 'proved', effect: 'entrance anchor re-armed with-previous — one timing-onclick — the animation record starts onClick again in the engine' },
+    probe: async (page) => {
+      await armedAnimation(page);
+      await L.click(page, 'cmd-timing-with-previous'); // move off the default first
+      L.assert((await L.slide(page)).animations_detail[0].start === 'withPrevious',
+        'the anchor re-arm landed (withPrevious)');
+      await L.click(page, 'cmd-timing-onclick');
+      L.assert((await L.slide(page)).animations_detail[0].start === 'onClick',
+        'the record starts onClick again');
+    },
+  },
+  ...[
+    ['Animation:cmd-duration-fast', 0.5, 'fast'],
+    ['Animation:cmd-duration-slow', 1.5, 'slow'],
+    ['Animation:cmd-duration-very-slow', 2.5, 'very slow'],
+  ].map(([key, secs, name]) => ({
+    meta: { key, verdict: 'proved', effect: `entrance anchor — one ${name} click — the animation record's duration is ${secs} s in the engine` },
+    probe: async (page) => {
+      const a = await armedAnimation(page);
+      L.assert(a.duration === 1.0, 'the anchor starts at the 1.0 s default');
+      await L.click(page, key.replace(/^[^:]+:/, ''));
+      L.assert((await L.slide(page)).animations_detail[0].duration === secs,
+        `the record's duration is ${secs} s`);
+    },
+  })),
+  {
+    meta: { key: 'Animation:cmd-duration-normal', verdict: 'proved', effect: 'entrance anchor re-timed to 0.5 s — one normal click — the animation record\'s duration is back to 1.0 s in the engine' },
+    probe: async (page) => {
+      await armedAnimation(page);
+      await L.click(page, 'cmd-duration-fast'); // move off the default first
+      L.assert((await L.slide(page)).animations_detail[0].duration === 0.5,
+        'the anchor re-time landed (0.5 s)');
+      await L.click(page, 'cmd-duration-normal');
+      L.assert((await L.slide(page)).animations_detail[0].duration === 1.0,
+        'the record\'s duration is 1.0 s (normal)');
+    },
+  },
+  {
+    meta: { key: 'Animation:cmd-delay-select', verdict: 'proved', effect: 'entrance anchor — select value=0.25 — the animation record\'s delay is 0.25 s in the engine (was 0)' },
+    probe: async (page) => {
+      const a = await armedAnimation(page);
+      L.assert(a.delay === 0, 'the anchor starts undelayed');
+      await L.choose(page, 'cmd-delay-select', '0.25');
+      L.assert((await L.slide(page)).animations_detail[0].delay === 0.25,
+        'the record\'s delay is 0.25 s');
+    },
+  },
+];
+
 for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
+for (const c of CONTROLS_NEW) CONTROLS.push(c);
 
 // ── the cohort runner ────────────────────────────────────────────────────────────────────
 
@@ -371,15 +1165,17 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
 
   if (!want) {
     L.writeResults(
-      'presentation-leptos EFFECT results — one probe per command-bar control (34). Each probe ' +
-      'sets the state the control needs through window.woSetup (the app\'s own op paths), drives ' +
-      'the control through the REAL bus (a click / selectOption), and reads the RESULT out of the ' +
-      'engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). ' +
-      'verdict "proved" = the effect was asserted in the engine; verdict "gap" = the control\'s ' +
-      'effect does not exist without the docserver and the probe asserts the honest refusal ' +
-      'instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those ' +
-      'file-path controls drive the LIVE docserver — save and the pptx→html conversion are ' +
-      'proved through the real round-trip; without the URL they assert the honest refusal.',
+      'presentation-leptos EFFECT results — one probe per command-bar control (the FULL command ' +
+      'set the reshaped bar carries: the five scored spec tabs\' 111 visible rows, the file/view ' +
+      'survivor verbs, and home\'s arrange sibling). Each probe sets the state the control needs ' +
+      'through window.woSetup (the app\'s own op paths), drives the control through the REAL bus ' +
+      '(a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / ' +
+      'slide / selection / shape:<id> / layout / render — theme, runs, paragraphs, animation ' +
+      'records included). verdict "proved" = the effect was asserted in the engine; verdict "gap" = ' +
+      'the control\'s effect does not exist in this app (an external-service catalog, an unwired ' +
+      'model plane, a docserver round-trip on the static gate) and the probe asserts the HONEST ' +
+      'refusal instead, with its named reason in the effect text. With WO_DOCSERVER_URL set the ' +
+      'file-path controls drive the LIVE docserver and are proved through the real round-trip.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);

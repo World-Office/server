@@ -70,9 +70,37 @@ fn shape_text(shape: &SlideShape) -> String {
     crate::raster::shape_text(shape).join(" / ")
 }
 
+/// A run as JSON: the text-format truth a font-family click writes (the flag booleans,
+/// the size in points, the paint colors). `p` is the run's paragraph index.
+fn run_json(p: usize, r: &wo_ooxml::model::DocxRun) -> Value {
+    json!({
+        "p": p,
+        "text": r.text,
+        "bold": r.bold,
+        "italic": r.italic,
+        "underline": r.underline.is_some(),
+        "strikethrough": r.strikethrough,
+        "font_pt": r.font_size.map(|s| f64::from(s) / 100.0),
+        "color": r.color.as_ref().map(|c| format!("#{c}")),
+        "highlight": r.highlight.as_ref().map(|c| format!("#{c}")),
+    })
+}
+
+/// A paragraph's properties as JSON: the paragraph-format truth a paragraph-family click
+/// writes (alignment, the left indent in twips, the line spacing, the text direction).
+fn para_props(p: &wo_ooxml::model::DocxParagraph) -> Value {
+    json!({
+        "alignment": p.properties.alignment
+            .map(|a| format!("{a:?}").to_lowercase()),
+        "indent_left": p.properties.indent_left,
+        "spacing_line": p.properties.spacing_line,
+        "bidi": p.properties.bidi,
+    })
+}
+
 /// One shape as JSON: id, kind, position + size in inches, text, fill — plus the
 /// variant-specific detail a probe may want to assert (chart type, connector geometry,
-/// placeholder type, arrows).
+/// placeholder type, arrows) and the text-bearing shapes' run/paragraph truth.
 fn shape_json(shape: &SlideShape) -> Value {
     let b = shape.bounds();
     let mut v = json!({
@@ -87,11 +115,34 @@ fn shape_json(shape: &SlideShape) -> Value {
     });
     let obj = v.as_object_mut().expect("shape json is an object");
     match shape {
-        SlideShape::TextBox(_) | SlideShape::Picture(_) | SlideShape::Table(_)
-        | SlideShape::SmartArt(_) => {}
-        SlideShape::Placeholder(p) => {
-            obj.insert("placeholder_type".into(), json!(p.placeholder_type));
+        SlideShape::TextBox(tb) => {
+            obj.insert(
+                "runs".into(),
+                json!(tb.text_body.paragraphs.iter().enumerate()
+                    .flat_map(|(p, par)| par.runs.iter().map(move |r| run_json(p, r)))
+                    .collect::<Vec<_>>()),
+            );
+            obj.insert(
+                "paras".into(),
+                json!(tb.text_body.paragraphs.iter().map(para_props).collect::<Vec<_>>()),
+            );
         }
+        SlideShape::Placeholder(ph) => {
+            obj.insert("placeholder_type".into(), json!(ph.placeholder_type));
+            if let Some(b) = ph.text_body.as_ref() {
+                obj.insert(
+                    "runs".into(),
+                    json!(b.paragraphs.iter().enumerate()
+                        .flat_map(|(p, par)| par.runs.iter().map(move |r| run_json(p, r)))
+                        .collect::<Vec<_>>()),
+                );
+                obj.insert(
+                    "paras".into(),
+                    json!(b.paragraphs.iter().map(para_props).collect::<Vec<_>>()),
+                );
+            }
+        }
+        SlideShape::Picture(_) | SlideShape::Table(_) | SlideShape::SmartArt(_) => {}
         SlideShape::Connector(c) => {
             obj.insert("connector_type".into(), json!(c.connector_type.to_string()));
             obj.insert("line_width_emu".into(), json!(c.line_width));
@@ -114,13 +165,20 @@ fn shape_fill(shape: &SlideShape) -> &Option<wo_ooxml::model::Fill> {
     }
 }
 
-/// A slide's background as JSON (`null` when the slide paints the plain white default).
+/// A slide's background as JSON (`null` when the slide paints the plain white default);
+/// the gradient stops carry their real colors (what the bg-color-start/end combos write).
 fn background_json(bg: &Option<SlideBackground>) -> Value {
     match bg {
         None => Value::Null,
         Some(b) => json!({
             "type": serde_json::to_value(&b.background_type).unwrap_or(Value::Null),
             "color": b.color.as_ref().map(|c| format!("#{c}")).unwrap_or_default(),
+            "gradient_stops": b.gradient_stops.as_ref().map(|stops| {
+                stops.iter().map(|s| json!({
+                    "color": format!("#{}", s.color),
+                    "position": s.position,
+                })).collect::<Vec<_>>()
+            }),
             "has_gradient_stops": b.gradient_stops.as_ref().map(|s| !s.is_empty()),
             "has_image": b.image_data.is_some(),
         }),
@@ -153,8 +211,22 @@ fn slide_row(slide: &Slide, index: usize, current: usize) -> Value {
     })
 }
 
+/// The deck's theme as JSON (`null` when the deck carries none) — the theme buttons'
+/// engine truth: the preset's name + its identity accent1 (the 12-color scheme's 5th slot).
+fn theme_json(t: &Option<wo_ooxml::model::Theme>) -> Value {
+    match t {
+        None => Value::Null,
+        Some(t) => json!({
+            "name": t.name,
+            "scheme_name": t.color_scheme.name,
+            "accent1": t.color_scheme.colors.get(4).map(|c| format!("#{}", c.color)),
+        }),
+    }
+}
+
 /// The whole deck: slide size (EMU + inches), the slide rows, the current slide, the
-/// count. THE truth arm — everything else is a focused view over the same document.
+/// count, the theme. THE truth arm — everything else is a focused view over the same
+/// document.
 fn deck_json(ctx: &AppCtx) -> Value {
     ctx.doc.with_untracked(|d| {
         let current = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
@@ -168,6 +240,7 @@ fn deck_json(ctx: &AppCtx) -> Value {
             "current": current,
             "slide_count": d.slides.len(),
             "masters": d.slide_masters.len(),
+            "theme": theme_json(&d.theme),
             "slides": d.slides.iter().enumerate()
                 .map(|(i, s)| slide_row(s, i, current))
                 .collect::<Vec<_>>(),
@@ -175,7 +248,8 @@ fn deck_json(ctx: &AppCtx) -> Value {
     })
 }
 
-/// The CURRENT slide with its full shape bodies (position/size/text/fill per shape).
+/// The CURRENT slide with its full shape bodies (position/size/text/fill/runs per shape)
+/// and its animation records (what the animation-tab clicks write).
 fn slide_json(ctx: &AppCtx) -> Value {
     ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
@@ -183,6 +257,18 @@ fn slide_json(ctx: &AppCtx) -> Value {
         let mut v = slide_row(s, cur, cur);
         let obj = v.as_object_mut().expect("slide json is an object");
         obj.insert("shapes_detail".into(), json!(s.shapes.iter().map(shape_json).collect::<Vec<_>>()));
+        obj.insert(
+            "animations_detail".into(),
+            json!(s.animations.iter().map(|a| json!({
+                "id": a.id,
+                "effect": a.effect,
+                "category": a.category,
+                "target": a.target,
+                "start": a.start,
+                "duration": a.duration,
+                "delay": a.delay,
+            })).collect::<Vec<_>>()),
+        );
         v
     })
 }
@@ -254,11 +340,14 @@ fn layout_json(ctx: &AppCtx) -> Value {
     })
 }
 
-/// The app's render/session state: undo/redo depths, the docserver session, the status.
+/// The app's render/session state: undo/redo depths, the shape-clipboard depth, the
+/// docserver session, the status. (The clipboard depth is what copy/cut/paste really move
+/// — the deck alone cannot show a copy.)
 fn render_json(ctx: &AppCtx) -> Value {
     json!({
         "undo_depth": ctx.undo.lock().expect("undo lock").len(),
         "redo_depth": ctx.redo.lock().expect("redo lock").len(),
+        "clipboard": ctx.clipboard.lock().expect("clipboard lock").len(),
         "session": ctx.session.get(),
         "status": ctx.status.get_untracked(),
     })
@@ -664,5 +753,53 @@ mod tests {
         let out = probe("nonsense", &ctx);
         let v: Value = serde_json::from_str(&out).expect("json");
         assert!(v["error"].as_str().unwrap_or_default().contains("unknown probe"));
+    }
+
+    /// One arg'd bus dispatch that must succeed (the color/zoom selects' shape).
+    fn exec_ok_arg(cmd: &str, k: &str, v: &str, ctx: &AppCtx) -> String {
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new(cmd).arg(k, v), ctx)
+        {
+            Some(Ok(detail)) => detail,
+            Some(Err(reason)) => panic!("{cmd} refused: {reason}"),
+            None => panic!("{cmd} not owned by any module"),
+        }
+    }
+
+    /// The X9-ACTS cohort's engine reads: the theme, the text runs + paragraph
+    /// properties, the animation records, the gradient stops, the clipboard depth.
+    #[test]
+    fn probe_reads_theme_runs_paras_animations_stops_and_clipboard() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        assert!(read("deck", &ctx)["theme"].is_null(), "the blank deck has no theme");
+        exec_ok("setThemeStandard", &ctx);
+        let t = read("deck", &ctx)["theme"].clone();
+        assert_eq!(t["name"], "Office Standard", "the theme preset's name lands");
+        assert_eq!(t["accent1"], "#4472C4", "accent1 carries the preset's identity");
+
+        ok_setup("insert textbox", &ctx);
+        let sh = read("slide", &ctx)["shapes_detail"][0].clone();
+        assert_eq!(sh["runs"][0]["text"], "Text Box", "the run truth is on the shape");
+        assert_eq!(sh["runs"][0]["font_pt"], 18.0, "the textbox run is 18 pt");
+        assert_eq!(sh["runs"][0]["color"], "#1F1F1F", "the run color is the UI spelling");
+        assert_eq!(sh["runs"][0]["bold"], false, "the flag booleans are real");
+        assert_eq!(sh["paras"][0]["alignment"], Value::Null, "no alignment yet");
+        assert_eq!(sh["paras"][0]["bidi"], false, "the paragraph direction starts LTR");
+
+        exec_ok("setAnimationEntrance", &ctx);
+        let a = read("slide", &ctx)["animations_detail"][0].clone();
+        assert_eq!(a["category"], "entrance", "the animation record is readable");
+        assert_eq!(a["effect"], "appear");
+        assert_eq!(a["target"], sh["id"], "the record targets the selected shape");
+
+        exec_ok_arg("bgColorStart", "value", "#2f5496", &ctx);
+        let bg = read("slide", &ctx)["background"].clone();
+        assert_eq!(bg["type"], "Gradient", "the stop write builds a gradient background");
+        assert_eq!(bg["gradient_stops"][0]["color"], "#2F5496", "the start stop's color lands");
+
+        exec_ok("copy", &ctx);
+        assert_eq!(read("render", &ctx)["clipboard"], 1, "the copy lands on the shape clipboard");
     }
 }

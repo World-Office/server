@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # PRESENTATION-LEPTOS EFFECT gate: build the app once, serve dist/ on a private port, run the
-# effect cohort (gate/effects.cjs — one probe per command-bar control, 34) against it, and
-# write gate/effect-results.json on a FULL run. Exit code is the result.
-#   bash gate/effect.sh                                  # all 34 controls + the results file
-#   bash gate/effect.sh Home:cmd-add-slide ...           # just these controls (no results write)
+# effect cohort (gate/effects.cjs — one probe per command-bar control, the FULL reshaped-bar
+# command set: 128) against it, and write gate/effect-results.json on a FULL run. Exit code
+# is the result.
+#   bash gate/effect.sh                                  # all 128 controls + the results file
+#   bash gate/effect.sh Home:cmd-bold ...                # just these controls (no results write)
 # Playwright comes from $WO_E2E_NODE_MODULES (the ribbon gates' shared browser install).
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
