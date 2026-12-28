@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use wo_editor_shell::command_bus::Command;
 use wo_visio::{VisioDocument, VisioPage, VisioShape};
 
-use crate::ops::AppCtx;
+use crate::ops::{self, AppCtx};
 
 /// The committed fixture diagram (1 page / 4 shapes / 3 glued connectors, engine-serialized
 /// by `ops::tests::write_fixture`) — the `fixture` setup verb opens it through the app's
@@ -241,6 +241,46 @@ fn layout_json(ctx: &AppCtx) -> Value {
 }
 
 /// The app's render/session state: undo/redo depths, the clipboard, the session, the status.
+/// The live command bar: each tab's control ids + commands in render order, plus the
+/// pinned BAR_SPEC rows (tab/group/id/command) and the chrome flags the View > Show
+/// checkboxes drive — the ribbon gate's placement truth, cross-checked against the DOM.
+fn bar_json(ctx: &AppCtx) -> Value {
+    json!({
+        "chrome": {
+            "toolbar": ctx.toolbar.get_untracked(),
+            "statusbar": ctx.statusbar.get_untracked(),
+            "minimap": ctx.minimap.get_untracked(),
+            "dark": ctx.dark.get_untracked(),
+            "word_wrap": ctx.word_wrap.get_untracked(),
+            "snap": ctx.snap.get_untracked(),
+        },
+        "tabs": ops::bar_tabs()
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "label": t.label,
+                    "controls": t
+                        .controls
+                        .iter()
+                        .filter(|c| c.command().is_some())
+                        .map(|c| json!({ "id": c.id, "command": c.command() }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "spec": ops::BAR_SPEC
+            .iter()
+            .map(|r| json!({
+                "tab": r.tab,
+                "group": r.group,
+                "id": r.id,
+                "command": r.command,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn render_json(ctx: &AppCtx) -> Value {
     let clip = ctx.clipboard.lock().expect("clipboard lock");
     json!({
@@ -275,6 +315,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
             serde_json::to_string(&connectors_json(ctx)).unwrap_or_else(|e| err(&e.to_string()))
         }
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }

@@ -285,8 +285,14 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     // Boot invariant, asserted at startup in tests: the bar and the bus agree exactly.
 
     let ctx_mm = ctx.clone();
+    let tb_on = ctx.toolbar;
+    let sb_on = ctx.statusbar;
     view! {
-        <div class="app">
+        <div
+            class="app"
+            class:no-toolbar=move || !tb_on.get()
+            class:no-statusbar=move || !sb_on.get()
+        >
             <CommandBar tabs=tabs on_command=on_command />
             <div class="workspace">
                 <CanvasPageView

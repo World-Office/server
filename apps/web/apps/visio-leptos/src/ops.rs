@@ -57,6 +57,15 @@ pub struct AppCtx {
     pub snap: RwSignal<bool>,
     pub minimap: RwSignal<bool>,
     pub dark: RwSignal<bool>,
+    /// The React store's wordWrap (VisioStore.ts:217 `wordWrap = true`) — the spec's
+    /// view-code `toggle-word-wrap` toggles it. The Monaco code-editor surface this flag
+    /// would wrap is not mounted in this port (the React app's own toggle is store-only
+    /// too — `setWordWrap` writes the store, nothing reads it), so the ack says so plainly.
+    pub word_wrap: RwSignal<bool>,
+    /// Chrome visibility (the spec's View > Show checkboxes): the shell's command bar and
+    /// the status line (lib.rs hangs `no-toolbar` / `no-statusbar` classes on `.app`).
+    pub toolbar: RwSignal<bool>,
+    pub statusbar: RwSignal<bool>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
     /// The session-local shape clipboard (`copy`/`cut` fill it, `paste` drains it). Full
@@ -86,6 +95,9 @@ impl AppCtx {
             snap: RwSignal::new(false),
             minimap: RwSignal::new(false),
             dark: RwSignal::new(false),
+            word_wrap: RwSignal::new(true),
+            toolbar: RwSignal::new(true),
+            statusbar: RwSignal::new(true),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
             clipboard: Mutex::new(Clipboard::default()),
@@ -638,6 +650,11 @@ pub const VIEW_OWNED: &[&str] = &[
     "toggleMinimap",
     "toggleSnapToGrid",
     "toggleThemeVisio",
+    "toggleEditorMode",
+    "toggleWordWrap",
+    "showToolbar",
+    "showStatusbar",
+    "showLeftPanel",
 ];
 
 /// Body class of the dark theme (styles in `index.html`): the paper the user sees inverts,
@@ -671,6 +688,65 @@ fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         // real dark-canvas class like word's dark document (the React store never rendered
         // it; here the class really inverts the canvases).
         "toggleThemeVisio" => Some(toggle_theme(cmd, ctx)),
+        // The spec's editor-mode switch (view/editor-mode `Toggle Mode`). This port has no
+        // flowchart code-editor surface to switch to — the canvas IS the editor — so the
+        // honest answer is the refusal naming the unshipped plane. Never a fake mode flip.
+        "toggleEditorMode" => Some(Err(
+            "editor mode — this port has no flowchart code-editor surface to toggle (the \
+             React app's editor mode reveals a Monaco-based code editor over the flowchart; \
+             the canvas diagram editor is the only mode here)"
+                .to_string(),
+        )),
+        // The spec's view-code word-wrap: flips the wordWrap store flag — parity with the
+        // React app's own store-only toggle (VisioStore setWordWrap) — and says plainly
+        // that the Monaco surface it would wrap is not mounted here.
+        "toggleWordWrap" => {
+            let on = !ctx.word_wrap.get_untracked();
+            ctx.word_wrap.set(on);
+            Some(Ok(if on {
+                "word wrap on — the Monaco code-editor surface is not mounted in this port, \
+                 so the flag wraps nothing yet (the React app's own toggle is store-only)"
+                    .to_string()
+            } else {
+                "word wrap off — the Monaco code-editor surface is not mounted in this port, \
+                 so the flag wraps nothing yet (the React app's own toggle is store-only)"
+                    .to_string()
+            }))
+        }
+        // The spec's View > Show checkboxes: real chrome the frame ships. The command bar
+        // hides behind `no-toolbar` (controls stay mounted — the checkbox itself lives
+        // there, one click brings it back), the status line behind `no-statusbar`
+        // (commands still report; the sentence is just not visible).
+        "showToolbar" => {
+            let on = !ctx.toolbar.get_untracked();
+            ctx.toolbar.set(on);
+            Some(Ok(if on {
+                "command bar shown — the toolbar is back".to_string()
+            } else {
+                "command bar hidden — click Always show toolbar again to bring it back"
+                    .to_string()
+            }))
+        }
+        "showStatusbar" => {
+            let on = !ctx.statusbar.get_untracked();
+            ctx.statusbar.set(on);
+            Some(Ok(if on {
+                "status bar shown".to_string()
+            } else {
+                "status bar hidden — commands still report; the sentence is just not visible"
+                    .to_string()
+            }))
+        }
+        // The spec's third Show checkbox. There is genuinely no left-panel surface in this
+        // port to show or hide — the shapes palette lives on the Home tab and the minimap
+        // is view-code's own control — so the honest answer names that, it does not fake a
+        // panel toggle.
+        "showLeftPanel" => Some(Err(
+            "left panel — no left-panel surface exists in this port to show (the shapes \
+             palette lives on the Home tab; the minimap is the Code Editor group's own \
+             control)"
+                .to_string(),
+        )),
         _ => None,
     }
 }
@@ -1267,6 +1343,45 @@ fn redo(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
 
 // ── the bus + the bar ───────────────────────────────────────────────────────────────────────
 
+/// One row of the app's OWN ribbon spec — the transcription of the pinned
+/// `packages/editor-common/src/ribbon/specs/visio-ribbon.ts` (sha256
+/// ff1e6fe0620dec44b94750ed484c4da12c32f0cde6e6d467e6c35df6be966f35 — the census's vendored
+/// copy is byte-identical) the bar renders. ONE censused tab (view, seven groups, 12
+/// controls); the WOPI-gated cloud tab stays out of the contract by the artifact's declared
+/// divergence (a local dist boot is not a WOPI session). The app is implemented TO this
+/// table — never the reverse.
+pub struct BarSpecRow {
+    pub tab: &'static str,
+    pub group: &'static str,
+    pub id: &'static str,
+    pub command: &'static str,
+}
+
+/// The 12 spec controls at their spec tab/group/id/command (visio-ribbon.ts, spec order).
+/// Controls whose spec row declares no `command` (the selects/checkboxes) dispatch the
+/// app-named bus command in the third field — the pairing the probes read.
+pub const BAR_SPEC: &[BarSpecRow] = &[
+    // ── view-zoom (3) ──
+    BarSpecRow { tab: "view", group: "view-zoom", id: "zoom-level", command: "zoom" },
+    BarSpecRow { tab: "view", group: "view-zoom", id: "fit-page", command: "fitToPageVisio" },
+    BarSpecRow { tab: "view", group: "view-zoom", id: "fit-width", command: "fitToWidthVisio" },
+    // ── editor-mode (1) ──
+    BarSpecRow { tab: "view", group: "editor-mode", id: "toggle-editor-mode", command: "toggleEditorMode" },
+    // ── export (1) — spec-placed on View (the census's one placement finding, re-homed) ──
+    BarSpecRow { tab: "view", group: "export", id: "export-svg", command: "exportSvg" },
+    // ── grid (1) ──
+    BarSpecRow { tab: "view", group: "grid", id: "snap-to-grid", command: "toggleSnapToGrid" },
+    // ── view-theme (1) ──
+    BarSpecRow { tab: "view", group: "view-theme", id: "interface-theme", command: "toggleThemeVisio" },
+    // ── view-code (2) ──
+    BarSpecRow { tab: "view", group: "view-code", id: "toggle-minimap", command: "toggleMinimap" },
+    BarSpecRow { tab: "view", group: "view-code", id: "toggle-word-wrap", command: "toggleWordWrap" },
+    // ── view-show (3) ──
+    BarSpecRow { tab: "view", group: "view-show", id: "show-toolbar", command: "showToolbar" },
+    BarSpecRow { tab: "view", group: "view-show", id: "show-statusbar", command: "showStatusbar" },
+    BarSpecRow { tab: "view", group: "view-show", id: "show-left-panel", command: "showLeftPanel" },
+];
+
 /// The bus as the app ships it: five modules, disjoint ownership, exactly the bar's commands.
 pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
     CommandBus::from_modules(vec![
@@ -1280,9 +1395,11 @@ pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
 }
 
 /// The command bar spec — plain data, `&'static str` all the way down. The ids are the
-/// probes' contract (`#cmd-…`); the commands are the bus's owners. Modeled on the React
-/// toolbar (File/View tabs, the visio ribbon's zoom combo + fit toggles, the context menu's
-/// insert/connect/delete verbs, the Monaco command set as honest refusals).
+/// probes' contract (`cmd-…`); the commands are the bus's owners. The View tab renders the
+/// app's OWN pinned ribbon spec ([`BAR_SPEC`], 12 controls at their spec tab/group/id — the
+/// census's 7/12 presence and 1 placement finding closed); the File/Home/Edit tabs carry the
+/// app's real, effect-proved verbs the deliberately view-only spec does not name (23
+/// declared-divergence survivors — kept and NAMED, never deleted to green a count).
 pub fn bar_tabs() -> Vec<BarTab> {
     vec![
         BarTab {
@@ -1292,7 +1409,6 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-new", "New", "newDocument"),
                 BarControl::button("cmd-save", "Save", "saveDocument"),
                 BarControl::separator(),
-                BarControl::button("cmd-export-svg", "Export SVG", "exportSvg"),
                 BarControl::button("cmd-export-png", "Export PNG", "exportPng"),
             ],
         },
@@ -1333,20 +1449,32 @@ pub fn bar_tabs() -> Vec<BarTab> {
             id: "view",
             label: "View",
             controls: vec![
-                BarControl::select("cmd-zoom", "Zoom", "zoom", ZOOM_OPTIONS),
+                // ── view-zoom ──
+                BarControl::select("cmd-zoom-level", "Zoom", "zoom", ZOOM_OPTIONS),
                 BarControl::button("cmd-zoom-in", "Zoom in", "zoomIn"),
                 BarControl::button("cmd-zoom-out", "Zoom out", "zoomOut"),
                 BarControl::button("cmd-fit-page", "Fit to Page", "fitToPageVisio"),
                 BarControl::button("cmd-fit-width", "Fit to Width", "fitToWidthVisio"),
                 BarControl::separator(),
-                BarControl::button("cmd-minimap", "Toggle Minimap", "toggleMinimap"),
-                BarControl::checkbox("cmd-snap", "Snap to Grid", "toggleSnapToGrid"),
+                // ── editor-mode ──
+                BarControl::button("cmd-toggle-editor-mode", "Toggle Mode", "toggleEditorMode"),
+                // ── export (the spec places it on View, not File) ──
+                BarControl::button("cmd-export-svg", "Export SVG", "exportSvg"),
                 BarControl::separator(),
-                BarControl::button("cmd-theme", "Interface Theme", "toggleThemeVisio"),
-                // toggleWordWrap / toggleEditorMode are NOT in this bar: the React app's
-                // wordWrap is a dead store-only toggle (never read, Monaco not mounted) and
-                // its editor mode reveals the flowchart editor surface this port doesn't
-                // ship — a button for a nonexistent mode would only ever refuse.
+                // ── grid ──
+                BarControl::checkbox("cmd-snap-to-grid", "Snap to Grid", "toggleSnapToGrid"),
+                BarControl::separator(),
+                // ── view-theme ──
+                BarControl::button("cmd-interface-theme", "Interface Theme", "toggleThemeVisio"),
+                BarControl::separator(),
+                // ── view-code ──
+                BarControl::button("cmd-toggle-minimap", "Toggle Minimap", "toggleMinimap"),
+                BarControl::button("cmd-toggle-word-wrap", "Toggle Word Wrap", "toggleWordWrap"),
+                BarControl::separator(),
+                // ── view-show ──
+                BarControl::checkbox("cmd-show-toolbar", "Always show toolbar", "showToolbar"),
+                BarControl::checkbox("cmd-show-statusbar", "Status Bar", "showStatusbar"),
+                BarControl::checkbox("cmd-show-left-panel", "Left Panel", "showLeftPanel"),
             ],
         },
         BarTab {
@@ -1437,7 +1565,81 @@ mod tests {
             audit.unowned_dispatched,
             audit.owned_undispatched
         );
-        assert_eq!(dispatched.len(), 30, "the bar ships 30 commands");
+        assert_eq!(dispatched.len(), 35, "the bar ships 35 commands");
+    }
+
+    /// The bar renders the app's OWN pinned spec: every BAR_SPEC row mounts at its spec
+    /// tab as `cmd-<spec-id>` dispatching its spec command, in spec order (X7's verbatim
+    /// idiom — the census pairs by id, no alias needed).
+    #[test]
+    fn bar_renders_the_pinned_spec_verbatim_at_the_spec_tab() {
+        let tabs = bar_tabs();
+        assert_eq!(BAR_SPEC.len(), 12, "the spec pins 12 visible controls");
+        for row in BAR_SPEC {
+            let tab = tabs
+                .iter()
+                .find(|t| t.id == row.tab)
+                .unwrap_or_else(|| panic!("spec tab {} is not in the bar", row.tab));
+            let ids: Vec<&str> = tab.controls.iter().map(|c| c.id).collect();
+            let at = ids
+                .iter()
+                .position(|i| *i == format!("cmd-{}", row.id))
+                .unwrap_or_else(|| {
+                    panic!("spec {} at {}/{} is not rendered", row.id, row.tab, row.group)
+                });
+            let ctl = &tab.controls[at];
+            assert_eq!(
+                ctl.command(),
+                Some(row.command),
+                "spec {} dispatches the wrong command",
+                row.id
+            );
+        }
+        // Spec order: the view tab's spec rows appear in the pinned order.
+        let view = tabs.iter().find(|t| t.id == "view").expect("view tab");
+        let ids: Vec<String> = view.controls.iter().map(|c| c.id.to_string()).collect();
+        let mut cursor = 0usize;
+        for row in BAR_SPEC {
+            let at = ids
+                .iter()
+                .position(|i| i == &format!("cmd-{}", row.id))
+                .expect("row rendered");
+            assert!(at >= cursor, "spec {} is out of order on the view tab", row.id);
+            cursor = at;
+        }
+    }
+
+    /// The five measured-missing spec controls now answer honestly: the two code-editor
+    /// planes the port does not ship, and the three View > Show chrome toggles.
+    #[test]
+    fn the_five_new_spec_controls_answer_honestly() {
+        let ctx = ctx();
+        // toggleEditorMode: the honest refusal naming the unshipped flowchart code-editor.
+        let r = refused("toggleEditorMode", &ctx);
+        assert!(r.contains("code-editor surface"), "{r}");
+        // toggleWordWrap: the store flag really flips (React VisioStore parity), the ack
+        // says plainly that Monaco is not mounted.
+        assert!(ctx.word_wrap.get_untracked(), "starts wrapped, like VisioStore");
+        let d1 = ok("toggleWordWrap", &ctx);
+        assert!(!ctx.word_wrap.get_untracked(), "the flag flipped");
+        assert!(d1.contains("word wrap off") && d1.contains("not mounted"), "{d1}");
+        let d2 = ok("toggleWordWrap", &ctx);
+        assert!(ctx.word_wrap.get_untracked());
+        assert!(d2.contains("word wrap on"), "{d2}");
+        // showToolbar / showStatusbar: real chrome flags the frame hides (lib.rs classes).
+        assert!(ctx.toolbar.get_untracked() && ctx.statusbar.get_untracked());
+        let d1 = ok("showToolbar", &ctx);
+        assert!(!ctx.toolbar.get_untracked(), "the toolbar flag flipped");
+        assert!(d1.contains("command bar hidden"), "{d1}");
+        assert!(ok("showToolbar", &ctx).contains("command bar shown"));
+        assert!(ctx.toolbar.get_untracked());
+        let d2 = ok("showStatusbar", &ctx);
+        assert!(!ctx.statusbar.get_untracked(), "the status bar flag flipped");
+        assert!(d2.contains("status bar hidden"), "{d2}");
+        assert!(ok("showStatusbar", &ctx).contains("status bar shown"));
+        // showLeftPanel: no panel surface exists to show — the honest refusal names it.
+        let r = refused("showLeftPanel", &ctx);
+        assert!(r.contains("no left-panel surface"), "{r}");
     }
 
     #[test]
