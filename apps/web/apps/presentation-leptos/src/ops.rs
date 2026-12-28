@@ -576,6 +576,12 @@ fn styled_paragraph(text: &str, font_size: u32, color: &str) -> DocxParagraph {
 /// Today's UTC date, ISO-8601 (proleptic Gregorian day-count → y/m/d — the standard
 /// civil-from-days algorithm; no date crate on purpose).
 fn utc_date_string() -> String {
+    // The clock: std's SystemTime does not EXIST on wasm32-unknown-unknown (calling it
+    // panics and aborts the instance — the one trap the browser must never see), so the
+    // wasm build reads js_sys::Date; the native test build keeps std.
+    #[cfg(target_arch = "wasm32")]
+    let days = (js_sys::Date::now() / 86_400_000.0) as i64;
+    #[cfg(not(target_arch = "wasm32"))]
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() / 86_400)

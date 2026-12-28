@@ -235,13 +235,13 @@ const CONTROLS = [
     },
   },
   {
-    meta: { key: 'Design:cmd-size-standard', verdict: 'proved', effect: 'widescreen deck — one click — the engine slide size is 4:3 (10×7.5 in, cx 9144000) and the canvas follows' },
+    meta: { key: 'Design:cmd-slide-size-standard', verdict: 'proved', effect: 'widescreen deck — one click — the engine slide size is 4:3 (10×7.5 in, cx 9144000) and the canvas follows' },
     probe: async (page) => {
       await L.reset(page);
       await L.tab(page, 'Design');
       const before = await L.deck(page);
       L.assert(before.slide_size.cx_emu === 12192000, `the deck starts widescreen (${before.slide_size.cx_emu})`);
-      await L.click(page, 'cmd-size-standard');
+      await L.click(page, 'cmd-slide-size-standard');
       const d = await L.deck(page);
       L.assert(d.slide_size.cx_emu === 9144000 && d.slide_size.cy_emu === 6858000,
         `the engine holds the 4:3 size (${d.slide_size.cx_emu}x${d.slide_size.cy_emu} EMU)`);
@@ -251,39 +251,39 @@ const CONTROLS = [
     },
   },
   {
-    meta: { key: 'Design:cmd-size-widescreen', verdict: 'proved', effect: 'standard 4:3 deck (anchored by a click) — one click — the engine slide size is widescreen (cx 12192000)' },
+    meta: { key: 'Design:cmd-slide-size-widescreen', verdict: 'proved', effect: 'standard 4:3 deck (anchored by a click) — one click — the engine slide size is widescreen (cx 12192000)' },
     probe: async (page) => {
       await L.reset(page);
       await L.tab(page, 'Design');
-      await L.click(page, 'cmd-size-standard'); // deterministic anchor: really 4:3 first
+      await L.click(page, 'cmd-slide-size-standard'); // deterministic anchor: really 4:3 first
       L.assert((await L.deck(page)).slide_size.cx_emu === 9144000, 'the anchor 4:3 size landed');
-      await L.click(page, 'cmd-size-widescreen');
+      await L.click(page, 'cmd-slide-size-widescreen');
       const d = await L.deck(page);
       L.assert(d.slide_size.cx_emu === 12192000 && d.slide_size.cy_emu === 6858000,
         `the engine holds widescreen (${d.slide_size.cx_emu}x${d.slide_size.cy_emu} EMU)`);
     },
   },
   {
-    meta: { key: 'Design:cmd-transition-fade', verdict: 'proved', effect: 'one click — the engine holds the slide transition {Fade, 0.7 s, advance Manual}' },
+    meta: { key: 'Transitions:cmd-effect-fade', verdict: 'proved', effect: 'one click — the engine holds the slide transition {Fade, 1.0 s model default, advance Manual}' },
     probe: async (page) => {
       await L.reset(page);
-      await L.tab(page, 'Design');
+      await L.tab(page, 'Transitions');
       L.assert((await L.slide(page)).transition === null, 'the slide starts with no transition');
-      await L.click(page, 'cmd-transition-fade');
+      await L.click(page, 'cmd-effect-fade');
       const t = (await L.slide(page)).transition;
       L.assert(t && t.effect === 'Fade', `the engine holds a Fade transition (${t && t.effect})`);
-      L.assert(t.duration === 0.7, `0.7 s duration (${t.duration})`);
+      L.assert(t.duration === 1.0, `1.0 s duration (${t.duration})`);
       L.assert(t.advance_mode === 'Manual', `advance on click (${t.advance_mode})`);
     },
   },
 
   // ── View: zoom steps, fit, slide list ──
   {
-    meta: { key: 'View:cmd-zoom', verdict: 'proved', effect: 'select value=150 — the layout reports zoom 150 and the slide canvas is exactly 1920 px wide' },
+    meta: { key: 'Home:cmd-zoom-level', verdict: 'proved', effect: 'select value=150 — the layout reports zoom 150 and the slide canvas is exactly 1920 px wide' },
     probe: async (page) => {
       await L.reset(page);
-      await L.tab(page, 'View');
-      await L.choose(page, 'cmd-zoom', '150');
+      await L.tab(page, 'Home');
+      await L.choose(page, 'cmd-zoom-level', '150');
       const l = await L.layout(page);
       L.assert(l.zoom === 150, `zoom 150 in the layout (${l.zoom})`);
       L.assert(l.canvas_px[0] === 1920, `the canvas is 1920 px wide (${l.canvas_px[0]})`);
@@ -295,15 +295,15 @@ const CONTROLS = [
   zoomStep('View:cmd-zoom-out', 'cmd-zoom-out', 75, 960,
     'one click from 100 — the layout reports zoom 75 and the canvas is exactly 960 px wide'),
   {
-    meta: { key: 'View:cmd-fit-slide', verdict: 'proved', effect: 'one click — the layout zoom equals the viewport-fit math the command implements (min of width/height fits, rounded)' },
+    meta: { key: 'Home:cmd-fit-to-page', verdict: 'proved', effect: 'one click — the layout zoom equals the viewport-fit math the command implements (min of width/height fits, rounded)' },
     probe: async (page) => {
       await L.reset(page);
-      await L.tab(page, 'View');
-      await L.click(page, 'cmd-zoom-in', 3000).catch(() => {}); // move off the default first
+      await L.tab(page, 'Home');
+      await L.choose(page, 'cmd-zoom-level', '175').catch(() => {}); // move off the default first
       const [vw, vh] = await page.evaluate(() => [window.innerWidth, window.innerHeight]);
       const l0 = await L.layout(page);
       const fit = Math.round(Math.min((vw * 0.9) / (l0.slide_in[0] * 96), (vh * 0.9) / (l0.slide_in[1] * 96)) * 100);
-      await L.click(page, 'cmd-fit-slide');
+      await L.click(page, 'cmd-fit-to-page');
       const l = await L.layout(page);
       L.assert(l.zoom === fit, `the engine zoom is the viewport fit (${l.zoom} vs computed ${fit})`);
       L.assert(l.canvas_px[0] > 0 && l.canvas_px[0] <= Math.ceil(vw), `the canvas fits the window (${l.canvas_px[0]} px ≤ ${Math.ceil(vw)})`);

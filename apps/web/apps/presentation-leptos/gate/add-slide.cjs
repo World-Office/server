@@ -5,13 +5,13 @@
 // result is read OUT OF THE ENGINE with window.woProbe — the status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Home:cmd-add-slide', verdict: 'proved', effect: 'blank deck — one click — the engine holds 2 slides, the new one empty and current, and the deck is undoable' };
+module.exports.meta = { key: 'Home:cmd-new-slide', verdict: 'proved', effect: 'blank deck — one click — the engine holds 2 slides, the new one empty and current, and the deck is undoable' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.tab(page, 'Home');
   const before = await L.deck(page);
   L.assert(before.slide_count === 1, `the deck starts with 1 slide (${before.slide_count})`);
-  await L.click(page, 'cmd-add-slide');
+  await L.click(page, 'cmd-new-slide');
   const d = await L.deck(page);
   L.assert(d.slide_count === 2, `the engine holds 2 slides (${d.slide_count})`);
   L.assert(d.current === 1, `the new slide is the current one (${d.current})`);

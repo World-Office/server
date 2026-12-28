@@ -5,13 +5,13 @@
 // result is read OUT OF THE ENGINE with window.woProbe — the status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Insert:cmd-insert-textbox', verdict: 'proved', effect: 'blank slide — one click — the engine holds a textbox shape with the default text, real bounds, and it is selected' };
+module.exports.meta = { key: 'Insert:cmd-insert-text-box', verdict: 'proved', effect: 'blank slide — one click — the engine holds a textbox shape with the default text, real bounds, and it is selected' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.tab(page, 'Insert');
   const before = await L.deck(page);
   L.assert(before.slides[0].shapes === 0, `the slide starts empty (${before.slides[0].shapes})`);
-  await L.click(page, 'cmd-insert-textbox');
+  await L.click(page, 'cmd-insert-text-box');
   const s = await L.slide(page);
   L.assert(s.shapes_detail.length === 1, `the engine holds 1 shape (${s.shapes_detail.length})`);
   const sh = s.shapes_detail[0];
