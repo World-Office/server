@@ -569,3 +569,140 @@ gate. X15 stays last: it re-emits the audit, so it must see every track.
 - **more campaigns for their own sake** — the roadmap's value is that every
   queue entry has a measured floor. When the measures run out, the queue should
   be EMPTY and the verdict should say so.
+
+---
+
+# The release track — what v1.0.0 actually requires (X22–X24)
+
+Added 2026-12-28 after the residual track. The review track optimises the code;
+this track asks the question nobody has measured: **is this releasable at all?**
+Three findings, all measured, all currently blocking a tag.
+
+## Finding 1 — the `v1.0.0` tag is a LIE (measured, must be fixed or moved)
+
+```
+$ git log -1 --format='%ci %s' v1.0.0
+2026-12-06 22:29:37 +0100 fix(ci): release.yml — install libxmlsec for samael, ...
+$ git rev-list --count v1.0.0..main
+540
+```
+
+A tag named **v1.0.0 exists**, on `main`'s history, **540 commits behind HEAD**,
+dated 2026-12-06 — 22 days BEFORE the completion block began, when the ledger
+still had L1 rows and the ODT keep-rate was unmeasured. Meanwhile
+`Cargo.toml` says `version = "0.1.0"` and `CHANGELOG.md` exists with no v1
+entry. So the repository currently claims, by tag, that v1.0.0 shipped — and
+that claim points at a pre-completion commit.
+
+This is the roadmap's own honesty rule applied to the release itself: **a tag
+that does not mean what it says is a finding**. Three honest resolutions, and
+X22 picks one with the evidence:
+- move/delete the stale tag (it marks nothing that ships today), or
+- re-tag at the audited HEAD once X23/X24 are green, or
+- keep it and rename it to what it is (`v0.x`), documented in CHANGELOG.
+Whatever X22 chooses, the CHANGELOG must gain an entry saying so — a silent
+re-tag is the same lie with better paperwork.
+
+## Finding 2 — 5 open Rust vulnerabilities, failing weekly for 3+ weeks (measured)
+
+`.github/workflows/security.yml` (weekly, Monday 06:00 UTC) has **failed on
+every recent run** (2026-12-15, 12-21, 12-28 — `gh run list`). The failure is
+real, not infra: **`error: 5 vulnerabilities found!` plus 9 allowed warnings.**
+The five (from the 12-28 run's log):
+
+| crate | version | advisory | title |
+|---|---|---|---|
+| curve25519-dalek | 5.0.0 | RUSTSEC-2026-0620 | Scalar Multiplication Arithmetic Bug in AVX-512 Backend |
+| serde_json | 1.0.149 | RUSTSEC-2026-0650 | Parsing Value from untrusted input can overflow stack |
+| serde_json | 1.0.149 | RUSTSEC-2026-0659 | Deserialization of `bool` in a map key can produce non-UTF-8 error message |
+| serde_json | 1.0.149 | RUSTSEC-2026-0649 | Deserializing RawValue from Map skips JSON validation |
+| url | 2.5.8 | RUSTSEC-2026-0592 | Stack overflow in `Url::origin()` on nested `blob:` URLs |
+
+Plus 9 `unmaintained` warnings (chrono, rustybuzz, ttf-parser x2, …). A doc
+server that parses untrusted OOXML/ODT and speaks WOPI is exactly the surface
+these advisories describe (stack overflow on untrusted input, crypto
+arithmetic bug). **A v1.0.0 tag over 5 open advisories is not a release.**
+
+## Finding 3 — the security surface has 4 tests (measured)
+
+The auth/WOPI surface: `wo-docserver/src/auth.rs` (291 lines, **4 tests**),
+`wopi.rs` (1,824 lines), `identity-service/src/main.rs` (1,792),
+`api-gateway/src/main.rs` (697) — 4,604 lines of authentication and
+authorization with 4 tests in the auth module. Nothing in any campaign has ever
+audited it; the ledger's 544 rows are FEATURES, not security properties.
+
+## X22 wo-release-honest — fix the tag lie + the changelog (small, first)
+
+Delete or move the stale `v1.0.0` tag with the evidence above quoted, and make
+CHANGELOG.md say what the repo's version actually is (`Cargo.toml` 0.1.0) and
+what v1.0.0 will require (X23's advisories closed, X24's audit green). No new
+tag until X23/X24 land — a tag is a promise, and this track exists because the
+last one was broken.
+
+Floor: the stale tag is gone or renamed AND CHANGELOG.md documents the change
+with the 540-commit gap quoted; `Cargo.toml` version and the CHANGELOG agree;
+`git tag -l` no longer claims a v1.0.0 that does not exist. Zero invented
+release notes.
+
+## X23 wo-dep-advisories — close the 5 vulnerabilities (server, the real work)
+
+Bump or replace each affected dependency so `cargo audit` reports **0
+vulnerabilities**; for each of the 9 `unmaintained` warnings, either bump to a
+maintained release or record an ALLOW with a one-line reason (the audit's
+`allowed warnings` mechanism is the honest home for "no fix exists yet").
+
+The work is dependency surgery on a 324k-LOC tree: `serde_json` (3 advisories)
+and `url` are transitive-heavy; `curve25519-dalek` reaches through the crypto
+stack. Every bump must keep the tree green: `cargo build --workspace`,
+`cargo test --workspace --lib`, `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` (CI's exact pair — CI
+must stay green; it is green as of 2e0832314), and the six-editor parity TOTAL
+gaps <= 4.
+
+Floor: `cargo audit` = **0 vulnerabilities** (the 9 warnings are each either
+fixed or explicitly allowed with a reason); CI green; all workspace lib tests
+pass; the WASM builds still produce a bundle (the wasm surface is where
+serde_json/url stack overflows actually bite a browser). An advisory with no
+available fix is a recorded FINDING with the advisory ID and the reason — not a
+silenced ignore.
+
+## X24 wo-auth-audit — the security surface, measured for the first time (server)
+
+Not a rewrite: an AUDIT with tests proving the properties it claims. For the
+4,604-line auth/WOPI surface (`auth.rs`, `wopi.rs`, `identity-service`,
+`api-gateway`), enumerate the properties that matter and pin each with a test:
+authentication required on every mutating route, token validation (signature,
+expiry, audience, algorithm — and that `none`/alg-confusion is REJECTED), WOPI
+lock/discovery correctness, path traversal in the file-serving legs, and the
+identity-service's session handling. Where a property already holds, the test
+proves it; where it does not, the test FAILS and the finding is recorded (the
+audit's rule) — do not fix-and-forget, do not skip.
+
+Floor: at least one test per enumerated property, all PASSING or each failure
+named as a finding; `cargo audit` still 0 vulnerabilities (X23's floor holds);
+CI green; the property list is committed (it is the artifact a future reviewer
+reads). Zero properties left unnamed.
+
+## The execution order (dependency-true)
+
+```
+X22 release-honest (tag lie + changelog)  ─┐
+X23 dep-advisories (5 CVEs)               ─┼─→ X15 v1-readiness (LAST) ─→ a REAL v1.0.0 tag
+X24 auth-audit (4,604 lines, 4 tests)     ─┘
+```
+
+X22 can land immediately (it removes a false claim). X23 and X24 are
+independent of each other (dependency surgery vs test-writing) but both must
+land before X15 re-emits the audit and before any tag is cut. X24 may surface
+findings that need product decisions — those are recorded, not fixed silently,
+and X15's verdict names them.
+
+## What this track deliberately does NOT do
+
+- **No tag until the evidence exists.** X15's verdict + X23's clean audit +
+  X24's property list are the precondition; a tag before that repeats the
+  2026-12-06 mistake.
+- **No security rewrite.** The audit proves properties; a rewrite is a
+  different campaign with a different owner.
+- **No silenced advisories.** An unfixed advisory is named in the CHANGELOG and
+  the verdict, not `ignored` into green.
