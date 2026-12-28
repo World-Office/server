@@ -6,13 +6,13 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Edit:cmd-spark-line', verdict: 'proved', effect: 'A1:A3 = 1,2,3 — one click — the engine holds a Line sparkline at A1 over A1:A3 and the canvas paints more ink' };
+module.exports.meta = { key: 'Insert:cmd-line-sparkline', verdict: 'proved', effect: 'A1:A3 = 1,2,3 — one click — the engine holds a Line sparkline at A1 over A1:A3 and the canvas paints more ink' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 1', 'set A2 2', 'set A3 3');
-  await L.tab(page, 'Edit');
+  await L.tab(page, 'Insert');
   const inkBefore = await L.ink(page);
-  await L.click(page, 'cmd-spark-line');
+  await L.click(page, 'cmd-line-sparkline');
   const r = await L.probe(page, 'render');
   const s = (r.sparks || [])[0];
   L.assert(!!s, 'the engine holds a sparkline');

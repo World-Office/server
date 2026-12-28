@@ -6,10 +6,10 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'View:cmd-gridlines', verdict: 'proved', effect: 'one click — layout.gridlines false; a second click — true again' };
+module.exports.meta = { key: 'Layout:cmd-gridlines', verdict: 'proved', effect: 'one click — layout.gridlines false; a second click — true again' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
-  await L.tab(page, 'View');
+  await L.tab(page, 'Layout');
   L.assert((await L.probe(page, 'layout')).gridlines === true, 'gridlines start shown');
   await L.click(page, 'cmd-gridlines');
   L.assert((await L.probe(page, 'layout')).gridlines === false, 'after one click gridlines are hidden in the layout');

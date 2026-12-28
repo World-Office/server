@@ -11,7 +11,7 @@ module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 1', 'set A2 2', 'set A3 3', 'set A4 10', 'range A1:A4');
   await L.tab(page, 'Home');
-  await L.click(page, 'cmd-cond-format');
+  await L.click(page, 'cmd-conditional-formatting');
   const had = await L.cell(page, 'A4');
   L.assert(had.style && had.style.background_color === '#e2efda', `the setup fill landed (${had.style && had.style.background_color})`);
   await L.click(page, 'cmd-cond-remove');

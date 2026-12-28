@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Edit:cmd-cut', verdict: 'proved', effect: 'A1=9, A2=8, range A1:A2 — one click — both cells are empty in the engine and the clipboard holds the block' };
+module.exports.meta = { key: 'Home:cmd-cut', verdict: 'proved', effect: 'A1=9, A2=8, range A1:A2 — one click — both cells are empty in the engine and the clipboard holds the block' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 9', 'set A2 8', 'range A1:A2');
-  await L.tab(page, 'Edit');
+  await L.tab(page, 'Home');
   await L.click(page, 'cmd-cut');
   const a1 = await L.cell(page, 'A1');
   const a2 = await L.cell(page, 'A2');

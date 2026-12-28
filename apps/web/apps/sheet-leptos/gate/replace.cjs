@@ -6,11 +6,11 @@
 // status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Edit:cmd-replace', verdict: 'proved', effect: 'A1==1+1 — one click — the engine holds the literal 2, formula null' };
+module.exports.meta = { key: 'Home:cmd-replace', verdict: 'proved', effect: 'A1==1+1 — one click — the engine holds the literal 2, formula null' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 =1+1');
-  await L.tab(page, 'Edit');
+  await L.tab(page, 'Home');
   const had = await L.cell(page, 'A1');
   L.assert(had.formula === '=1+1', `the setup formula landed (${had.formula})`);
   await L.click(page, 'cmd-replace');

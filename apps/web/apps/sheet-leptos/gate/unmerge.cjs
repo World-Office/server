@@ -11,7 +11,7 @@ module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'set A1 top-left', 'range A1:B2');
   await L.tab(page, 'Home');
-  await L.click(page, 'cmd-merge');
+  await L.click(page, 'cmd-merge-cells');
   const merged = await L.probe(page, 'sheet');
   L.assert(merged.merges.includes('A1:B2'), `the setup merge landed (${JSON.stringify(merged.merges)})`);
   await L.click(page, 'cmd-unmerge');
