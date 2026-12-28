@@ -2,7 +2,7 @@
 .ops-panel#ops-links {
     display: none;
     position: absolute;
-    top: 150px;
+    top: 124px;
     left: 0;
     z-index: 100;
     width: 260px;
