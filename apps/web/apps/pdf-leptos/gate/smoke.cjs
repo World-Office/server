@@ -59,10 +59,10 @@ const ok = (m) => console.log('smoke ok: ' + m)
   ok('text layer: ' + JSON.stringify((txt || '').slice(0, 40)))
 
   // ── ONE real command: activate the highlight tool, click the page → annotation lands ──
-  await page.click('.bar-tab:has-text("Annotate")')
-  await page.click('#cmd-toggle-highlight')
+  await page.click('.bar-tab:has-text("Comment")')
+  await page.click('#cmd-highlight')
   await page.waitForFunction(
-    () => document.querySelector('#cmd-toggle-highlight')?.getAttribute('aria-pressed') === 'true',
+    () => document.querySelector('#cmd-highlight')?.getAttribute('aria-pressed') === 'true',
     null, { timeout: 10000 },
   )
   const toolStatus = await page.textContent('.statusbar')

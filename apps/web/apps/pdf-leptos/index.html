@@ -43,6 +43,14 @@
     .ann-Text{border:1px solid #ff9800;background:rgba(255,152,0,.22)}
     .ann-Stamp{border:2px solid #9c27b0;background:rgba(156,39,176,.18)}
     .ann-FreeText{border:1px dashed #4caf50;background:rgba(76,175,80,.14);color:#1b5e20;padding:2px 4px;overflow:hidden}
+    .ann-Square{border:2px solid #a854f7;background:rgba(168,84,247,.15)}
+    /* The spec's View > Show/Hide toggles: chrome visibility is a class on the app wrapper
+       (the elements stay in the DOM, so probes can still read them). */
+    .app.no-toolbar .appframe-commandbar{display:none}
+    .app.no-statusbar .statusbar{display:none}
+    /* The interface theme (toggleTheme): data-theme=dark on <html> flips the chrome. */
+    html[data-theme="dark"]{filter:invert(0.92) hue-rotate(180deg)}
+    html[data-theme="dark"] canvas{filter:invert(1) hue-rotate(180deg)}
     .ann-sel{position:absolute;border:2px solid #4472c4;background:transparent;pointer-events:none;box-sizing:border-box}
     /* Left thumbnail rail (the React LeftMenu/ThumbnailPanel). */
     .thumbs{flex:none;width:168px;overflow:auto;background:#fafafa;border-right:1px solid #d1d1d1;padding:10px;display:flex;flex-direction:column;gap:10px}

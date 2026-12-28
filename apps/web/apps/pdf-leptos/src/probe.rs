@@ -206,6 +206,41 @@ fn render_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// The live command bar at the CURRENT edit-mode state: each visible tab's control ids +
+/// commands in render order, plus the pinned BAR_SPEC rows (tab/group/id/command). The
+/// ribbon gate cross-checks this against the DOM — the placement (tab/group) truth the
+/// shell's flat panel cannot carry.
+fn bar_json(ctx: &AppCtx) -> Value {
+    let edit_mode = ctx.edit_mode.get_untracked();
+    json!({
+        "edit_mode": edit_mode,
+        "tabs": ops::bar_tabs_visible(edit_mode)
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "label": t.label,
+                    "controls": t
+                        .controls
+                        .iter()
+                        .filter(|c| c.command().is_some())
+                        .map(|c| json!({ "id": c.id, "command": c.command() }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "spec": ops::BAR_SPEC
+            .iter()
+            .map(|r| json!({
+                "tab": r.tab,
+                "group": r.group,
+                "id": r.id,
+                "command": r.command,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// `woProbe(what)` — the arms. Unknown arms answer `{"error": …}`, never a guess.
 pub fn probe(what: &str, ctx: &AppCtx) -> String {
     let arm = what.trim();
@@ -232,6 +267,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         }
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
 }
@@ -270,7 +306,12 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
             Err(e) => format!("setup — fixture failed: {e}"),
             Ok(detail) => {
                 ctx.zoom.set(100);
+                ctx.fit.set(None);
                 ctx.thumbs.set(false);
+                ctx.edit_mode.set(false);
+                ctx.toolbar.set(true);
+                ctx.statusbar.set(true);
+                ctx.dark.set(false);
                 if verb == "reset" {
                     ctx.session.clear();
                 }
