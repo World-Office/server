@@ -196,7 +196,12 @@ fn set_watermark(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
                 .unwrap_or_else(|| WATERMARK_COLOR.into()),
         ),
         font: spec.font.clone().filter(|f| !f.is_empty()),
-        font_size: Some(spec.size.map(|pt| (pt * 2.0).round() as u32).filter(|&hp| hp > 0).unwrap_or(WATERMARK_SIZE)),
+        font_size: Some(
+            spec.size
+                .map(|pt| (pt * 2.0).round() as u32)
+                .filter(|&hp| hp > 0)
+                .unwrap_or(WATERMARK_SIZE),
+        ),
         ..Default::default()
     };
     // A previous watermark is recognised by its furniture signature — a LARGE coloured

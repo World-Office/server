@@ -15,9 +15,9 @@
 
 use wo_odf::model::{
     cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
-    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle, OdfTable,
-    OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow, TextHeading,
-    TextParagraph, TextSpan,
+    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle,
+    OdfTable, OdfTextContent, OdfType, TableCell as OdfTableCell, TableRow as OdfTableRow,
+    TextHeading, TextParagraph, TextSpan,
 };
 use wo_odf::OdfSerializer;
 use wo_ooxml::model::{
@@ -310,7 +310,9 @@ pub(crate) fn sanitize_xml_text(text: &str) -> String {
 /// preserving block order and run formatting.
 pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     let OdfContent::Text {
-        content, page_layouts, ..
+        content,
+        page_layouts,
+        ..
     } = &doc.content
     else {
         return DocxBody::default();
@@ -440,10 +442,13 @@ fn canonical_sect_pr_from_fo(layout: &OdfPageLayout) -> Option<String> {
     let w = layout.page_width.as_deref().and_then(twips_of_length)?;
     let h = layout.page_height.as_deref().and_then(twips_of_length)?;
     let m = |v: Option<&str>| v.and_then(twips_of_length).unwrap_or(0);
-    let orient = layout
-        .orientation
-        .clone()
-        .unwrap_or_else(|| if w > h { "landscape".into() } else { "portrait".into() });
+    let orient = layout.orientation.clone().unwrap_or_else(|| {
+        if w > h {
+            "landscape".into()
+        } else {
+            "portrait".into()
+        }
+    });
     let pg_sz = format!(r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#, w, h, orient);
     let pg_mar = format!(
         r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/>"#,
@@ -1172,8 +1177,8 @@ mod tests {
 #[cfg(test)]
 mod sect_pr_tests {
     use super::*;
-    use wo_odf::OdfParser;
     use wo_odf::model::{cm_of_twips, sect_geometry_of};
+    use wo_odf::OdfParser;
 
     /// X6-PAGE (x2t mirror): a DocxBody carrying raw_sect_pr bridges to an
     /// OdfDocument whose page layout carries the verbatim `w:` sectPr

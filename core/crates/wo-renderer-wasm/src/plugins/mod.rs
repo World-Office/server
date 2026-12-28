@@ -261,7 +261,8 @@ mod tests {
 
     /// Lookup answers registered ids and misses everything else.
     #[test]
-    fn lookup_finds_registered_ids_only() {        assert_eq!(plugin("ocr").map(Plugin::id), Some("ocr"));
+    fn lookup_finds_registered_ids_only() {
+        assert_eq!(plugin("ocr").map(Plugin::id), Some("ocr"));
         assert_eq!(
             plugin("pluginManager").map(Plugin::name),
             Some("Plugin Manager")

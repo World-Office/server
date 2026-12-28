@@ -985,7 +985,11 @@ async fn test_word_dom_route_pinned_not_404() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "GET /word-dom/assets must 200");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "GET /word-dom/assets must 200"
+    );
     assert_eq!(
         resp.headers()
             .get(axum::http::header::CACHE_CONTROL)
@@ -2062,9 +2066,7 @@ fn test_route_table_inventory_count() {
         "direct editor routes must stay registered"
     );
     assert!(
-        PINNED_ROUTES
-            .iter()
-            .any(|p| p.starts_with("/word-dom/")),
+        PINNED_ROUTES.iter().any(|p| p.starts_with("/word-dom/")),
         "word-dom editor routes must stay registered"
     );
 }

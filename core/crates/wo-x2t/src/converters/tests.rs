@@ -1578,8 +1578,14 @@ mod converter_tests {
         assert!(html.contains("<em>"), "italic missing: {html}");
         assert!(html.contains("<u>"), "underline missing: {html}");
         assert!(html.contains("<s>"), "strikethrough missing: {html}");
-        assert!(html.contains("<sup>up</sup>"), "superscript missing: {html}");
-        assert!(html.contains("<sub>down</sub>"), "subscript missing: {html}");
+        assert!(
+            html.contains("<sup>up</sup>"),
+            "superscript missing: {html}"
+        );
+        assert!(
+            html.contains("<sub>down</sub>"),
+            "subscript missing: {html}"
+        );
         assert!(
             html.contains("<a href=\"https://example.com/wo-x2t\">example.com</a>"),
             "hyperlink must project as a real anchor: {html}"
@@ -1588,7 +1594,10 @@ mod converter_tests {
             html.contains("text-align:center") || html.contains("text-align: center"),
             "paragraph alignment must project: {html}"
         );
-        assert!(html.contains("<h2>"), "the heading must project as <h2>: {html}");
+        assert!(
+            html.contains("<h2>"),
+            "the heading must project as <h2>: {html}"
+        );
 
         // leg 2: html -> docx — the markers must come back as real model
         let docx = HtmlToDocxConverter
@@ -1606,28 +1615,28 @@ mod converter_tests {
             .collect();
         let runs: Vec<&DocxRun> = paras.iter().flat_map(|p| p.runs.iter()).collect();
         assert!(
-            runs.iter()
-                .any(|r| r.bold
-                    && r.italic
-                    && r.underline == Some(UnderlineType::Single)
-                    && r.strikethrough
-                    && r.text.contains("styled sentinel")),
+            runs.iter().any(|r| r.bold
+                && r.italic
+                && r.underline == Some(UnderlineType::Single)
+                && r.strikethrough
+                && r.text.contains("styled sentinel")),
             "the styled run must come back bold+italic+underline+strike, got {runs:?}"
         );
         assert!(
-            runs.iter()
-                .any(|r| r.vertical_alignment == Some(VerticalAlignment::Superscript)
-                    && r.text == "up"),
+            runs.iter().any(
+                |r| r.vertical_alignment == Some(VerticalAlignment::Superscript) && r.text == "up"
+            ),
             "superscript must come back as vertAlign, got {runs:?}"
         );
         assert!(
-            runs.iter()
-                .any(|r| r.vertical_alignment == Some(VerticalAlignment::Subscript)
-                    && r.text == "down"),
+            runs.iter().any(
+                |r| r.vertical_alignment == Some(VerticalAlignment::Subscript) && r.text == "down"
+            ),
             "subscript must come back as vertAlign, got {runs:?}"
         );
         assert!(
-            paras.iter()
+            paras
+                .iter()
                 .any(|p| p.properties.alignment == Some(TextAlignment::Center)),
             "the centered paragraph must come back as w:jc center, got {paras:?}"
         );
@@ -4926,8 +4935,9 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        
-    marker: None,},
+
+                            marker: None,
+                        },
                         TextSpan {
                             text: " italic".into(),
                             style_name: None,
@@ -4938,8 +4948,9 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        
-    marker: None,},
+
+                            marker: None,
+                        },
                         TextSpan {
                             text: " underlined".into(),
                             style_name: None,
@@ -4950,8 +4961,9 @@ mod converter_tests {
                             font: None,
                             color: None,
                             field: None,
-                        
-    marker: None,},
+
+                            marker: None,
+                        },
                     ],
                 })],
                 page_layouts: vec![],
@@ -11873,7 +11885,10 @@ fn test_wo_spreadsheet_to_pdf_is_a_real_text_pdf() {
         .convert(&json)
         .expect("wo-spreadsheet -> pdf must succeed");
     assert!(pdf.starts_with(b"%PDF-"), "output must carry the PDF magic");
-    assert!(pdf.windows(5).rev().any(|w| w == b"%%EOF"), "must end %%EOF");
+    assert!(
+        pdf.windows(5).rev().any(|w| w == b"%%EOF"),
+        "must end %%EOF"
+    );
 
     // REALNESS: parse the generated file back with the workspace PDF parser
     // and require the sheet's cell text to come out of the content streams.
@@ -11886,8 +11901,14 @@ fn test_wo_spreadsheet_to_pdf_is_a_real_text_pdf() {
         .first()
         .and_then(|p| p.text.clone())
         .unwrap_or_default();
-    assert!(text.contains("Budget"), "sheet title on page, got: {text:?}");
-    assert!(text.contains("Alpha"), "cell A1 text rendered, got: {text:?}");
+    assert!(
+        text.contains("Budget"),
+        "sheet title on page, got: {text:?}"
+    );
+    assert!(
+        text.contains("Alpha"),
+        "cell A1 text rendered, got: {text:?}"
+    );
     assert!(text.contains("42"), "cell B1 text rendered, got: {text:?}");
     assert!(text.contains("3.5"), "cell A2 text rendered, got: {text:?}");
 }

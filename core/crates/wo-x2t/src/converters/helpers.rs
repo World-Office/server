@@ -2159,8 +2159,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Bold { content } => {
@@ -2176,8 +2177,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Italic { content } => {
@@ -2193,8 +2195,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Underline { content } => {
@@ -2210,8 +2213,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Strikethrough { content } => {
@@ -2227,8 +2231,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Link { content, href, .. } => {
@@ -2244,8 +2249,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Code { content } => {
@@ -2260,8 +2266,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Image { alt, .. } => {
@@ -2277,8 +2284,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                             font: None,
                             color: None,
                             field: None,
-                        
-    marker: None,});
+
+                            marker: None,
+                        });
                     }
                 }
             }
@@ -2300,8 +2308,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Subscript { content } => {
@@ -2317,8 +2326,9 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         font: None,
                         color: None,
                         field: None,
-                    
-    marker: None,});
+
+                        marker: None,
+                    });
                 }
             }
             InlineElement::Field { .. } => {}
@@ -3025,8 +3035,9 @@ pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
             font: run.font.clone(),
             color: run.color.as_deref().map(|c| format!("#{}", c)),
             field: None,
-        
-    marker: None,});
+
+            marker: None,
+        });
     }
     spans
 }
@@ -3541,17 +3552,15 @@ pub(crate) fn odf_content_to_html_blocks(
                 // the HTML align attr; the html->docx leg maps it back onto
                 // w:jc (center/right/justify — left is the default and is
                 // emitted as no align at all).
-                let align = wo_odf::styling::paragraph_direct_from_styles(
-                    styles,
-                    p.style_name.as_deref(),
-                )
-                .and_then(|d| d.text_align)
-                .and_then(|v| match v.as_str() {
-                    "center" => Some("center".to_string()),
-                    "end" | "right" => Some("right".to_string()),
-                    "justify" => Some("justify".to_string()),
-                    _ => None,
-                });
+                let align =
+                    wo_odf::styling::paragraph_direct_from_styles(styles, p.style_name.as_deref())
+                        .and_then(|d| d.text_align)
+                        .and_then(|v| match v.as_str() {
+                            "center" => Some("center".to_string()),
+                            "end" | "right" => Some("right".to_string()),
+                            "justify" => Some("justify".to_string()),
+                            _ => None,
+                        });
                 let inlines = odf_paragraph_to_inlines(p, styles);
                 result.push(BlockElement::Paragraph {
                     content: inlines,
@@ -3589,9 +3598,12 @@ pub(crate) fn odf_content_to_html_blocks(
                 }
 
                 for (group_idx, (level, run_items)) in groups.iter().enumerate() {
-                    let style = (*level > 0)
-                        .then(|| format!("margin-left: {}px", 30 * level));
-                    let start = if group_idx == 0 { list.start_value } else { None };
+                    let style = (*level > 0).then(|| format!("margin-left: {}px", 30 * level));
+                    let start = if group_idx == 0 {
+                        list.start_value
+                    } else {
+                        None
+                    };
                     match list.list_type {
                         wo_odf::model::OdfListType::Ordered => {
                             result.push(BlockElement::OrderedList {
@@ -3703,10 +3715,14 @@ fn odf_span_inlines(
             style: None,
         };
         if span.underline {
-            node = InlineElement::Underline { content: vec![node] };
+            node = InlineElement::Underline {
+                content: vec![node],
+            };
         }
         if span.strike {
-            node = InlineElement::Strikethrough { content: vec![node] };
+            node = InlineElement::Strikethrough {
+                content: vec![node],
+            };
         }
         // style:text-position shapes the writer emits: "-33% 33%" sub,
         // "33% 80%" super (percentages) — also accept the literal keyword.
@@ -3720,17 +3736,25 @@ fn odf_span_inlines(
                     .next()
                     .is_some_and(|c| c.is_ascii_digit() || c == '+');
                 if p.starts_with('-') || p.starts_with("sub") {
-                    node = InlineElement::Subscript { content: vec![node] };
+                    node = InlineElement::Subscript {
+                        content: vec![node],
+                    };
                 } else if p.starts_with("super") || starts_numeric {
-                    node = InlineElement::Superscript { content: vec![node] };
+                    node = InlineElement::Superscript {
+                        content: vec![node],
+                    };
                 }
             }
         }
         if span.italic {
-            node = InlineElement::Italic { content: vec![node] };
+            node = InlineElement::Italic {
+                content: vec![node],
+            };
         }
         if span.bold {
-            node = InlineElement::Bold { content: vec![node] };
+            node = InlineElement::Bold {
+                content: vec![node],
+            };
         }
         if let Some((href, tooltip)) =
             wo_odf::styling::link_direct_from_styles(styles, span.style_name.as_deref())

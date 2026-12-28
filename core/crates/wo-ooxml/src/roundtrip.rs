@@ -669,7 +669,8 @@ mod tests {
         let made = rt.serialize().expect("serialize should succeed");
         let xml = document_xml(&made);
         assert!(
-            xml.contains("wps:wsp") && xml.contains(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#),
+            xml.contains("wps:wsp")
+                && xml.contains(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#),
             "the session-drawn shapes are not in the saved document.xml: {xml}"
         );
         assert!(
@@ -700,7 +701,8 @@ mod tests {
             rt2.serialize().expect("serialize should succeed")
         };
         assert_eq!(
-            document_xml(&again), xml,
+            document_xml(&again),
+            xml,
             "second save changed the session-drawn shapes"
         );
     }

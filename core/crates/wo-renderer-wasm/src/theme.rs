@@ -109,12 +109,20 @@ fn store() -> &'static Mutex<HashMap<u32, Stored>> {
 
 /// The document's theme: the one an op set, or the one its package carried at open.
 pub fn current(handle: u32) -> Option<DocumentTheme> {
-    store().lock().unwrap().get(&handle).map(|s| s.theme.clone())
+    store()
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .map(|s| s.theme.clone())
 }
 
 /// Whether an op WROTE a theme on this document (a save replaces the package's theme part).
 pub fn has(handle: u32) -> bool {
-    store().lock().unwrap().get(&handle).is_some_and(|s| s.written)
+    store()
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .is_some_and(|s| s.written)
 }
 
 /// Seed the theme the document's package carries (`word/theme/theme1.xml`) as its own,
@@ -123,10 +131,13 @@ pub fn has(handle: u32) -> bool {
 /// nothing (the document stays unthemed, as before).
 pub fn seed_from_package(handle: u32, package: &[u8]) {
     if let Some(theme) = read_package_theme(package) {
-        store()
-            .lock()
-            .unwrap()
-            .insert(handle, Stored { theme, written: false });
+        store().lock().unwrap().insert(
+            handle,
+            Stored {
+                theme,
+                written: false,
+            },
+        );
     }
 }
 
@@ -154,10 +165,13 @@ pub fn open_theme(handle: u32, name: &str) -> Result<(), String> {
             GALLERY.join(", ")
         )
     })?;
-    store()
-        .lock()
-        .unwrap()
-        .insert(handle, Stored { theme, written: true });
+    store().lock().unwrap().insert(
+        handle,
+        Stored {
+            theme,
+            written: true,
+        },
+    );
     Ok(())
 }
 
@@ -199,7 +213,13 @@ pub fn set_document_colors(handle: u32, value: &str) -> Result<(), String> {
     }
     // A scheme whose colors were picked is no longer the gallery's — Word renames it Custom.
     theme.name = "Custom".to_string();
-    store.insert(handle, Stored { theme, written: true });
+    store.insert(
+        handle,
+        Stored {
+            theme,
+            written: true,
+        },
+    );
     Ok(())
 }
 
@@ -268,7 +288,10 @@ pub fn theme_xml(t: &DocumentTheme) -> String {
 pub fn read_package_theme(package: &[u8]) -> Option<DocumentTheme> {
     let mut zip = zip::ZipArchive::new(Cursor::new(package)).ok()?;
     let mut xml = String::new();
-    zip.by_name("word/theme/theme1.xml").ok()?.read_to_string(&mut xml).ok()?;
+    zip.by_name("word/theme/theme1.xml")
+        .ok()?
+        .read_to_string(&mut xml)
+        .ok()?;
     parse_theme_xml(&xml)
 }
 
@@ -304,12 +327,13 @@ fn slot_color(body: &str) -> Option<String> {
     }
     let at = body.find("<a:sysClr")?;
     let tag = &body[at..at + body[at..].find("/>")?];
-    let val = attribute(tag, "lastClr")
-        .or_else(|| attribute(tag, "val").map(|v| match v {
+    let val = attribute(tag, "lastClr").or_else(|| {
+        attribute(tag, "val").map(|v| match v {
             "windowText" => "000000",
             "window" => "FFFFFF",
             _ => v,
-        }))?;
+        })
+    })?;
     canonical_color(val).ok()
 }
 
@@ -610,14 +634,20 @@ mod tests {
             .serialize(&one_paragraph_doc())
             .expect("serialize");
         // A package without the part seeds nothing.
-        assert!(read_package_theme(&base).is_none(), "no theme part, no theme");
+        assert!(
+            read_package_theme(&base).is_none(),
+            "no theme part, no theme"
+        );
         let h0 = handle();
         open_theme(h0, "Blueprint").expect("theme");
         let themed = inject_theme_part(h0, base).expect("inject");
         release(h0);
         let h = crate::create_document(&themed, "docx").expect("open the themed package");
         let t = theme_json(h);
-        assert_eq!(t["name"], "Blueprint", "the package's theme reads back at open: {t}");
+        assert_eq!(
+            t["name"], "Blueprint",
+            "the package's theme reads back at open: {t}"
+        );
         assert_eq!(t["colors"]["accent1"], "#2E5C8A");
         assert!(!has(h), "read off the file, so unwritten");
         // The dump carries it (the ribbon's panel reads the dump).
@@ -630,16 +660,26 @@ mod tests {
         let part = |pkg: &[u8]| -> String {
             let mut zip = zip::ZipArchive::new(Cursor::new(pkg)).expect("zip");
             let mut s = String::new();
-            zip.by_name("word/theme/theme1.xml").expect("theme part").read_to_string(&mut s).expect("read");
+            zip.by_name("word/theme/theme1.xml")
+                .expect("theme part")
+                .read_to_string(&mut s)
+                .expect("read");
             s
         };
-        assert_eq!(part(&saved), part(&themed), "an untouched theme part is kept verbatim");
+        assert_eq!(
+            part(&saved),
+            part(&themed),
+            "an untouched theme part is kept verbatim"
+        );
         // A pick customizes the document's own scheme — Blueprint's dk2 stays, the picked
         // slot changes, the save now replaces the part.
         set_document_colors(h, "accent1=#112233").expect("pick");
         let t = theme_json(h);
         assert_eq!(t["name"], "Custom");
-        assert_eq!(t["colors"]["dk2"], "#1E2A3C", "the file's scheme was the base");
+        assert_eq!(
+            t["colors"]["dk2"], "#1E2A3C",
+            "the file's scheme was the base"
+        );
         assert_eq!(t["colors"]["accent1"], "#112233");
         assert!(has(h), "an op wrote it");
         let saved = crate::serialize_document(h).expect("serialize");

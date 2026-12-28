@@ -27,8 +27,9 @@ use crate::converters::{
     VsdxToWoDiagramConverter, WoDiagramToVsdxConverter, WoPdfToPdfConverter,
     WoPresentationToHtmlConverter, WoPresentationToOdpConverter, WoPresentationToPptxConverter,
     WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter, WoSpreadsheetToPdfConverter,
-    WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter, XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
-    XpsToDocxConverter, XpsToHtmlConverter, XpsToTxtConverter,
+    WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter, XlsToWoSpreadsheetConverter,
+    XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter, XpsToDocxConverter,
+    XpsToHtmlConverter, XpsToTxtConverter,
 };
 use crate::model::{ConversionOutput, ConversionResult, ConversionStatus};
 use crate::FormatConverter;
@@ -756,10 +757,12 @@ mod tests {
         let result = router.convert("pdf", "png", b"page");
         assert_eq!(result.status, ConversionStatus::Success);
         assert_eq!(result.output.unwrap().format, "png");
-        assert!(router
-            .reachable_pairs()
-            .contains(&("pdf".to_string(), "png".to_string())),
-            "the registered pair must appear in the reachability closure (/api/conversion/formats)");
+        assert!(
+            router
+                .reachable_pairs()
+                .contains(&("pdf".to_string(), "png".to_string())),
+            "the registered pair must appear in the reachability closure (/api/conversion/formats)"
+        );
         // The chain finder bridges THROUGH the runtime pair too: the
         // wo-pdf-document JSON bridge can now reach png via pdf.
         assert!(
@@ -776,10 +779,8 @@ mod tests {
     #[test]
     fn reachable_pairs_answer_what_convert_can_do_not_just_direct_pairs() {
         let router = ConversionRouter::new();
-        let reachable: std::collections::HashSet<(String, String)> = router
-            .reachable_pairs()
-            .into_iter()
-            .collect();
+        let reachable: std::collections::HashSet<(String, String)> =
+            router.reachable_pairs().into_iter().collect();
 
         // The surprise pair: no DIRECT odt->pdf converter, but convert() serves
         // it through the chain — so the closure must list it.

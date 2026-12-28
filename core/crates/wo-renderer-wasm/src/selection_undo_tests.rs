@@ -593,11 +593,17 @@ fn subscript_toggle_sets_run_alignment_and_odt_writer_emits_text_position() {
     set_selection_anchor(h, 0, 6);
     set_cursor(h, cursor_at(0, 11));
 
-    apply_formatting(h, r#"{"verticalAlignment":"subscript"}"#, "A4", "portrait", 72.0).unwrap();
+    apply_formatting(
+        h,
+        r#"{"verticalAlignment":"subscript"}"#,
+        "A4",
+        "portrait",
+        72.0,
+    )
+    .unwrap();
 
     let body = body_of(h);
-    let sub_runs: Vec<&DocxRun> = body
-        .paragraphs()[0]
+    let sub_runs: Vec<&DocxRun> = body.paragraphs()[0]
         .runs
         .iter()
         .filter(|r| !r.text.is_empty())
@@ -614,7 +620,11 @@ fn subscript_toggle_sets_run_alignment_and_odt_writer_emits_text_position() {
     use std::io::Read;
     let mut read = |name: &str| -> String {
         let mut s = String::new();
-        archive.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
         s
     };
     // The carrier style lives in styles.xml (office:styles); content.xml's span
@@ -642,9 +652,23 @@ fn subscript_toggle_off_restores_baseline_run() {
     let h = fixture_doc(7251, &["hello world"]);
     set_selection_anchor(h, 0, 6);
     set_cursor(h, cursor_at(0, 11));
-    apply_formatting(h, r#"{"verticalAlignment":"subscript"}"#, "A4", "portrait", 72.0).unwrap();
+    apply_formatting(
+        h,
+        r#"{"verticalAlignment":"subscript"}"#,
+        "A4",
+        "portrait",
+        72.0,
+    )
+    .unwrap();
     // Second toggle: back to baseline (the ribbon sends the baseline arm).
-    apply_formatting(h, r#"{"verticalAlignment":"baseline"}"#, "A4", "portrait", 72.0).unwrap();
+    apply_formatting(
+        h,
+        r#"{"verticalAlignment":"baseline"}"#,
+        "A4",
+        "portrait",
+        72.0,
+    )
+    .unwrap();
     let body = body_of(h);
     for run in &body.paragraphs()[0].runs {
         if !run.text.is_empty() {
@@ -675,8 +699,7 @@ fn get_selected_text_keeps_inter_word_spaces() {
     set_cursor(h, cursor_at(0, len));
     let sel = get_selected_text(h).unwrap();
     assert_eq!(
-        sel,
-        "alpha beta gamma delta epsilon",
+        sel, "alpha beta gamma delta epsilon",
         "selection must include inter-word spaces"
     );
     release_document(h).ok();
@@ -693,9 +716,21 @@ fn odt_reopen_keeps_boundary_spaces() {
         style_id: None,
         properties: DocxParagraphProperties::default(),
         runs: vec![
-            DocxRun { text: "alpha beta ".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
-            DocxRun { text: "gamma".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
-            DocxRun { text: " delta epsilon".to_string(), vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript), ..Default::default() },
+            DocxRun {
+                text: "alpha beta ".to_string(),
+                vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript),
+                ..Default::default()
+            },
+            DocxRun {
+                text: "gamma".to_string(),
+                vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript),
+                ..Default::default()
+            },
+            DocxRun {
+                text: " delta epsilon".to_string(),
+                vertical_alignment: Some(wo_ooxml::model::VerticalAlignment::Subscript),
+                ..Default::default()
+            },
         ],
         section_properties: None,
         raw_ppr: None,
@@ -716,15 +751,18 @@ fn odt_reopen_keeps_boundary_spaces() {
         docx_body: Some(body),
         xlsx_workbook: None,
     };
-    DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(h, doc);
+    DOC_MODEL_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(h, doc);
     let odt_bytes = serialize_document_to_odt(h).unwrap();
     release_document(h).ok();
     // Re-open through the canonical ODT arm (the wasm boot / openFile path).
     let h2 = create_document(&odt_bytes, "odt").unwrap();
     let txt = para_of_text(h2);
     assert_eq!(
-        txt,
-        "alpha beta gamma delta epsilon",
+        txt, "alpha beta gamma delta epsilon",
         "ODT reopen must not trim run-boundary spaces (model had them before save)"
     );
     release_document(h2).ok();
@@ -748,9 +786,18 @@ fn multi_run_selection_keeps_boundary_spaces() {
         style_id: None,
         properties: DocxParagraphProperties::default(),
         runs: vec![
-            DocxRun { text: "alpha beta ".to_string(), ..Default::default() },
-            DocxRun { text: "gamma".to_string(), ..Default::default() },
-            DocxRun { text: " delta epsilon".to_string(), ..Default::default() },
+            DocxRun {
+                text: "alpha beta ".to_string(),
+                ..Default::default()
+            },
+            DocxRun {
+                text: "gamma".to_string(),
+                ..Default::default()
+            },
+            DocxRun {
+                text: " delta epsilon".to_string(),
+                ..Default::default()
+            },
         ],
         section_properties: None,
         raw_ppr: None,
@@ -771,14 +818,27 @@ fn multi_run_selection_keeps_boundary_spaces() {
         docx_body: Some(body),
         xlsx_workbook: None,
     };
-    DOC_MODEL_STORE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(h, doc);
-    set_cursor(h, CursorPos { page: 0, para: 0, line: 0, char_idx: 0, x: 0.0, y: 0.0 });
+    DOC_MODEL_STORE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .insert(h, doc);
+    set_cursor(
+        h,
+        CursorPos {
+            page: 0,
+            para: 0,
+            line: 0,
+            char_idx: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
     set_selection_anchor(h, 0, 0);
     set_cursor(h, cursor_at(0, 30));
     let sel = get_selected_text(h).unwrap();
     assert_eq!(
-        sel,
-        "alpha beta gamma delta epsilon",
+        sel, "alpha beta gamma delta epsilon",
         "selection across run boundaries must keep the spaces"
     );
     release_document(h).ok();

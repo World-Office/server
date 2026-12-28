@@ -174,7 +174,7 @@ mod fidelity_tests {
         TextHeading, TextParagraph, TextSpan, TextSpanField,
     };
     use crate::serializer::OdfSerializer;
-    use crate::styling::{self, ParagraphDirect, keys};
+    use crate::styling::{self, keys, ParagraphDirect};
 
     /// Serialize with the real serializer, return (package XML,
     /// re-parsed document). Any package the parser rejects panics with the
@@ -290,7 +290,7 @@ mod fidelity_tests {
                     strike: prop == "strikethrough",
                     color: (prop == "color").then(|| "#CC0000".to_string()),
                     ..plain_span("formatted")
-                    }],
+                }],
                 None,
             ))],
             vec![],
@@ -1007,13 +1007,13 @@ mod fidelity_tests {
                     text: "1".to_string(),
                     field: Some(TextSpanField::PageNumber),
                     ..plain_span("1")
-                    },
+                },
                 plain_span(" of "),
                 TextSpan {
                     text: "1".to_string(),
                     field: Some(TextSpanField::PageCount),
                     ..plain_span("1")
-                    },
+                },
             ],
         })];
         let footer = vec![OdfTextContent::Paragraph(para("WO footer", vec![], None))];

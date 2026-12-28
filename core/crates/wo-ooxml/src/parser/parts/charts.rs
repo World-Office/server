@@ -752,7 +752,9 @@ impl OoxmlParser {
         let (chart_type, scatter, bar, line) = match plot.map(|p| &p.kind) {
             Some(ChartPlotKind::Bar) => ("bar", false, true, false),
             Some(ChartPlotKind::Line) => ("line", false, false, true),
-            Some(ChartPlotKind::Pie) | Some(ChartPlotKind::Doughnut) => ("pie", false, false, false),
+            Some(ChartPlotKind::Pie) | Some(ChartPlotKind::Doughnut) => {
+                ("pie", false, false, false)
+            }
             Some(ChartPlotKind::Scatter) => ("scatter", true, false, false),
             Some(ChartPlotKind::Area) => ("area", false, false, false),
             // Column — and every kind outside the gallery (radar, bubble, surface, stock,
@@ -825,7 +827,11 @@ impl OoxmlParser {
             .unwrap_or_default();
 
         chart.show_legend = space.chart.legend.is_some();
-        chart.legend_position = match space.chart.legend.as_ref().and_then(|l| l.position.as_deref())
+        chart.legend_position = match space
+            .chart
+            .legend
+            .as_ref()
+            .and_then(|l| l.position.as_deref())
         {
             Some("t") | Some("tr") => "top",
             Some("b") => "bottom",

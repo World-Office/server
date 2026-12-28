@@ -656,8 +656,8 @@ fn scan_one_element(body: &str, at: usize) -> Option<ScanedElement> {
         });
     }
     i += 1; // past '>'
-    // Children until the matching close tag (absolute offset tracking — a
-    // mismatched close tag shifts the scan window without moving `base`).
+            // Children until the matching close tag (absolute offset tracking — a
+            // mismatched close tag shifts the scan window without moving `base`).
     let close = format!("</w:{}>", name);
     let mut base = i;
     loop {

@@ -977,7 +977,9 @@ fn representative_sect_prs() -> Vec<(&'static str, String)> {
             r#"<w:pgMar w:top="{top}" w:right="{right}" w:bottom="{bottom}" w:left="{left}" w:header="720" w:footer="720" w:gutter="0"/>"#
         )
     };
-    let wrap = |inner: String| format!("<w:sectPr><w:type w:val=\"nextPage\"/>{inner}<w:docGrid w:linePitch=\"360\"/></w:sectPr>");
+    let wrap = |inner: String| {
+        format!("<w:sectPr><w:type w:val=\"nextPage\"/>{inner}<w:docGrid w:linePitch=\"360\"/></w:sectPr>")
+    };
     vec![
         (
             "us-letter",
@@ -1161,7 +1163,9 @@ fn foreign_odt_geometry_synthesizes_the_canonical_sect_pr() {
 fn cm_twips_conversion_is_lossless_across_the_twip_range() {
     // Every twip value a page geometry can carry must survive the cm string:
     // 1440 twips = 1 in = 2.54 cm, four decimals, round-trip exact.
-    for tw in [1i32, 88, 360, 567, 720, 1134, 11906, 12240, 15840, 16838, 23811, 65535] {
+    for tw in [
+        1i32, 88, 360, 567, 720, 1134, 11906, 12240, 15840, 16838, 23811, 65535,
+    ] {
         let cm = wo_odf::model::cm_of_twips(tw);
         assert_eq!(
             wo_odf::model::twips_of_length(&cm),

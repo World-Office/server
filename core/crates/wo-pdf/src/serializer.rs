@@ -331,7 +331,10 @@ startxref
             page_count: 3,
             metadata: PdfMetadata::default(),
             pages: vec![
-                page(1, vec![annot("Highlight", "first"), annot("Text", "second")]),
+                page(
+                    1,
+                    vec![annot("Highlight", "first"), annot("Text", "second")],
+                ),
                 page(2, vec![]),
                 page(3, vec![annot("FreeText", "third")]),
             ],
@@ -382,10 +385,20 @@ startxref
         );
 
         // The full save→reopen read: pages AND their annotations survive.
-        let back = PdfParser::new().parse(&bytes).expect("the saved pdf reparses");
-        assert_eq!(back.pages.len(), 3, "the page count survives the round trip");
+        let back = PdfParser::new()
+            .parse(&bytes)
+            .expect("the saved pdf reparses");
+        assert_eq!(
+            back.pages.len(),
+            3,
+            "the page count survives the round trip"
+        );
         let counts: Vec<usize> = back.pages.iter().map(|p| p.annotations.len()).collect();
-        assert_eq!(counts, vec![2, 0, 1], "per-page annotation matrices survive");
+        assert_eq!(
+            counts,
+            vec![2, 0, 1],
+            "per-page annotation matrices survive"
+        );
         assert_eq!(back.pages[0].annotations[0].subtype, "Highlight");
         assert_eq!(
             back.pages[0].annotations[0].contents.as_deref(),

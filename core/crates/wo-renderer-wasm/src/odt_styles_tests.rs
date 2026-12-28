@@ -85,7 +85,9 @@ fn styles_body() -> DocxBody {
                         ..run("")
                     },
                     DocxRun {
-                        field: Some(FieldMarker::Instruction(" TOC \\o \"1-3\" \\h ".to_string())),
+                        field: Some(FieldMarker::Instruction(
+                            " TOC \\o \"1-3\" \\h ".to_string(),
+                        )),
                         ..run("")
                     },
                     DocxRun {
@@ -107,7 +109,7 @@ fn styles_body() -> DocxBody {
             // 2: paragraph formatting — shading + box borders + 1.5 line
             // spacing (360 240ths, NO rule: the line-spacing dialog's op).
             DocxBlock::Paragraph(DocxParagraph {
-            style_id: Some("Heading2".to_string()),
+                style_id: Some("Heading2".to_string()),
                 properties: DocxParagraphProperties {
                     shading: Some("D9D9D9".to_string()),
                     borders: Some(DocxParagraphBorders {
@@ -153,7 +155,10 @@ fn save_styles_doc_as_odt() -> Vec<u8> {
 #[test]
 fn odt_save_open_keeps_the_run_sequence_and_every_registered_styling_path() {
     let odt = save_styles_doc_as_odt();
-    assert!(wo_odf::is_odf_file(&odt), "the canonical save must be a real ODT");
+    assert!(
+        wo_odf::is_odf_file(&odt),
+        "the canonical save must be a real ODT"
+    );
     let handle = create_document(&odt, "odt").expect("the saved ODT must re-open");
     let body = extract_body(handle).expect("model registered");
     let paras = body
@@ -186,9 +191,15 @@ fn odt_save_open_keeps_the_run_sequence_and_every_registered_styling_path() {
         "runs[3]: the comment reference is back"
     );
     let styled = &b0[1];
-    assert_eq!(styled.text, "alpha beta gamma", "runs[1]: the styled run's text");
+    assert_eq!(
+        styled.text, "alpha beta gamma",
+        "runs[1]: the styled run's text"
+    );
     assert!(styled.bold, "blocks[0].runs[1].bold: lost on save->open");
-    assert!(styled.italic, "blocks[0].runs[1].italic: lost on save->open");
+    assert!(
+        styled.italic,
+        "blocks[0].runs[1].italic: lost on save->open"
+    );
     assert_eq!(
         styled.underline,
         Some(UnderlineType::Single),
@@ -229,13 +240,29 @@ fn odt_save_open_keeps_the_run_sequence_and_every_registered_styling_path() {
     );
     assert_eq!(
         b1[1].field,
-        Some(FieldMarker::Instruction(" TOC \\o \"1-3\" \\h ".to_string())),
+        Some(FieldMarker::Instruction(
+            " TOC \\o \"1-3\" \\h ".to_string()
+        )),
         "runs[1]: the instruction chunk is back verbatim"
     );
-    assert_eq!(b1[2].field, Some(FieldMarker::Separate), "runs[2]: separate is back");
-    assert!(b1[3].bold, "blocks[1].runs[3].bold (the cached result): lost on save->open");
-    assert_eq!(b1[3].text, "First chapter", "runs[3]: the cached result text");
-    assert_eq!(b1[4].field, Some(FieldMarker::End), "runs[4]: field end is back");
+    assert_eq!(
+        b1[2].field,
+        Some(FieldMarker::Separate),
+        "runs[2]: separate is back"
+    );
+    assert!(
+        b1[3].bold,
+        "blocks[1].runs[3].bold (the cached result): lost on save->open"
+    );
+    assert_eq!(
+        b1[3].text, "First chapter",
+        "runs[3]: the cached result text"
+    );
+    assert_eq!(
+        b1[4].field,
+        Some(FieldMarker::End),
+        "runs[4]: field end is back"
+    );
 
     // Block 2: paragraph formatting — shading, box borders, 1.5 spacing.
     let props = &paras[2].properties;
@@ -255,7 +282,11 @@ fn odt_save_open_keeps_the_run_sequence_and_every_registered_styling_path() {
         ("top", borders.top.as_ref()),
     ] {
         let side = side.unwrap_or_else(|| panic!("borders.{name}: lost on save->open"));
-        assert_eq!(side.color.as_deref(), Some("000000"), "borders.{name}.color");
+        assert_eq!(
+            side.color.as_deref(),
+            Some("000000"),
+            "borders.{name}.color"
+        );
         assert_eq!(side.size, Some(8), "borders.{name}.size (w:sz eighths)");
         assert_eq!(side.space, Some(1), "borders.{name}.space");
         assert_eq!(side.style, "single", "borders.{name}.style");
@@ -318,7 +349,10 @@ fn odt_save_open_marks_paragraph_props_when_only_the_fill_or_border_changes() {
         paras[2].properties.borders.is_some(),
         "a borders-only carrier must survive"
     );
-    assert_eq!(paras[2].properties.spacing_line, None, "no stated spacing stays unstated");
+    assert_eq!(
+        paras[2].properties.spacing_line, None,
+        "no stated spacing stays unstated"
+    );
 }
 
 #[test]
@@ -351,13 +385,14 @@ fn odt_line_spacing_rule_round_trips_both_ways() {
     let Some(DocxBlock::Paragraph(p)) = body2.blocks.get(2) else {
         panic!("the formatted paragraph survives");
     };
-    assert_eq!(p.properties.spacing_line, Some(240), "Exact twips round-trip");
+    assert_eq!(
+        p.properties.spacing_line,
+        Some(240),
+        "Exact twips round-trip"
+    );
     assert_eq!(
         p.properties.spacing_line_rule,
         Some(LineSpacingRule::Exact),
         "a stated lineRule rides the carrier"
     );
 }
-
-
-

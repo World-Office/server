@@ -31,8 +31,7 @@ mod tests {
     /// The layout JSON's page-0 `charts` entries.
     fn charts_of(layout_json: &str) -> Vec<Value> {
         let v: Value = serde_json::from_str(layout_json).expect("layout JSON");
-        v.as_array()
-            .expect("the layout is a page array")[0]["charts"]
+        v.as_array().expect("the layout is a page array")[0]["charts"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -59,7 +58,10 @@ mod tests {
             c["width"].as_f64().unwrap(),
             c["height"].as_f64().unwrap(),
         );
-        assert!(w > 100.0 && hgt > 100.0, "a visible extent: {x},{y} {w}x{hgt}");
+        assert!(
+            w > 100.0 && hgt > 100.0,
+            "a visible extent: {x},{y} {w}x{hgt}"
+        );
         // The chart sits on the page (the content box starts at the margin — 72 pt = 96 px).
         assert!(x >= 0.0 && y >= 0.0);
 

@@ -106,7 +106,9 @@ async fn spawn_app() -> (String, Arc<AppState>) {
 async fn spawn_app_with(config: ServiceConfig) -> (String, Arc<AppState>) {
     let state = test_state_with(config);
     let app = app(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
     (format!("http://{addr}"), state)
@@ -161,12 +163,17 @@ struct WsConn {
 impl WsConn {
     async fn connect(base: &str, path: &str) -> Self {
         let addr = base.trim_start_matches("http://").to_string();
-        let mut stream = tokio::net::TcpStream::connect(&addr).await.expect("tcp connect");
+        let mut stream = tokio::net::TcpStream::connect(&addr)
+            .await
+            .expect("tcp connect");
         let key = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
-        stream.write_all(req.as_bytes()).await.expect("handshake write");
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .expect("handshake write");
         let mut conn = Self {
             stream,
             rbuf: Vec::new(),
@@ -213,12 +220,9 @@ impl WsConn {
                 "server frames must be unmasked (RFC6455)"
             );
             let len = match (head[1] & 0x7f) as u64 {
-                126 => u16::from_be_bytes(
-                    self.read_exact_n(2).await.try_into().expect("2 bytes"),
-                ) as u64,
-                127 => u64::from_be_bytes(
-                    self.read_exact_n(8).await.try_into().expect("8 bytes"),
-                ),
+                126 => u16::from_be_bytes(self.read_exact_n(2).await.try_into().expect("2 bytes"))
+                    as u64,
+                127 => u64::from_be_bytes(self.read_exact_n(8).await.try_into().expect("8 bytes")),
                 n => n,
             };
             let payload = self.read_exact_n(len as usize).await;
@@ -252,8 +256,14 @@ impl WsConn {
             .zip(MASK.iter().cycle())
             .map(|(b, m)| b ^ m)
             .collect();
-        self.stream.write_all(&header).await.expect("frame header write");
-        self.stream.write_all(&masked).await.expect("frame body write");
+        self.stream
+            .write_all(&header)
+            .await
+            .expect("frame header write");
+        self.stream
+            .write_all(&masked)
+            .await
+            .expect("frame body write");
         self.stream.flush().await.expect("flush");
     }
 
@@ -267,8 +277,11 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 async fn connect_ws(base: &str, session_id: &str, user_id: &str) -> WsConn {
-    WsConn::connect(base, &format!("/ws/{session_id}?user_id={user_id}&username={user_id}"))
-        .await
+    WsConn::connect(
+        base,
+        &format!("/ws/{session_id}?user_id={user_id}&username={user_id}"),
+    )
+    .await
 }
 
 /// Connect and drain the deterministic connection burst:
@@ -354,7 +367,10 @@ async fn http(base: &str, method: &str, path: &str, body: Option<&str>) -> (u16,
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(req.as_bytes()).await.expect("write request");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("write request");
     let mut buf = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))
         .await
@@ -366,7 +382,10 @@ async fn http(base: &str, method: &str, path: &str, body: Option<&str>) -> (u16,
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| panic!("no status line in: {resp}"));
-    let body = resp.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    let body = resp
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
     (status, body)
 }
 
@@ -401,7 +420,9 @@ async fn wait_for_release(state: &Arc<AppState>, session_id: &str, user: Option<
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("enrollment {session_id}/{user:?} not released within 3s of the drop"));
+    .unwrap_or_else(|_| {
+        panic!("enrollment {session_id}/{user:?} not released within 3s of the drop")
+    });
 }
 
 /// An Edit frame (`edit_frame`) whose TOTAL byte length is exactly `target`
@@ -423,20 +444,32 @@ fn edit_frame_with_len(target: usize) -> String {
 fn doc_op_frame(session_id: &str, user_id: &str, revision: u64, content: &str) -> String {
     use wo_common::{ModelOp, Path};
     let op = ModelOp::Insert {
-        at: Path::Text { para: 0, run: 0, char: 0 },
+        at: Path::Text {
+            para: 0,
+            run: 0,
+            char: 0,
+        },
         content: content.to_string(),
     };
     let envelope = ModelOpEnvelope::new(session_id.to_string(), user_id.to_string(), revision, op);
     serde_json::to_string(&WsMessage::DocumentOp { envelope }).unwrap()
 }
 
-async fn ws_send_doc_op(ws: &mut WsConn, session_id: &str, user: &str, revision: u64, content: &str) {
-    ws.send_text(&doc_op_frame(session_id, user, revision, content)).await;
+async fn ws_send_doc_op(
+    ws: &mut WsConn,
+    session_id: &str,
+    user: &str,
+    revision: u64,
+    content: &str,
+) {
+    ws.send_text(&doc_op_frame(session_id, user, revision, content))
+        .await;
 }
 
 /// `(user_id, revision, content)` of every envelope in an ops-route body.
 fn summarize_ops(body: &str) -> Vec<(String, u64, String)> {
-    let v: Vec<serde_json::Value> = serde_json::from_str(body).expect("bare Json array of envelopes");
+    let v: Vec<serde_json::Value> =
+        serde_json::from_str(body).expect("bare Json array of envelopes");
     v.into_iter()
         .map(|e| {
             (
@@ -455,106 +488,113 @@ fn summarize_ops(body: &str) -> Vec<(String, u64, String)> {
 #[test]
 fn malformed_non_json_frame_ignored_and_valid_ops_still_flow() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-malformed").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-malformed").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // Not JSON at all — must be ignored, not panic, not broadcast.
-    ws.send_text("this is not json {{{").await;
-    // Truncated JSON — parse error too.
-    ws.send_text("{\"type\":\"edit\",\"operation\":{").await;
-    expect_rx_silence(&mut rx, 150).await;
-    expect_ws_silence(&mut ws, 150).await;
+        // Not JSON at all — must be ignored, not panic, not broadcast.
+        ws.send_text("this is not json {{{").await;
+        // Truncated JSON — parse error too.
+        ws.send_text("{\"type\":\"edit\",\"operation\":{").await;
+        expect_rx_silence(&mut rx, 150).await;
+        expect_ws_silence(&mut ws, 150).await;
 
-    // The dispatch loop is intact — a later VALID op flows.
-    ws.send_text(&edit_frame("alice", 0, 0, "still alive")).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("broadcast loop survived malformed frames")
-        .expect("channel open");
-    assert!(frame.contains("\"type\":\"edit\""));
-    assert!(frame.contains("\"user_id\":\"alice\""));
-    assert_eq!(doc_text(&state, &sid).await, "still alive");
+        // The dispatch loop is intact — a later VALID op flows.
+        ws.send_text(&edit_frame("alice", 0, 0, "still alive"))
+            .await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("broadcast loop survived malformed frames")
+            .expect("channel open");
+        assert!(frame.contains("\"type\":\"edit\""));
+        assert!(frame.contains("\"user_id\":\"alice\""));
+        assert_eq!(doc_text(&state, &sid).await, "still alive");
     });
 }
 
 #[test]
 fn unknown_type_json_frame_ignored_and_session_survives() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-unknown-type").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-unknown-type").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // Valid JSON, but `type` matches no WsMessage variant.
-    ws.send_text(r#"{"type":"teleport_user","user_id":"alice"}"#).await;
-    ws.send_text(r#"{"type":"nitpick","stuff":[1,2,3]}"#).await;
-    expect_rx_silence(&mut rx, 150).await;
-    expect_ws_silence(&mut ws, 150).await;
+        // Valid JSON, but `type` matches no WsMessage variant.
+        ws.send_text(r#"{"type":"teleport_user","user_id":"alice"}"#)
+            .await;
+        ws.send_text(r#"{"type":"nitpick","stuff":[1,2,3]}"#).await;
+        expect_rx_silence(&mut rx, 150).await;
+        expect_ws_silence(&mut ws, 150).await;
 
-    // Session untouched and still functional.
-    ws.send_text(&edit_frame("alice", 0, 0, "after unknown")).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("valid op still broadcast after unknown-type frames")
-        .expect("channel open");
-    assert!(frame.contains("after unknown"));
+        // Session untouched and still functional.
+        ws.send_text(&edit_frame("alice", 0, 0, "after unknown"))
+            .await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("valid op still broadcast after unknown-type frames")
+            .expect("channel open");
+        assert!(frame.contains("after unknown"));
     });
 }
 
 #[test]
 fn bad_json_missing_required_field_frame_ignored() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-bad-field").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-bad-field").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // Envelope shape is right but the inner operation misses required fields
-    // (session_id / timestamp / revision) — serde must reject, not apply.
-    ws.send_text(
+        // Envelope shape is right but the inner operation misses required fields
+        // (session_id / timestamp / revision) — serde must reject, not apply.
+        ws.send_text(
         r#"{"type":"edit","operation":{"user_id":"alice","op_type":"insert","position":0,"length":1}}"#,
     )
     .await;
-    // Legacy bare-EditOperation fallback shape with a missing `revision`.
-    ws.send_text(
+        // Legacy bare-EditOperation fallback shape with a missing `revision`.
+        ws.send_text(
         r#"{"session_id":"x","user_id":"alice","op_type":"insert","position":0,"length":1,"timestamp":"t"}"#,
     )
     .await;
-    // Wrong-typed field (revision as string).
-    ws.send_text(
+        // Wrong-typed field (revision as string).
+        ws.send_text(
         r#"{"type":"edit","operation":{"session_id":"x","user_id":"alice","revision":"NaN","op_type":"insert","position":0,"length":1,"content":"bad","timestamp":"t"}}"#,
     )
     .await;
-    expect_rx_silence(&mut rx, 150).await;
-    expect_ws_silence(&mut ws, 150).await;
-    assert_eq!(doc_text(&state, &sid).await, "", "no partially-parsed op applied");
+        expect_rx_silence(&mut rx, 150).await;
+        expect_ws_silence(&mut ws, 150).await;
+        assert_eq!(
+            doc_text(&state, &sid).await,
+            "",
+            "no partially-parsed op applied"
+        );
     });
 }
 
 #[test]
 fn garbage_empty_payload_frame_no_panic_no_broadcast() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-empty").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-empty").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // Empty text frame and empty JSON object both fail to parse.
-    ws.send_text("").await;
-    ws.send_text("{}").await;
-    ws.send_text("   ").await;
-    expect_rx_silence(&mut rx, 150).await;
-    expect_ws_silence(&mut ws, 150).await;
+        // Empty text frame and empty JSON object both fail to parse.
+        ws.send_text("").await;
+        ws.send_text("{}").await;
+        ws.send_text("   ").await;
+        expect_rx_silence(&mut rx, 150).await;
+        expect_ws_silence(&mut ws, 150).await;
 
-    ws.send_text(&edit_frame("alice", 0, 0, "post-empty")).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("loop alive after empty frames")
-        .expect("channel open");
-    assert!(frame.contains("post-empty"));
-    assert_eq!(doc_text(&state, &sid).await, "post-empty");
+        ws.send_text(&edit_frame("alice", 0, 0, "post-empty")).await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("loop alive after empty frames")
+            .expect("channel open");
+        assert!(frame.contains("post-empty"));
+        assert_eq!(doc_text(&state, &sid).await, "post-empty");
     });
 }
 
@@ -565,117 +605,134 @@ fn garbage_empty_payload_frame_no_panic_no_broadcast() {
 #[test]
 fn oversize_frame_refused_by_cap_not_applied_not_broadcast_connection_survives() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-huge").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let cap = state.config.max_frame_bytes;
-    assert_eq!(cap, 256 * 1024, "default cap is 256 KiB");
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-huge").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let cap = state.config.max_frame_bytes;
+        assert_eq!(cap, 256 * 1024, "default cap is 256 KiB");
 
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
-    // A second participant: must see nothing of the refused frame.
-    let mut bob = connect_ws_ready(&base, &sid, "bob").await;
-    let bob_joined = next_text(&mut ws).await; // alice's socket: bob joined (drain)
-    assert!(bob_joined.contains("\"user_id\":\"bob\""));
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        // A second participant: must see nothing of the refused frame.
+        let mut bob = connect_ws_ready(&base, &sid, "bob").await;
+        let bob_joined = next_text(&mut ws).await; // alice's socket: bob joined (drain)
+        assert!(bob_joined.contains("\"user_id\":\"bob\""));
 
-    // The finding's 1 MiB single-frame insert — 4x over the cap.
-    let content = "x".repeat(1024 * 1024);
-    let huge = edit_frame("alice", 0, 0, &content);
-    assert!(huge.len() > cap);
-    ws.send_text(&huge).await;
+        // The finding's 1 MiB single-frame insert — 4x over the cap.
+        let content = "x".repeat(1024 * 1024);
+        let huge = edit_frame("alice", 0, 0, &content);
+        assert!(huge.len() > cap);
+        ws.send_text(&huge).await;
 
-    // The SENDER gets an error frame naming the cap and the measured size…
-    let err = next_text(&mut ws).await;
-    assert!(err.contains("\"error\":\"frame too large\""), "error frame: {err}");
-    let v: serde_json::Value = serde_json::from_str(&err).unwrap();
-    assert!(v["size_bytes"].as_u64().unwrap() > cap as u64, "{err}");
-    assert_eq!(v["max_frame_bytes"].as_u64().unwrap(), cap as u64);
-    assert_eq!(v["session_id"].as_str().unwrap(), sid);
+        // The SENDER gets an error frame naming the cap and the measured size…
+        let err = next_text(&mut ws).await;
+        assert!(
+            err.contains("\"error\":\"frame too large\""),
+            "error frame: {err}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&err).unwrap();
+        assert!(v["size_bytes"].as_u64().unwrap() > cap as u64, "{err}");
+        assert_eq!(v["max_frame_bytes"].as_u64().unwrap(), cap as u64);
+        assert_eq!(v["session_id"].as_str().unwrap(), sid);
 
-    // …nothing applied, nothing broadcast, the other participant unaffected.
-    expect_rx_silence(&mut rx, 150).await;
-    expect_ws_silence(&mut bob, 150).await;
-    assert_eq!(doc_text(&state, &sid).await, "", "oversize op NOT applied to the CRDT");
+        // …nothing applied, nothing broadcast, the other participant unaffected.
+        expect_rx_silence(&mut rx, 150).await;
+        expect_ws_silence(&mut bob, 150).await;
+        assert_eq!(
+            doc_text(&state, &sid).await,
+            "",
+            "oversize op NOT applied to the CRDT"
+        );
 
-    // Connection and session survive: the same socket's next op applies and
-    // reaches both participants.
-    ws_send_edit(&mut ws, "alice", 1, 0, "tiny").await;
-    let echo = next_text(&mut ws).await;
-    let at_bob = next_text(&mut bob).await;
-    assert!(echo.contains("\"tiny\"") && at_bob.contains("\"tiny\""));
-    assert_eq!(doc_text(&state, &sid).await, "tiny");
+        // Connection and session survive: the same socket's next op applies and
+        // reaches both participants.
+        ws_send_edit(&mut ws, "alice", 1, 0, "tiny").await;
+        let echo = next_text(&mut ws).await;
+        let at_bob = next_text(&mut bob).await;
+        assert!(echo.contains("\"tiny\"") && at_bob.contains("\"tiny\""));
+        assert_eq!(doc_text(&state, &sid).await, "tiny");
     });
 }
 
 #[test]
 fn frame_size_cap_boundary_exact_cap_applied_one_byte_over_refused() {
     block_on(async {
-    let cap = 1024usize;
-    let (base, state) = spawn_app_with(ServiceConfig { max_frame_bytes: cap, ..ServiceConfig::default() })
+        let cap = 1024usize;
+        let (base, state) = spawn_app_with(ServiceConfig {
+            max_frame_bytes: cap,
+            ..ServiceConfig::default()
+        })
         .await;
-    let sid = make_session(&state, "doc-cap-edge").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let sid = make_session(&state, "doc-cap-edge").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // Exactly at the cap: parsed, applied and broadcast.
-    let at_cap = edit_frame_with_len(cap);
-    assert_eq!(at_cap.len(), cap);
-    ws.send_text(&at_cap).await;
-    let echo = next_text(&mut ws).await;
-    assert!(echo.contains("\"type\":\"edit\""), "at-cap frame is applied: {echo}");
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("at-cap broadcast")
-        .expect("channel open");
-    assert!(frame.contains("\"type\":\"edit\""));
-    let applied_len = doc_text(&state, &sid).await.len();
-    assert!(applied_len > 0);
+        // Exactly at the cap: parsed, applied and broadcast.
+        let at_cap = edit_frame_with_len(cap);
+        assert_eq!(at_cap.len(), cap);
+        ws.send_text(&at_cap).await;
+        let echo = next_text(&mut ws).await;
+        assert!(
+            echo.contains("\"type\":\"edit\""),
+            "at-cap frame is applied: {echo}"
+        );
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("at-cap broadcast")
+            .expect("channel open");
+        assert!(frame.contains("\"type\":\"edit\""));
+        let applied_len = doc_text(&state, &sid).await.len();
+        assert!(applied_len > 0);
 
-    // One byte over: refused before parsing, nothing changes.
-    let over = edit_frame_with_len(cap + 1);
-    assert_eq!(over.len(), cap + 1);
-    ws.send_text(&over).await;
-    let err = next_text(&mut ws).await;
-    assert!(err.contains("\"error\":\"frame too large\""), "{err}");
-    expect_rx_silence(&mut rx, 150).await;
-    assert_eq!(doc_text(&state, &sid).await.len(), applied_len, "over-cap op NOT applied");
+        // One byte over: refused before parsing, nothing changes.
+        let over = edit_frame_with_len(cap + 1);
+        assert_eq!(over.len(), cap + 1);
+        ws.send_text(&over).await;
+        let err = next_text(&mut ws).await;
+        assert!(err.contains("\"error\":\"frame too large\""), "{err}");
+        expect_rx_silence(&mut rx, 150).await;
+        assert_eq!(
+            doc_text(&state, &sid).await.len(),
+            applied_len,
+            "over-cap op NOT applied"
+        );
     });
 }
 
 #[test]
 fn flood_rapid_burst_200_frames_all_applied_and_broadcast_in_order() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-flood").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-flood").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // 200 frames fired back-to-back from one task (no pacing).
-    for i in 0..200u64 {
-        ws.send_text(&edit_frame("alice", i, i, "a")).await;
-    }
+        // 200 frames fired back-to-back from one task (no pacing).
+        for i in 0..200u64 {
+            ws.send_text(&edit_frame("alice", i, i, "a")).await;
+        }
 
-    // Every frame is applied (CRDT text = 200 chars) and broadcast, in order.
-    let mut revisions = Vec::new();
-    for _ in 0..200 {
-        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        // Every frame is applied (CRDT text = 200 chars) and broadcast, in order.
+        let mut revisions = Vec::new();
+        for _ in 0..200 {
+            let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("flood frame within timeout")
+                .expect("channel open");
+            let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            revisions.push(v["operation"]["revision"].as_u64().unwrap());
+        }
+        let mut sorted = revisions.clone();
+        sorted.sort_unstable();
+        assert_eq!(revisions, sorted, "broadcast preserves frame order");
+        assert_eq!(doc_text(&state, &sid).await, "a".repeat(200));
+
+        // No poisoning: the loop still accepts new frames after the burst.
+        ws.send_text(&edit_frame("alice", 999, 200, "z")).await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
-            .expect("flood frame within timeout")
+            .expect("post-flood frame flows")
             .expect("channel open");
-        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
-        revisions.push(v["operation"]["revision"].as_u64().unwrap());
-    }
-    let mut sorted = revisions.clone();
-    sorted.sort_unstable();
-    assert_eq!(revisions, sorted, "broadcast preserves frame order");
-    assert_eq!(doc_text(&state, &sid).await, "a".repeat(200));
-
-    // No poisoning: the loop still accepts new frames after the burst.
-    ws.send_text(&edit_frame("alice", 999, 200, "z")).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("post-flood frame flows")
-        .expect("channel open");
-    assert!(frame.contains("\"z\""));
+        assert!(frame.contains("\"z\""));
     });
 }
 
@@ -686,70 +743,73 @@ fn flood_rapid_burst_200_frames_all_applied_and_broadcast_in_order() {
 #[test]
 fn self_echo_service_rebroadcasts_sender_frame_with_user_id() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-echo").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-echo").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    ws.send_text(&edit_frame("alice", 0, 0, "from alice")).await;
+        ws.send_text(&edit_frame("alice", 0, 0, "from alice")).await;
 
-    // The sender's own socket receives its own frame back (self-echo IS on
-    // the wire) — this is what client-side filtering must handle.
-    let echoed = next_text(&mut ws).await;
-    assert!(echoed.contains("\"user_id\":\"alice\""));
-    assert!(echoed.contains("from alice"));
+        // The sender's own socket receives its own frame back (self-echo IS on
+        // the wire) — this is what client-side filtering must handle.
+        let echoed = next_text(&mut ws).await;
+        assert!(echoed.contains("\"user_id\":\"alice\""));
+        assert!(echoed.contains("from alice"));
 
-    // Same for any other subscriber: the frame ALWAYS carries the originator
-    // user_id, so a client filter keyed on user_id can provably drop
-    // self-echo.
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("broadcast seen")
-        .expect("channel open");
-    assert!(frame.contains("\"user_id\":\"alice\""));
+        // Same for any other subscriber: the frame ALWAYS carries the originator
+        // user_id, so a client filter keyed on user_id can provably drop
+        // self-echo.
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("broadcast seen")
+            .expect("channel open");
+        assert!(frame.contains("\"user_id\":\"alice\""));
     });
 }
 
 #[test]
 fn same_user_id_two_sockets_get_distinct_conn_ids_per_connection_echo_filter() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-twin").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-twin").await;
 
-    // Two connections claim the SAME user_id — allowed: user_id is the
-    // roster identity (both are enrolled idempotently), not a connection id.
-    let mut a = connect_ws_ready(&base, &sid, "twin").await;
-    let mut b = connect_ws_ready(&base, &sid, "twin").await;
-    // A receives B's presence joined (drain it).
-    let b_join = next_text(&mut a).await;
-    assert!(b_join.contains("\"user_id\":\"twin\""));
+        // Two connections claim the SAME user_id — allowed: user_id is the
+        // roster identity (both are enrolled idempotently), not a connection id.
+        let mut a = connect_ws_ready(&base, &sid, "twin").await;
+        let mut b = connect_ws_ready(&base, &sid, "twin").await;
+        // A receives B's presence joined (drain it).
+        let b_join = next_text(&mut a).await;
+        assert!(b_join.contains("\"user_id\":\"twin\""));
 
-    // B edits — A and B each receive the op.
-    ws_send_edit(&mut b, "twin", 0, 0, "from b").await;
-    let at_a = next_text(&mut a).await;
-    let at_b = next_text(&mut b).await;
-    assert!(at_a.contains("\"user_id\":\"twin\"") && at_a.contains("from b"));
-    assert!(at_b.contains("\"user_id\":\"twin\"") && at_b.contains("from b"));
+        // B edits — A and B each receive the op.
+        ws_send_edit(&mut b, "twin", 0, 0, "from b").await;
+        let at_a = next_text(&mut a).await;
+        let at_b = next_text(&mut b).await;
+        assert!(at_a.contains("\"user_id\":\"twin\"") && at_a.contains("from b"));
+        assert!(at_b.contains("\"user_id\":\"twin\"") && at_b.contains("from b"));
 
-    // FIXED(spoof-same-user-id): the two copies are NO LONGER
-    // byte-identical — every outbound frame carries the server-issued
-    // `conn_id` of the RECEIVING connection, so a client filtering self-echo
-    // per connection keeps its twin's legit ops instead of swallowing them.
-    let id_a = conn_of(&at_a);
-    let id_b = conn_of(&at_b);
-    assert!(!id_a.is_empty() && !id_b.is_empty(), "conn_id stamped: {at_a}");
-    assert_ne!(id_a, id_b, "frames distinguish the two connections");
+        // FIXED(spoof-same-user-id): the two copies are NO LONGER
+        // byte-identical — every outbound frame carries the server-issued
+        // `conn_id` of the RECEIVING connection, so a client filtering self-echo
+        // per connection keeps its twin's legit ops instead of swallowing them.
+        let id_a = conn_of(&at_a);
+        let id_b = conn_of(&at_b);
+        assert!(
+            !id_a.is_empty() && !id_b.is_empty(),
+            "conn_id stamped: {at_a}"
+        );
+        assert_ne!(id_a, id_b, "frames distinguish the two connections");
 
-    // A edits back — the echo on A's own socket carries A's conn_id, the
-    // copy on B's socket carries B's: per-connection self-echo filtering is
-    // exact (drop frames whose conn_id == mine, keep everything else).
-    ws_send_edit(&mut a, "twin", 1, 6, " from a").await;
-    let echo_at_a = next_text(&mut a).await;
-    let at_b2 = next_text(&mut b).await;
-    assert_eq!(conn_of(&echo_at_a), id_a, "own echo carries own conn_id");
-    assert_eq!(conn_of(&at_b2), id_b, "twin's copy carries twin conn_id");
-    assert!(at_b2.contains(" from a"));
-    assert!(at_a.contains("from b"), "user_id stays the roster identity");
+        // A edits back — the echo on A's own socket carries A's conn_id, the
+        // copy on B's socket carries B's: per-connection self-echo filtering is
+        // exact (drop frames whose conn_id == mine, keep everything else).
+        ws_send_edit(&mut a, "twin", 1, 6, " from a").await;
+        let echo_at_a = next_text(&mut a).await;
+        let at_b2 = next_text(&mut b).await;
+        assert_eq!(conn_of(&echo_at_a), id_a, "own echo carries own conn_id");
+        assert_eq!(conn_of(&at_b2), id_b, "twin's copy carries twin conn_id");
+        assert!(at_b2.contains(" from a"));
+        assert!(at_a.contains("from b"), "user_id stays the roster identity");
     });
 }
 
@@ -768,54 +828,68 @@ async fn ws_send_edit(ws: &mut WsConn, user: &str, rev: u64, pos: u64, content: 
 #[test]
 fn wrong_user_op_from_unenrolled_author_is_refused_not_applied_not_broadcast() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-wrong-user").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-wrong-user").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
 
-    // "mallory" never connected/joined; alice forwards a frame CLAIMING
-    // mallory's authorship. FIXED(spoof-unjoined-author): the op is
-    // refused — an error frame naming the reason goes to the SENDER, the op
-    // is NOT applied and NOT broadcast.
-    ws.send_text(&edit_frame("mallory", 0, 0, "intruder text")).await;
+        // "mallory" never connected/joined; alice forwards a frame CLAIMING
+        // mallory's authorship. FIXED(spoof-unjoined-author): the op is
+        // refused — an error frame naming the reason goes to the SENDER, the op
+        // is NOT applied and NOT broadcast.
+        ws.send_text(&edit_frame("mallory", 0, 0, "intruder text"))
+            .await;
 
-    let err = next_text(&mut ws).await;
-    assert!(err.contains("unenrolled"), "error frame names the reason: {err}");
-    assert!(err.contains("mallory"), "error frame names the author: {err}");
-    expect_rx_silence(&mut rx, 150).await;
-    assert_eq!(
-        doc_text(&state, &sid).await,
-        "",
-        "op NOT applied under the spoofed identity"
-    );
+        let err = next_text(&mut ws).await;
+        assert!(
+            err.contains("unenrolled"),
+            "error frame names the reason: {err}"
+        );
+        assert!(
+            err.contains("mallory"),
+            "error frame names the author: {err}"
+        );
+        expect_rx_silence(&mut rx, 150).await;
+        assert_eq!(
+            doc_text(&state, &sid).await,
+            "",
+            "op NOT applied under the spoofed identity"
+        );
 
-    // The legacy bare-EditOperation fallback gets the same gate.
-    let legacy = EditOperation {
-        session_id: "ignored-by-server".to_string(),
-        user_id: "mallory".to_string(),
-        revision: 1,
-        op_type: "insert".to_string(),
-        position: 0,
-        length: 5,
-        content: Some("again".to_string()),
-        timestamp: "2026-12-15T00:00:00+00:00".to_string(),
-    };
-    ws.send_text(&serde_json::to_string(&legacy).unwrap()).await;
-    let err = next_text(&mut ws).await;
-    assert!(err.contains("unenrolled") && err.contains("mallory"), "{err}");
-    expect_rx_silence(&mut rx, 150).await;
-    assert_eq!(doc_text(&state, &sid).await, "", "legacy fallback refused too");
+        // The legacy bare-EditOperation fallback gets the same gate.
+        let legacy = EditOperation {
+            session_id: "ignored-by-server".to_string(),
+            user_id: "mallory".to_string(),
+            revision: 1,
+            op_type: "insert".to_string(),
+            position: 0,
+            length: 5,
+            content: Some("again".to_string()),
+            timestamp: "2026-12-15T00:00:00+00:00".to_string(),
+        };
+        ws.send_text(&serde_json::to_string(&legacy).unwrap()).await;
+        let err = next_text(&mut ws).await;
+        assert!(
+            err.contains("unenrolled") && err.contains("mallory"),
+            "{err}"
+        );
+        expect_rx_silence(&mut rx, 150).await;
+        assert_eq!(
+            doc_text(&state, &sid).await,
+            "",
+            "legacy fallback refused too"
+        );
 
-    // Enrolled authors are unaffected: alice's own op still applies and
-    // broadcasts, and the session is healthy.
-    ws.send_text(&edit_frame("alice", 0, 0, "alice text")).await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("enrolled author op broadcast")
-        .expect("channel open");
-    assert!(frame.contains("\"user_id\":\"alice\""));
-    assert!(frame.contains("alice text"));
-    assert_eq!(doc_text(&state, &sid).await, "alice text");
+        // Enrolled authors are unaffected: alice's own op still applies and
+        // broadcasts, and the session is healthy.
+        ws.send_text(&edit_frame("alice", 0, 0, "alice text")).await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("enrolled author op broadcast")
+            .expect("channel open");
+        assert!(frame.contains("\"user_id\":\"alice\""));
+        assert!(frame.contains("alice text"));
+        assert_eq!(doc_text(&state, &sid).await, "alice text");
     });
 }
 
@@ -826,351 +900,394 @@ fn wrong_user_op_from_unenrolled_author_is_refused_not_applied_not_broadcast() {
 #[test]
 fn disconnect_drop_socket_without_leave_frame_session_survives_fresh_join_catches_up() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-drop").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-drop").await;
 
-    let mut pres_rx = state
-        .presence_channels
-        .lock()
-        .await
-        .get(&sid)
-        .expect("presence channel")
-        .subscribe();
+        let mut pres_rx = state
+            .presence_channels
+            .lock()
+            .await
+            .get(&sid)
+            .expect("presence channel")
+            .subscribe();
 
-    let mut alice = connect_ws_ready(&base, &sid, "alice").await;
-    ws_send_edit(&mut alice, "alice", 0, 0, "hello ").await;
-    let e1 = next_text(&mut alice).await; // drain own echo ⇒ server applied op 1
-    ws_send_edit(&mut alice, "alice", 1, 6, "world").await;
-    let e2 = next_text(&mut alice).await; // drain own echo ⇒ server applied op 2
-    assert!(e1.contains("hello ") && e2.contains("world"));
-    assert_eq!(doc_text(&state, &sid).await, "hello world");
+        let mut alice = connect_ws_ready(&base, &sid, "alice").await;
+        ws_send_edit(&mut alice, "alice", 0, 0, "hello ").await;
+        let e1 = next_text(&mut alice).await; // drain own echo ⇒ server applied op 1
+        ws_send_edit(&mut alice, "alice", 1, 6, "world").await;
+        let e2 = next_text(&mut alice).await; // drain own echo ⇒ server applied op 2
+        assert!(e1.contains("hello ") && e2.contains("world"));
+        assert_eq!(doc_text(&state, &sid).await, "hello world");
 
-    // Hard drop: no Close frame, just drop the socket (TCP FIN).
-    drop(alice);
+        // Hard drop: no Close frame, just drop the socket (TCP FIN).
+        drop(alice);
 
-    // The disconnect signal is the presence `Left` broadcast; the WS path
-    // also releases the roster entry (X-COA-TRUST) and the idle reaper
-    // (X-COA-HYGIENE, see `stale_session_without_live_connections_is_reaped_by_idle_sweep`)
-    // only removes the session once its TTL passes with no socket — so a
-    // reconnect inside the window finds everything. Wire shape note:
-    // ParticipantUpdate serializes its event field as `type`
-    // (`{"type":"participant_update","update":{"type":"left",...}}`).
-    let left = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let msg = pres_rx.recv().await.expect("presence channel alive");
-            if msg.contains("\"type\":\"left\"") {
-                break msg;
+        // The disconnect signal is the presence `Left` broadcast; the WS path
+        // also releases the roster entry (X-COA-TRUST) and the idle reaper
+        // (X-COA-HYGIENE, see `stale_session_without_live_connections_is_reaped_by_idle_sweep`)
+        // only removes the session once its TTL passes with no socket — so a
+        // reconnect inside the window finds everything. Wire shape note:
+        // ParticipantUpdate serializes its event field as `type`
+        // (`{"type":"participant_update","update":{"type":"left",...}}`).
+        let left = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let msg = pres_rx.recv().await.expect("presence channel alive");
+                if msg.contains("\"type\":\"left\"") {
+                    break msg;
+                }
             }
-        }
-    })
-    .await
-    .expect("Left presence broadcast within 3s of the drop");
-    assert!(
-        left.contains("\"user_id\":\"alice\""),
-        "Left names the dropped participant: {left}"
-    );
-
-    // Session survives; a fresh joiner's edit flows immediately...
-    let mut bob = connect_ws_ready(&base, &sid, "bob").await;
-    let mut rx = subscribe_edit(&state, &sid).await;
-    ws_send_edit(&mut bob, "bob", 0, 11, "!").await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        })
         .await
-        .expect("fresh joiner op flows after old client dropped")
-        .expect("channel open");
-    assert!(frame.contains("\"user_id\":\"bob\""));
-    assert_eq!(doc_text(&state, &sid).await, "hello world!");
+        .expect("Left presence broadcast within 3s of the drop");
+        assert!(
+            left.contains("\"user_id\":\"alice\""),
+            "Left names the dropped participant: {left}"
+        );
 
-    // ...and a third client's initial_state (catch-up payload) carries the
-    // CRDT history produced BEFORE alice's drop: decode it exactly.
-    let mut carol = connect_ws(&base, &sid, "carol").await;
-    let raw = next_text(&mut carol).await;
-    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    let bytes = v["state"]["crdt_bytes"]
-        .as_array()
-        .expect("crdt_bytes present")
-        .iter()
-        .map(|b| b.as_u64().unwrap() as u8)
-        .collect::<Vec<u8>>();
-    assert!(!bytes.is_empty(), "crdt history present for late joiner");
-    let mut crdt = diamond_types::list::ListCRDT::new();
-    crdt.oplog.decode_and_add(&bytes).expect("decode oplog");
-    let version = crdt.oplog.local_version_ref().to_vec();
-    crdt.branch.merge(&crdt.oplog, &version);
-    assert_eq!(
-        crdt.branch.content().to_string(),
-        "hello world!",
-        "late joiner catches up on everything, including pre-drop ops"
-    );
+        // Session survives; a fresh joiner's edit flows immediately...
+        let mut bob = connect_ws_ready(&base, &sid, "bob").await;
+        let mut rx = subscribe_edit(&state, &sid).await;
+        ws_send_edit(&mut bob, "bob", 0, 11, "!").await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("fresh joiner op flows after old client dropped")
+            .expect("channel open");
+        assert!(frame.contains("\"user_id\":\"bob\""));
+        assert_eq!(doc_text(&state, &sid).await, "hello world!");
+
+        // ...and a third client's initial_state (catch-up payload) carries the
+        // CRDT history produced BEFORE alice's drop: decode it exactly.
+        let mut carol = connect_ws(&base, &sid, "carol").await;
+        let raw = next_text(&mut carol).await;
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let bytes = v["state"]["crdt_bytes"]
+            .as_array()
+            .expect("crdt_bytes present")
+            .iter()
+            .map(|b| b.as_u64().unwrap() as u8)
+            .collect::<Vec<u8>>();
+        assert!(!bytes.is_empty(), "crdt history present for late joiner");
+        let mut crdt = diamond_types::list::ListCRDT::new();
+        crdt.oplog.decode_and_add(&bytes).expect("decode oplog");
+        let version = crdt.oplog.local_version_ref().to_vec();
+        crdt.branch.merge(&crdt.oplog, &version);
+        assert_eq!(
+            crdt.branch.content().to_string(),
+            "hello world!",
+            "late joiner catches up on everything, including pre-drop ops"
+        );
     });
 }
 
 #[test]
 fn stale_session_without_live_connections_is_reaped_by_idle_sweep() {
     block_on(async {
-    let config = ServiceConfig {
-        session_idle_ttl: Duration::from_secs(60),
-        ..ServiceConfig::default()
-    };
-    let (base, state) = spawn_app_with(config).await;
-    let sid = make_session(&state, "doc-gc").await;
-    {
-        let mut ws = connect_ws_ready(&base, &sid, "ghost").await;
-        ws_send_edit(&mut ws, "ghost", 0, 0, "left behind").await;
-    } // ghost disconnects (socket dropped)
-    wait_for_release(&state, &sid, None).await;
+        let config = ServiceConfig {
+            session_idle_ttl: Duration::from_secs(60),
+            ..ServiceConfig::default()
+        };
+        let (base, state) = spawn_app_with(config).await;
+        let sid = make_session(&state, "doc-gc").await;
+        {
+            let mut ws = connect_ws_ready(&base, &sid, "ghost").await;
+            ws_send_edit(&mut ws, "ghost", 0, 0, "left behind").await;
+        } // ghost disconnects (socket dropped)
+        wait_for_release(&state, &sid, None).await;
 
-    // 48h idle on paper against a 60s TTL — no sleeping.
-    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
-    // A fresh session nobody connected to yet is NOT a candidate.
-    let fresh = make_session(&state, "doc-fresh").await;
+        // 48h idle on paper against a 60s TTL — no sleeping.
+        backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+        // A fresh session nobody connected to yet is NOT a candidate.
+        let fresh = make_session(&state, "doc-fresh").await;
 
-    let reaped = sweep_idle_sessions(&state).await;
-    assert_eq!(reaped, 1, "exactly the stale session is reaped");
+        let reaped = sweep_idle_sessions(&state).await;
+        assert_eq!(reaped, 1, "exactly the stale session is reaped");
 
-    // Row, CRDT, every channel, the cursor tracker and the op-log are gone.
-    assert!(state.sessions.lock().await.get(&sid).expect("db").is_none(), "SQLite row deleted");
-    assert!(state.edit_channels.lock().await.get(&sid).is_none(), "edit channel freed");
-    assert!(state.presence_channels.lock().await.get(&sid).is_none());
-    assert!(state.documents.lock().await.get(&sid).is_none(), "CRDT freed");
-    assert!(state.presentation_state.lock().await.get(&sid).is_none());
-    assert!(state.presentation_channels.lock().await.get(&sid).is_none());
-    assert!(state.spreadsheet_channels.lock().await.get(&sid).is_none());
-    assert!(state.pdf_annotation_channels.lock().await.get(&sid).is_none());
-    assert!(state.visio_diagram_channels.lock().await.get(&sid).is_none());
-    assert!(state.document_op_channels.lock().await.get(&sid).is_none());
-    assert!(state.document_op_logs.lock().await.get(&sid).is_none());
-    assert!(state.cursor_trackers.lock().await.get(&sid).is_none());
-    assert!(state.cursor_channels.lock().await.get(&sid).is_none());
-    assert!(!state.ws_enrollments.lock().await.contains_key(&sid));
+        // Row, CRDT, every channel, the cursor tracker and the op-log are gone.
+        assert!(
+            state.sessions.lock().await.get(&sid).expect("db").is_none(),
+            "SQLite row deleted"
+        );
+        assert!(
+            state.edit_channels.lock().await.get(&sid).is_none(),
+            "edit channel freed"
+        );
+        assert!(state.presence_channels.lock().await.get(&sid).is_none());
+        assert!(
+            state.documents.lock().await.get(&sid).is_none(),
+            "CRDT freed"
+        );
+        assert!(state.presentation_state.lock().await.get(&sid).is_none());
+        assert!(state.presentation_channels.lock().await.get(&sid).is_none());
+        assert!(state.spreadsheet_channels.lock().await.get(&sid).is_none());
+        assert!(
+            state
+                .pdf_annotation_channels
+                .lock()
+                .await
+                .get(&sid)
+                .is_none()
+        );
+        assert!(
+            state
+                .visio_diagram_channels
+                .lock()
+                .await
+                .get(&sid)
+                .is_none()
+        );
+        assert!(state.document_op_channels.lock().await.get(&sid).is_none());
+        assert!(state.document_op_logs.lock().await.get(&sid).is_none());
+        assert!(state.cursor_trackers.lock().await.get(&sid).is_none());
+        assert!(state.cursor_channels.lock().await.get(&sid).is_none());
+        assert!(!state.ws_enrollments.lock().await.contains_key(&sid));
 
-    // The fresh session is untouched (row, channel, CRDT).
-    assert!(state.sessions.lock().await.get(&fresh).expect("db").is_some());
-    assert!(state.edit_channels.lock().await.contains_key(&fresh));
-    assert!(state.documents.lock().await.contains_key(&fresh));
+        // The fresh session is untouched (row, channel, CRDT).
+        assert!(
+            state
+                .sessions
+                .lock()
+                .await
+                .get(&fresh)
+                .expect("db")
+                .is_some()
+        );
+        assert!(state.edit_channels.lock().await.contains_key(&fresh));
+        assert!(state.documents.lock().await.contains_key(&fresh));
 
-    // Idempotent: nothing left to reap.
-    assert_eq!(sweep_idle_sessions(&state).await, 0);
+        // Idempotent: nothing left to reap.
+        assert_eq!(sweep_idle_sessions(&state).await, 0);
 
-    // A late join fails cleanly, exactly like an unknown session: GET 404,
-    // POST /join 404, WS upgrade → "not found" error frame, ops route 404.
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}"), None).await;
-    assert_eq!(status, 404);
-    assert!(body.contains("not found"), "{body}");
-    let (status, body) = http(
-        &base,
-        "POST",
-        &format!("/sessions/{sid}/join"),
-        Some(r#"{"user_id":"late","username":"late"}"#),
-    )
-    .await;
-    assert_eq!(status, 404);
-    assert!(body.contains("not found"), "{body}");
-    let mut late = connect_ws(&base, &sid, "late").await;
-    let err = next_text(&mut late).await;
-    assert!(err.contains("not found"), "ws late join to a reaped session: {err}");
-    let (status, _) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
-    assert_eq!(status, 404);
+        // A late join fails cleanly, exactly like an unknown session: GET 404,
+        // POST /join 404, WS upgrade → "not found" error frame, ops route 404.
+        let (status, body) = http(&base, "GET", &format!("/sessions/{sid}"), None).await;
+        assert_eq!(status, 404);
+        assert!(body.contains("not found"), "{body}");
+        let (status, body) = http(
+            &base,
+            "POST",
+            &format!("/sessions/{sid}/join"),
+            Some(r#"{"user_id":"late","username":"late"}"#),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(body.contains("not found"), "{body}");
+        let mut late = connect_ws(&base, &sid, "late").await;
+        let err = next_text(&mut late).await;
+        assert!(
+            err.contains("not found"),
+            "ws late join to a reaped session: {err}"
+        );
+        let (status, _) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
+        assert_eq!(status, 404);
 
-    // The document's next editor gets a FRESH session (list → no match → create).
-    let (status, body) = http(&base, "GET", "/sessions", None).await;
-    assert_eq!(status, 200);
-    assert!(!body.contains(&sid), "reaped session is not listed: {body}");
-    let (status, body) =
-        http(&base, "POST", "/sessions", Some(r#"{"document_id":"doc-gc"}"#)).await;
-    assert_eq!(status, 200);
-    assert!(body.contains("session_id"), "{body}");
+        // The document's next editor gets a FRESH session (list → no match → create).
+        let (status, body) = http(&base, "GET", "/sessions", None).await;
+        assert_eq!(status, 200);
+        assert!(!body.contains(&sid), "reaped session is not listed: {body}");
+        let (status, body) = http(
+            &base,
+            "POST",
+            "/sessions",
+            Some(r#"{"document_id":"doc-gc"}"#),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(body.contains("session_id"), "{body}");
     });
 }
 
 #[test]
 fn idle_sweep_never_reaps_a_session_with_live_connections() {
     block_on(async {
-    let config = ServiceConfig {
-        session_idle_ttl: Duration::from_secs(60),
-        ..ServiceConfig::default()
-    };
-    let (base, state) = spawn_app_with(config).await;
-    let sid = make_session(&state, "doc-gc-live").await;
+        let config = ServiceConfig {
+            session_idle_ttl: Duration::from_secs(60),
+            ..ServiceConfig::default()
+        };
+        let (base, state) = spawn_app_with(config).await;
+        let sid = make_session(&state, "doc-gc-live").await;
 
-    let mut alice = connect_ws_ready(&base, &sid, "alice").await;
-    // A twin connects and drops: the session still has alice's open socket.
-    {
-        let _bob = connect_ws_ready(&base, &sid, "bob").await;
-        let bob_joined = next_text(&mut alice).await; // drain bob's presence
-        assert!(bob_joined.contains("\"user_id\":\"bob\""));
-    }
-    wait_for_release(&state, &sid, Some("bob")).await;
+        let mut alice = connect_ws_ready(&base, &sid, "alice").await;
+        // A twin connects and drops: the session still has alice's open socket.
+        {
+            let _bob = connect_ws_ready(&base, &sid, "bob").await;
+            let bob_joined = next_text(&mut alice).await; // drain bob's presence
+            assert!(bob_joined.contains("\"user_id\":\"bob\""));
+        }
+        wait_for_release(&state, &sid, Some("bob")).await;
 
-    // Far past the TTL on paper — still live, so kept whole.
-    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
-    assert_eq!(sweep_idle_sessions(&state).await, 0, "a session with an open socket is never reaped");
-    assert!(state.sessions.lock().await.get(&sid).expect("db").is_some());
-    assert!(state.edit_channels.lock().await.contains_key(&sid));
-    assert!(state.documents.lock().await.contains_key(&sid));
+        // Far past the TTL on paper — still live, so kept whole.
+        backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+        assert_eq!(
+            sweep_idle_sessions(&state).await,
+            0,
+            "a session with an open socket is never reaped"
+        );
+        assert!(state.sessions.lock().await.get(&sid).expect("db").is_some());
+        assert!(state.edit_channels.lock().await.contains_key(&sid));
+        assert!(state.documents.lock().await.contains_key(&sid));
 
-    // And the live socket keeps working.
-    let mut rx = subscribe_edit(&state, &sid).await;
-    ws_send_edit(&mut alice, "alice", 0, 0, "still live").await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .expect("live op flows")
-        .expect("channel open");
-    assert!(frame.contains("still live"));
-    assert_eq!(doc_text(&state, &sid).await, "still live");
+        // And the live socket keeps working.
+        let mut rx = subscribe_edit(&state, &sid).await;
+        ws_send_edit(&mut alice, "alice", 0, 0, "still live").await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("live op flows")
+            .expect("channel open");
+        assert!(frame.contains("still live"));
+        assert_eq!(doc_text(&state, &sid).await, "still live");
 
-    // Only once the LAST socket is gone does the (re-backdated) session go:
-    // the release touches `last_activity`, so the idle clock restarts at the
-    // last disconnect.
-    drop(alice);
-    wait_for_release(&state, &sid, None).await;
-    backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
-    assert_eq!(sweep_idle_sessions(&state).await, 1);
-    assert!(state.sessions.lock().await.get(&sid).expect("db").is_none());
+        // Only once the LAST socket is gone does the (re-backdated) session go:
+        // the release touches `last_activity`, so the idle clock restarts at the
+        // last disconnect.
+        drop(alice);
+        wait_for_release(&state, &sid, None).await;
+        backdate_last_activity(&state, &sid, chrono::Duration::hours(48)).await;
+        assert_eq!(sweep_idle_sessions(&state).await, 1);
+        assert!(state.sessions.lock().await.get(&sid).expect("db").is_none());
     });
 }
 
 #[test]
 fn double_join_same_user_id_duplicates_roster_entry() {
     block_on(async {
-    let state = test_state();
-    let sid = make_session(&state, "doc-double-join").await;
+        let state = test_state();
+        let sid = make_session(&state, "doc-double-join").await;
 
-    // Same user joins twice via POST /sessions/{id}/join (e.g. two tabs).
-    let j1 = handler_ok(
-        join_session(
-        State(state.clone()),
-        Path(sid.clone()),
-        Json(JoinSessionRequest {
-            user_id: "dupe".to_string(),
-            username: "tab one".to_string(),
-        }),
-    )
-    .await,
-    "first join",
-    );
-    let j2 = handler_ok(
-        join_session(
-        State(state.clone()),
-        Path(sid.clone()),
-        Json(JoinSessionRequest {
-            user_id: "dupe".to_string(),
-            username: "tab two".to_string(),
-        }),
-    )
-    .await,
-    "second join",
-    );
+        // Same user joins twice via POST /sessions/{id}/join (e.g. two tabs).
+        let j1 = handler_ok(
+            join_session(
+                State(state.clone()),
+                Path(sid.clone()),
+                Json(JoinSessionRequest {
+                    user_id: "dupe".to_string(),
+                    username: "tab one".to_string(),
+                }),
+            )
+            .await,
+            "first join",
+        );
+        let j2 = handler_ok(
+            join_session(
+                State(state.clone()),
+                Path(sid.clone()),
+                Json(JoinSessionRequest {
+                    user_id: "dupe".to_string(),
+                    username: "tab two".to_string(),
+                }),
+            )
+            .await,
+            "second join",
+        );
 
-    // FINDING(double-join-no-dedupe): the roster records the same user_id
-    // twice (different colors), and initial_state participant lists inherit
-    // the duplicates. No dedupe, no single-session enforcement.
-    assert_eq!(j1.participants.len(), 1);
-    assert_eq!(j2.participants.len(), 2);
-    assert_eq!(j2.participants[0].user_id, "dupe");
-    assert_eq!(j2.participants[1].user_id, "dupe");
-    assert_ne!(j2.participants[0].color, j2.participants[1].color);
+        // FINDING(double-join-no-dedupe): the roster records the same user_id
+        // twice (different colors), and initial_state participant lists inherit
+        // the duplicates. No dedupe, no single-session enforcement.
+        assert_eq!(j1.participants.len(), 1);
+        assert_eq!(j2.participants.len(), 2);
+        assert_eq!(j2.participants[0].user_id, "dupe");
+        assert_eq!(j2.participants[1].user_id, "dupe");
+        assert_ne!(j2.participants[0].color, j2.participants[1].color);
 
-    let repo = state.sessions.lock().await;
-    let persisted = repo.get(&sid).expect("db").expect("session");
-    assert_eq!(persisted.participants.len(), 2);
+        let repo = state.sessions.lock().await;
+        let persisted = repo.get(&sid).expect("db").expect("session");
+        assert_eq!(persisted.participants.len(), 2);
     });
 }
 
 #[test]
 fn join_after_last_participant_left_session_survives_and_rejoins() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-rejoin").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-rejoin").await;
 
-    // Roster-side join (POST), then a WS participant that drops.
-    let _ = handler_ok(
-        join_session(
-        State(state.clone()),
-        Path(sid.clone()),
-        Json(JoinSessionRequest {
-            user_id: "alice".to_string(),
-            username: "alice".to_string(),
-        }),
-    )
-    .await,
-    "alice join",
-    );
-    let ws = connect_ws_ready(&base, &sid, "alice").await;
-    drop(ws);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+        // Roster-side join (POST), then a WS participant that drops.
+        let _ = handler_ok(
+            join_session(
+                State(state.clone()),
+                Path(sid.clone()),
+                Json(JoinSessionRequest {
+                    user_id: "alice".to_string(),
+                    username: "alice".to_string(),
+                }),
+            )
+            .await,
+            "alice join",
+        );
+        let ws = connect_ws_ready(&base, &sid, "alice").await;
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // The WS drop acted as alice's leave: her roster entry is removed again
-    // (WS-enroll lifecycle, X-COA-TRUST) — the roster is empty...
-    let repo = state.sessions.lock().await;
-    let sess = repo.get(&sid).expect("db").expect("session");
-    assert!(
-        sess.participants.is_empty(),
-        "last WS disconnect cleaned the roster: {:?}",
-        sess.participants
-    );
-    drop(repo);
+        // The WS drop acted as alice's leave: her roster entry is removed again
+        // (WS-enroll lifecycle, X-COA-TRUST) — the roster is empty...
+        let repo = state.sessions.lock().await;
+        let sess = repo.get(&sid).expect("db").expect("session");
+        assert!(
+            sess.participants.is_empty(),
+            "last WS disconnect cleaned the roster: {:?}",
+            sess.participants
+        );
+        drop(repo);
 
-    // ...while the SESSION row survives indefinitely, and a fresh join
-    // against the SAME session succeeds.
-    let rejoin = handler_ok(
-        join_session(
-        State(state.clone()),
-        Path(sid.clone()),
-        Json(JoinSessionRequest {
-            user_id: "bob".to_string(),
-            username: "bob".to_string(),
-        }),
-    )
-    .await,
-    "rejoin after all left",
-    );
-    assert_eq!(rejoin.participants.len(), 1);
-    assert_eq!(rejoin.participants[0].user_id, "bob");
+        // ...while the SESSION row survives indefinitely, and a fresh join
+        // against the SAME session succeeds.
+        let rejoin = handler_ok(
+            join_session(
+                State(state.clone()),
+                Path(sid.clone()),
+                Json(JoinSessionRequest {
+                    user_id: "bob".to_string(),
+                    username: "bob".to_string(),
+                }),
+            )
+            .await,
+            "rejoin after all left",
+        );
+        assert_eq!(rejoin.participants.len(), 1);
+        assert_eq!(rejoin.participants[0].user_id, "bob");
     });
 }
 
 #[test]
 fn ws_connect_persists_roster_entry_and_last_disconnect_cleans_up() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-ws-roster").await;
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-ws-roster").await;
 
-    let mut ws = connect_ws_ready(&base, &sid, "alice").await;
-    // Alice is live on the socket and gets presence broadcasts...
-    ws_send_edit(&mut ws, "alice", 0, 0, "here").await;
-    let echo = next_text(&mut ws).await; // drain own echo ⇒ server applied the op
-    assert!(echo.contains("\"here\""));
-    assert_eq!(doc_text(&state, &sid).await, "here");
+        let mut ws = connect_ws_ready(&base, &sid, "alice").await;
+        // Alice is live on the socket and gets presence broadcasts...
+        ws_send_edit(&mut ws, "alice", 0, 0, "here").await;
+        let echo = next_text(&mut ws).await; // drain own echo ⇒ server applied the op
+        assert!(echo.contains("\"here\""));
+        assert_eq!(doc_text(&state, &sid).await, "here");
 
-    // FIXED(ws-join-not-persisted): the WS upgrade enrolled alice — the
-    // PERSISTED roster names her, so HTTP-side observers (GET /sessions/{id})
-    // see a populated roster for the live session, exactly like POST /join
-    // persists its joins.
-    {
+        // FIXED(ws-join-not-persisted): the WS upgrade enrolled alice — the
+        // PERSISTED roster names her, so HTTP-side observers (GET /sessions/{id})
+        // see a populated roster for the live session, exactly like POST /join
+        // persists its joins.
+        {
+            let repo = state.sessions.lock().await;
+            let sess = repo.get(&sid).expect("db").expect("session");
+            assert_eq!(
+                sess.participants.len(),
+                1,
+                "roster persisted (nonempty) after WS connect: {:?}",
+                sess.participants
+            );
+            assert_eq!(sess.participants[0].user_id, "alice");
+            assert_eq!(sess.participants[0].username, "alice");
+        }
+
+        // ...and the LAST disconnect for the user removes the entry again
+        // (drop acts as the leave; the session row itself survives).
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let repo = state.sessions.lock().await;
         let sess = repo.get(&sid).expect("db").expect("session");
-        assert_eq!(
-            sess.participants.len(),
-            1,
-            "roster persisted (nonempty) after WS connect: {:?}",
+        assert!(
+            sess.participants.is_empty(),
+            "roster cleaned up after the last disconnect: {:?}",
             sess.participants
         );
-        assert_eq!(sess.participants[0].user_id, "alice");
-        assert_eq!(sess.participants[0].username, "alice");
-    }
-
-    // ...and the LAST disconnect for the user removes the entry again
-    // (drop acts as the leave; the session row itself survives).
-    drop(ws);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let repo = state.sessions.lock().await;
-    let sess = repo.get(&sid).expect("db").expect("session");
-    assert!(
-        sess.participants.is_empty(),
-        "roster cleaned up after the last disconnect: {:?}",
-        sess.participants
-    );
     });
 }
 
@@ -1212,10 +1329,17 @@ fn since_zero_excludes_every_users_revision_zero_ops_finding() {
     // path is `ReplayRequest::from_revision(0)` (empty user_revisions map ⇒
     // every op is "missing"), asserted below for contrast.
     let since0 = doc.ops_since(0);
-    let got: Vec<(String, u64)> = since0.iter().map(|e| (e.user_id.clone(), e.revision)).collect();
+    let got: Vec<(String, u64)> = since0
+        .iter()
+        .map(|e| (e.user_id.clone(), e.revision))
+        .collect();
     assert_eq!(
         got,
-        vec![("alice".to_string(), 1), ("alice".to_string(), 2), ("bob".to_string(), 1)],
+        vec![
+            ("alice".to_string(), 1),
+            ("alice".to_string(), 2),
+            ("bob".to_string(), 1)
+        ],
         "since=0 strictly excludes revision 0 ops of ALL users"
     );
     for e in &since0 {
@@ -1271,7 +1395,10 @@ fn since_current_head_returns_empty_exact() {
     // revisions are per-user, so the head is the max over users' maxima).
     let head = doc.ops().iter().map(|e| e.revision).max().unwrap();
     assert_eq!(head, 2);
-    assert!(doc.ops_since(head).is_empty(), "since=current returns nothing to replay");
+    assert!(
+        doc.ops_since(head).is_empty(),
+        "since=current returns nothing to replay"
+    );
     assert_eq!(doc.op_count(), 5, "log itself untouched");
 }
 
@@ -1279,7 +1406,10 @@ fn since_current_head_returns_empty_exact() {
 fn since_future_rev_above_head_returns_empty() {
     let doc = since_fixture();
     let ahead = doc.ops_since(999);
-    assert!(ahead.is_empty(), "since > head yields an empty catch-up response");
+    assert!(
+        ahead.is_empty(),
+        "since > head yields an empty catch-up response"
+    );
     // And the response is a plain empty Vec — serializes as `[]`.
     assert_eq!(serde_json::to_string(&ahead).unwrap(), "[]");
 }
@@ -1287,72 +1417,90 @@ fn since_future_rev_above_head_returns_empty() {
 #[test]
 fn ops_http_route_returns_strict_suffix_of_document_op_log() {
     block_on(async {
-    let (base, state) = spawn_app().await;
-    let sid = make_session(&state, "doc-since-http").await;
-    let mut alice = connect_ws_ready(&base, &sid, "alice").await;
-    let _bob = connect_ws_ready(&base, &sid, "bob").await;
-    let bob_joined = next_text(&mut alice).await; // drain bob's presence
-    assert!(bob_joined.contains("\"user_id\":\"bob\""));
+        let (base, state) = spawn_app().await;
+        let sid = make_session(&state, "doc-since-http").await;
+        let mut alice = connect_ws_ready(&base, &sid, "alice").await;
+        let _bob = connect_ws_ready(&base, &sid, "bob").await;
+        let bob_joined = next_text(&mut alice).await; // drain bob's presence
+        assert!(bob_joined.contains("\"user_id\":\"bob\""));
 
-    // The log in arrival order — alice@1, alice@2, bob@1 — through the real
-    // WS dispatch (the sender's own echo is the "server applied it" sync point).
-    ws_send_doc_op(&mut alice, &sid, "alice", 1, "a1").await;
-    assert!(next_text(&mut alice).await.contains("\"document_op\""));
-    ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2").await;
-    assert!(next_text(&mut alice).await.contains("\"a2\""));
-    // A repeated (user_id, revision) is still broadcast…
-    ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2-dup").await;
-    assert!(next_text(&mut alice).await.contains("a2-dup"));
-    ws_send_doc_op(&mut alice, &sid, "bob", 1, "b1").await;
-    assert!(next_text(&mut alice).await.contains("\"b1\""));
+        // The log in arrival order — alice@1, alice@2, bob@1 — through the real
+        // WS dispatch (the sender's own echo is the "server applied it" sync point).
+        ws_send_doc_op(&mut alice, &sid, "alice", 1, "a1").await;
+        assert!(next_text(&mut alice).await.contains("\"document_op\""));
+        ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2").await;
+        assert!(next_text(&mut alice).await.contains("\"a2\""));
+        // A repeated (user_id, revision) is still broadcast…
+        ws_send_doc_op(&mut alice, &sid, "alice", 2, "a2-dup").await;
+        assert!(next_text(&mut alice).await.contains("a2-dup"));
+        ws_send_doc_op(&mut alice, &sid, "bob", 1, "b1").await;
+        assert!(next_text(&mut alice).await.contains("\"b1\""));
 
-    // since=0 → the WHOLE log (3 ops: the duplicate was not logged twice),
-    // arrival order preserved.
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        summarize_ops(&body),
-        vec![
-            ("alice".to_string(), 1, "a1".to_string()),
-            ("alice".to_string(), 2, "a2".to_string()),
-            ("bob".to_string(), 1, "b1".to_string()),
-        ],
-        "since=0 returns the whole log in arrival order"
-    );
+        // since=0 → the WHOLE log (3 ops: the duplicate was not logged twice),
+        // arrival order preserved.
+        let (status, body) =
+            http(&base, "GET", &format!("/sessions/{sid}/ops?since=0"), None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            summarize_ops(&body),
+            vec![
+                ("alice".to_string(), 1, "a1".to_string()),
+                ("alice".to_string(), 2, "a2".to_string()),
+                ("bob".to_string(), 1, "b1".to_string()),
+            ],
+            "since=0 returns the whole log in arrival order"
+        );
 
-    // Wire shape: the flattened envelope — exactly the `document_op` payload
-    // the broadcasts carry (the shell's ModelOpEnvelope mirrors it field for
-    // field; the service's own type round-trips it).
-    let v: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
-    assert_eq!(v[0]["version"], 1u64);
-    assert_eq!(v[0]["session_id"], sid.as_str());
-    assert_eq!(v[0]["op"], "insert");
-    assert!(v[0]["at"].is_object());
-    assert!(!v[0]["timestamp"].as_str().unwrap().is_empty());
-    let parsed: Vec<ModelOpEnvelope> = serde_json::from_str(&body).unwrap();
-    assert_eq!(parsed.len(), 3);
+        // Wire shape: the flattened envelope — exactly the `document_op` payload
+        // the broadcasts carry (the shell's ModelOpEnvelope mirrors it field for
+        // field; the service's own type round-trips it).
+        let v: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(v[0]["version"], 1u64);
+        assert_eq!(v[0]["session_id"], sid.as_str());
+        assert_eq!(v[0]["op"], "insert");
+        assert!(v[0]["at"].is_object());
+        assert!(!v[0]["timestamp"].as_str().unwrap().is_empty());
+        let parsed: Vec<ModelOpEnvelope> = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed.len(), 3);
 
-    // since=1 → the strict suffix `revision > 1`: alice@2 only (bob@1 excluded).
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=1"), None).await;
-    assert_eq!(status, 200);
-    assert_eq!(summarize_ops(&body), vec![("alice".to_string(), 2, "a2".to_string())]);
+        // since=1 → the strict suffix `revision > 1`: alice@2 only (bob@1 excluded).
+        let (status, body) =
+            http(&base, "GET", &format!("/sessions/{sid}/ops?since=1"), None).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            summarize_ops(&body),
+            vec![("alice".to_string(), 2, "a2".to_string())]
+        );
 
-    // since = current head → `[]`; since > head → `[]`.
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=2"), None).await;
-    assert_eq!((status, body.as_str()), (200, "[]"));
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=999"), None).await;
-    assert_eq!((status, body.as_str()), (200, "[]"));
+        // since = current head → `[]`; since > head → `[]`.
+        let (status, body) =
+            http(&base, "GET", &format!("/sessions/{sid}/ops?since=2"), None).await;
+        assert_eq!((status, body.as_str()), (200, "[]"));
+        let (status, body) = http(
+            &base,
+            "GET",
+            &format!("/sessions/{sid}/ops?since=999"),
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (200, "[]"));
 
-    // Contract errors: missing / malformed `since` → 400 Json; unknown
-    // session → the same 404 body as get_session.
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops"), None).await;
-    assert_eq!(status, 400);
-    assert!(body.contains("since is required"), "{body}");
-    let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops?since=abc"), None).await;
-    assert_eq!(status, 400);
-    assert!(body.contains("revision number"), "{body}");
-    let (status, body) = http(&base, "GET", "/sessions/nope/ops?since=0", None).await;
-    assert_eq!(status, 404);
-    assert!(body.contains("not found"), "{body}");
+        // Contract errors: missing / malformed `since` → 400 Json; unknown
+        // session → the same 404 body as get_session.
+        let (status, body) = http(&base, "GET", &format!("/sessions/{sid}/ops"), None).await;
+        assert_eq!(status, 400);
+        assert!(body.contains("since is required"), "{body}");
+        let (status, body) = http(
+            &base,
+            "GET",
+            &format!("/sessions/{sid}/ops?since=abc"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(body.contains("revision number"), "{body}");
+        let (status, body) = http(&base, "GET", "/sessions/nope/ops?since=0", None).await;
+        assert_eq!(status, 404);
+        assert!(body.contains("not found"), "{body}");
     });
 }

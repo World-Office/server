@@ -122,10 +122,10 @@ impl FormatConverter for OdtToHtmlConverter {
             wo_odf::model::OdfContent::Text { page_layouts, .. } => page_layouts,
             _ => &[],
         };
-        if let Some(layout) = page_layouts
-            .iter()
-            .find(|l| l.header.as_ref().is_some_and(|h| !h.is_empty()) || l.footer.as_ref().is_some_and(|f| !f.is_empty()))
-        {
+        if let Some(layout) = page_layouts.iter().find(|l| {
+            l.header.as_ref().is_some_and(|h| !h.is_empty())
+                || l.footer.as_ref().is_some_and(|f| !f.is_empty())
+        }) {
             if let Some(div) = odf_furniture_div(layout.header.as_deref(), "header", &doc.styles) {
                 elements.insert(0, div);
             }

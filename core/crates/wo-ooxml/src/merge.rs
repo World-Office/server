@@ -86,7 +86,12 @@ pub fn merge_package(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> 
                 .read_to_string(&mut original_rels)
                 .map_err(|e| e.to_string())?;
             drop(entry);
-            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip, &gained_parts);
+            let merged = merge_rels(
+                &original_rels,
+                &edited_rels,
+                &mut original_zip,
+                &gained_parts,
+            );
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(merged.as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -235,9 +240,7 @@ fn content_type_declarations(
         if let Some((_, content_type)) = defaults.iter().find(|(e, _)| *e == extension) {
             out.push((
                 part.clone(),
-                format!(
-                    "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
-                ),
+                format!("<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"),
             ));
         }
         // No declaration in the edited package either: the part rides undeclared, as the
@@ -299,4 +302,3 @@ fn merge_rels(
     }
     out
 }
-

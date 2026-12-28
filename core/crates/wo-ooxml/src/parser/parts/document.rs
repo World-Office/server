@@ -535,8 +535,14 @@ impl OoxmlParser {
             .descendants()
             .find(|n| n.is_element() && n.has_tag_name("extent"))
         {
-            out.width_emu = extent.attribute("cx").and_then(|v| v.parse().ok()).unwrap_or(0);
-            out.height_emu = extent.attribute("cy").and_then(|v| v.parse().ok()).unwrap_or(0);
+            out.width_emu = extent
+                .attribute("cx")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            out.height_emu = extent
+                .attribute("cy")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
         }
         let container = drawing.descendants().find(|n| {
             n.is_element()

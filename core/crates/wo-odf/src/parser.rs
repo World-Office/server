@@ -488,7 +488,11 @@ impl OdfParser {
             }
             out.push(c);
         }
-        if out.is_empty() { None } else { Some(out) }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     }
 
     /// The inline content of a text:p / text:h: styled spans, hyperlinks
@@ -553,8 +557,7 @@ impl OdfParser {
                 let color = resolve("text-properties:color");
                 // A run marker (complex-field boundary / comment anchor)
                 // rides the referenced carrier style as `wo-marker` keys.
-                let marker =
-                    crate::styling::span_marker_from_styles(styles, style_name.as_deref());
+                let marker = crate::styling::span_marker_from_styles(styles, style_name.as_deref());
                 spans.push(TextSpan {
                     text,
                     style_name,
@@ -1503,10 +1506,7 @@ impl OdfParser {
                 // page-geometry bridge mirrors, plus any foreign `w:`
                 // elements — the verbatim OOXML sectPr children the bridge
                 // rebuilds `DocxBody::raw_sect_pr` from.
-                let name = node
-                    .attribute((STYLE_NS, "name"))
-                    .unwrap_or("")
-                    .to_string();
+                let name = node.attribute((STYLE_NS, "name")).unwrap_or("").to_string();
                 let mut layout = OdfPageLayout {
                     name,
                     page_width: None,
@@ -1624,13 +1624,14 @@ impl OdfParser {
                     // references (one layout carries geometry AND furniture —
                     // the shape the serializer writes); a master pointing at
                     // an unknown layout keeps its own furniture-only entry.
-                    let referenced = master
-                        .attribute((STYLE_NS, "page-layout-name"))
-                        .and_then(|name| {
-                            page_layouts
-                                .iter_mut()
-                                .find(|l| l.header.is_none() && l.footer.is_none() && l.name == name)
-                        });
+                    let referenced =
+                        master
+                            .attribute((STYLE_NS, "page-layout-name"))
+                            .and_then(|name| {
+                                page_layouts.iter_mut().find(|l| {
+                                    l.header.is_none() && l.footer.is_none() && l.name == name
+                                })
+                            });
                     if let Some(layout) = referenced {
                         layout.header = header;
                         layout.footer = footer;

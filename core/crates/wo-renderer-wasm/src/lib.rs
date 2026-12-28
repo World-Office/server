@@ -1970,8 +1970,7 @@ pub fn select_chart_at(
         return Ok(None);
     }
     store_body(doc_handle, body)?;
-    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt)
-        .map(Some)
+    layout_document_and_return_json(doc_handle, page_size, orientation, margin_pt).map(Some)
 }
 
 /// Release a document and all its cached data.
@@ -2142,7 +2141,9 @@ pub fn select_word(
             .ok_or_else(|| format!("Document handle {} not found", doc_handle))?;
         hit_test_position(pages, page_index, x, y)?
     };
-    let text: Vec<char> = para_text(&extract_body(doc_handle)?, pos.para).chars().collect();
+    let text: Vec<char> = para_text(&extract_body(doc_handle)?, pos.para)
+        .chars()
+        .collect();
     let cx = pos.char_idx.min(text.len());
     let Some((start, end)) = word_range(&text, cx) else {
         // No word at the click (whitespace/punctuation): behave like a plain click.
@@ -4259,7 +4260,12 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             drop(entry);
             let saved_part_names: Vec<String> =
                 edited_owned_parts.iter().map(|(n, _)| n.clone()).collect();
-            let merged = merge_rels(&original_rels, &edited_rels, &mut original_zip, &saved_part_names);
+            let merged = merge_rels(
+                &original_rels,
+                &edited_rels,
+                &mut original_zip,
+                &saved_part_names,
+            );
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(merged.as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -6099,7 +6105,11 @@ pub fn apply_op(handle: u32, op_json: &str) -> Result<(), String> {
 /// plain [`apply_op`] keeps the neutral rule (no shift on `==`) — every non-coedit
 /// caller and every existing test is unaffected.
 #[wasm_bindgen]
-pub fn apply_op_ordered(handle: u32, op_json: &str, caret_after_remote: bool) -> Result<(), String> {
+pub fn apply_op_ordered(
+    handle: u32,
+    op_json: &str,
+    caret_after_remote: bool,
+) -> Result<(), String> {
     // Remote ops mutate the body outside the local history stream: stale
     // undo snapshots would resurrect pre-collab text. Invalidate undo/redo
     // and any active selection for this document before applying.
@@ -6207,7 +6217,12 @@ fn move_cursor_for_remote_op(handle: u32, op: &wo_common::op::ModelOp, caret_aft
         wo_common::op::ModelOp::Insert {
             at: wo_common::path::Path::Text { para, char, .. },
             content,
-        } => (Some(*para), Some(*char), content.chars().count(), None::<usize>),
+        } => (
+            Some(*para),
+            Some(*char),
+            content.chars().count(),
+            None::<usize>,
+        ),
         wo_common::op::ModelOp::Insert { .. } => return,
         wo_common::op::ModelOp::Delete { range } => {
             let (start, end) = (&range.start, &range.end);
@@ -7516,9 +7531,9 @@ pub fn asc_get_signers(doc_handle: u32) -> Result<String, String> {
 // ── Tests ────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod collab_tests;
-#[cfg(test)]
 mod chart_wire_tests;
+#[cfg(test)]
+mod collab_tests;
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]
@@ -7532,13 +7547,15 @@ mod navigation_tests;
 #[cfg(test)]
 mod odt_fidelity_tests;
 #[cfg(test)]
-mod odt_styles_tests;
-#[cfg(test)]
 mod odt_open_tests;
 #[cfg(test)]
 mod odt_save_tests;
 #[cfg(test)]
+mod odt_styles_tests;
+#[cfg(test)]
 mod page_geometry_tests;
+#[cfg(test)]
+mod plugin_selection_tests;
 #[cfg(test)]
 mod props_tests;
 #[cfg(test)]
@@ -7547,8 +7564,6 @@ mod search_tests;
 mod selection_rects_tests;
 #[cfg(test)]
 mod selection_undo_tests;
-#[cfg(test)]
-mod plugin_selection_tests;
 #[cfg(test)]
 mod serialize_merge_tests;
 #[cfg(test)]

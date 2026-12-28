@@ -216,7 +216,11 @@ impl OoxmlSerializer {
             // own), in document order. The parts and relationships come from `chart_parts`, in
             // step with the paragraphs.
             for (n, part) in chart_parts(body).into_iter().enumerate() {
-                xml.push_str(&Self::chart_paragraph_xml(part.chart, &part.rid, n as u32 + 1));
+                xml.push_str(&Self::chart_paragraph_xml(
+                    part.chart,
+                    &part.rid,
+                    n as u32 + 1,
+                ));
             }
 
             // The shape tree: each shape as its `<w:drawing>` after the body's in-flow blocks.
@@ -419,8 +423,11 @@ impl OoxmlSerializer {
         // The schema expresses positionH as an align OR an offset, never both: the offset
         // unless the shape sits aligned at the margin with nothing to offset (the image/chart
         // writers' rule).
-        let pos_h = if float.offset_x == 0 && matches!(float.align.as_str(), "center" | "right" | "inside" | "outside")
-        {
+        let pos_h = if float.offset_x == 0
+            && matches!(
+                float.align.as_str(),
+                "center" | "right" | "inside" | "outside"
+            ) {
             format!("<wp:align>{}</wp:align>", float.align)
         } else {
             format!("<wp:posOffset>{}</wp:posOffset>", float.offset_x)
@@ -461,7 +468,6 @@ impl OoxmlSerializer {
             float.offset_y, shape.shape_type,
         )
     }
-
 
     pub(crate) fn serialize_paragraph(&self, para: &DocxParagraph) -> String {
         let mut xml = String::from("    <w:p>");
@@ -1361,7 +1367,9 @@ mod tests {
   <w:body><w:p><w:r><w:t>Shapes</w:t></w:r></w:p></w:body>
 </w:document>"#,
         );
-        let parsed = OoxmlParser::new().parse(&minimal).expect("parse should succeed");
+        let parsed = OoxmlParser::new()
+            .parse(&minimal)
+            .expect("parse should succeed");
         let mut parsed = parsed;
         // Two shapes as the session leaves them: (1) the Draw panel's insert — a rect
         // 120x80 px ×9525 EMU, fill 2E74B5, no line, anchored left/0/300000, wrap square,
@@ -1405,7 +1413,9 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let saved = OoxmlSerializer.serialize(&parsed).expect("serialize should succeed");
+        let saved = OoxmlSerializer
+            .serialize(&parsed)
+            .expect("serialize should succeed");
         let xml = document_xml(&saved);
         assert!(
             xml.contains("<wps:wsp>")
@@ -1430,7 +1440,10 @@ mod tests {
         assert_eq!(inserted.width_emu, 120 * 9525);
         assert_eq!(inserted.height_emu, 80 * 9525);
         let float = inserted.float.as_ref().expect("a float");
-        assert_eq!((float.align.as_str(), float.offset_x, float.offset_y), ("left", 0, 300_000));
+        assert_eq!(
+            (float.align.as_str(), float.offset_x, float.offset_y),
+            ("left", 0, 300_000)
+        );
         assert_eq!(inserted.fill.as_deref(), Some("2E74B5"));
         assert_eq!(inserted.line, None, "the plain rect grows no line colour");
         assert_eq!(inserted.wrap_mode, "square");
@@ -1441,9 +1454,19 @@ mod tests {
         assert_eq!(textbox.fill.as_deref(), Some("C0504D"));
         assert_eq!(textbox.line.as_deref(), Some("1F4E79"));
         assert_eq!(textbox.text.len(), 1, "the text box's paragraph dropped");
-        assert_eq!(textbox.text[0].runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Box text"]);
+        assert_eq!(
+            textbox.text[0]
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Box text"]
+        );
         // The selection is view state (no OOXML markup carries it; Word reopens nothing
         // selected) — a reload opens unselected, never silently.
-        assert!(!shapes.iter().any(|s| s.selected), "a reload opens selected");
+        assert!(
+            !shapes.iter().any(|s| s.selected),
+            "a reload opens selected"
+        );
     }
 }

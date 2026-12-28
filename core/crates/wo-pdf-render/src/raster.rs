@@ -141,7 +141,9 @@ mod tests {
         let first = match render_page_png(&bytes, 0, CONVERT_DPI) {
             Ok(png) => png,
             Err(PdfError::InitFailed(reason)) => {
-                eprintln!("skipping pdfium-backed assertions: pdfium runtime unavailable ({reason})");
+                eprintln!(
+                    "skipping pdfium-backed assertions: pdfium runtime unavailable ({reason})"
+                );
                 return;
             }
             Err(e) => panic!("first conversion failed: {e}"),
@@ -161,7 +163,9 @@ mod tests {
         match render_page_png(&bytes, 99, CONVERT_DPI) {
             Err(PdfError::PageOutOfRange { page, .. }) => assert_eq!(page, 99),
             Err(PdfError::InitFailed(reason)) => {
-                eprintln!("skipping pdfium-backed assertions: pdfium runtime unavailable ({reason})");
+                eprintln!(
+                    "skipping pdfium-backed assertions: pdfium runtime unavailable ({reason})"
+                );
             }
             other => panic!("expected PageOutOfRange, got {other:?}"),
         }

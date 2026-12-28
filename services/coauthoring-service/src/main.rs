@@ -911,7 +911,10 @@ async fn create_session(
     // `document_op` this session broadcasts is appended here, in order.
     {
         let mut logs = state.document_op_logs.lock().await;
-        logs.insert(session_id.clone(), coauthoring_service::document::Document::new());
+        logs.insert(
+            session_id.clone(),
+            coauthoring_service::document::Document::new(),
+        );
     }
 
     metrics::gauge!("sessions_active").set(1.0);
@@ -1256,7 +1259,11 @@ async fn reap_session(state: &Arc<AppState>, session_id: &str) -> bool {
     state.presentation_state.lock().await.remove(session_id);
     state.presentation_channels.lock().await.remove(session_id);
     state.spreadsheet_channels.lock().await.remove(session_id);
-    state.pdf_annotation_channels.lock().await.remove(session_id);
+    state
+        .pdf_annotation_channels
+        .lock()
+        .await
+        .remove(session_id);
     state.visio_diagram_channels.lock().await.remove(session_id);
     state.document_op_channels.lock().await.remove(session_id);
     state.document_op_logs.lock().await.remove(session_id);
@@ -1474,7 +1481,11 @@ async fn enroll_ws_participant(
         }
     };
 
-    let color = match session.participants.iter_mut().find(|p| p.user_id == user_id) {
+    let color = match session
+        .participants
+        .iter_mut()
+        .find(|p| p.user_id == user_id)
+    {
         Some(p) => p.color.clone(),
         None => {
             let color_index = session.participants.len() % EDITOR_COLORS.len();
@@ -1854,8 +1865,14 @@ async fn handle_ws(
 
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
-            handle_ws_text(&state, &session_id, presence_tx.as_ref(), Some(&out_tx), &text)
-                .await;
+            handle_ws_text(
+                &state,
+                &session_id,
+                presence_tx.as_ref(),
+                Some(&out_tx),
+                &text,
+            )
+            .await;
         }
     }
 

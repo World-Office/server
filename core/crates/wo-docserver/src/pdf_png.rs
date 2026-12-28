@@ -31,13 +31,15 @@ impl FormatConverter for PdfToPngConverter {
         "png"
     }
     fn convert(&self, data: &[u8]) -> Result<Vec<u8>, ConversionError> {
-        wo_pdf_render::render_page_png(data, 0, wo_pdf_render::raster::CONVERT_DPI).map_err(|e| match e {
-            // A pdf the renderer cannot even load is a parse failure; every
-            // other failure is a render/encode failure of a loaded document.
-            wo_pdf_render::PdfError::InitFailed(_) => {
-                ConversionError::Parse(format!("pdfium render backend unavailable: {e}"))
+        wo_pdf_render::render_page_png(data, 0, wo_pdf_render::raster::CONVERT_DPI).map_err(|e| {
+            match e {
+                // A pdf the renderer cannot even load is a parse failure; every
+                // other failure is a render/encode failure of a loaded document.
+                wo_pdf_render::PdfError::InitFailed(_) => {
+                    ConversionError::Parse(format!("pdfium render backend unavailable: {e}"))
+                }
+                _ => ConversionError::Serialize(format!("pdf→png render failed: {e}")),
             }
-            _ => ConversionError::Serialize(format!("pdf→png render failed: {e}")),
         })
     }
 }
@@ -100,10 +102,7 @@ mod tests {
             resp.direct.contains(&pair),
             "pdf→png is a registered one-step pair — /formats must list it under direct"
         );
-        assert!(
-            resp.formats.contains(&pair),
-            "pdf→png must be reachable"
-        );
+        assert!(resp.formats.contains(&pair), "pdf→png must be reachable");
     }
 
     /// Honesty pin: the BARE registry has no raster pair — it is the

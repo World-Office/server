@@ -26,8 +26,8 @@ use std::collections::HashMap;
 
 use wo_odf::model::{
     cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
-    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle, OdfTable,
-    OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
+    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle,
+    OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
     TextSpanField, TextSpanMarker,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
@@ -100,9 +100,9 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                     // survives for the outline/TOC machinery too.
                     properties: {
                         let mut heading_props = DocxParagraphProperties {
-                        outline_level: Some(h.level),
-                        ..DocxParagraphProperties::default()
-                     };
+                            outline_level: Some(h.level),
+                            ..DocxParagraphProperties::default()
+                        };
 
                         // A heading is a paragraph too: the direct formatting
                         // the ops write (shading, borders, line spacing) rides
@@ -115,7 +115,7 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                         }
                         heading_props
                     },
-                        runs,
+                    runs,
                     ..DocxParagraph::default()
                 }));
             }
@@ -240,10 +240,13 @@ fn canonical_sect_pr_from_fo(layout: &OdfPageLayout) -> Option<String> {
     let w = layout.page_width.as_deref().and_then(twips_of_length)?;
     let h = layout.page_height.as_deref().and_then(twips_of_length)?;
     let m = |v: Option<&str>| v.and_then(twips_of_length).unwrap_or(0);
-    let orient = layout
-        .orientation
-        .clone()
-        .unwrap_or_else(|| if w > h { "landscape".into() } else { "portrait".into() });
+    let orient = layout.orientation.clone().unwrap_or_else(|| {
+        if w > h {
+            "landscape".into()
+        } else {
+            "portrait".into()
+        }
+    });
     let pg_sz = format!(r#"<w:pgSz w:w="{}" w:h="{}" w:orient="{}"/>"#, w, h, orient);
     let pg_mar = format!(
         r#"<w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/>"#,
@@ -776,9 +779,8 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
     // margins, orientation, cm with four decimals so 1440 twips = 2.54 cm
     // round-trips losslessly), and as the VERBATIM `w:` sectPr children the
     // open half rebuilds `raw_sect_pr` from, byte-for-byte.
-    let sect_children = OdfSectChild::parse_sect_children(
-        body.raw_sect_pr.as_deref().unwrap_or(""),
-    );
+    let sect_children =
+        OdfSectChild::parse_sect_children(body.raw_sect_pr.as_deref().unwrap_or(""));
     let sect_geo = sect_geometry_of(&sect_children);
     let orientation = sect_children
         .iter()
@@ -977,10 +979,7 @@ impl OdfSaveCtx {
             props.push(("text-properties:color".to_string(), format!("#{color}")));
         }
         if let Some(highlight) = &run.highlight {
-            props.push((
-                keys::BACKGROUND.to_string(),
-                format!("#{highlight}"),
-            ));
+            props.push((keys::BACKGROUND.to_string(), format!("#{highlight}")));
         }
         if props.is_empty() {
             return None;
@@ -1110,18 +1109,23 @@ fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<Paragrap
         keep_with_next: props.keep_next,
         widow_control: props.widow_control,
         break_before_page: props.page_break_before,
-        background: props
-            .shading
-            .as_deref()
-            .map(|fill| format!("#{fill}")),
+        background: props.shading.as_deref().map(|fill| format!("#{fill}")),
         borders: styling::ParagraphBorders {
-            top: props.borders.as_ref().and_then(|b| b.top.as_ref()).map(border_side_to_odf),
+            top: props
+                .borders
+                .as_ref()
+                .and_then(|b| b.top.as_ref())
+                .map(border_side_to_odf),
             bottom: props
                 .borders
                 .as_ref()
                 .and_then(|b| b.bottom.as_ref())
                 .map(border_side_to_odf),
-            left: props.borders.as_ref().and_then(|b| b.left.as_ref()).map(border_side_to_odf),
+            left: props
+                .borders
+                .as_ref()
+                .and_then(|b| b.left.as_ref())
+                .map(border_side_to_odf),
             right: props
                 .borders
                 .as_ref()
@@ -1380,10 +1384,9 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
                         continue;
                     }
                     _ => {
-                        spans.push(ctx.marker_span(
-                            TextSpanMarker::FieldInstruction(instr.clone()),
-                            run,
-                        ));
+                        spans.push(
+                            ctx.marker_span(TextSpanMarker::FieldInstruction(instr.clone()), run),
+                        );
                         continue;
                     }
                 }

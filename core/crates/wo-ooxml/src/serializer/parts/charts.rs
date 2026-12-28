@@ -725,8 +725,16 @@ fn word_chart_plot(chart: &DocxChart) -> ChartPlot {
                 idx: i as u32,
                 order: i as u32,
                 name: Some(s.name.clone()),
-                categories: if scatter { None } else { Some(categories.clone()) },
-                values: if scatter { None } else { Some(num_data(&s.values)) },
+                categories: if scatter {
+                    None
+                } else {
+                    Some(categories.clone())
+                },
+                values: if scatter {
+                    None
+                } else {
+                    Some(num_data(&s.values))
+                },
                 x_values: scatter.then(|| num_data(&indices)),
                 y_values: scatter.then(|| num_data(&s.values)),
                 // One linear trendline / one standard-error y error bar per series (Word's
@@ -803,8 +811,8 @@ fn word_chart_axes(chart: &DocxChart, plot: &ChartPlot) -> Vec<ChartAxis> {
     } else {
         chart.axis_title.clone()
     };
-    let axis = |kind: ChartAxisKind, ax_id: u32, cross_ax: u32, ax_pos: &str, title: String| {
-        ChartAxis {
+    let axis =
+        |kind: ChartAxisKind, ax_id: u32, cross_ax: u32, ax_pos: &str, title: String| ChartAxis {
             kind,
             ax_id,
             cross_ax,
@@ -815,8 +823,7 @@ fn word_chart_axes(chart: &DocxChart, plot: &ChartPlot) -> Vec<ChartAxis> {
             minor_tick_mark: Some("none".to_string()),
             tick_label_position: Some("nextTo".to_string()),
             ..Default::default()
-        }
-    };
+        };
     let x_kind = if *kind == ChartPlotKind::Scatter {
         ChartAxisKind::Value
     } else {
@@ -881,7 +888,12 @@ pub(crate) fn build_word_chart_xml(chart: &DocxChart) -> String {
     xml.push_str("\n    </c:plotArea>");
     if chart.show_legend {
         xml.push_str("\n    <c:legend>");
-        push_chart_str(&mut xml, 3, "legendPos", word_legend_pos(&chart.legend_position));
+        push_chart_str(
+            &mut xml,
+            3,
+            "legendPos",
+            word_legend_pos(&chart.legend_position),
+        );
         push_chart_bool(&mut xml, 3, "overlay", false);
         xml.push_str("\n    </c:legend>");
     }

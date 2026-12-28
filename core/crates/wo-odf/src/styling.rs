@@ -116,7 +116,11 @@ impl BorderSide {
         let mut it = value.split_whitespace();
         let width = length_to_pt(it.next()?)?;
         let style = it.next()?.to_string();
-        let color = it.next().unwrap_or("#000000").trim_start_matches('#').to_string();
+        let color = it
+            .next()
+            .unwrap_or("#000000")
+            .trim_start_matches('#')
+            .to_string();
         Some(BorderSide {
             style,
             width_pt: width,
@@ -200,14 +204,21 @@ impl ParagraphDirect {
         }
         let sides = [
             (keys::BORDER_TOP, keys::PADDING_TOP, &self.borders.top),
-            (keys::BORDER_BOTTOM, keys::PADDING_BOTTOM, &self.borders.bottom),
+            (
+                keys::BORDER_BOTTOM,
+                keys::PADDING_BOTTOM,
+                &self.borders.bottom,
+            ),
             (keys::BORDER_LEFT, keys::PADDING_LEFT, &self.borders.left),
             (keys::BORDER_RIGHT, keys::PADDING_RIGHT, &self.borders.right),
         ];
         for (border_key, padding_key, side) in sides {
             if let Some(side) = side {
                 props.push((border_key.to_string(), side.to_odf()));
-                props.push((padding_key.to_string(), format!("{}pt", fmt_pt(side.space_pt))));
+                props.push((
+                    padding_key.to_string(),
+                    format!("{}pt", fmt_pt(side.space_pt)),
+                ));
             }
         }
         carrier(name, FAMILY_PARAGRAPH, parent, props)
@@ -285,14 +296,18 @@ pub fn paragraph_direct_from_styles(
         resolve_prop(styles, name, keys::BREAK_BEFORE).is_some_and(|v| v == "page");
     direct.background = resolve_prop(styles, name, keys::PARAG_BACKGROUND);
     let side = |border_key: &str, padding_key: &str| {
-        resolve_prop(styles, name, border_key).and_then(|v| BorderSide::from_odf(v.as_str())).map(|mut s| {
-            if let Some(space) = resolve_prop(styles, name, padding_key).and_then(|v| length_to_pt(v.as_str())) {
-                s.space_pt = space;
-            } else {
-                s.space_pt = 1.0;
-            }
-            s
-        })
+        resolve_prop(styles, name, border_key)
+            .and_then(|v| BorderSide::from_odf(v.as_str()))
+            .map(|mut s| {
+                if let Some(space) =
+                    resolve_prop(styles, name, padding_key).and_then(|v| length_to_pt(v.as_str()))
+                {
+                    s.space_pt = space;
+                } else {
+                    s.space_pt = 1.0;
+                }
+                s
+            })
     };
     direct.borders = ParagraphBorders {
         top: side(keys::BORDER_TOP, keys::PADDING_TOP),
@@ -340,8 +355,7 @@ pub fn span_direct_from_styles(
         text_position: resolve_prop(styles, name, keys::TEXT_POSITION),
         background: resolve_prop(styles, name, keys::BACKGROUND),
     };
-    if direct.font_size.is_none() && direct.text_position.is_none() && direct.background.is_none()
-    {
+    if direct.font_size.is_none() && direct.text_position.is_none() && direct.background.is_none() {
         None
     } else {
         Some(direct)
@@ -363,9 +377,9 @@ pub fn span_marker_from_styles(
             dirty: false,
             locked: false,
         }),
-        "field-instruction" => {
-            Some(TextSpanMarker::FieldInstruction(resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default()))
-        }
+        "field-instruction" => Some(TextSpanMarker::FieldInstruction(
+            resolve_prop(styles, name, keys::MARKER_VALUE).unwrap_or_default(),
+        )),
         "field-separate" => Some(TextSpanMarker::FieldSeparate),
         "field-end" => Some(TextSpanMarker::FieldEnd),
         "comment-start" => Some(TextSpanMarker::CommentStart(
@@ -525,7 +539,11 @@ mod tests {
             let style = carrier("MK1", FAMILY_MARKER, None, props);
             let back = span_marker_from_styles(std::slice::from_ref(&style), Some("MK1"))
                 .expect("marker carrier must resolve");
-            assert_eq!(marker_to_props(&back), (kind, value), "{kind} must round-trip");
+            assert_eq!(
+                marker_to_props(&back),
+                (kind, value),
+                "{kind} must round-trip"
+            );
         }
     }
 

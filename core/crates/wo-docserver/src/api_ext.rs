@@ -814,7 +814,10 @@ mod tests {
 
         // direct ⊆ formats, and every element is a 2-element pair.
         for p in &direct {
-            assert!(formats.contains(p), "direct pair {p:?} missing from formats");
+            assert!(
+                formats.contains(p),
+                "direct pair {p:?} missing from formats"
+            );
         }
         assert!(resp.formats.iter().all(|p| p.len() == 2));
         assert!(resp.direct.iter().all(|p| p.len() == 2));

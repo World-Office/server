@@ -82,15 +82,15 @@ const PAGE_SIZES_PT: &[(&str, f32, f32)] = &[
     ("A3", 842.0, 1191.0),
     ("Letter", 612.0, 792.0),
     ("Legal", 612.0, 1008.0),
-    ("A5", 419.55, 595.3), // 8391 × 11906 tw (148 × 210 mm)
-    ("B5", 515.9, 728.5),  // 10318 × 14570 tw (182 × 257 mm)
-    ("Envelope #10", 297.0, 684.0), // 5940 × 13680 tw (4 1/8 × 9 1/2 in)
-    ("Envelope DL", 311.8, 623.6),  // 6236 × 12472 tw (110 × 220 mm)
-    ("Tabloid", 792.0, 1224.0),     // 15840 × 24480 tw (11 × 17 in)
-    ("Tabloid Oversize", 792.0, 1296.0), // 15840 × 25920 tw (11 × 18 in)
-    ("ROC 16K", 558.5, 779.55),     // 11170 × 15591 tw (197 × 273 mm)
+    ("A5", 419.55, 595.3),                  // 8391 × 11906 tw (148 × 210 mm)
+    ("B5", 515.9, 728.5),                   // 10318 × 14570 tw (182 × 257 mm)
+    ("Envelope #10", 297.0, 684.0),         // 5940 × 13680 tw (4 1/8 × 9 1/2 in)
+    ("Envelope DL", 311.8, 623.6),          // 6236 × 12472 tw (110 × 220 mm)
+    ("Tabloid", 792.0, 1224.0),             // 15840 × 24480 tw (11 × 17 in)
+    ("Tabloid Oversize", 792.0, 1296.0),    // 15840 × 25920 tw (11 × 18 in)
+    ("ROC 16K", 558.5, 779.55),             // 11170 × 15591 tw (197 × 273 mm)
     ("Envelope Choukei 3", 340.15, 666.15), // 6803 × 13323 tw (120 × 235 mm)
-    ("Super B/A3", 936.0, 1368.0),  // 18720 × 27360 tw (13 × 19 in)
+    ("Super B/A3", 936.0, 1368.0),          // 18720 × 27360 tw (13 × 19 in)
 ];
 
 /// A per-document page-geometry record (points): the page box AND the four margins,
@@ -1724,8 +1724,11 @@ impl LayoutEngine {
                 height: ch_px,
                 wrap_mode: chart.wrap_mode.clone(),
             });
-            let raster =
-                crate::canvas_bridge::rasterize_chart_png(chart, cw_px.round() as u32, ch_px.round() as u32);
+            let raster = crate::canvas_bridge::rasterize_chart_png(
+                chart,
+                cw_px.round() as u32,
+                ch_px.round() as u32,
+            );
             if !raster.is_empty() {
                 page.images.push(LaidOutImage {
                     bytes: raster,
@@ -3936,7 +3939,6 @@ mod tests {
         // fields rely on being honest about.
         assert_eq!(page_size_dimensions_pt("C9", "portrait"), (595.0, 842.0));
     }
-
 
     #[test]
     fn test_measure_text() {

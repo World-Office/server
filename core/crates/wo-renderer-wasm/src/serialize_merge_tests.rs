@@ -306,7 +306,10 @@ mod tests {
         let back = parser.parse(&saved).expect("re-parse the saved package");
         let charts = back.docx_body.expect("body").charts;
         assert_eq!(charts.len(), 1, "exactly one chart parses back");
-        assert!(!charts[0].show_axes, "the edit must survive the save→reparse");
+        assert!(
+            !charts[0].show_axes,
+            "the edit must survive the save→reparse"
+        );
         release_document(handle).ok();
     }
 
@@ -436,10 +439,7 @@ mod tests {
         // turn Track Changes on — the ops' own writers.
         body.comments[0].resolved = true;
         body.comments.truncate(1);
-        body.settings
-            .as_mut()
-            .unwrap()
-            .set_track_changes(true);
+        body.settings.as_mut().unwrap().set_track_changes(true);
 
         let handle = next_doc_handle();
         insert_doc_model(handle, &original, ooxml);
@@ -465,7 +465,10 @@ mod tests {
         let body = back.docx_body.expect("body");
         assert_eq!(body.comments.len(), 1, "one comment parses back");
         assert_eq!(body.comments[0].author, "Ada Lovelace");
-        assert!(body.comments[0].resolved, "the resolve survives the save→reparse");
+        assert!(
+            body.comments[0].resolved,
+            "the resolve survives the save→reparse"
+        );
         assert_eq!(
             body.settings.as_ref().unwrap().track_changes,
             Some(true),
@@ -525,7 +528,10 @@ mod tests {
             "word/comments.xml",
             "word/commentsExtended.xml",
         ] {
-            assert!(names.iter().any(|n| n == p), "the gained part {p} must be saved: {names:?}");
+            assert!(
+                names.iter().any(|n| n == p),
+                "the gained part {p} must be saved: {names:?}"
+            );
         }
         let rels = part(&saved, "word/_rels/document.xml.rels");
         for needle in [
@@ -535,14 +541,20 @@ mod tests {
             "Target=\"header1.xml\"",
             "Target=\"footnotes.xml\"",
         ] {
-            assert!(rels.contains(needle), "the gained part's relationship must ride ({needle}): {rels}");
+            assert!(
+                rels.contains(needle),
+                "the gained part's relationship must ride ({needle}): {rels}"
+            );
         }
         let types = part(&saved, "[Content_Types].xml");
         for (p, ct) in [
             ("/word/header1.xml", "wordprocessingml.header+xml"),
             ("/word/footnotes.xml", "wordprocessingml.footnotes+xml"),
             ("/word/comments.xml", "wordprocessingml.comments+xml"),
-            ("/word/commentsExtended.xml", "wordprocessingml.commentsExtended+xml"),
+            (
+                "/word/commentsExtended.xml",
+                "wordprocessingml.commentsExtended+xml",
+            ),
         ] {
             assert!(
                 types.contains(&format!("PartName=\"{p}\"")) && types.contains(ct),
@@ -561,11 +573,18 @@ mod tests {
             panic!("a header paragraph");
         };
         assert_eq!(p.runs[0].text, "Backclose header probe");
-        assert!(body.footnotes_raw.as_deref().is_some_and(|f| f.contains("w:footnote w:id=\"1\"")));
+        assert!(body
+            .footnotes_raw
+            .as_deref()
+            .is_some_and(|f| f.contains("w:footnote w:id=\"1\"")));
         assert_eq!(body.comments.len(), 1);
         assert!(body.comments[0].resolved, "the resolve parses back");
         // the merge stays a merge: the unmodeled parts still ride
-        for p in ["word/theme/theme1.xml", "word/media/image1.png", "word/numbering.xml"] {
+        for p in [
+            "word/theme/theme1.xml",
+            "word/media/image1.png",
+            "word/numbering.xml",
+        ] {
             assert!(names.iter().any(|n| n == p), "part {p} must still ride");
         }
     }

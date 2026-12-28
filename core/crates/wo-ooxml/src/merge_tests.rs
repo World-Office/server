@@ -13,8 +13,8 @@ fn package(parts: &[(&str, &[u8])]) -> Vec<u8> {
     let mut buf = Cursor::new(Vec::new());
     {
         let mut out = zip::ZipWriter::new(&mut buf);
-        let opts =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         for (name, bytes) in parts {
             out.start_file(*name, opts).expect("start file");
             out.write_all(bytes).expect("write part");
@@ -80,7 +80,10 @@ fn merge_keeps_the_original_package_and_takes_the_edit_document() {
         "word/charts/chart3.xml",
         "word/theme/theme1.xml",
     ] {
-        assert!(names.iter().any(|n| n == expected), "{expected} must ride: {names:?}");
+        assert!(
+            names.iter().any(|n| n == expected),
+            "{expected} must ride: {names:?}"
+        );
     }
     assert!(
         part(&saved, "word/document.xml").contains("EDITED"),
@@ -114,7 +117,8 @@ fn merge_carries_gained_parts_with_their_overrides() {
     );
     let types = part(&saved, "[Content_Types].xml");
     assert!(
-        types.contains("PartName=\"/word/charts/chart1.xml\"") && types.contains("drawingml.chart+xml"),
+        types.contains("PartName=\"/word/charts/chart1.xml\"")
+            && types.contains("drawingml.chart+xml"),
         "the gained chart's Override is patched in: {types}"
     );
     assert!(
@@ -134,7 +138,9 @@ fn merge_carries_a_gained_media_part_with_its_default() {
     ]);
     let saved = merge_package(&original_carrier(), &edited).expect("merge");
     assert!(
-        parts_of(&saved).iter().any(|n| n == "word/media/image1.png"),
+        parts_of(&saved)
+            .iter()
+            .any(|n| n == "word/media/image1.png"),
         "the gained media part rides"
     );
     let types = part(&saved, "[Content_Types].xml");
@@ -270,14 +276,32 @@ fn merge_replaces_the_carrier_numbering_part_with_the_model_bytes() {
 #[test]
 fn merge_replaces_the_carrier_settings_part_with_the_model_bytes() {
     let original = package(&[
-        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
-        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
-        ("word/settings.xml", &br#"<w:settings><w:defaultTabStop w:val="720"/></w:settings>"#[..]),
+        (
+            "[Content_Types].xml",
+            &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..],
+        ),
+        (
+            "word/document.xml",
+            &b"<w:document><w:body/></w:document>"[..],
+        ),
+        (
+            "word/settings.xml",
+            &br#"<w:settings><w:defaultTabStop w:val="720"/></w:settings>"#[..],
+        ),
     ]);
     let edited = package(&[
-        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
-        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
-        ("word/settings.xml", &br#"<w:settings><w:trackRevisions/><w:defaultTabStop w:val="720"/></w:settings>"#[..]),
+        (
+            "[Content_Types].xml",
+            &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..],
+        ),
+        (
+            "word/document.xml",
+            &b"<w:document><w:body/></w:document>"[..],
+        ),
+        (
+            "word/settings.xml",
+            &br#"<w:settings><w:trackRevisions/><w:defaultTabStop w:val="720"/></w:settings>"#[..],
+        ),
     ]);
     let saved = merge_package(&original, &edited).expect("merge");
     assert!(
@@ -293,16 +317,41 @@ fn merge_replaces_the_carrier_settings_part_with_the_model_bytes() {
 #[test]
 fn merge_keeps_the_carriers_styles_core_properties_and_furniture() {
     let original = package(&[
-        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
-        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
-        ("word/styles.xml", &b"<w:styles><w:style w:styleId=\"Carrier\"/></w:styles>"[..]),
-        ("docProps/core.xml", &b"<cp:coreProperties><dc:title>Carrier title</dc:title></cp:coreProperties>"[..]),
-        ("word/header1.xml", &br#"<w:hdr><w:p><w:r><w:drawing>the letterhead logo</w:drawing></w:r></w:p></w:hdr>"#[..]),
+        (
+            "[Content_Types].xml",
+            &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..],
+        ),
+        (
+            "word/document.xml",
+            &b"<w:document><w:body/></w:document>"[..],
+        ),
+        (
+            "word/styles.xml",
+            &b"<w:styles><w:style w:styleId=\"Carrier\"/></w:styles>"[..],
+        ),
+        (
+            "docProps/core.xml",
+            &b"<cp:coreProperties><dc:title>Carrier title</dc:title></cp:coreProperties>"[..],
+        ),
+        (
+            "word/header1.xml",
+            &br#"<w:hdr><w:p><w:r><w:drawing>the letterhead logo</w:drawing></w:r></w:p></w:hdr>"#
+                [..],
+        ),
     ]);
     let edited = package(&[
-        ("[Content_Types].xml", &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..]),
-        ("word/document.xml", &b"<w:document><w:body/></w:document>"[..]),
-        ("word/styles.xml", &b"<w:styles><w:style w:styleId=\"Canned\"/></w:styles>"[..]),
+        (
+            "[Content_Types].xml",
+            &br#"<Types><Default Extension="xml" ContentType="application/xml"/></Types>"#[..],
+        ),
+        (
+            "word/document.xml",
+            &b"<w:document><w:body/></w:document>"[..],
+        ),
+        (
+            "word/styles.xml",
+            &b"<w:styles><w:style w:styleId=\"Canned\"/></w:styles>"[..],
+        ),
         ("docProps/core.xml", &b"<cp:coreProperties/>"[..]),
         ("word/header1.xml", &br#"<w:hdr><w:p/></w:hdr>"#[..]),
     ]);
@@ -326,7 +375,10 @@ fn merge_keeps_the_carriers_styles_core_properties_and_furniture() {
 #[test]
 fn merge_errors_name_the_leg() {
     let err = merge_package(b"not a zip", &edited_minimal()).expect_err("original zip");
-    assert!(err.contains("original zip"), "the error names the leg: {err}");
+    assert!(
+        err.contains("original zip"),
+        "the error names the leg: {err}"
+    );
     let err = merge_package(&original_carrier(), b"not a zip").expect_err("edited zip");
     assert!(err.contains("edited zip"), "the error names the leg: {err}");
 }

@@ -30,8 +30,7 @@
 use serde_json::json;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wo_ooxml::model::{
-    DocxBlock, DocxParagraph, DocxRun, DocxTable, DocxTableCell, DocxTableProperties,
-    DocxTableRow,
+    DocxBlock, DocxParagraph, DocxRun, DocxTable, DocxTableCell, DocxTableProperties, DocxTableRow,
 };
 
 use super::OpCtx;
@@ -48,7 +47,9 @@ pub const MAX_COLUMNS: usize = 63;
 pub fn apply(op: &str, value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     match op {
         "convert-text-to-table" => convert(value, ctx),
-        other => Err(format!("unknown op for the text_to_table family: `{other}`")),
+        other => Err(format!(
+            "unknown op for the text_to_table family: `{other}`"
+        )),
     }
 }
 
@@ -86,8 +87,8 @@ pub(crate) struct Spec {
 
 /// Parse the host's value. A malformed value refuses honestly and touches nothing.
 pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
-    let v: serde_json::Value = serde_json::from_str(value)
-        .map_err(|e| format!("the convert value is not JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(value).map_err(|e| format!("the convert value is not JSON: {e}"))?;
     if !v.is_object() {
         return Err("the convert value must be a JSON object".to_string());
     }
@@ -98,7 +99,9 @@ pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
         "other" => {
             let custom = v["custom"].as_str().unwrap_or("");
             let mut chars = custom.chars();
-            let c = chars.next().ok_or_else(|| "the custom separator is empty".to_string())?;
+            let c = chars
+                .next()
+                .ok_or_else(|| "the custom separator is empty".to_string())?;
             if chars.next().is_some() {
                 return Err("the custom separator must be one character".to_string());
             }
@@ -116,7 +119,9 @@ pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
             if n == 0 {
                 None
             } else if n > MAX_COLUMNS {
-                return Err(format!("the column count is above the maximum of {MAX_COLUMNS}"));
+                return Err(format!(
+                    "the column count is above the maximum of {MAX_COLUMNS}"
+                ));
             } else {
                 Some(n)
             }
@@ -143,7 +148,10 @@ pub(crate) fn parse_spec(value: &str) -> Result<Spec, String> {
         columns,
         autofit,
         width_twips,
-        heading_rows: v.get("heading_rows").and_then(|h| h.as_bool()).unwrap_or(false),
+        heading_rows: v
+            .get("heading_rows")
+            .and_then(|h| h.as_bool())
+            .unwrap_or(false),
     })
 }
 
@@ -193,14 +201,10 @@ pub(crate) fn plan(texts: &[String], spec: &Spec) -> Vec<Vec<String>> {
             rows
         }
         Separator::Char(c) => {
-            let split: Vec<Vec<String>> =
-                texts.iter().map(|t| split_text(t, c)).collect();
+            let split: Vec<Vec<String>> = texts.iter().map(|t| split_text(t, c)).collect();
             let detected = split.iter().map(Vec::len).max().unwrap_or(1);
             let n = spec.columns.unwrap_or(detected).max(1);
-            split
-                .into_iter()
-                .map(|row| fit_row(row, n, c))
-                .collect()
+            split.into_iter().map(|row| fit_row(row, n, c)).collect()
         }
     }
 }
@@ -383,7 +387,9 @@ fn width_facts(spec: &Spec, cols: usize) -> (DocxTableProperties, Option<String>
         (Autofit::Fixed, Some(w)) => {
             let grid = format!(
                 "<w:tblGrid>{}</w:tblGrid>",
-                (0..cols).map(|_| format!("<w:gridCol w:w=\"{w}\"/>")).collect::<String>()
+                (0..cols)
+                    .map(|_| format!("<w:gridCol w:w=\"{w}\"/>"))
+                    .collect::<String>()
             );
             (
                 DocxTableProperties {
@@ -538,10 +544,7 @@ mod tests {
 
     #[test]
     fn character_separator_splits_each_paragraph_into_a_row() {
-        let rows = rows_of(
-            &["a\tb\tc", "d\te", "f"],
-            r#"{"separator":"tabs"}"#,
-        );
+        let rows = rows_of(&["a\tb\tc", "d\te", "f"], r#"{"separator":"tabs"}"#);
         assert_eq!(
             rows,
             vec![vec!["a", "b", "c"], vec!["d", "e", ""], vec!["f", "", ""]],
@@ -590,11 +593,17 @@ mod tests {
         assert!(parse_spec("not json").is_err());
         assert!(parse_spec("[1]").is_err());
         assert!(parse_spec(r#"{"separator":"pipes"}"#).is_err());
-        assert!(parse_spec(r#"{"separator":"other"}"#).is_err(), "no custom char");
+        assert!(
+            parse_spec(r#"{"separator":"other"}"#).is_err(),
+            "no custom char"
+        );
         assert!(parse_spec(r#"{"separator":"other","custom":"ab"}"#).is_err());
         assert!(parse_spec(r#"{"separator":"other","custom":"\n"}"#).is_err());
         assert!(parse_spec(r#"{"separator":"tabs","columns":64}"#).is_err());
-        assert!(parse_spec(r#"{"separator":"tabs","columns":0}"#).is_ok(), "0 = detected");
+        assert!(
+            parse_spec(r#"{"separator":"tabs","columns":0}"#).is_ok(),
+            "0 = detected"
+        );
         assert!(parse_spec(r#"{"separator":"tabs","autofit":"contents"}"#).is_ok());
         assert!(parse_spec(r#"{"separator":"tabs","autofit":"elastic"}"#).is_err());
         assert!(parse_spec(r#"{"separator":"tabs","width_twips":0}"#).is_err());
@@ -608,18 +617,15 @@ mod tests {
                 heading_rows: false,
             }
         );
-        assert!(spec(
-            r#"{"separator":"semicolons","heading_rows":true}"#
-        )
-        .heading_rows);
+        assert!(spec(r#"{"separator":"semicolons","heading_rows":true}"#).heading_rows);
     }
 
     /// X4-WIRE: OO's "Heading rows" checkbox — the FIRST row becomes `w:tblHeader`
     /// (repeat-on-every-page furniture); the later rows never do.
     #[test]
     fn heading_rows_marks_only_the_first_row() {
-        use wo_ooxml::model::{DocxBody, DocxBlock};
         use crate::CursorPos;
+        use wo_ooxml::model::{DocxBlock, DocxBody};
         let body = Box::leak(Box::new(DocxBody {
             blocks: ["a;b", "c;d", "e;f"]
                 .into_iter()
@@ -660,7 +666,10 @@ mod tests {
         .expect("convert");
         let table = match &body.blocks[0] {
             DocxBlock::Table(t) => t,
-            other => panic!("the paragraphs became a table, got {:?}", std::mem::discriminant(other)),
+            other => panic!(
+                "the paragraphs became a table, got {:?}",
+                std::mem::discriminant(other)
+            ),
         };
         assert_eq!(table.rows.len(), 3);
         assert!(table.rows[0].is_header, "the FIRST row is the heading row");
@@ -725,9 +734,18 @@ mod tests {
         let cells = split_paragraph(&p, ',');
         let texts: Vec<String> = cells.iter().map(text_of).collect();
         assert_eq!(texts, vec!["a", "b", "c"]);
-        assert!(cells[0].runs[0].bold, "the first piece keeps its run's formatting");
-        assert!(cells[1].runs[0].bold, "so does the second piece of that run");
-        assert!(!cells[2].runs[0].bold, "the second run's piece keeps ITS formatting");
+        assert!(
+            cells[0].runs[0].bold,
+            "the first piece keeps its run's formatting"
+        );
+        assert!(
+            cells[1].runs[0].bold,
+            "so does the second piece of that run"
+        );
+        assert!(
+            !cells[2].runs[0].bold,
+            "the second run's piece keeps ITS formatting"
+        );
         // a field-carrying paragraph (a verbatim fldSimple) is atomic
         let fieldy = DocxParagraph {
             raw_flds: vec!["<w:fldSimple w:instr=\" PAGE\"/>".to_string()],
@@ -770,7 +788,11 @@ mod tests {
         assert_eq!(text_of(&rows[0][0]), "a");
         assert_eq!(text_of(&rows[0][1]), "b,c");
         assert_eq!(
-            rows[0][1].runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            rows[0][1]
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
             vec!["b", ",", "c"],
             "the nth cell opens with the nth split cell b, the separator, c"
         );
@@ -803,7 +825,11 @@ mod tests {
         use crate::layout::BlockPath::*;
         let flat = |ps: &[BlockPath]| ps.to_vec();
         assert_eq!(
-            selected_block_range(&flat(&[BodyBlock(0), BodyBlock(1), BodyBlock(2)]), 1, Some(0)),
+            selected_block_range(
+                &flat(&[BodyBlock(0), BodyBlock(1), BodyBlock(2)]),
+                1,
+                Some(0)
+            ),
             Ok((0, 1))
         );
         assert_eq!(
@@ -818,13 +844,16 @@ mod tests {
         );
         let with_table = flat(&[
             BodyBlock(0),
-            TableCell { table: 1, row: 0, cell: 0, para: 0 },
+            TableCell {
+                table: 1,
+                row: 0,
+                cell: 0,
+                para: 0,
+            },
             BodyBlock(2),
         ]);
         assert!(
-            selected_block_range(&with_table, 0, Some(2)
-                .map(|_| 2))
-            .is_err(),
+            selected_block_range(&with_table, 0, Some(2).map(|_| 2)).is_err(),
             "a selection across a table cell refuses"
         );
         // an image block between two paragraphs: flat indices consecutive, blocks not
