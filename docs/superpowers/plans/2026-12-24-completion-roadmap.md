@@ -162,3 +162,110 @@ X1 can start once X-ODT's harness tasks finish (the ledger-writing
 serialization rule); X4/X5 start after X2 (they consume the re-tiered
 register). The fleet block is the long pole: budget it as four
 word-campaign-scale efforts.
+
+---
+
+# The owner track — the three named findings + v1.0.0 readiness (X12–X15)
+
+Added 2026-12-28 after X11-AUDIT closed the completion block. Every floor below is
+read from a committed X11 artifact (`wo-test-harness/census/ledger/
+complete-gate-results.json`, `complete-gate-logs/`); the audit's rule stands —
+**a red gate is a FINDING, recorded, never loosened** — so each campaign either
+fixes the code so the gate passes honestly, or records why the gate's premise
+is wrong. Never re-tier by hand.
+
+## X12 wo-ribbon-height — the +26px ribbon drift (oosurface 0/10 → 10/10)
+
+The audit's `oosurface` gate: **0/10 tabs pass against a floor of 10/10**. The
+uniform finding on EVERY tab (verdict-home.json etc.): `"height: WO ribbon ends
+at 142px, OO toolbar at 116px (+26px of document space)"`. Coverage itself is
+in-spec — 100% on home/draw/layout/links/protect/view/plugins/ai, 92.86% on ins
+and review (one declared missing each). So this is ONE root cause, not ten:
+the WO ribbon row is 26px taller than OO's toolbar.
+
+Fix surface: the ribbon row's box model in `apps/web/apps/ribbon-leptos/`
+(the row that renders the census'd 12 tabs / 56 groups / 217 controls) —
+control height, row padding, and the tab-bar row count (verdict records
+`rows: [2, 2]` for both, so the drift is per-row height, not an extra row).
+The gate measures the rendered DOM on the served dist, so the fix is CSS/layout
+in the app, verified by re-running the oosurface capture.
+
+Floor: **oosurface 10/10** (the audit's own floor) on the merged dist, with
+coverage unchanged-or-better (ins/review stay >= 92.86%). Zero extra-live
+controls may be introduced to win it.
+
+## X13 wo-roundtrip-honest — the known-stale roundtrip runner
+
+`census/ledger/roundtrip.cjs` carries its own caveat: the default `WO_EDITOR_DIR`
+points at the **retired React editor**, so the committed evidence stays 28/29
+while the app under test is not the app that ships. The audit re-pointed it at
+the merged dist and ran it twice: **`roundtrip: 25/28 survived (commands 24/27),
+level3=25`**, with three NAMED regressions — **indent, insertPageNumber,
+outdent**. Vendoring that fresh file trips `build.py`'s L3 >= 187 floor (build
+rc=1), which is why the committed evidence stands.
+
+Two honest outcomes, in order:
+1. **Fix the three named regressions** in the engine/ops (indent, outdent,
+   insertPageNumber — the fresh walk names them, the docx lane keeps them), then
+   the fresh walk should reach >= 28/28 and the L3 floor clears without loosening.
+2. **Re-point the runner's default** at the shipped editor so the committed
+   evidence measures the real app, and re-bake from the merged dist.
+
+Floor: fresh walk **>= 28/28 survived** (commands >= 27/27) on the merged dist
+AND `build.py` green at the unchanged L3 floor AND `WO_EDITOR_DIR` default
+pointing at a dist that actually ships. No hand-edited artifacts.
+
+## X14 wo-depth-walkers — word 0/4, slide + pdf TIMEOUT
+
+The audit's depth-walker lines (`complete-gate-emit.py:203-205`): sheet 4/4 and
+visio 4/4 PASS, but **word ok=false 0/4** and **slide + pdf TIMEOUT** (page
+closed at 240s, no fresh artifact written — the committed
+`census/census-{slide,pdf}-depth.json` stay as-is).
+
+Root cause named in the audit: word's walker `census/census-react-word.cjs`
+writes `census/census-word-depth.json` using **React-era selectors** (`.de-*`,
+`#file-menu`, `#btn-file`) against a URL that serves the vanilla
+`documenteditor-wysiwyg` — and its four checks (mounted / overlay-opened /
+file-menu-open / `file-menu-dialogs>=5`) are the React app's contract. The
+leptos word app has its own surfaces (the ribbon + its dialogs), so the walker
+measures nothing and reports 0/4.
+
+The work: a leptos-native word depth walker (same four-check shape, the live
+selectors — the X-ODT/gate house style reads the DOM it drives, not a guess),
+plus a **bounded** slide and pdf walk (the 240s page-close is a timeout bug,
+not a product finding — the walkers must fail loudly and write a partial
+artifact rather than vanish).
+
+Floor: **word 4/4** from a walker that drives the shipped leptos app; slide and
+pdf each write a FRESH artifact (pass or named fail, never a vanished run);
+`complete-gate-emit.py` re-runs green with the fresh artifacts; sheet/visio
+stay 4/4 (no regression).
+
+## X15 wo-v1-readiness — the release gate (harness-only, last)
+
+Not a feature campaign: the readiness verdict. Re-run EVERY census + gate on the
+merged HEAD after X12–X14 land, emit `complete-gate-results.json` fresh
+(`complete-gate-emit.py`), and write the v1.0.0 verdict into ROADMAP.md:
+what passes at floor, what remains a named finding, and what an owner must
+decide before a tag. The `terminal` block must stay green (L1_zero,
+still_lost_deferred, totals_eq_scan, deploy_green) and the ledger invariants
+hold (544 rows, L1 0, totals == scan).
+
+Floor: a fresh emitted audit artifact + a ROADMAP.md verdict section, both
+committed. Zero invented numbers — every figure emitted from an artifact.
+
+## The execution order (dependency-true)
+
+```
+X11 complete-gate (DONE, 2026-12-28 20:01)
+   ├─→ X12 wo-ribbon-height   (server: the ribbon row's box model)
+   ├─→ X13 wo-roundtrip-honest (server: 3 named regressions + the runner's default)
+   └─→ X14 wo-depth-walkers    (harness: leptos-native word walker + bounded slide/pdf)
+all ─→ X15 wo-v1-readiness (harness: re-emit the audit, write the verdict)
+```
+
+X12 and X13 are file-adjacent in the server repo but touch different surfaces
+(ribbon CSS/layout vs engine ops + the census runner), so they MAY run
+concurrently; X14 is harness-only and can run in parallel with both. X15 is
+strictly last and serial (it re-emits everything). The ledger-writing
+serialization rule still applies to X15.
