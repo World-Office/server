@@ -5,11 +5,11 @@
 // result is read OUT OF THE ENGINE with window.woProbe — the status line is never the proof.
 const L = require('./effect-lib.cjs');
 
-module.exports.meta = { key: 'Insert:cmd-insert-connector', verdict: 'proved', effect: 'blank slide — one click — the engine holds a straight connector with an end arrow and the default stroke fill' };
+module.exports.meta = { key: 'Insert:cmd-insert-connector-straight', verdict: 'proved', effect: 'blank slide — one click — the engine holds a straight connector with an end arrow and the default stroke fill' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.tab(page, 'Insert');
-  await L.click(page, 'cmd-insert-connector');
+  await L.click(page, 'cmd-insert-connector-straight');
   const s = await L.slide(page);
   L.assert(s.shapes_detail.length === 1, `the engine holds 1 shape (${s.shapes_detail.length})`);
   const sh = s.shapes_detail[0];
