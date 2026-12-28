@@ -857,7 +857,7 @@ mod converter_tests {
         buf
     }
 
-    fn make_odt_with_content(content_xml: &str) -> Vec<u8> {
+    pub(crate) fn make_odt_with_content(content_xml: &str) -> Vec<u8> {
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
@@ -897,7 +897,7 @@ mod converter_tests {
 
     /// ODT package with explicit `styles.xml` (master-page furniture and
     /// named styles live there, not in content.xml).
-    fn make_odt_with_content_and_styles(content_xml: &str, styles_xml: &str) -> Vec<u8> {
+    pub(crate) fn make_odt_with_content_and_styles(content_xml: &str, styles_xml: &str) -> Vec<u8> {
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
@@ -12145,162 +12145,263 @@ fn test_export_parity_declared_absences() {
         );
     }
 }
-
-// ── X13-REGRESS scratch: reproduce the roundtrip walk's three named regressions locally ──
+// ── X13-REGRESS: the roundtrip walk's three named regressions ──────────────
+// The fresh Leptos walk (census/ledger/roundtrip.cjs) named indent /
+// insertPageNumber / outdent. Each test here pins the converter half of its
+// chain (fresh editor model -> ODT save -> odt->html -> html->docx -> fresh
+// model) at the exact XML shape the editor's canonical save emits.
 #[cfg(test)]
-mod x13_scratch {
+mod x13_roundtrip_regressions {
     use super::*;
-    use wo_ooxml::model::{DocxBlock, DocxField, DocxParagraph, DocxRun, DocxBody, FieldMarker, HeaderFooter};
-    use wo_odf::model::{OdfContent, OdfTextContent};
-    use wo_ooxml::{OoxmlParser, OoxmlSerializer};
-    use wo_odf::OdfSerializer;
+    use crate::converters::tests::converter_tests::{
+        make_odt_with_content, make_odt_with_content_and_styles,
+    };
+    use wo_ooxml::model::{DocxBlock, DocxField};
 
-    const SEED: &str = "<html><body><p>ROUNDTRIP sentinel alpha text.</p><p>Second paragraph body here.</p><p>alpha,beta,gamma</p></body></html>";
+    /// The exact content.xml the merged editor's canonical save emitted for
+    /// the indent probe (ilvl 1, num_id 1 over the 3-paragraph seed): a
+    /// level-0 list whose items each nest a level-1 list (the writer's
+    /// nesting spelling), `UL1` the automatic list style.
+    const INDENT_SAVED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.2">
+ <office:automatic-styles>
+  <text:list-style style:name="UL1">
+   <text:list-level-style-bullet text:level="1" style:num-format="&#8226;"/>
+  </text:list-style>
+ </office:automatic-styles>
+ <office:body>
+  <office:text>
+   <text:list text:style-name="UL1">
+    <text:list-item>
+      <text:list>
+        <text:list-item>
+     <text:p>ROUNDTRIP sentinel alpha text.</text:p>
+        </text:list-item>
+    </text:list>
+    </text:list-item>
+    <text:list-item>
+      <text:list>
+        <text:list-item>
+     <text:p>Second paragraph body here.</text:p>
+        </text:list-item>
+    </text:list>
+    </text:list-item>
+    <text:list-item>
+      <text:list>
+        <text:list-item>
+     <text:p>alpha,beta,gamma</text:p>
+        </text:list-item>
+    </text:list>
+    </text:list-item>
+   </text:list>
+  </office:text>
+ </office:body>
+</office:document-content>"#;
 
-    fn seed_body() -> DocxBody {
-        let docx = crate::converters::HtmlToDocxConverter.convert(SEED.as_bytes()).unwrap();
-        let doc = OoxmlParser::new().parse(&docx).unwrap();
-        doc.docx_body.unwrap()
-    }
+    /// Same save, after the outdent probe: every paragraph back at level 0 —
+    /// one FLAT list, no nesting.
+    const OUTDENT_SAVED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.2">
+ <office:automatic-styles>
+  <text:list-style style:name="UL1">
+   <text:list-level-style-bullet text:level="1" style:num-format="&#8226;"/>
+  </text:list-style>
+ </office:automatic-styles>
+ <office:body>
+  <office:text>
+   <text:list text:style-name="UL1">
+    <text:list-item>
+     <text:p>ROUNDTRIP sentinel alpha text.</text:p>
+    </text:list-item>
+    <text:list-item>
+     <text:p>Second paragraph body here.</text:p>
+    </text:list-item>
+    <text:list-item>
+     <text:p>alpha,beta,gamma</text:p>
+    </text:list-item>
+   </text:list>
+  </office:text>
+ </office:body>
+</office:document-content>"#;
 
-    fn save_odt(body: &DocxBody) -> Vec<u8> {
-        let odf = crate::odf_bridge::docx_body_to_odf(body, OdfMetadata::default());
-        OdfSerializer::new().serialize(&odf).unwrap()
-    }
-
-    fn odt_to_html(odt: &[u8]) -> String {
-        let h = crate::converters::OdtToHtmlConverter.convert(odt).unwrap();
-        String::from_utf8(h).unwrap()
-    }
-
-    fn html_to_docx(html: &str) -> DocxBody {
-        let d = crate::converters::HtmlToDocxConverter.convert(html.as_bytes()).unwrap();
-        OoxmlParser::new().parse(&d).unwrap().docx_body.unwrap()
-    }
-
-    fn par_props(body: &DocxBody) -> Vec<(Option<u32>, Option<u8>, Option<i32>)> {
-        body.blocks.iter().filter_map(|b| match b {
-            DocxBlock::Paragraph(p) => Some((p.properties.num_id, p.properties.ilvl, p.properties.indent_left)),
-            _ => None,
-        }).collect()
-    }
-
+    /// X13 leg indent: the level-1 list must cross odt->html->docx as a LEVEL
+    /// (w:ilvl 1), not merely as an indent. The flatten spells the writer's
+    /// depth as the C2-2 scale (`margin-left: {30*level}px`); the reader
+    /// recovers the level from exactly that scale
+    /// (`list_level_from_margin_style`). The walk's fresh editor pins
+    /// `"ilvl":1` in the paragraph properties — no w:ind can express it.
     #[test]
-    fn x13_scratch_indent() {
-        let mut body = seed_body();
-        for b in &mut body.blocks {
-            if let DocxBlock::Paragraph(p) = b {
-                p.properties.ilvl = Some(1);
-                if p.properties.num_id.is_none() { p.properties.num_id = Some(1); }
-            }
+    fn x13_indent_level_survives_the_converter_chain() {
+        let odt = make_odt_with_content(INDENT_SAVED);
+        let html = String::from_utf8(OdtToHtmlConverter.convert(&odt).expect("odt->html")).unwrap();
+        assert!(
+            html.contains("<ul style=\"margin-left: 30px\">"),
+            "the writer's level spelling must survive the flatten: {html}"
+        );
+        assert!(
+            !html.contains("<li></li>"),
+            "no empty items may reappear (the retired flatten's shape): {html}"
+        );
+        for t in [
+            "ROUNDTRIP sentinel alpha text.",
+            "Second paragraph body here.",
+            "alpha,beta,gamma",
+        ] {
+            assert!(html.contains(t), "item text must survive: {html}");
         }
-        let odt = save_odt(&body);
-        // the ODT package itself: does the list nesting survive?
-        let doc = OdfParser::new().parse(&odt).unwrap();
-        if let OdfContent::Text { content, .. } = &doc.content {
-            for it in content {
-                if let OdfTextContent::List(l) = it {
-                    eprintln!("list items: {:?}", l.items.iter().map(|i| i.nesting_level).collect::<Vec<_>>());
-                }
-            }
+
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let body = OoxmlParser::new().parse(&docx).unwrap().docx_body.unwrap();
+        let paras: Vec<_> = body
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras.len(), 3, "exactly the three list paragraphs");
+        for p in &paras {
+            assert_eq!(p.properties.num_id, Some(1), "the bullet list id");
+            assert_eq!(
+                p.properties.ilvl,
+                Some(1),
+                "the LEVEL must survive as w:ilvl, not collapse to an indent: {:?}",
+                p.properties.indent_left
+            );
         }
-        let html = odt_to_html(&odt);
-        eprintln!("HTML: {}", &html[..html.len().min(1500)]);
-        assert!(html.contains("margin-left"), "indent: odt->html must carry the level indent");
-        let fresh = html_to_docx(&html);
-        eprintln!("fresh: {:?}", par_props(&fresh));
     }
 
+    /// X13 leg outdent: after indent -> outdent every paragraph is back at
+    /// level 0. The chain must NOT reintroduce a level-1 PARAGRAPH — that is
+    /// the walk's notSurvive (`"ilvl":1` scoped to the model's blocks; the
+    /// typed numbering part legitimately defines levels 0..8 for every
+    /// generated list, so the definition table never proves an outdent).
     #[test]
-    fn x13_scratch_page_number() {
-        let mut body = seed_body();
-        let page = DocxField { instruction: " PAGE ".into(), cached_result: Some("1".into()), complex: true, ..DocxField::new(" PAGE ") };
-        let pages = DocxField { instruction: " NUMPAGES ".into(), cached_result: Some("1".into()), complex: true, ..DocxField::new(" NUMPAGES ") };
-        let mut runs = vec![DocxRun { text: "Page ".into(), ..Default::default() }];
-        runs.push(DocxRun { field: Some(FieldMarker::Begin { dirty: false, locked: false }), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::Instruction(" PAGE ".into())), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::Separate), ..Default::default() });
-        runs.push(DocxRun { text: "1".into(), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::End), ..Default::default() });
-        runs.push(DocxRun { text: " of ".into(), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::Begin { dirty: false, locked: false }), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::Instruction(" NUMPAGES ".into())), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::Separate), ..Default::default() });
-        runs.push(DocxRun { text: "1".into(), ..Default::default() });
-        runs.push(DocxRun { field: Some(FieldMarker::End), ..Default::default() });
-        body.header.get_or_insert_with(HeaderFooter::new).blocks.push(DocxBlock::Paragraph(DocxParagraph { runs, fields: vec![page, pages], ..Default::default() }));
-
-        let odt = save_odt(&body);
-        let doc = OdfParser::new().parse(&odt).unwrap();
-        let layouts = match &doc.content { OdfContent::Text { page_layouts, .. } => page_layouts.clone(), _ => vec![] };
-        eprintln!("layouts: {} header: {:?}", layouts.len(), layouts.first().map(|l| l.header.is_some()));
-        let html = odt_to_html(&odt);
-        eprintln!("HTML: {}", &html[..html.len().min(2000)]);
-        let fresh = html_to_docx(&html);
-        eprintln!("fresh header: {:?}", fresh.header.as_ref().map(|h| h.blocks.len()));
-        let json = serde_json::to_string(&fresh).unwrap();
-        eprintln!("fresh has PAGE: {}", json.contains("PAGE"));
-    }
-
-    #[test]
-    fn x13_scratch_outdent() {
-        let mut body = seed_body();
-        // indent then outdent: num_id stays 1, ilvl back to 0
-        for b in &mut body.blocks {
-            if let DocxBlock::Paragraph(p) = b {
-                p.properties.num_id = Some(1);
-                p.properties.ilvl = Some(0);
-            }
+    fn x13_outdent_keeps_every_paragraph_at_level_0() {
+        let odt = make_odt_with_content(OUTDENT_SAVED);
+        let html = String::from_utf8(OdtToHtmlConverter.convert(&odt).expect("odt->html")).unwrap();
+        assert!(
+            !html.contains("margin-left"),
+            "a level-0 list carries no indent spelling: {html}"
+        );
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let body = OoxmlParser::new().parse(&docx).unwrap().docx_body.unwrap();
+        let paras: Vec<_> = body
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras.len(), 3, "exactly the three list paragraphs");
+        for p in &paras {
+            assert_eq!(p.properties.num_id, Some(1), "still the bullet list");
+            assert_eq!(p.properties.ilvl, Some(0), "outdented to level 0");
+            assert!(
+                p.properties.indent_left.is_none(),
+                "no leftover indent spelling"
+            );
         }
-        let odt = save_odt(&body);
-        let html = odt_to_html(&odt);
-        eprintln!("HTML: {}", &html[..html.len().min(1500)]);
-        let fresh = html_to_docx(&html);
-        eprintln!("fresh: {:?}", par_props(&fresh));
-        let json = serde_json::to_string(&fresh).unwrap();
-        assert!(!json.contains("\"ilvl\":1"), "outdent: no ilvl 1 may reappear in the fresh model");
-    }
-}
-
-#[cfg(test)]
-mod x13_scratch2 {
-    use super::*;
-    use wo_ooxml::model::DocxBlock;
-
-    /// The editor's REAL saved ODT for insertPageNumber (captured from the
-    /// merged dist via the walk's stubbed PUT) — the header must cross the
-    /// odt->html leg as the page-furniture div.
-    #[test]
-    fn x13_scratch_real_saved_odt_page_number() {
-        let bytes = std::fs::read("/tmp/x13probe/saved-insertPageNumber.odt").unwrap();
-        let html = crate::converters::OdtToHtmlConverter
-            .convert(&bytes)
-            .map(|h| String::from_utf8(h).unwrap())
-            .unwrap();
-        eprintln!("HTML: {}", &html[..html.len().min(1200)]);
-        let doc = crate::converters::HtmlToDocxConverter.convert(html.as_bytes()).unwrap();
-        let body = OoxmlParser::new().parse(&doc).unwrap().docx_body.unwrap();
-        eprintln!("fresh header: {:?}", body.header.as_ref().map(|h| h.blocks.len()));
-        let json = serde_json::to_string(&body).unwrap();
-        eprintln!("fresh has PAGE: {}", json.contains("PAGE"));
+        assert!(
+            paras.iter().all(|p| p.properties.ilvl != Some(1)),
+            "no level-1 paragraph may reappear after an outdent"
+        );
     }
 
-    /// Same for the editor's REAL saved indent ODT: the nested text:list must
-    /// cross odt->html with the C2-2 margin-left spelling.
+    /// The recovery reads ONLY the writer's exact scale: a foreign html list
+    /// indent that is not `30*level` px stays a plain C2-2 indent at level 0
+    /// (the 75px spelling C2-2 itself pinned).
     #[test]
-    fn x13_scratch_real_saved_odt_indent() {
-        let bytes = std::fs::read("/tmp/x13probe/saved-indent.odt").unwrap();
-        let html = crate::converters::OdtToHtmlConverter
-            .convert(&bytes)
-            .map(|h| String::from_utf8(h).unwrap())
-            .unwrap();
-        assert!(html.contains("margin-left"), "nested list level must ride the C2-2 margin-left: {html}");
-        let doc = crate::converters::HtmlToDocxConverter.convert(html.as_bytes()).unwrap();
-        let body = OoxmlParser::new().parse(&doc).unwrap().docx_body.unwrap();
-        for b in &body.blocks {
-            if let DocxBlock::Paragraph(p) = b {
-                eprintln!("para num_id={:?} ilvl={:?} ind={:?}", p.properties.num_id, p.properties.ilvl, p.properties.indent_left);
-            }
-        }
+    fn x13_a_foreign_list_indent_is_never_promoted_to_a_level() {
+        let html = r#"<html><body><ul style="margin-left: 75px"><li>plain indented item</li></ul></body></html>"#;
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let body = OoxmlParser::new().parse(&docx).unwrap().docx_body.unwrap();
+        let paras: Vec<_> = body
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocxBlock::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras.len(), 1);
+        assert_eq!(
+            paras[0].properties.ilvl,
+            Some(0),
+            "75px is not the writer's scale — level 0"
+        );
+        assert_eq!(
+            paras[0].properties.indent_left,
+            Some(1125),
+            "the C2-2 indent itself (75px = 1125 twips)"
+        );
+    }
+
+    /// X13 leg insertPageNumber: the merged editor's canonical save carries
+    /// the running header in styles.xml's master page — `Page
+    /// <text:page-number> of <text:page-count>`. The chain must keep it as a
+    /// real header part with the PAGE and NUMPAGES fields; the walk's fresh
+    /// editor pins `PAGE` in the model JSON (the header's field catalogue).
+    #[test]
+    fn x13_page_number_header_survives_the_converter_chain() {
+        let odt = make_odt_with_content_and_styles(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    office:version="1.2">
+  <office:body><office:text>
+    <text:p>ROUNDTRIP sentinel alpha text.</text:p>
+  </office:text></office:body>
+</office:document-content>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    office:version="1.2">
+  <office:master-styles>
+    <style:master-page style:name="Standard" style:page-layout-name="Mpm1">
+      <style:header><text:p>Page <text:page-number text:select-page="current">1</text:page-number> of <text:page-count>1</text:page-count></text:p></style:header>
+    </style:master-page>
+  </office:master-styles>
+</office:document-styles>"#,
+        );
+
+        let html = String::from_utf8(OdtToHtmlConverter.convert(&odt).expect("odt->html")).unwrap();
+        assert!(
+            html.contains("<div class=\"header\">") && html.contains("Page "),
+            "the running header must project as div.header: {html}"
+        );
+
+        let docx = HtmlToDocxConverter
+            .convert(html.as_bytes())
+            .expect("html->docx");
+        let body = OoxmlParser::new().parse(&docx).unwrap().docx_body.unwrap();
+        let hdr = body.header.expect("the header part must survive");
+        let fields: Vec<&DocxField> = hdr
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                DocxBlock::Paragraph(p) => p.fields.iter().collect(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(
+            fields.iter().any(|f| f.instruction.contains("PAGE")),
+            "the PAGE field must survive the chain, got {fields:?}"
+        );
+        assert!(
+            fields.iter().any(|f| f.instruction.contains("NUMPAGES")),
+            "the NUMPAGES field must survive the chain, got {fields:?}"
+        );
     }
 }

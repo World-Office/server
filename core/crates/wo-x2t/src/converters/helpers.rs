@@ -913,28 +913,40 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                 // it, DOCX output cannot represent it).
                 let runs =
                     html_inlines_to_docx_runs(content, &mut media, &mut image_rels, &mut comments);
-                // Page-number field -> a real PAGE field in the docx (a
-                // fldSimple with an empty result run, re-played verbatim by
-                // the OOXML serializer; PAGE fields round-trip natively).
-                let field_raw = content.iter().find_map(|i| match i {
-                    InlineElement::Field { instr } => Some(format!(
-                        r#"<w:fldSimple w:instr=" {instr} "><w:r><w:t xml:space="preserve"></w:t></w:r></w:fldSimple>"#
-                    )),
-                    _ => None,
-                });
-                if let Some(fld) = field_raw {
-                    // Fields engine: carry the field both verbatim (serializer
+                // Page-number fields -> real fields in the docx (a fldSimple
+                // with an empty result run each, re-played verbatim by the
+                // OOXML serializer; PAGE fields round-trip natively). EVERY
+                // field inline carries: insertPageNumber's header line is
+                // "Page PAGE of NUMPAGES" — one paragraph, two fields — and
+                // taking only the first silently dropped the NUMPAGES half
+                // (X13-REGRESS, the walk's insertPageNumber leg).
+                let field_instrs: Vec<String> = content
+                    .iter()
+                    .filter_map(|i| match i {
+                        InlineElement::Field { instr } => Some(instr.trim().to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                if !field_instrs.is_empty() {
+                    // Fields engine: carry each field both verbatim (serializer
                     // re-emits it) and typed (converters read instruction +
                     // kind without re-scraping XML).
-                    let instr = content
+                    let fields: Vec<DocxField> = field_instrs
                         .iter()
-                        .find_map(|i| match i {
-                            InlineElement::Field { instr } => Some(instr.trim().to_string()),
-                            _ => None,
+                        .map(|instr| {
+                            let mut field = DocxField::new(instr.clone());
+                            field.complex = false;
+                            field
                         })
-                        .unwrap_or_default();
-                    let mut field = DocxField::new(instr);
-                    field.complex = false;
+                        .collect();
+                    let flds: Vec<String> = field_instrs
+                        .iter()
+                        .map(|instr| {
+                            format!(
+                                r#"<w:fldSimple w:instr=" {instr} "><w:r><w:t xml:space="preserve"></w:t></w:r></w:fldSimple>"#
+                            )
+                        })
+                        .collect();
                     paragraphs.push(DocxParagraph {
                         style_id: None,
                         properties: DocxParagraphProperties {
@@ -950,8 +962,8 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                         },
                         section_properties: None,
                         runs,
-                        fields: vec![field],
-                        raw_flds: vec![fld],
+                        fields,
+                        raw_flds: flds,
                         ..Default::default()
                     });
                 } else if !runs.is_empty() {
@@ -1011,8 +1023,9 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), false)),
-                        ilvl: Some(u8::try_from(ilvl_depth.max(style_level as usize))
-                            .unwrap_or(u8::MAX)),
+                        ilvl: Some(
+                            u8::try_from(ilvl_depth.max(style_level as usize)).unwrap_or(u8::MAX),
+                        ),
                         ..Default::default()
                     };
                     let props = apply_indent(props, &ind);
@@ -1055,8 +1068,9 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), true)),
-                        ilvl: Some(u8::try_from(ilvl_depth.max(style_level as usize))
-                            .unwrap_or(u8::MAX)),
+                        ilvl: Some(
+                            u8::try_from(ilvl_depth.max(style_level as usize)).unwrap_or(u8::MAX),
+                        ),
                         start_value: if idx == 0 { list_start } else { None },
                         ..Default::default()
                     };
