@@ -307,23 +307,47 @@ A **measurement campaign**: a comprehensive review artifact, not a refactor.
 Produce `census/ledger/review-audit-results.json` + a human-readable
 `census/ledger/REVIEW.md`, every figure emitted from a command:
 
-- **dead code** — every `pub fn` with zero callers in the workspace (use
-  `cargo +nightly udeps`-class analysis or the existing cgc/dead-code tooling;
-  name each one with its crate), the 13 unused deps clippy already names, and
-  any crate in the 39 not reachable from a wasm app or a service binary.
+- **dead code** — every `pub fn` with zero callers in the workspace. THE METHOD
+  IS PINNED (no choice left to make): `cargo fix --breakage`-style detection is
+  NOT the tool; use **rustc's own unused analysis + a callers graph**, in this
+  order: (1) `cargo clippy --workspace --all-targets` already names 13 unused
+  dependencies — quote them verbatim; (2) for functions, `cargo rustc
+  --profile release -- -W unused` per crate plus a repo-wide callers check
+  (`rg -n '\b<fn_name>\b' --type rust` across `core/`, `apps/`, `services/`)
+  so a `pub fn` whose only hits are its own definition and its tests is DEAD;
+  (3) cross-check with the cgc `dead-code` command if the index is built
+  (`cgc index` then `cgc dead-code`) — the two must AGREE or the disagreement is
+  itself the finding. Name every dead `pub fn` with crate + file:line; a count
+  without names does not satisfy this bullet. Also list any of the 39 core
+  crates not reachable from a wasm app or a service binary (a crate nothing
+  builds is dead weight, not a library).
 - **clippy debt** — the 33 warnings triaged: FIX (mechanical, safe), ACCEPT
   (a deliberate pattern), or DEFER (needs care). Counted, not hand-waved.
 - **complexity hot spots** — the largest functions/files by LOC with a named
-  reason (parser tables are legitimately big; a 900-line fn is not).
-- **test-health** — the 2,831 tests: how many are the 28 core-crate libs vs
-  services vs apps; which crates have ZERO tests (named); the roundtrip/parity
-  coverage map.
+  reason. Method pinned: `git ls-files '*.rs' | xargs wc -l | sort -rn |
+  head -40` for FILES; for FUNCTIONS, a per-file scan of `^(pub )?fn ` spans
+  (line delta between consecutive `fn` declarations) — the top 20 by span
+  length, each with a named reason. Parser/keyword tables are legitimately big;
+  a 900-line fn is not.
+- **test-health** — the 2,831 tests (measured on `core/crates/*/src/*.rs`;
+  re-measure over `core/`, `apps/`, `services/` so the denominator is the whole
+  tree and the difference is reported, not hidden): how many land in core vs
+  services vs apps; which crates have ZERO tests (named, with their LOC so the
+  risk is visible); the roundtrip/parity coverage map.
 - **the perf surface, MEASURED** — baseline numbers X17 must beat: word first
   paint (the 8,168,268 B bundle, uncompressed), the wasm-opt level sweep
   (already run above, quoted), and ONE new benchmark of a real hot path
   (`wo-editor-shell::canvas::paint` — the per-frame paint) so X17's tuning has
-  a baseline to tune against. This is the tree's SECOND bench and its first
-  for the render path.
+  a baseline to tune against. Method pinned: a `benches/` target in
+  `core/crates/wo-editor-shell` — it is a STANDALONE lib crate (`lib.rs` exists;
+  `Cargo.toml` line ~53-60 deliberately `exclude`s it from the workspace, the
+  same trick as the ribbon apps) and it hosts `pub fn paint` at
+  `src/canvas.rs:91`, so it can carry the bench without joining the workspace
+  (`cargo bench --manifest-path core/crates/wo-editor-shell/Cargo.toml`). Use the
+  SAME harness as that existing bench (match its style; do NOT add criterion — no
+  dependency is introduced by this track). It must emit one number per run
+  (ns/op or frames/s), run in CI-less fashion, and be reproducible: same command,
+  same shape, quoted in X17's before/after.
 
 Floor: the artifact emits, every number carries its command, REVIEW.md states
 the dead-code list by name, and a `paint` benchmark exists and runs. Zero
@@ -374,16 +398,31 @@ delta is quoted from a fresh run; no row re-tiered by hand.
 
 ## The execution order (dependency-true)
 
+Everything runs. Nothing is skipped, nothing is left "for later".
+
 ```
-X11 complete-gate (DONE) ─┬─→ X12 ribbon-height ─┐
-                          ├─→ X13 roundtrip-honest ├─→ X15 v1-readiness
-                          ├─→ X14 depth-walkers ──┘
-                          └─→ X16 review-audit ─→ X17 review-tune ─→ X18 review-ledger ─┐
-                                                                                         │
-X15 v1-readiness ────────────────────────────────────────────────────────────────────────┴─→ v1.0.0
+X11 complete-gate (DONE)
+   ├─→ X12 ribbon-height    (owner: the +26px drift)
+   ├─→ X13 roundtrip-honest (owner: 3 named regressions + the runner's default)
+   ├─→ X14 depth-walkers    (owner: leptos-native word + bounded slide/pdf)
+   └─→ X16 review-audit ─→ X17 review-tune ─→ X18 review-ledger   (review track)
+                     all seven ─→ X15 v1-readiness ─→ v1.0.0
 ```
 
-X16 is measurement-first and blocks X17 (tuning without a baseline is guesswork).
-X17 blocks X18. The review track is independent of the owner track (X12–X14)
-except for the final v1.0.0 verdict: **X15 must run last, after both tracks**,
-because it re-emits the whole audit.
+The wo-autodev queue is the authority and it is exactly the owner track
+(X12, X13, X14) then the review track (X16, X17, X18) then **X15 last**:
+`wo-ribbon-height, wo-roundtrip-honest, wo-depth-walkers, wo-review-audit,
+wo-review-tune, wo-review-ledger, wo-v1-readiness`.
+
+Why X15 is last and not skipped: it re-emits the whole audit from the merged
+HEAD, so it must run AFTER both tracks to report their results — a verdict that
+pre-dated the review would quote stale numbers. X16 is measurement-first and
+blocks X17 (tuning without a baseline is guesswork); X17 blocks X18. The owner
+and review tracks are independent of each other, so their relative order is free
+— the queue runs them serially because af's `max_parallel=1` and every task
+here touches the same two repos.
+
+No open choices remain in this plan: X16's dead-code method is pinned (below),
+X17's floors are the measurements minus margin, X18's dispositions are the
+output of X16's list. A campaign that finds its floor unsatisfiable records a
+FINDING (the audit's rule) — it does not skip, loosen, or re-tier.
