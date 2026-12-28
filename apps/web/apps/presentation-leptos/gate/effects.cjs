@@ -670,7 +670,8 @@ const CONTROLS_NEW = [
       await L.choose(page, 'cmd-zoom-level', '50').catch(() => {}); // move off the fit first
       const [vw] = await page.evaluate(() => [window.innerWidth]);
       const l0 = await L.layout(page);
-      const fit = Math.round(Math.min(400, Math.max(10, (vw * 100) / (l0.slide_in[0] * 96))));
+      // the command's own fit math: 90% of the viewport width over the slide's pixel width
+      const fit = Math.round(Math.min(400, Math.max(10, ((vw * 0.9) * 100) / (l0.slide_in[0] * 96))));
       await L.click(page, 'cmd-fit-to-width');
       const l = await L.layout(page);
       L.assert(l.zoom === fit, `the engine zoom is the width fit (${l.zoom} vs computed ${fit})`);

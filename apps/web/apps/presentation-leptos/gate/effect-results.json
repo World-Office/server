@@ -1,12 +1,80 @@
 {
-  "note": "presentation-leptos EFFECT results — one probe per command-bar control (34). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist without the docserver and the probe asserts the honest refusal instead (save / html export are docserver round-trips). With WO_DOCSERVER_URL set those file-path controls drive the LIVE docserver — save and the pptx→html conversion are proved through the real round-trip; without the URL they assert the honest refusal.",
+  "note": "presentation-leptos EFFECT results — one probe per command-bar control (the FULL command set the reshaped bar carries: the five scored spec tabs' 111 visible rows, the file/view survivor verbs, and home's arrange sibling). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (deck / slide / selection / shape:<id> / layout / render — theme, runs, paragraphs, animation records included). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app (an external-service catalog, an unwired model plane, a docserver round-trip on the static gate) and the probe asserts the HONEST refusal instead, with its named reason in the effect text. With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver and are proved through the real round-trip.",
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
-    "controls": 34,
-    "proved": 34,
-    "gap": 0
+    "controls": 128,
+    "proved": 104,
+    "gap": 24
   },
   "controls": {
+    "Animation:cmd-anim-emphasis": {
+      "verdict": "proved",
+      "effect": "selected shape — one click — the engine holds the shape's animation record {category emphasis, effect pulse, start onClick, 1.0 s, delay 0}"
+    },
+    "Animation:cmd-anim-entrance": {
+      "verdict": "proved",
+      "effect": "selected shape — one click — the engine holds the shape's animation record {category entrance, effect appear, start onClick, 1.0 s, delay 0}"
+    },
+    "Animation:cmd-anim-exit": {
+      "verdict": "proved",
+      "effect": "selected shape — one click — the engine holds the shape's animation record {category exit, effect disappear, start onClick, 1.0 s, delay 0}"
+    },
+    "Animation:cmd-anim-motion-path": {
+      "verdict": "proved",
+      "effect": "selected shape — one click — the engine holds the shape's animation record {category path, effect lines, start onClick, 1.0 s, delay 0}"
+    },
+    "Animation:cmd-anim-none": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one anim-none click — the shape's animation record is GONE from the engine (0 records)"
+    },
+    "Animation:cmd-anim-pane": {
+      "verdict": "gap",
+      "effect": "GAP: anim-pane — no animation pane exists in this editor; the slide probe's animations_detail is the honest view of what the deck carries (the named refusal) — armed with a selected, animated shape, the probe asserts the honest refusal"
+    },
+    "Animation:cmd-delay-select": {
+      "verdict": "proved",
+      "effect": "entrance anchor — select value=0.25 — the animation record's delay is 0.25 s in the engine (was 0)"
+    },
+    "Animation:cmd-duration-fast": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one fast click — the animation record's duration is 0.5 s in the engine"
+    },
+    "Animation:cmd-duration-normal": {
+      "verdict": "proved",
+      "effect": "entrance anchor re-timed to 0.5 s — one normal click — the animation record's duration is back to 1.0 s in the engine"
+    },
+    "Animation:cmd-duration-slow": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one slow click — the animation record's duration is 1.5 s in the engine"
+    },
+    "Animation:cmd-duration-very-slow": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one very slow click — the animation record's duration is 2.5 s in the engine"
+    },
+    "Animation:cmd-timing-after-previous": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one click — the shape's animation record starts afterPrevious in the engine"
+    },
+    "Animation:cmd-timing-onclick": {
+      "verdict": "proved",
+      "effect": "entrance anchor re-armed with-previous — one timing-onclick — the animation record starts onClick again in the engine"
+    },
+    "Animation:cmd-timing-with-previous": {
+      "verdict": "proved",
+      "effect": "entrance anchor — one click — the shape's animation record starts withPrevious in the engine"
+    },
+    "Design:cmd-bg-color": {
+      "verdict": "proved",
+      "effect": "select value=#70ad47 — the engine holds the slide background {type Solid, color #70AD47} (the palette value, normalized)"
+    },
+    "Design:cmd-bg-color-end": {
+      "verdict": "proved",
+      "effect": "select value=#ed7d31 — the engine holds a Gradient background whose SECOND stop is #ED7D31 (the start stop auto-filled white)"
+    },
+    "Design:cmd-bg-color-start": {
+      "verdict": "proved",
+      "effect": "select value=#2f5496 — the engine holds a Gradient background whose FIRST stop is #2F5496 (the end stop auto-filled white)"
+    },
     "Design:cmd-bg-gradient": {
       "verdict": "proved",
       "effect": "one click — the engine holds the slide background {type Gradient, color #e0e8ff}"
@@ -14,6 +82,10 @@
     "Design:cmd-bg-none": {
       "verdict": "proved",
       "effect": "background solid via a click, then bg-none — the slide background record is GONE from the engine again"
+    },
+    "Design:cmd-bg-reset": {
+      "verdict": "proved",
+      "effect": "background solid via a click, then bg-reset — the slide background record is GONE from the engine again (the inherited default)"
     },
     "Design:cmd-bg-solid": {
       "verdict": "proved",
@@ -26,6 +98,22 @@
     "Design:cmd-slide-size-widescreen": {
       "verdict": "proved",
       "effect": "standard 4:3 deck (anchored by a click) — one click — the engine slide size is widescreen (cx 12192000)"
+    },
+    "Design:cmd-theme-dark": {
+      "verdict": "proved",
+      "effect": "one cmd-theme-dark click — the engine deck carries the theme {name Office Dark, accent1 #2F2F2F} (the 12-color scheme's identity slot)"
+    },
+    "Design:cmd-theme-gradient": {
+      "verdict": "proved",
+      "effect": "one cmd-theme-gradient click — the engine deck carries the theme {name Office Gradient, accent1 #70AD47} (the 12-color scheme's identity slot)"
+    },
+    "Design:cmd-theme-modern": {
+      "verdict": "proved",
+      "effect": "one cmd-theme-modern click — the engine deck carries the theme {name Office Modern, accent1 #ED7D31} (the 12-color scheme's identity slot)"
+    },
+    "Design:cmd-theme-standard": {
+      "verdict": "proved",
+      "effect": "one cmd-theme-standard click — the engine deck carries the theme {name Office Standard, accent1 #4472C4} (the 12-color scheme's identity slot)"
     },
     "File:cmd-export-html": {
       "verdict": "proved",
@@ -47,9 +135,53 @@
       "verdict": "proved",
       "effect": "docserver-backed save: a live docserver document seeded with the fixture pptx is booted via ?doc_id=, the deck grows a 4th slide, one click — saveDocument PUTs the app's serialized pptx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED deck with 4 slides in the engine"
     },
+    "Home:cmd-align-bottom": {
+      "verdict": "gap",
+      "effect": "GAP: alignBottom — same unwired bodyPr anchor plane (anchor=b) — the probe asserts the honest refusal and an untouched paragraph"
+    },
+    "Home:cmd-align-center": {
+      "verdict": "proved",
+      "effect": "text box paragraph unaligned — one align-center click — the paragraph's alignment is Center in the engine"
+    },
+    "Home:cmd-align-left": {
+      "verdict": "proved",
+      "effect": "text box paragraph unaligned — one align-left click — the paragraph's alignment is Left in the engine"
+    },
+    "Home:cmd-align-middle": {
+      "verdict": "gap",
+      "effect": "GAP: alignMiddle — same unwired bodyPr anchor plane (anchor=ctr lives on the typed body) — the probe asserts the honest refusal and an untouched paragraph"
+    },
+    "Home:cmd-align-right": {
+      "verdict": "proved",
+      "effect": "text box paragraph unaligned — one align-right click — the paragraph's alignment is Right in the engine"
+    },
+    "Home:cmd-align-top": {
+      "verdict": "gap",
+      "effect": "GAP: alignTop — vertical alignment is the bodyPr anchor on the typed slide text body this editor does not install (the named refusal) — the probe asserts the honest refusal and an untouched paragraph"
+    },
+    "Home:cmd-arrange": {
+      "verdict": "proved",
+      "effect": "two shapes, the FIRST selected — one arrange click — the engine's shape Vec order swaps (the selection is brought forward one z-index)"
+    },
+    "Home:cmd-bold": {
+      "verdict": "proved",
+      "effect": "text box run selected — one bold click — the run's bold flag is true in the engine"
+    },
+    "Home:cmd-bullets": {
+      "verdict": "gap",
+      "effect": "GAP: bulletList — bullets are a:buChar/buAutoNum on the typed slide text body, which this editor's flat TextBody does not install (the named refusal) — armed with a selected text box, the probe asserts the honest refusal and an untouched paragraph"
+    },
     "Home:cmd-clear-selection": {
       "verdict": "proved",
       "effect": "shape 2 selected — one click — the engine selection is empty and the deck is untouched"
+    },
+    "Home:cmd-copy": {
+      "verdict": "proved",
+      "effect": "inserted text box selected — one copy click — the deck is untouched (still 1 shape) and the render probe holds the shape-clipboard depth 1 with the selection kept"
+    },
+    "Home:cmd-cut": {
+      "verdict": "proved",
+      "effect": "inserted text box selected — one cut click — the shape is GONE from the engine slide (0 shapes), the selection is empty, and the render probe holds the shape-clipboard depth 1 (the copies sit on the clipboard)"
     },
     "Home:cmd-delete-shape": {
       "verdict": "proved",
@@ -59,9 +191,21 @@
       "verdict": "proved",
       "effect": "slide 2 of 3 deleted — the engine holds 2 slides and the old slide 3 (text box + chart) is now slide 2; the last slide refuses to be deleted"
     },
+    "Home:cmd-distribute-h": {
+      "verdict": "gap",
+      "effect": "GAP: distributeHorizontally — distribution is a:pPr algn=\"dist\" on a paragraph box the flat slide text model does not carry (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+    },
+    "Home:cmd-distribute-v": {
+      "verdict": "gap",
+      "effect": "GAP: distributeVertically — same unwired distribution plane (algn=\"dist\") — the probe asserts the honest refusal and an untouched deck"
+    },
     "Home:cmd-duplicate-slide": {
       "verdict": "proved",
       "effect": "slide 1 (2 shapes) — one click — the engine holds 4 slides, the copy at index 1 with the same 2 shapes and current"
+    },
+    "Home:cmd-find": {
+      "verdict": "gap",
+      "effect": "GAP: find — the bar's Find button is a one-shot dispatch and carries no term, and the bus refuses a value-less find (the named refusal); the deck-wide search itself is wired for a real value= — the probe asserts the honest refusal"
     },
     "Home:cmd-first-slide": {
       "verdict": "proved",
@@ -71,9 +215,45 @@
       "verdict": "proved",
       "effect": "one click — the layout zoom equals the viewport-fit math the command implements (min of width/height fits, rounded)"
     },
+    "Home:cmd-fit-to-width": {
+      "verdict": "proved",
+      "effect": "one click — the layout zoom equals the viewport WIDTH fit the command implements and the canvas fits the window's width"
+    },
+    "Home:cmd-font-size-decrease": {
+      "verdict": "proved",
+      "effect": "text box run at 18 pt — one A- click — the run's font_size is 16 pt in the engine"
+    },
+    "Home:cmd-font-size-increase": {
+      "verdict": "proved",
+      "effect": "text box run at 18 pt — one A+ click — the run's font_size is 20 pt (200 half-points stepped) in the engine"
+    },
+    "Home:cmd-format-painter": {
+      "verdict": "gap",
+      "effect": "GAP: formatPainter — a paint needs a source-then-target two-click mode the one-shot bar dispatch has no lane for (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+    },
+    "Home:cmd-highlight": {
+      "verdict": "proved",
+      "effect": "select value=#ffff00 on the armed run — the run's highlight is #FFFF00 in the engine (was null)"
+    },
+    "Home:cmd-indent-decrease": {
+      "verdict": "proved",
+      "effect": "indent anchor (360 twips) — one outdent click — the paragraph's indent_left is back to 0 in the engine"
+    },
+    "Home:cmd-indent-increase": {
+      "verdict": "proved",
+      "effect": "text box paragraph at indent 0 — one indent click — the paragraph's indent_left is 360 twips (0.25 in) in the engine"
+    },
+    "Home:cmd-italic": {
+      "verdict": "proved",
+      "effect": "text box run selected — one italic click — the run's italic flag is true in the engine"
+    },
     "Home:cmd-last-slide": {
       "verdict": "proved",
       "effect": "3-slide deck — one click — deck.current is 2 (the last slide) in the engine"
+    },
+    "Home:cmd-line-spacing": {
+      "verdict": "proved",
+      "effect": "text box paragraph at default spacing — one line-spacing click — spacing_line is 360 (1.5 lines, 240ths of a line) in the engine; the second click reaches double (480)"
     },
     "Home:cmd-move-shape": {
       "verdict": "proved",
@@ -91,17 +271,57 @@
       "verdict": "proved",
       "effect": "viewing slide 1 — one click — deck.current is 1 (slide 2) in the engine"
     },
+    "Home:cmd-numbering": {
+      "verdict": "gap",
+      "effect": "GAP: orderedList — same unwired bullet/numbering plane as bullets (a:buAutoNum on the typed body this editor does not install) — the probe asserts the honest refusal and an untouched paragraph"
+    },
+    "Home:cmd-paste": {
+      "verdict": "proved",
+      "effect": "copy anchor — one paste click — the engine slide holds 2 shapes, the fresh-id clone (#3) is the selection, and the clipboard still holds 1"
+    },
     "Home:cmd-prev-slide": {
       "verdict": "proved",
       "effect": "viewing slide 3 — one click — deck.current is 1 (slide 2) in the engine"
+    },
+    "Home:cmd-quick-styles": {
+      "verdict": "gap",
+      "effect": "GAP: quickStyles — the style gallery presets effect/outline fields the shape model does not carry (fill only; the named refusal) — armed with a selected shape, the probe asserts the honest refusal and an untouched deck"
     },
     "Home:cmd-redo": {
       "verdict": "proved",
       "effect": "add-slide then undo — one redo click — the deck holds 2 slides again with the same added-slide id"
     },
+    "Home:cmd-replace": {
+      "verdict": "gap",
+      "effect": "GAP: replace — the bar's Replace button carries no term/with pair, and the bus refuses a value-less replace (the named refusal); the deck-wide rewrite itself is wired for a real value= — the probe asserts the honest refusal"
+    },
     "Home:cmd-select-all": {
       "verdict": "proved",
       "effect": "slide 1 (2 shapes) — one click — the engine selection holds both ids with their full records"
+    },
+    "Home:cmd-shapes": {
+      "verdict": "proved",
+      "effect": "blank slide — one Shapes click — the engine holds a textbox shape filled #4f81bd (the palette fill) with real bounds and it is selected"
+    },
+    "Home:cmd-start-slideshow": {
+      "verdict": "gap",
+      "effect": "GAP: start-slideshow — the player plane (full-screen staged advance driving transitions/animations) is not built in this editor (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+    },
+    "Home:cmd-strikethrough": {
+      "verdict": "proved",
+      "effect": "text box run selected — one strike click — the run's strikethrough flag is true in the engine"
+    },
+    "Home:cmd-text-color": {
+      "verdict": "proved",
+      "effect": "select value=#c00000 on the armed run — the run's color is #C00000 in the engine (the palette value, normalized)"
+    },
+    "Home:cmd-text-direction": {
+      "verdict": "proved",
+      "effect": "text box paragraph LTR — one text-direction click — the paragraph's bidi flag is true (right-to-left) in the engine"
+    },
+    "Home:cmd-underline": {
+      "verdict": "proved",
+      "effect": "text box run selected — one underline click — the run carries underline (Single) in the engine"
     },
     "Home:cmd-undo": {
       "verdict": "proved",
@@ -111,25 +331,181 @@
       "verdict": "proved",
       "effect": "select value=150 — the layout reports zoom 150 and the slide canvas is exactly 1920 px wide"
     },
+    "Insert:cmd-insert-3d": {
+      "verdict": "gap",
+      "effect": "GAP: insert-3d — 3D models need a stocked model catalog + a 3D raster path, neither wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-audio": {
+      "verdict": "gap",
+      "effect": "GAP: insert-audio — no media picker/stocked library and no media relationship part is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
     "Insert:cmd-insert-chart": {
       "verdict": "proved",
       "effect": "blank slide — one click — the engine holds a chart shape (type bar) with real bounds and it is selected"
+    },
+    "Insert:cmd-insert-connector-bent": {
+      "verdict": "proved",
+      "effect": "blank slide — one Bent Connector click — the engine holds a bentConnector3 with an end arrow and the 2.25 pt default stroke"
+    },
+    "Insert:cmd-insert-connector-curved": {
+      "verdict": "proved",
+      "effect": "blank slide — one Curved Connector click — the engine holds a curvedConnector3 with an end arrow and the 2.25 pt default stroke"
     },
     "Insert:cmd-insert-connector-straight": {
       "verdict": "proved",
       "effect": "blank slide — one click — the engine holds a straight connector with an end arrow and the default stroke fill"
     },
+    "Insert:cmd-insert-date-time": {
+      "verdict": "proved",
+      "effect": "blank slide — one Date & Time click — the engine holds a text box whose run carries today's UTC date (ISO y-m-d) at 14 pt in #595959"
+    },
+    "Insert:cmd-insert-equation": {
+      "verdict": "gap",
+      "effect": "GAP: insert-equation — OMML math runs have no carrier in this editor's flat TextBody (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-header-footer": {
+      "verdict": "gap",
+      "effect": "GAP: insert-header-footer — decks keep headers/footers in master/layout placeholder parts this editor neither parses nor writes (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-icons": {
+      "verdict": "gap",
+      "effect": "GAP: insert-icons — the icon library is a stocked external-service catalog this editor has no local copy of (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-link": {
+      "verdict": "gap",
+      "effect": "GAP: insert-link — hyperlinks ride a slide relationship part (r:id on the run) and the presentation writer emits no relationship parts yet (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-new-slide": {
+      "verdict": "proved",
+      "effect": "blank deck — one Insert-tab New Slide click — the engine holds 2 slides, the new one empty and current (the insert tab's twin of the home verb)"
+    },
+    "Insert:cmd-insert-online-picture": {
+      "verdict": "gap",
+      "effect": "GAP: insert-online-picture — a stock-image search over the network; no service is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-photo-album": {
+      "verdict": "gap",
+      "effect": "GAP: insert-photo-album — neither the disk-picker plane nor a stock service is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-picture": {
+      "verdict": "proved",
+      "effect": "blank slide — one Picture click — the engine holds a picture shape carrying real embedded PNG bytes (2.4×1.8 in) and it is selected"
+    },
     "Insert:cmd-insert-shapes": {
       "verdict": "proved",
       "effect": "blank slide — one click — the engine holds a textbox shape filled #4f81bd (the palette fill) with real bounds"
+    },
+    "Insert:cmd-insert-slide-number": {
+      "verdict": "proved",
+      "effect": "blank deck — one Slide Number click — the engine holds a text box whose run carries the VIEWED slide's number (\"1\" on slide 1) at 14 pt"
+    },
+    "Insert:cmd-insert-symbol": {
+      "verdict": "proved",
+      "effect": "blank slide — one Symbol click — the engine holds a text box whose run carries the Ω glyph (U+03A9) at 28 pt in #1f1f1f"
+    },
+    "Insert:cmd-insert-table": {
+      "verdict": "proved",
+      "effect": "blank slide — one Table click — the engine holds a table shape (2×2 cells, 3.0×1.6 in) and it is selected"
     },
     "Insert:cmd-insert-text-box": {
       "verdict": "proved",
       "effect": "blank slide — one click — the engine holds a textbox shape with the default text, real bounds, and it is selected"
     },
+    "Insert:cmd-insert-video": {
+      "verdict": "gap",
+      "effect": "GAP: insert-video — no media picker/stocked library and no media relationship part is wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide"
+    },
+    "Insert:cmd-insert-wordart": {
+      "verdict": "proved",
+      "effect": "blank slide — one WordArt click — the engine holds a text box whose run reads \"WordArt\" at 40 pt in #1f3864 and it is selected"
+    },
+    "Transitions:cmd-advance-after": {
+      "verdict": "proved",
+      "effect": "fade anchor — select value=5 — the transition advances Timed after 5 s in the engine (advance_mode Timed, advance_timing 5)"
+    },
+    "Transitions:cmd-advance-click": {
+      "verdict": "proved",
+      "effect": "fade anchor re-armed timed (after 5 s) — one advance-click — the transition's advance_mode is Manual again in the engine"
+    },
+    "Transitions:cmd-apply-transition-all": {
+      "verdict": "proved",
+      "effect": "2-slide deck, Fade anchored on slide 1 — one apply-to-all click — EVERY slide row in the engine deck carries the Fade transition"
+    },
+    "Transitions:cmd-duration-fast": {
+      "verdict": "proved",
+      "effect": "fade anchor — one fast click — the slide transition's duration is 0.5 s in the engine"
+    },
+    "Transitions:cmd-duration-normal": {
+      "verdict": "proved",
+      "effect": "fade anchor re-timed to 0.25 s — one normal click — the transition's duration is back to 1.0 s in the engine"
+    },
+    "Transitions:cmd-duration-slow": {
+      "verdict": "proved",
+      "effect": "fade anchor — one slow click — the slide transition's duration is 1.5 s in the engine"
+    },
+    "Transitions:cmd-duration-very-fast": {
+      "verdict": "proved",
+      "effect": "fade anchor — one very fast click — the slide transition's duration is 0.25 s in the engine"
+    },
+    "Transitions:cmd-duration-very-slow": {
+      "verdict": "proved",
+      "effect": "fade anchor — one very slow click — the slide transition's duration is 3 s in the engine"
+    },
+    "Transitions:cmd-effect-checker": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Checker, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-circle": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Circle, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-cover": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Cover, 1.0 s model default, advance Manual}"
+    },
     "Transitions:cmd-effect-fade": {
       "verdict": "proved",
       "effect": "one click — the engine holds the slide transition {Fade, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-morph": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Morph, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-none": {
+      "verdict": "proved",
+      "effect": "fade anchor — one effect-none click — the slide transition record is GONE from the engine again"
+    },
+    "Transitions:cmd-effect-push": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Push, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-reveal": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Reveal, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-split": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Split, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-uncover": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Uncover, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-wipe": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Wipe, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-effect-zoom": {
+      "verdict": "proved",
+      "effect": "one click — the engine holds the slide transition {Zoom, 1.0 s model default, advance Manual}"
+    },
+    "Transitions:cmd-sound-none": {
+      "verdict": "gap",
+      "effect": "GAP: sound-none — the engine's SlideTransition is {effect, duration, advance_mode, advance_timing}: no sound field exists to clear (the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition"
+    },
+    "Transitions:cmd-sound-select": {
+      "verdict": "gap",
+      "effect": "GAP: sound-select — same unwired sound plane (the transition model has no field to carry a sound; the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition"
     },
     "View:cmd-slide-list": {
       "verdict": "proved",
