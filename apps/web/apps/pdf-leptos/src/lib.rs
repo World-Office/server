@@ -209,10 +209,27 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
 
     // Boot invariant, asserted in tests: the bar and the bus agree exactly.
     debug_assert!(bus.audit(&bar_commands(&ops::bar_tabs())).is_clean());
+    // The spec's edit-mode switch (ops::AppCtx::edit_mode) gates the Insert/Redact/Forms
+    // tabs: two CommandBars over the SAME bus — the base bar and the full bar — shown
+    // alternately (the shell's CommandBar takes its tab set once, by design).
+    let edit_mode = ctx.edit_mode;
     let bus_file = bus;
     let ctx_file = ctx.clone();
     let on_command = Callback::new(move |raw: String| {
-        let (name, cmd) = parse_dispatch(&raw);
+        let (name, mut cmd) = parse_dispatch(&raw);
+        // The editing lane: `find`/`replace` carry the search boxes' terms so the spec's
+        // Editing group drives the same lane the boxes drive.
+        match name.as_str() {
+            "find" => {
+                let term = ctx_file.find_term.get_untracked();
+                cmd = cmd.arg("term", term);
+            }
+            "replace" => {
+                let value = ctx_file.replace_term.get_untracked();
+                cmd = cmd.arg("value", value);
+            }
+            _ => {}
+        }
         let base = docclient::base_url();
         // The file verbs are async docserver round-trips (docclient + conversion client) —
         // dispatched here, before the bus; the bus still OWNS the names (audit-clean).
@@ -302,13 +319,38 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
         }
     });
 
-    let tabs = ops::bar_tabs();
     let ctx_each = ctx.clone();
     let ctx_children = ctx.clone();
     let pixels_children = pixels.clone();
+    let statusbar_on = ctx.statusbar;
+    let toolbar_on = ctx.toolbar;
+    // The interface theme: data-theme on <html> (the app owns its stylesheet, the shell
+    // stays style-agnostic).
+    let ctx_theme = ctx.clone();
+    Effect::new(move |_| {
+        let dark = ctx_theme.dark.get();
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            if let Some(html) = doc.document_element() {
+                let _ = if dark {
+                    html.set_attribute("data-theme", "dark")
+                } else {
+                    html.remove_attribute("data-theme")
+                };
+            }
+        }
+    });
+    // The zoom fits compute against the real viewport (ops default 1024×768 on the host).
+    if let Some(w) = web_sys::window() {
+        let vw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1024.0) as u32;
+        let vh = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(768.0) as u32;
+        ctx.viewport.set((vw, vh));
+    }
     view! {
-        <div class="app">
-            <CommandBar tabs=tabs on_command=on_command />
+        <div class="app" class:no-toolbar=move || !toolbar_on.get() class:no-statusbar=move || !statusbar_on.get()>
+            {move || {
+                let tabs = ops::bar_tabs_visible(edit_mode.get_untracked());
+                view! { <CommandBar tabs=tabs on_command=on_command.clone() /> }
+            }}
             <SearchBox ctx=ctx.clone() />
             <div class="workspace">
                 // The document subtree is keyed by the view epoch (ops::AppCtx::view_epoch):
@@ -348,8 +390,10 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
 #[component]
 fn SearchBox(ctx: Arc<AppCtx>) -> impl IntoView {
     let status = ctx.status;
-    let (find, set_find) = signal(String::new());
-    let (repl, set_repl) = signal(String::new());
+    // The terms live on the ctx (not local signals): the spec's Editing group (find /
+    // replace bar commands) drives the SAME lane these boxes drive.
+    let find = ctx.find_term;
+    let repl = ctx.replace_term;
     let ctx_find = ctx.clone();
     let on_find = Callback::new(move |_: leptos::ev::MouseEvent| {
         let q = find.get_untracked();
@@ -383,7 +427,7 @@ fn SearchBox(ctx: Arc<AppCtx>) -> impl IntoView {
                 class="search-input"
                 placeholder="Search the document text…"
                 prop:value=move || find.get()
-                on:input=move |e| set_find.set(event_target_value(&e))
+                on:input=move |e| find.set(event_target_value(&e))
                 on:keydown=move |e| on_enter.run(e)
             />
             <button id="search-find" class="bar-button" on:click=move |e| on_find.run(e)>
@@ -394,7 +438,7 @@ fn SearchBox(ctx: Arc<AppCtx>) -> impl IntoView {
                 class="search-input"
                 placeholder="Replacement for the selected annotation's note…"
                 prop:value=move || repl.get()
-                on:input=move |e| set_repl.set(event_target_value(&e))
+                on:input=move |e| repl.set(event_target_value(&e))
             />
             <button id="search-replace" class="bar-button" on:click=move |e| on_replace.run(e)>
                 Replace selected

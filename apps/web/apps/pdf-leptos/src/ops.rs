@@ -54,7 +54,10 @@ pub struct TextItem {
     pub h: f32,
 }
 
-/// The annotation tools the React AnnotationEditor offers (h/s/u/t/m/g shortcuts).
+/// The annotation tools the React AnnotationEditor offers (h/s/u/t/m/g shortcuts), plus the
+/// spec's shape comment (pdf-ribbon.ts `annotationShapeComment`) — the annotation layer is
+/// the model, and a Square /Annots entry is a real engine shape the parser/serializer
+/// round-trip carries, so the shape-comment control dispatches a REAL placement.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Highlight,
@@ -63,17 +66,19 @@ pub enum Tool {
     TextNote,
     Stamp,
     FreeText,
+    ShapeComment,
 }
 
 impl Tool {
-    /// `toggle*` bar command → tool.
+    /// `annotation*`/`toggle*` bar command → tool (the spec's comment-tab commands).
     pub fn from_command(name: &str) -> Option<Self> {
         match name {
-            "toggleHighlight" => Some(Self::Highlight),
-            "toggleStrikeout" => Some(Self::StrikeOut),
-            "toggleUnderline" => Some(Self::Underline),
-            "toggleTextNote" => Some(Self::TextNote),
-            "toggleStamp" => Some(Self::Stamp),
+            "annotationHighlight" => Some(Self::Highlight),
+            "annotationStrikeout" => Some(Self::StrikeOut),
+            "annotationUnderline" => Some(Self::Underline),
+            "annotationTextComment" => Some(Self::TextNote),
+            "annotationStamp" => Some(Self::Stamp),
+            "annotationShapeComment" => Some(Self::ShapeComment),
             "toggleFreeText" => Some(Self::FreeText),
             _ => None,
         }
@@ -88,6 +93,7 @@ impl Tool {
             Self::TextNote => "Text",
             Self::Stamp => "Stamp",
             Self::FreeText => "FreeText",
+            Self::ShapeComment => "Square",
         }
     }
 
@@ -100,6 +106,7 @@ impl Tool {
             Self::TextNote => [1.0, 0.60, 0.0],   // #FF9800
             Self::Stamp => [0.61, 0.15, 0.69],    // #9C27B0
             Self::FreeText => [0.30, 0.69, 0.31], // #4CAF50
+            Self::ShapeComment => [0.66, 0.33, 0.97], // #A854F7
         }
     }
 
@@ -112,6 +119,7 @@ impl Tool {
             Self::TextNote => "text note",
             Self::Stamp => "stamp",
             Self::FreeText => "free text",
+            Self::ShapeComment => "shape",
         }
     }
 }
@@ -119,6 +127,31 @@ impl Tool {
 /// One undo step: the per-page annotation matrix BEFORE a mutation. The raw bytes never
 /// change, so restoring a matrix is exact.
 pub type AnnotSnapshot = Vec<Vec<PdfAnnotation>>;
+
+/// The spec's zoom fits (pdf-ribbon.ts `toggleFitToPage` / `toggleFitToWidth`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    Page,
+    Width,
+}
+
+impl Fit {
+    /// The command that toggles this fit.
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Page => "toggleFitToPage",
+            Self::Width => "toggleFitToWidth",
+        }
+    }
+
+    /// The human name for status lines.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Page => "fit to page",
+            Self::Width => "fit to width",
+        }
+    }
+}
 
 // ── app context ─────────────────────────────────────────────────────────────────────────────
 
@@ -151,6 +184,26 @@ pub struct AppCtx {
     /// pdf.js has an OPEN document — page renders may be kicked (before that, a kick would
     /// only be refused by the glue and marked failed before its chance to run).
     pub render_ready: RwSignal<bool>,
+    /// The spec's edit-mode switch (pdf-ribbon.ts `ctx.isEditMode`): OFF, only the
+    /// annotation/view planes show; ON, the Insert/Redact/Forms tabs join the bar.
+    pub edit_mode: RwSignal<bool>,
+    /// Chrome visibility (the spec's View > Show/Hide checkboxes): toolbar, status bar.
+    pub toolbar: RwSignal<bool>,
+    pub statusbar: RwSignal<bool>,
+    /// The interface theme: false = the default light, true = dark (data-theme on <html>).
+    pub dark: RwSignal<bool>,
+    /// The viewport the zoom fits compute against (px): lib.rs seeds it from the window at
+    /// boot; the host tests use the default. (width, height) of the browser viewport.
+    pub viewport: RwSignal<(u32, u32)>,
+    /// The active zoom fit (the spec's toggleable fit-page / fit-width), if any.
+    pub fit: RwSignal<Option<Fit>>,
+    /// The annotation clipboard: cut/copy hold the selected annotation here, paste re-places
+    /// it on the current page (the annotation layer is this editor's editable content).
+    pub clipboard: Mutex<Option<PdfAnnotation>>,
+    /// The search lane's terms (the SearchBox binds these; `find`/`replace` bar commands
+    /// read them so the spec's Editing group drives the same lane the boxes drive).
+    pub find_term: RwSignal<String>,
+    pub replace_term: RwSignal<String>,
     /// The view EPOCH: bumped by [`AppCtx::set_sizes`] and [`AppCtx::sync_overlay`]. The
     /// shell's CanvasPageView keys its pages and markers by INDEX, so a changed value at
     /// the same index never re-renders (zoom sizes, moved markers); the app remounts its
@@ -213,6 +266,15 @@ impl AppCtx {
             text_loaded: Mutex::new(HashSet::new()),
             render_ready: RwSignal::new(false),
             view_epoch: RwSignal::new(0),
+            edit_mode: RwSignal::new(false),
+            toolbar: RwSignal::new(true),
+            statusbar: RwSignal::new(true),
+            dark: RwSignal::new(false),
+            viewport: RwSignal::new((1024, 768)),
+            fit: RwSignal::new(None),
+            clipboard: Mutex::new(None),
+            find_term: RwSignal::new(String::new()),
+            replace_term: RwSignal::new(String::new()),
         };
         ctx.set_sizes();
         ctx
@@ -524,6 +586,7 @@ fn annot_class(subtype: &str) -> &'static str {
         "Text" => "Text",
         "Stamp" => "Stamp",
         "FreeText" => "FreeText",
+        "Square" => "Square",
         _ => "Other",
     }
 }
@@ -667,6 +730,9 @@ pub fn replace_selected(ctx: &AppCtx, value: &str) -> Result<String, String> {
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
 
+/// The file verbs are the DECLARED DIVERGENCE survivors (the spec defers file operations to
+/// the WOPI-gated cloud tab, which this standalone port does not run): a standalone editor
+/// still needs new/save/export. The gate names each of them in its divergence list.
 pub const FILE_OWNED: &[&str] = &["newDocument", "saveDocument", "exportPdf", "exportPng"];
 
 fn file_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
@@ -678,14 +744,18 @@ fn file_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
     }
 }
 
-// ── module: annotate ────────────────────────────────────────────────────────────────────────
+// ── module: annotate (the spec's Comment tab) ───────────────────────────────────────────────
 
+/// The Comment tab's annotation tools at their SPEC command names (pdf-ribbon.ts
+/// annotation*), plus the app's FreeText tool and the selection verbs — the latter two are
+/// the declared-divergence survivors (no spec row: the census counts them extraLive).
 pub const ANNOTATE_OWNED: &[&str] = &[
-    "toggleHighlight",
-    "toggleStrikeout",
-    "toggleUnderline",
-    "toggleTextNote",
-    "toggleStamp",
+    "annotationHighlight",
+    "annotationStrikeout",
+    "annotationUnderline",
+    "annotationTextComment",
+    "annotationStamp",
+    "annotationShapeComment",
     "toggleFreeText",
     "deleteAnnotation",
     "clearAnnotations",
@@ -693,8 +763,9 @@ pub const ANNOTATE_OWNED: &[&str] = &[
 
 fn annotate_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
-        "toggleHighlight" | "toggleStrikeout" | "toggleUnderline" | "toggleTextNote"
-        | "toggleStamp" | "toggleFreeText" => {
+        "annotationHighlight" | "annotationStrikeout" | "annotationUnderline"
+        | "annotationTextComment" | "annotationStamp" | "annotationShapeComment"
+        | "toggleFreeText" => {
             let tool = Tool::from_command(cmd.name.as_str())?;
             let active = ctx.tool.get_untracked() == Some(tool);
             ctx.tool.set(if active { None } else { Some(tool) });
@@ -732,7 +803,10 @@ pub fn place_annotation(ctx: &AppCtx, page: usize, x: f32, y: f32, tool: Tool) -
         p.annotations.push(PdfAnnotation {
             subtype: tool.subtype().to_string(),
             rect,
-            contents: if tool == Tool::TextNote || tool == Tool::FreeText {
+            contents: if tool == Tool::TextNote
+                || tool == Tool::FreeText
+                || tool == Tool::ShapeComment
+            {
                 Some(String::new())
             } else {
                 None
@@ -806,46 +880,347 @@ fn clear_annotations(ctx: &AppCtx) -> Result<String, String> {
     })
 }
 
-// ── module: view ────────────────────────────────────────────────────────────────────────────
+// ── module: home (the spec's Home tab) ──────────────────────────────────────────────────────
 
-pub const VIEW_OWNED: &[&str] = &[
-    "zoom",
-    "zoomIn",
-    "zoomOut",
-    "nextPage",
-    "prevPage",
-    "toggleThumbnails",
+/// The Home tab at its SPEC command names: navigation (goTo*), zoom (setZoom + the two
+/// fits), the edit-mode switch, the tools, the annotation clipboard and the editing lane
+/// (find/replace ride the search box; selectAll is honestly refused — see below).
+pub const HOME_OWNED: &[&str] = &[
+    "goToFirstPage",
+    "goToPrevPage",
+    "goToNextPage",
+    "goToLastPage",
+    "setZoom",
+    "toggleFitToPage",
+    "toggleFitToWidth",
+    "toggleEditMode",
+    "toggleSelect",
+    "toggleHand",
+    "cut",
+    "copy",
+    "paste",
+    "find",
+    "replace",
+    "selectAll",
 ];
 
-fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+fn home_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     match cmd.name.as_str() {
-        "zoom" => Some(zoom_to(ctx, cmd.get("value"))),
-        "zoomIn" | "zoomOut" => Some(zoom_step(ctx, cmd.name.as_str() == "zoomIn")),
-        "nextPage" | "prevPage" => Some(step_page(ctx, cmd.name.as_str() == "nextPage")),
-        "toggleThumbnails" => {
-            let on = !ctx.thumbs.get_untracked();
-            ctx.thumbs.set(on);
+        "goToFirstPage" => Some(go_to_page(ctx, 0)),
+        "goToLastPage" => {
+            let last = ctx.doc.with_untracked(|d| d.pages.len()).checked_sub(1);
+            Some(match last {
+                Some(i) => go_to_page(ctx, i),
+                None => Err("goToLastPage — the document has no pages".to_string()),
+            })
+        }
+        "goToPrevPage" | "goToNextPage" => {
+            Some(step_page(ctx, cmd.name.as_str() == "goToNextPage"))
+        }
+        "setZoom" => Some(zoom_to(ctx, cmd.get("value"))),
+        "toggleFitToPage" | "toggleFitToWidth" => Some(toggle_fit(ctx, cmd.name.as_str())),
+        "toggleEditMode" => {
+            let on = !ctx.edit_mode.get_untracked();
+            ctx.edit_mode.set(on);
             Some(Ok(if on {
-                "thumbnails on — click one to make its page current".to_string()
+                "edit mode on — the Insert, Redact and Forms tabs are live".to_string()
             } else {
-                "thumbnails off".to_string()
+                "edit mode off — the Insert/Redact/Forms tabs hide (annotations still work)".to_string()
             }))
         }
+        // The select tool is this editor's DEFAULT mode: clicks hit-test and select. It is
+        // real (it deactivates any placement tool), never a stub.
+        "toggleSelect" => {
+            let was = ctx.tool.get_untracked();
+            ctx.tool.set(None);
+            Some(Ok(match was {
+                Some(t) => format!(
+                    "select tool active — clicks select annotations again (the {} tool is off)",
+                    t.name()
+                ),
+                None => "select tool active — clicks select annotations".to_string(),
+            }))
+        }
+        "toggleHand" => Some(Err(
+            "toggleHand — no pan plane in this port (the canvas is click-driven; scroll the page rail or use the thumbnails to move around)".to_string(),
+        )),
+        "cut" => Some(clipboard_cut(ctx)),
+        "copy" => Some(clipboard_copy(ctx)),
+        "paste" => Some(clipboard_paste(ctx)),
+        // The editing lane: the same search/replace functions the boxes drive. The dispatch
+        // carries the box's term (lib.rs enriches the command with it).
+        "find" => Some(search(ctx, cmd.get("term").unwrap_or(""))),
+        "replace" => Some(replace_selected(ctx, cmd.get("value").unwrap_or(""))),
+        "selectAll" => Some(Err(
+            "selectAll — this editor keeps a single-annotation selection (click one on the page; delete/cut/replace act on it, clearAnnotations empties the document)".to_string(),
+        )),
         _ => None,
     }
 }
 
+/// Absolute navigation (the spec's goTo* commands). `index` is 0-based.
+fn go_to_page(ctx: &AppCtx, index: usize) -> Result<String, String> {
+    let count = ctx.doc.with_untracked(|d| d.pages.len());
+    if count == 0 {
+        return Err("goToFirstPage — the document has no pages".to_string());
+    }
+    if index >= count {
+        return Err(format!(
+            "goToFirstPage — page {} does not exist ({count} page(s) in the document)",
+            index + 1
+        ));
+    }
+    ctx.current_page.set(index);
+    Ok(format!("page {} of {count} is current", index + 1))
+}
+
+/// The zoom fit toggle: ON computes the zoom that fits the page (or its width) into the
+/// viewport and applies it; OFF returns to 100%. Real state, honestly reported.
+fn toggle_fit(ctx: &AppCtx, name: &str) -> Result<String, String> {
+    let fit = match name {
+        "toggleFitToPage" => Fit::Page,
+        _ => Fit::Width,
+    };
+    if ctx.fit.get_untracked() == Some(fit) {
+        ctx.fit.set(None);
+        ctx.zoom.set(100);
+        ctx.set_sizes();
+        ctx.sync_overlay();
+        return Ok(format!("{} off — zoom back to 100%", fit.label()));
+    }
+    let zoom = fit_zoom(ctx, fit)?;
+    ctx.fit.set(Some(fit));
+    ctx.zoom.set(zoom);
+    ctx.set_sizes();
+    ctx.sync_overlay();
+    let (vw, vh) = ctx.viewport.get_untracked();
+    Ok(format!(
+        "{} on — zoom {zoom}% (the page fits the {vw}×{vh} px viewport)",
+        fit.label()
+    ))
+}
+
+/// The zoom percent that fits the current page into the viewport (clamped to the zoom
+/// combo's 10–400 range). Host-testable: the viewport is app state, not the DOM's.
+fn fit_zoom(ctx: &AppCtx, fit: Fit) -> Result<u32, String> {
+    let index = ctx.current_page.get_untracked();
+    let (ptw, pth) = ctx
+        .doc
+        .with_untracked(|d| d.pages.get(index).map(|p| page_pt(p)))
+        .ok_or("fit — the document has no pages")?;
+    let (vw, vh) = ctx.viewport.get_untracked();
+    // The workspace padding (the .pages rail's 24px pad + shadow breathing room, twice).
+    const PAD: u32 = 64;
+    let avail_w = vw.saturating_sub(PAD).max(100) as f64;
+    let avail_h = vh.saturating_sub(160).max(100) as f64; // bar + search box + status bar
+    let scale = px_per_pt(100); // px per pt at 100%
+    let zoom_w = (avail_w / (ptw * scale) * 100.0).round() as u32;
+    let fit_zoom = match fit {
+        Fit::Width => zoom_w,
+        Fit::Page => zoom_w.min((avail_h / (pth * scale) * 100.0).round() as u32),
+    };
+    Ok(fit_zoom.clamp(10, 400))
+}
+
+/// Copy: the selected annotation goes to the clipboard (a real model read; nothing moves).
+fn clipboard_copy(ctx: &AppCtx) -> Result<String, String> {
+    let sel = ctx.selected.get_untracked();
+    let (page, idx) = sel.ok_or("copy — select an annotation first (click it on the page)")?;
+    let annot = ctx
+        .doc
+        .with_untracked(|d| {
+            d.pages
+                .get(page)
+                .and_then(|p| p.annotations.get(idx))
+                .cloned()
+        })
+        .ok_or("copy — the selected annotation is gone (the document changed)")?;
+    let name = annot.name.clone().unwrap_or_else(|| annot.subtype.clone());
+    *ctx.clipboard.lock().expect("clipboard lock") = Some(annot);
+    Ok(format!(
+        "copied \"{name}\" from page {} — paste re-places it on the current page",
+        page + 1
+    ))
+}
+
+/// Cut: copy + a REAL delete through the one mutation path (undoable like any mutation).
+fn clipboard_cut(ctx: &AppCtx) -> Result<String, String> {
+    let detail = clipboard_copy(ctx).map_err(|e| e.replace("copy —", "cut —"))?;
+    let deleted = delete_annotation(ctx).map_err(|e| e.replace("deleteAnnotation —", "cut —"))?;
+    Ok(format!("{detail}; {deleted}"))
+}
+
+/// Paste: the clipboard's annotation lands on the CURRENT page with a fresh name, through
+/// the one mutation path (so undo reaches it).
+fn clipboard_paste(ctx: &AppCtx) -> Result<String, String> {
+    let stored = ctx
+        .clipboard
+        .lock()
+        .expect("clipboard lock")
+        .clone()
+        .ok_or("paste — the clipboard is empty (copy or cut an annotation first)")?;
+    let page = ctx.current_page.get_untracked();
+    ctx.mutate(move |d| {
+        if d.pages.get(page).is_none() {
+            return Err("paste — the document has no such page".to_string());
+        }
+        // The name must be derived BEFORE the mutable page borrow (next_annot_name walks
+        // the whole document immutably).
+        let name = next_annot_name(d);
+        let p = d.pages.get_mut(page).expect("page checked above");
+        let (_, pth) = page_pt(p);
+        let pth = pth as f32;
+        let mut annot = stored.clone();
+        // Same footprint, nudged 12 pt down-right so pastes stack visibly; y clamped into
+        // the page.
+        annot.rect = [
+            annot.rect[0] + 12.0,
+            (annot.rect[1] - 12.0).max(0.0).min(pth - 30.0),
+            annot.rect[2] + 12.0,
+            (annot.rect[3] - 12.0).max(30.0).min(pth),
+        ];
+        annot.name = Some(name.clone());
+        p.annotations.push(annot);
+        ctx.selected.set(Some((page, p.annotations.len() - 1)));
+        Ok(format!(
+            "pasted \"{name}\" onto page {} — {} annotation(s) total",
+            page + 1,
+            d.pages.iter().map(|p| p.annotations.len()).sum::<usize>()
+        ))
+    })
+}
+
+// ── module: planes (the spec's Insert / Redact / Forms planes — honest refusals) ────────────
+
+/// The spec's Insert/Redact/Forms controls render (presence is the census's contract) but
+/// THIS engine cannot honestly execute them: page content is immutable (the raw bytes
+/// never change — annotations are the only editable layer), and there is no form-field
+/// model and no redaction model. Every command answers an honest refusal that NAMES the
+/// unwired plane — never silent, never a fake ok (the house rule: a silent stub that
+/// greens a census is a defect).
+pub const PLANES_OWNED: &[&str] = &[
+    "insertTable",
+    "insertImage",
+    "insertShape",
+    "insertText",
+    "insertEquation",
+    "insertChart",
+    "insertSmartArt",
+    "insertTextArt",
+    "insertSymbol",
+    "insertHyperlink",
+    "addFormField",
+    "markRedaction",
+    "redactPages",
+    "applyRedactions",
+    "findRedact",
+];
+
+const INSERT_PLANE: &str = "no insert plane — page content is immutable in this editor (annotations are the only editable layer; the raw bytes never change)";
+const FORM_PLANE: &str = "no form-field plane — the engine parses no AcroForm widgets and the annotation layer carries no field model";
+const REDACT_PLANE: &str = "no redaction plane — marking and applying redaction burn content into the page stream, and page content is immutable here";
+
+fn planes_exec(cmd: &Command, _ctx: &AppCtx) -> Option<Result<String, String>> {
+    let name = cmd.name.as_str();
+    let reason = match name {
+        "insertTable" | "insertImage" | "insertShape" | "insertText" | "insertEquation"
+        | "insertChart" | "insertSmartArt" | "insertTextArt" | "insertSymbol"
+        | "insertHyperlink" => INSERT_PLANE,
+        "addFormField" => FORM_PLANE,
+        "markRedaction" | "redactPages" | "applyRedactions" | "findRedact" => REDACT_PLANE,
+        _ => return None,
+    };
+    Some(Err(format!("{name} — {reason}")))
+}
+
+// ── module: view ────────────────────────────────────────────────────────────────────────────
+
+/// The View tab: the spec's show/hide + theme + code-editor commands, plus the zoom-step /
+/// thumbnails survivors (extraLive, named in the gate).
+pub const VIEW_OWNED: &[&str] = &[
+    "zoomIn",
+    "zoomOut",
+    "toggleThumbnails",
+    "toggleTheme",
+    "toggleCompactToolbar",
+    "toggleStatusbar",
+    "toggleLeftPanel",
+    "toggleRightPanel",
+    "toggleWordWrap",
+    "toggleMinimap",
+];
+
+fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        "zoomIn" | "zoomOut" => Some(zoom_step(ctx, cmd.name.as_str() == "zoomIn")),
+        "toggleThumbnails" => Some(toggle_thumbs(ctx, "thumbnails")),
+        // The thumbnails rail doubles as the minimap — the React app maps toggleMinimap to
+        // the same left panel (pdf-commands.ts: toggleMinimap → toggleLeftPanel).
+        "toggleMinimap" => Some(toggle_thumbs(ctx, "minimap (the thumbnails rail — the React mapping)")),
+        "toggleTheme" => {
+            let dark = !ctx.dark.get_untracked();
+            ctx.dark.set(dark);
+            Some(Ok(if dark {
+                "interface theme — dark (data-theme=dark on <html>)".to_string()
+            } else {
+                "interface theme — light".to_string()
+            }))
+        }
+        "toggleCompactToolbar" => {
+            let on = !ctx.toolbar.get_untracked();
+            ctx.toolbar.set(on);
+            Some(Ok(if on {
+                "toolbar shown — the command bar is back".to_string()
+            } else {
+                "toolbar hidden — click View > Always show toolbar again to bring it back".to_string()
+            }))
+        }
+        "toggleStatusbar" => {
+            let on = !ctx.statusbar.get_untracked();
+            ctx.statusbar.set(on);
+            Some(Ok(if on {
+                "status bar shown".to_string()
+            } else {
+                "status bar hidden — commands still report; the sentence is just not visible".to_string()
+            }))
+        }
+        // The thumbnails rail IS the left panel (the React store's toggleLeftPanel maps it
+        // to "thumbnails").
+        "toggleLeftPanel" => Some(toggle_thumbs(ctx, "left panel (the thumbnails rail)")),
+        "toggleRightPanel" => Some(Err(
+            "toggleRightPanel — no right-panel plane in this port (the React app's annotation properties panel; edit the selection through the search lane and the tools)".to_string(),
+        )),
+        "toggleWordWrap" => Some(Err(
+            "toggleWordWrap — no code-editor plane (the pdf port has no Monaco host; the text layer is read-only)".to_string(),
+        )),
+        _ => None,
+    }
+}
+
+/// The thumbnails rail toggle, shared by the three commands that drive it (the direct
+/// survivor, the minimap mapping, and the left panel).
+fn toggle_thumbs(ctx: &AppCtx, what: &str) -> Result<String, String> {
+    let on = !ctx.thumbs.get_untracked();
+    ctx.thumbs.set(on);
+    Ok(if on {
+        format!("{what} shown — click one to make its page current")
+    } else {
+        format!("{what} hidden")
+    })
+}
+
 fn zoom_to(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> {
-    let v = value.ok_or("zoom — no value given (the combo dispatches zoom value=…)")?;
+    let v = value.ok_or("setZoom — no value given (the zoom combo dispatches setZoom value=…)")?;
     let pct: u32 = v
         .trim()
         .trim_end_matches('%')
         .parse()
-        .map_err(|_| format!("zoom — \"{v}\" is not a percent"))?;
+        .map_err(|_| format!("setZoom — \"{v}\" is not a percent"))?;
     if !(10..=400).contains(&pct) {
-        return Err(format!("zoom — {pct}% is out of range (10–400)"));
+        return Err(format!("setZoom — {pct}% is out of range (10–400)"));
     }
     ctx.zoom.set(pct);
+    ctx.fit.set(None);
     ctx.set_sizes();
     ctx.sync_overlay();
     Ok(format!("zoom {pct}%"))
@@ -879,7 +1254,7 @@ fn step_page(ctx: &AppCtx, forward: bool) -> Result<String, String> {
     if count == 0 {
         return Err(format!(
             "{} — the document has no pages",
-            if forward { "nextPage" } else { "prevPage" }
+            if forward { "goToNextPage" } else { "goToPrevPage" }
         ));
     }
     let (next, at_edge) = if forward {
@@ -890,7 +1265,7 @@ fn step_page(ctx: &AppCtx, forward: bool) -> Result<String, String> {
     if at_edge {
         return Err(format!(
             "{} — page {} is already the {} ({count} page(s) in the document)",
-            if forward { "nextPage" } else { "prevPage" },
+            if forward { "goToNextPage" } else { "goToPrevPage" },
             cur + 1,
             if forward { "last" } else { "first" }
         ));
@@ -943,23 +1318,126 @@ fn redo(ctx: &AppCtx) -> Result<String, String> {
 
 // ── the bus + the bar ───────────────────────────────────────────────────────────────────────
 
-/// The four modules: file / annotate / view / edit. Ownership is disjoint by construction
-/// (asserted by the audit test).
+/// The modules: file / annotate (the Comment tab) / home / view / edit. Ownership is
+/// disjoint by construction (asserted by the audit test).
 pub fn build_bus() -> Result<CommandBus<AppCtx>, String> {
     CommandBus::from_modules(vec![
         OpModule::new("file", FILE_OWNED, file_exec),
         OpModule::new("annotate", ANNOTATE_OWNED, annotate_exec),
+        OpModule::new("home", HOME_OWNED, home_exec),
+        OpModule::new("planes", PLANES_OWNED, planes_exec),
         OpModule::new("view", VIEW_OWNED, view_exec),
         OpModule::new("edit", EDIT_OWNED, edit_exec),
     ])
 }
 
+/// One row of the app's OWN ribbon spec — the transcription of the pinned
+/// `packages/editor-common/src/ribbon/specs/pdf-ribbon.ts` (sha256
+/// f698aaad7eec50e77c85cd8b764de2c822cd055a51bb4ce2bfcb51cc8a4e2ff3) the bar renders.
+/// Six scored tabs (the WOPI-gated cloud tab stays out by the artifact's declared
+/// divergence), 57 controls. The app is implemented TO this table — never the reverse.
+pub struct BarSpecRow {
+    pub tab: &'static str,
+    pub group: &'static str,
+    pub id: &'static str,
+    pub command: &'static str,
+}
+
+/// The 57 spec controls at their spec tab/group/id/command (pdf-ribbon.ts, in spec order).
+pub const BAR_SPEC: &[BarSpecRow] = &[
+    // ── home (16) ──
+    BarSpecRow { tab: "home", group: "navigation", id: "first-page", command: "goToFirstPage" },
+    BarSpecRow { tab: "home", group: "navigation", id: "prev-page", command: "goToPrevPage" },
+    BarSpecRow { tab: "home", group: "navigation", id: "next-page", command: "goToNextPage" },
+    BarSpecRow { tab: "home", group: "navigation", id: "last-page", command: "goToLastPage" },
+    BarSpecRow { tab: "home", group: "zoom", id: "zoom-level", command: "setZoom" },
+    BarSpecRow { tab: "home", group: "zoom", id: "fit-page", command: "toggleFitToPage" },
+    BarSpecRow { tab: "home", group: "zoom", id: "fit-width", command: "toggleFitToWidth" },
+    BarSpecRow { tab: "home", group: "edit-mode", id: "toggle-edit-mode", command: "toggleEditMode" },
+    BarSpecRow { tab: "home", group: "tools", id: "select-tool", command: "toggleSelect" },
+    BarSpecRow { tab: "home", group: "tools", id: "hand-tool", command: "toggleHand" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "cut", command: "cut" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "copy", command: "copy" },
+    BarSpecRow { tab: "home", group: "clipboard", id: "paste", command: "paste" },
+    BarSpecRow { tab: "home", group: "editing", id: "find", command: "find" },
+    BarSpecRow { tab: "home", group: "editing", id: "replace", command: "replace" },
+    BarSpecRow { tab: "home", group: "editing", id: "select-all", command: "selectAll" },
+    // ── comment (6) ──
+    BarSpecRow { tab: "comment", group: "annotations", id: "text-comment", command: "annotationTextComment" },
+    BarSpecRow { tab: "comment", group: "annotations", id: "stamp", command: "annotationStamp" },
+    BarSpecRow { tab: "comment", group: "annotations", id: "shape-comment", command: "annotationShapeComment" },
+    BarSpecRow { tab: "comment", group: "markup", id: "highlight", command: "annotationHighlight" },
+    BarSpecRow { tab: "comment", group: "text-markup", id: "strikeout", command: "annotationStrikeout" },
+    BarSpecRow { tab: "comment", group: "text-markup", id: "underline-annotation", command: "annotationUnderline" },
+    // ── insert (10; the spec gates the tab on ctx.isEditMode) ──
+    BarSpecRow { tab: "insert", group: "insert-objects", id: "insert-table", command: "insertTable" },
+    BarSpecRow { tab: "insert", group: "insert-objects", id: "insert-image", command: "insertImage" },
+    BarSpecRow { tab: "insert", group: "insert-objects", id: "insert-shape", command: "insertShape" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-text", command: "insertText" },
+    BarSpecRow { tab: "insert", group: "insert-text", id: "insert-equation", command: "insertEquation" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-chart", command: "insertChart" },
+    BarSpecRow { tab: "insert", group: "insert-illustrations", id: "insert-smartart", command: "insertSmartArt" },
+    BarSpecRow { tab: "insert", group: "insert-special", id: "insert-textart", command: "insertTextArt" },
+    BarSpecRow { tab: "insert", group: "insert-special", id: "insert-symbol", command: "insertSymbol" },
+    BarSpecRow { tab: "insert", group: "insert-special", id: "insert-hyperlink", command: "insertHyperlink" },
+    // ── redact (4; edit-mode gated) ──
+    BarSpecRow { tab: "redact", group: "redact-mark", id: "mark-redaction", command: "markRedaction" },
+    BarSpecRow { tab: "redact", group: "redact-pages", id: "redact-pages-btn", command: "redactPages" },
+    BarSpecRow { tab: "redact", group: "redact-apply", id: "apply-redactions", command: "applyRedactions" },
+    BarSpecRow { tab: "redact", group: "redact-search", id: "find-redact", command: "findRedact" },
+    // ── forms (11; edit-mode gated) — one dispatch, eleven spec controls ──
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-text", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-combobox", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-dropdown", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-checkbox", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-radio", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-picture", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-email", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-phone", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-datetime", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-zipcode", command: "addFormField" },
+    BarSpecRow { tab: "forms", group: "form-fields", id: "form-credit", command: "addFormField" },
+    // ── view (10) ──
+    BarSpecRow { tab: "view", group: "view-zoom", id: "view-zoom-level", command: "setZoom" },
+    BarSpecRow { tab: "view", group: "view-zoom", id: "view-fit-page", command: "toggleFitToPage" },
+    BarSpecRow { tab: "view", group: "view-zoom", id: "view-fit-width", command: "toggleFitToWidth" },
+    BarSpecRow { tab: "view", group: "view-theme", id: "interface-theme", command: "toggleTheme" },
+    BarSpecRow { tab: "view", group: "view-show-hide", id: "show-toolbar", command: "toggleCompactToolbar" },
+    BarSpecRow { tab: "view", group: "view-show-hide", id: "show-statusbar", command: "toggleStatusbar" },
+    BarSpecRow { tab: "view", group: "view-show-hide", id: "show-left-panel", command: "toggleLeftPanel" },
+    BarSpecRow { tab: "view", group: "view-show-hide", id: "show-right-panel", command: "toggleRightPanel" },
+    BarSpecRow { tab: "view", group: "view-code", id: "toggle-word-wrap", command: "toggleWordWrap" },
+    BarSpecRow { tab: "view", group: "view-code", id: "toggle-minimap", command: "toggleMinimap" },
+];
+
+/// The DOM id a spec control renders at (the probes' contract: `cmd-<spec-id>`; the census
+/// pairs spec ids against the live bar by suffix).
+pub fn bar_control_id(spec_id: &str) -> String {
+    format!("cmd-{spec_id}")
+}
+
+/// The tabs the spec itself gates on `ctx.isEditMode` (pdf-ribbon.ts visible: on the
+/// insert/redact/forms tabs) — hidden until [`AppCtx::edit_mode`] is on.
+pub const EDIT_GATED_TABS: &[&str] = &["insert", "redact", "forms"];
+
+/// The bar at the given edit-mode state: OFF shows the base tabs (the annotation and view
+/// planes), ON adds the spec's Insert/Redact/Forms tabs.
+pub fn bar_tabs_visible(edit_mode: bool) -> Vec<BarTab> {
+    bar_tabs()
+        .into_iter()
+        .filter(|t| edit_mode || !EDIT_GATED_TABS.contains(&t.id))
+        .collect()
+}
+
 /// The command bar spec — plain data, `&'static str` all the way down. The ids are the
-/// probes' contract (`#cmd-…`); the commands are the bus's owners. Modeled on the React
-/// pdf editor's toolbar: the annotation tool checkboxes, the zoom combo, page stepping and
-/// the undo/redo pair.
+/// probes' contract (`cmd-<spec-id>`); the commands are the bus's owners. The six scored
+/// tabs render the app's OWN pinned ribbon spec ([`BAR_SPEC`], 57 controls at their spec
+/// tab/group/id/command); the File/Edit tabs carry the declared-divergence survivors (live
+/// commands with no spec row — the spec defers file operations to the WOPI-gated cloud tab
+/// and has no undo/selection rows; named in the gate's divergence list, never deleted).
 pub fn bar_tabs() -> Vec<BarTab> {
     vec![
+        // ── survivor tab: the file verbs (declared divergence — see FILE_OWNED) ──
         BarTab {
             id: "file",
             label: "File",
@@ -975,16 +1453,142 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-export-png", "Export PNG", "exportPng"),
             ],
         },
+        // ── home: navigation / zoom / edit-mode / tools / clipboard / editing ──
         BarTab {
-            id: "annotate",
-            label: "Annotate",
+            id: "home",
+            label: "Home",
             controls: vec![
-                BarControl::checkbox("cmd-toggle-highlight", "Highlight", "toggleHighlight"),
-                BarControl::checkbox("cmd-toggle-strikeout", "Strikeout", "toggleStrikeout"),
-                BarControl::checkbox("cmd-toggle-underline", "Underline", "toggleUnderline"),
-                BarControl::checkbox("cmd-toggle-textnote", "Text note", "toggleTextNote"),
-                BarControl::checkbox("cmd-toggle-stamp", "Stamp", "toggleStamp"),
+                BarControl::button("cmd-first-page", "First", "goToFirstPage"),
+                BarControl::button("cmd-prev-page", "Previous", "goToPrevPage"),
+                BarControl::button("cmd-next-page", "Next", "goToNextPage"),
+                BarControl::button("cmd-last-page", "Last", "goToLastPage"),
+                BarControl::separator(),
+                BarControl::select("cmd-zoom-level", "Zoom", "setZoom", ZOOM_OPTIONS),
+                BarControl::checkbox("cmd-fit-page", "Fit to Page", "toggleFitToPage"),
+                BarControl::checkbox("cmd-fit-width", "Fit to Width", "toggleFitToWidth"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-toggle-edit-mode", "Edit Mode", "toggleEditMode"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-select-tool", "Select", "toggleSelect"),
+                BarControl::checkbox("cmd-hand-tool", "Hand", "toggleHand"),
+                BarControl::separator(),
+                BarControl::button("cmd-cut", "Cut", "cut"),
+                BarControl::button("cmd-copy", "Copy", "copy"),
+                BarControl::button("cmd-paste", "Paste", "paste"),
+                BarControl::separator(),
+                BarControl::button("cmd-find", "Find", "find"),
+                BarControl::button("cmd-replace", "Replace", "replace"),
+                BarControl::button("cmd-select-all", "Select All", "selectAll"),
+            ],
+        },
+        // ── comment: the annotation tools at their SPEC tab (the census's 6 placement
+        //    findings fixed: they used to live on the app's own Annotate tab) ──
+        BarTab {
+            id: "comment",
+            label: "Comment",
+            controls: vec![
+                BarControl::checkbox("cmd-text-comment", "Text Comment", "annotationTextComment"),
+                BarControl::checkbox("cmd-stamp", "Stamp", "annotationStamp"),
+                BarControl::checkbox("cmd-shape-comment", "Shape Comment", "annotationShapeComment"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-highlight", "Highlight", "annotationHighlight"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-strikeout", "Strikeout", "annotationStrikeout"),
+                BarControl::checkbox("cmd-underline-annotation", "Underline", "annotationUnderline"),
+                BarControl::separator(),
+                // Survivor: the boxed FreeText tool has no spec row (the spec's Text
+                // Comment covers the note plane); kept, named in the gate.
                 BarControl::checkbox("cmd-toggle-freetext", "Free text", "toggleFreeText"),
+            ],
+        },
+        // ── insert (edit-mode gated): honest refusals — page content is immutable ──
+        BarTab {
+            id: "insert",
+            label: "Insert",
+            controls: vec![
+                BarControl::button("cmd-insert-table", "Table", "insertTable"),
+                BarControl::button("cmd-insert-image", "Image", "insertImage"),
+                BarControl::button("cmd-insert-shape", "Shape", "insertShape"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-text", "Text", "insertText"),
+                BarControl::button("cmd-insert-equation", "Equation", "insertEquation"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-chart", "Chart", "insertChart"),
+                BarControl::button("cmd-insert-smartart", "SmartArt", "insertSmartArt"),
+                BarControl::separator(),
+                BarControl::button("cmd-insert-textart", "TextArt", "insertTextArt"),
+                BarControl::button("cmd-insert-symbol", "Symbol", "insertSymbol"),
+                BarControl::button("cmd-insert-hyperlink", "Hyperlink", "insertHyperlink"),
+            ],
+        },
+        // ── redact (edit-mode gated): honest refusals — no redaction plane ──
+        BarTab {
+            id: "redact",
+            label: "Redact",
+            controls: vec![
+                BarControl::button("cmd-mark-redaction", "Mark for Redaction", "markRedaction"),
+                BarControl::separator(),
+                BarControl::button("cmd-redact-pages-btn", "Redact Pages", "redactPages"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-apply-redactions", "Apply Redactions", "applyRedactions"),
+                BarControl::separator(),
+                BarControl::button("cmd-find-redact", "Find to Redact", "findRedact"),
+            ],
+        },
+        // ── forms (edit-mode gated): one dispatch (addFormField), eleven spec controls ──
+        BarTab {
+            id: "forms",
+            label: "Forms",
+            controls: vec![
+                BarControl::button("cmd-form-text", "Text Field", "addFormField"),
+                BarControl::button("cmd-form-combobox", "Combo", "addFormField"),
+                BarControl::button("cmd-form-dropdown", "Dropdown", "addFormField"),
+                BarControl::button("cmd-form-checkbox", "Checkbox", "addFormField"),
+                BarControl::button("cmd-form-radio", "Radio", "addFormField"),
+                BarControl::button("cmd-form-picture", "Image", "addFormField"),
+                BarControl::button("cmd-form-email", "Email", "addFormField"),
+                BarControl::button("cmd-form-phone", "Phone", "addFormField"),
+                BarControl::button("cmd-form-datetime", "DateTime", "addFormField"),
+                BarControl::button("cmd-form-zipcode", "ZipCode", "addFormField"),
+                BarControl::button("cmd-form-credit", "Credit Card", "addFormField"),
+            ],
+        },
+        // ── view: the spec's zoom/theme/show-hide/code groups + the zoom-step/thumbnails
+        //    survivors ──
+        BarTab {
+            id: "view",
+            label: "View",
+            controls: vec![
+                BarControl::select("cmd-view-zoom-level", "Zoom", "setZoom", ZOOM_OPTIONS),
+                BarControl::checkbox("cmd-view-fit-page", "Fit to Page", "toggleFitToPage"),
+                BarControl::checkbox("cmd-view-fit-width", "Fit to Width", "toggleFitToWidth"),
+                BarControl::separator(),
+                BarControl::button("cmd-interface-theme", "Interface Theme", "toggleTheme"),
+                BarControl::separator(),
+                BarControl::checkbox("cmd-show-toolbar", "Always show toolbar", "toggleCompactToolbar"),
+                BarControl::checkbox("cmd-show-statusbar", "Status Bar", "toggleStatusbar"),
+                BarControl::checkbox("cmd-show-left-panel", "Left Panel", "toggleLeftPanel"),
+                BarControl::checkbox("cmd-show-right-panel", "Right Panel", "toggleRightPanel"),
+                BarControl::separator(),
+                BarControl::button("cmd-toggle-word-wrap", "Toggle Word Wrap", "toggleWordWrap"),
+                BarControl::button("cmd-toggle-minimap", "Toggle Minimap", "toggleMinimap"),
+                BarControl::separator(),
+                BarControl::button("cmd-zoom-in", "Zoom in", "zoomIn"),
+                BarControl::button("cmd-zoom-out", "Zoom out", "zoomOut"),
+                BarControl::checkbox(
+                    "cmd-toggle-thumbnails",
+                    "Toggle Thumbnails",
+                    "toggleThumbnails",
+                ),
+            ],
+        },
+        // ── survivor tab: undo/redo + the selection verbs (no spec rows — named) ──
+        BarTab {
+            id: "edit",
+            label: "Edit",
+            controls: vec![
+                BarControl::button("cmd-undo", "Undo", "undo"),
+                BarControl::button("cmd-redo", "Redo", "redo"),
                 BarControl::separator(),
                 BarControl::button(
                     "cmd-delete-annotation",
@@ -998,34 +1602,12 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 ),
             ],
         },
-        BarTab {
-            id: "view",
-            label: "View",
-            controls: vec![
-                BarControl::select("cmd-zoom", "Zoom", "zoom", ZOOM_OPTIONS),
-                BarControl::button("cmd-zoom-in", "Zoom in", "zoomIn"),
-                BarControl::button("cmd-zoom-out", "Zoom out", "zoomOut"),
-                BarControl::separator(),
-                BarControl::button("cmd-prev-page", "Previous page", "prevPage"),
-                BarControl::button("cmd-next-page", "Next page", "nextPage"),
-                BarControl::separator(),
-                BarControl::checkbox(
-                    "cmd-toggle-thumbnails",
-                    "Toggle Thumbnails",
-                    "toggleThumbnails",
-                ),
-            ],
-        },
-        BarTab {
-            id: "edit",
-            label: "Edit",
-            controls: vec![
-                BarControl::button("cmd-undo", "Undo", "undo"),
-                BarControl::button("cmd-redo", "Redo", "redo"),
-            ],
-        },
     ]
 }
+
+/// The OLD bar (kept as a compile-checked count of what the bar shipped before the spec
+/// landing): 20 commands. The spec bar ships 56 unique commands.
+pub const BAR_COMMANDS_BEFORE_SPEC: usize = 20;
 
 // ── the annotation-conversion round-trip (host-tested JSON half) ─────────────────────────────
 
@@ -1132,6 +1714,16 @@ mod tests {
         }
     }
 
+    fn refused_arg(cmd: &str, key: &str, value: &str, ctx: &AppCtx) -> String {
+        let bus = build_bus().expect("bus builds");
+        let c = Command::new(cmd).arg(key, value);
+        match bus.exec(&c, ctx) {
+            Some(Err(reason)) => reason,
+            Some(Ok(_)) => panic!("{cmd} must refuse, not fake success"),
+            None => panic!("{cmd} not owned by any module"),
+        }
+    }
+
     fn annots(ctx: &AppCtx) -> usize {
         ctx.annot_count()
     }
@@ -1149,7 +1741,7 @@ mod tests {
             audit.unowned_dispatched,
             audit.owned_undispatched
         );
-        assert_eq!(dispatched.len(), 20, "the bar ships 20 commands");
+        assert_eq!(dispatched.len(), 56, "the bar ships 56 unique commands");
     }
 
     #[test]
@@ -1233,12 +1825,28 @@ mod tests {
     #[test]
     fn tool_toggles_flip_and_are_reported_honestly() {
         let ctx = ctx();
-        let d = ok("toggleHighlight", &ctx);
+        let d = ok("annotationHighlight", &ctx);
         assert!(d.contains("highlight tool active"), "{d}");
         assert_eq!(ctx.tool.get_untracked(), Some(Tool::Highlight));
-        let d = ok("toggleHighlight", &ctx);
+        let d = ok("annotationHighlight", &ctx);
         assert!(d.contains("tool off"), "{d}");
         assert_eq!(ctx.tool.get_untracked(), None);
+    }
+
+    #[test]
+    fn the_shape_comment_tool_places_a_real_square_annotation() {
+        let ctx = ctx();
+        ctx.open_bytes(FIXTURE).expect("opens");
+        let d = ok("annotationShapeComment", &ctx);
+        assert!(d.contains("shape tool active"), "{d}");
+        place_annotation(&ctx, 0, 80.0, 600.0, Tool::ShapeComment).expect("places");
+        let a = ctx.doc.with_untracked(|d| d.pages[0].annotations[1].clone());
+        assert_eq!(a.subtype, "Square", "the shape comment's /Subtype");
+        assert_eq!(
+            a.contents.as_deref(),
+            Some(""),
+            "the shape comment's note is editable through the replace lane"
+        );
     }
 
     #[test]
@@ -1376,28 +1984,28 @@ mod tests {
         ctx.open_bytes(FIXTURE).expect("opens");
         let before = ctx.pages.sizes.get_untracked();
         assert_eq!(before[0], (816, 1056), "612×792 pt at 4/3 px/pt");
-        let d = ok_arg("zoom", "value", "150", &ctx);
+        let d = ok_arg("setZoom", "value", "150", &ctx);
         assert!(d.contains("zoom 150%"), "{d}");
         let after = ctx.pages.sizes.get_untracked();
         assert_eq!(after[0], (1224, 1584), "612×792 pt at 150% — 6 px/pt");
-        ok_arg("zoom", "value", "200", &ctx);
+        ok_arg("setZoom", "value", "200", &ctx);
         assert!(refused("zoomIn", &ctx).contains("maximum"), "200 is the top option");
     }
 
     #[test]
     fn zoom_select_honest_edges() {
         let ctx = ctx();
-        ok_arg("zoom", "value", "200", &ctx);
+        ok_arg("setZoom", "value", "200", &ctx);
         assert!(refused("zoomIn", &ctx).contains("maximum"), "200 is the top option");
-        ok_arg("zoom", "value", "50", &ctx);
+        ok_arg("setZoom", "value", "50", &ctx);
         assert!(refused("zoomOut", &ctx).contains("minimum"), "50 is the bottom option");
-        assert!(refused("zoom", &ctx).contains("no value"));
+        assert!(refused("setZoom", &ctx).contains("no value"));
         // A non-numeric value is refused, not coerced.
         let bus = build_bus().expect("bus builds");
-        let bad = bus.exec(&Command::new("zoom").arg("value", "abc"), &ctx);
+        let bad = bus.exec(&Command::new("setZoom").arg("value", "abc"), &ctx);
         match bad {
             Some(Err(e)) => assert!(e.contains("not a percent"), "{e}"),
-            other => panic!("zoom abc must refuse, got {other:?}"),
+            other => panic!("setZoom abc must refuse, got {other:?}"),
         }
     }
 
@@ -1405,22 +2013,290 @@ mod tests {
     fn page_stepping_reports_the_current_page_honestly() {
         let ctx = ctx();
         ctx.open_bytes(FIXTURE).expect("opens");
-        assert!(refused("prevPage", &ctx).contains("already the first"));
-        let d = ok("nextPage", &ctx);
+        assert!(refused("goToPrevPage", &ctx).contains("already the first"));
+        let d = ok("goToNextPage", &ctx);
         assert!(d.contains("page 2 of 2 is current"), "{d}");
         assert_eq!(ctx.current_page.get_untracked(), 1);
-        assert!(refused("nextPage", &ctx).contains("already the last"));
-        ok("prevPage", &ctx);
+        assert!(refused("goToNextPage", &ctx).contains("already the last"));
+        ok("goToPrevPage", &ctx);
         assert_eq!(ctx.current_page.get_untracked(), 0);
+    }
+
+    #[test]
+    fn the_spec_navigation_jumps_first_and_last() {
+        let ctx = ctx();
+        ctx.open_bytes(FIXTURE).expect("opens");
+        let d = ok("goToLastPage", &ctx);
+        assert!(d.contains("page 2 of 2 is current"), "{d}");
+        assert_eq!(ctx.current_page.get_untracked(), 1);
+        let d = ok("goToFirstPage", &ctx);
+        assert!(d.contains("page 1 of 2 is current"), "{d}");
+        assert_eq!(ctx.current_page.get_untracked(), 0);
+    }
+
+    #[test]
+    fn the_zoom_fits_compute_from_the_viewport_and_toggle_off() {
+        let ctx = ctx();
+        ctx.open_bytes(FIXTURE).expect("opens");
+        // Default viewport 1024×768: width fit = (1024−64) / (612 pt × 4/3 px/pt) ≈ 118%,
+        // page fit additionally bounded by height → 58%.
+        let d = ok("toggleFitToWidth", &ctx);
+        assert!(d.contains("fit to width on — zoom 118%"), "{d}");
+        assert_eq!(ctx.zoom.get_untracked(), 118);
+        assert_eq!(ctx.fit.get_untracked(), Some(Fit::Width));
+        let d = ok("toggleFitToWidth", &ctx);
+        assert!(d.contains("fit to width off — zoom back to 100%"), "{d}");
+        assert_eq!(ctx.zoom.get_untracked(), 100);
+        let d = ok("toggleFitToPage", &ctx);
+        assert!(d.contains("fit to page on — zoom 58%"), "{d}");
+        assert_eq!(ctx.pages.sizes.get_untracked()[0], (816 * 58 / 100, 1056 * 58 / 100));
+        // A manual setZoom clears the active fit (the combo wins).
+        ok_arg("setZoom", "value", "150", &ctx);
+        assert_eq!(ctx.fit.get_untracked(), None);
+    }
+
+    #[test]
+    fn edit_mode_switch_gates_the_spec_tabs() {
+        let ctx = ctx();
+        assert!(!ctx.edit_mode.get_untracked());
+        let base = bar_tabs_visible(false);
+        assert!(
+            !base.iter().any(|t| EDIT_GATED_TABS.contains(&t.id)),
+            "edit mode off: no gated tabs"
+        );
+        assert_eq!(base.len(), 5, "file + home + comment + view + edit");
+        let d = ok("toggleEditMode", &ctx);
+        assert!(d.contains("edit mode on"), "{d}");
+        let full = bar_tabs_visible(true);
+        assert_eq!(full.len(), 8, "the three gated tabs join");
+        for gated in EDIT_GATED_TABS {
+            assert!(full.iter().any(|t| t.id == *gated), "{gated} is in the full bar");
+        }
+        let d = ok("toggleEditMode", &ctx);
+        assert!(d.contains("edit mode off"), "{d}");
+    }
+
+    #[test]
+    fn the_select_tool_is_real_and_the_hand_tool_names_its_missing_plane() {
+        let ctx = ctx();
+        ok("annotationStamp", &ctx);
+        assert_eq!(ctx.tool.get_untracked(), Some(Tool::Stamp));
+        let d = ok("toggleSelect", &ctx);
+        assert!(d.contains("select tool active"), "{d}");
+        assert!(d.contains("the stamp tool is off"), "{d}");
+        assert_eq!(ctx.tool.get_untracked(), None);
+        let err = refused("toggleHand", &ctx);
+        assert!(err.contains("no pan plane"), "{err}");
+    }
+
+    #[test]
+    fn the_annotation_clipboard_copies_cuts_and_pastes_through_the_model() {
+        let ctx = ctx();
+        ctx.open_bytes(FIXTURE).expect("opens");
+        assert!(refused("copy", &ctx).contains("select an annotation first"));
+        assert!(refused("paste", &ctx).contains("clipboard is empty"));
+        ctx.selected.set(Some((0, 0)));
+        let d = ok("copy", &ctx);
+        assert!(d.contains("copied"), "{d}");
+        assert_eq!(annots(&ctx), 1, "copy moves nothing");
+        ok("goToLastPage", &ctx);
+        let d = ok("paste", &ctx);
+        assert!(d.contains("pasted") && d.contains("page 2"), "{d}");
+        assert_eq!(annots(&ctx), 2, "the paste landed a real annotation");
+        let d = ok("undo", &ctx);
+        assert!(d.contains("1 annotation(s) now"), "{d}");
+        // Cut removes the selected annotation AND arms the clipboard.
+        ctx.selected.set(Some((0, 0)));
+        ok("goToFirstPage", &ctx);
+        let d = ok("cut", &ctx);
+        assert!(d.contains("deleted"), "{d}");
+        assert_eq!(annots(&ctx), 0);
+        let d = ok("paste", &ctx);
+        assert!(d.contains("page 1"), "{d}");
+        assert_eq!(annots(&ctx), 1);
+    }
+
+    #[test]
+    fn the_editing_lane_drives_the_same_search_and_replace() {
+        let ctx = ctx();
+        ctx.open_bytes(FIXTURE).expect("opens");
+        let d = ok_arg("find", "term", "searchable", &ctx);
+        assert!(d.contains("2 matches in total"), "{d}");
+        assert_eq!(ctx.query.get_untracked(), "searchable");
+        assert!(refused("find", &ctx).contains("type something"));
+        assert!(refused_arg("replace", "value", "x", &ctx).contains("select an annotation first"));
+        ctx.selected.set(Some((0, 0)));
+        let d = ok_arg("replace", "value", "replaced", &ctx);
+        assert!(d.contains("now reads \"replaced\""), "{d}");
+    }
+
+    #[test]
+    fn select_all_names_its_single_selection_model() {
+        let ctx = ctx();
+        let err = refused("selectAll", &ctx);
+        assert!(err.contains("single-annotation selection"), "{err}");
+    }
+
+    #[test]
+    fn every_unwired_plane_refuses_and_names_itself() {
+        let ctx = ctx();
+        for &name in PLANES_OWNED {
+            let err = refused(name, &ctx);
+            let named = match name {
+                "addFormField" => err.contains("no form-field plane"),
+                "markRedaction" | "redactPages" | "applyRedactions" | "findRedact" => {
+                    err.contains("no redaction plane")
+                }
+                _ => err.contains("no insert plane"),
+            };
+            assert!(named, "{name} must NAME its unwired plane: {err}");
+        }
+    }
+
+    #[test]
+    fn the_view_chrome_toggles_are_real_and_the_missing_planes_refuse() {
+        let ctx = ctx();
+        assert!(!ctx.dark.get_untracked());
+        assert!(ok("toggleTheme", &ctx).contains("dark"));
+        assert!(ctx.dark.get_untracked());
+        assert!(ok("toggleTheme", &ctx).contains("light"));
+        assert!(ctx.toolbar.get_untracked());
+        assert!(ok("toggleCompactToolbar", &ctx).contains("toolbar hidden"));
+        assert!(!ctx.toolbar.get_untracked());
+        ok("toggleCompactToolbar", &ctx);
+        assert!(ok("toggleStatusbar", &ctx).contains("status bar hidden"));
+        assert!(!ctx.statusbar.get_untracked());
+        ok("toggleStatusbar", &ctx);
+        assert!(!ctx.thumbs.get_untracked());
+        assert!(ok("toggleLeftPanel", &ctx).contains("left panel"), "the rail IS the left panel");
+        assert!(ctx.thumbs.get_untracked());
+        ok("toggleMinimap", &ctx);
+        assert!(!ctx.thumbs.get_untracked(), "the minimap maps onto the same rail (the React mapping)");
+        ok("toggleThumbnails", &ctx);
+        let err = refused("toggleRightPanel", &ctx);
+        assert!(err.contains("no right-panel plane"), "{err}");
+        let err = refused("toggleWordWrap", &ctx);
+        assert!(err.contains("no code-editor plane"), "{err}");
+    }
+
+    #[test]
+    fn the_bar_renders_the_pinned_57_control_spec_exactly() {
+        // The transcription of the sha256-pinned spec (packages/editor-common/src/ribbon/
+        // specs/pdf-ribbon.ts): 57 controls, six scored tabs, each at its spec
+        // tab/group/id/command. The app implements TO the spec — this test pins it.
+        assert_eq!(BAR_SPEC.len(), 57, "16 home + 6 comment + 10 insert + 4 redact + 11 forms + 10 view");
+        let ids: Vec<_> = BAR_SPEC.iter().map(|r| r.id).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(ids.len(), sorted.len(), "spec ids are distinct");
+
+        let tabs = bar_tabs();
+        let mut survivors: Vec<String> = vec![];
+        for row in BAR_SPEC {
+            let want_id = bar_control_id(row.id);
+            let mut hits = 0;
+            for tab in &tabs {
+                let mut in_tab = false;
+                for c in &tab.controls {
+                    if c.id == want_id {
+                        hits += 1;
+                        in_tab = true;
+                        assert_eq!(
+                            c.command(),
+                            Some(row.command),
+                            "{} must dispatch {}",
+                            want_id,
+                            row.command
+                        );
+                    }
+                }
+                if in_tab {
+                    assert_eq!(tab.id, row.tab, "{} renders at its spec tab", want_id);
+                }
+            }
+            assert_eq!(hits, 1, "{} renders exactly once", want_id);
+        }
+        // The shared zoom-level: BOTH spec ids (home/zoom-level and view/view-zoom-level)
+        // render, both dispatch setZoom — the census's shared row resolves.
+        assert_eq!(
+            bar_control_id("zoom-level") , "cmd-zoom-level",
+            "the home zoom-level pairs by the cmd-<spec-id> suffix contract"
+        );
+        // Spec order: within each tab, the spec controls appear in BAR_SPEC order
+        // (survivors may interleave/appended — the subsequence must match).
+        for tab_id in ["home", "comment", "insert", "redact", "forms", "view"] {
+            let live: Vec<&str> = tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .expect("spec tab present")
+                .controls
+                .iter()
+                .filter(|c| c.command().is_some())
+                .map(|c| c.id)
+                .collect();
+            let spec: Vec<String> = BAR_SPEC
+                .iter()
+                .filter(|r| r.tab == tab_id)
+                .map(|r| bar_control_id(r.id))
+                .collect();
+            let mut i = 0;
+            for id in &live {
+                if i < spec.len() && *id == spec[i] {
+                    i += 1;
+                }
+            }
+            assert_eq!(i, spec.len(), "{tab_id}: spec controls out of spec order: {live:?}");
+            // Survivors: the live ids that carry no spec row, THIS tab only.
+            for id in live {
+                if !spec.iter().any(|s| s == id) {
+                    survivors.push(id.to_string());
+                }
+            }
+        }
+        // The two survivor tabs (File/Edit) carry ONLY declared-divergence commands — no
+        // spec command may hide there.
+        for tab_id in ["file", "edit"] {
+            for c in &tabs.iter().find(|t| t.id == tab_id).expect("tab").controls {
+                if let Some(cmd) = c.command() {
+                    assert!(
+                        !BAR_SPEC.iter().any(|r| r.command == cmd),
+                        "{tab_id}:{cmd} — a spec command must not hide in a survivor tab"
+                    );
+                    survivors.push(c.id.to_string());
+                }
+            }
+        }
+        // The 12 declared-divergence survivors (extraLive): named, kept, asserted — never
+        // deleted to game a count.
+        survivors.sort();
+        assert_eq!(
+            survivors,
+            vec![
+                "cmd-clear-annotations",
+                "cmd-delete-annotation",
+                "cmd-export-pdf",
+                "cmd-export-png",
+                "cmd-new",
+                "cmd-redo",
+                "cmd-save",
+                "cmd-toggle-freetext",
+                "cmd-toggle-thumbnails",
+                "cmd-undo",
+                "cmd-zoom-in",
+                "cmd-zoom-out",
+            ],
+            "the survivor set is exactly the 12 the census measured extraLive"
+        );
     }
 
     #[test]
     fn thumbnails_toggle() {
         let ctx = ctx();
         assert!(!ctx.thumbs.get_untracked());
-        assert!(ok("toggleThumbnails", &ctx).contains("thumbnails on"));
+        assert!(ok("toggleThumbnails", &ctx).contains("thumbnails shown"));
         assert!(ctx.thumbs.get_untracked());
-        assert!(ok("toggleThumbnails", &ctx).contains("thumbnails off"));
+        assert!(ok("toggleThumbnails", &ctx).contains("thumbnails hidden"));
     }
 
     // ── search / replace ────────────────────────────────────────────────────────────────
@@ -1525,7 +2401,7 @@ mod tests {
         assert!((x - 612.0).abs() < 0.01 && (y - 0.0).abs() < 0.01, "canvas bottom-right is pdf (w, 0): ({x}, {y})");
         let (x, y) = ctx.canvas_to_pdf(0, 0.0, 0.0).expect("exists");
         assert!((x - 0.0).abs() < 0.01 && (y - 792.0).abs() < 0.01, "canvas top-left is pdf (0, h): ({x}, {y})");
-        ok_arg("zoom", "value", "50", &ctx);
+        ok_arg("setZoom", "value", "50", &ctx);
         let (x, _) = ctx.canvas_to_pdf(0, 204.0, 0.0).expect("exists");
         assert!((x - 306.0).abs() < 0.01, "at 50% the scale halves (2/3 px per pt): {x}");
     }
