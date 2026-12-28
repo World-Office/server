@@ -22,7 +22,10 @@ mkdir -p "$OUT"
 
 echo "height-floor: capturing the CURRENT checkout into $OUT (one capture.sh run)"
 if ! bash "$HERE/capture.sh" "$OUT"; then
-  echo "HEIGHT-FLOOR PASS 0/10 (capture failed)"
+  # FAIL, not PASS: a capture that produced nothing proves nothing, and printing
+  # "PASS 0/10" here made af's failure log read as a pass (and would fool any
+  # gate that greps for HEIGHT-FLOOR PASS). Keep the exit 1; fix the word.
+  echo "HEIGHT-FLOOR FAIL 0/10 (capture failed — nothing measured; this is NOT a pass)"
   exit 1
 fi
 
