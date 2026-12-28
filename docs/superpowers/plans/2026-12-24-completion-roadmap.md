@@ -294,12 +294,36 @@ take the prose on faith. The audit's rule stands: **measure, then claim**; a
 | **compression** | **gzip -9 = 3,147,456 B = 38.5% of raw (61.5% saved)** on the same bundle | `gzip -9 -c ... \| wc -c` |
 | **the serving gap** | `tower-http = { features = ["fs"] }` — **no `compression` feature, no `CompressionLayer` anywhere**; the 8 MB wasm ships **uncompressed** | `grep tower-http core/crates/wo-docserver/Cargo.toml` |
 
+### THE FIRST PAINT, MEASURED IN A REAL BROWSER (the number X17 must beat)
+
+Served the shipped ribbon-leptos dist over a local static server and booted it
+in headless Chromium with **the house boot check** (`#status` matching
+`^(ready|engine)` — the same selector `gate/odt-page.cjs:89` uses; a body-text
+regex matches the landing copy and reports a fake 180 ms boot, which is exactly
+the trap this measurement dodged). 3 runs each, median:
+
+| serve mode | wasm on the wire | median ms to ready |
+|---|---|---|
+| **raw (what ships today)** | 8,168,268 B | **648 ms** (622 / 648 / 699) |
+| gzip **at request time** (runtime CPU) | 3,139,390 B | **1,635 ms** (1480 / 1635 / 1700) — **2.5x SLOWER** |
+| **precompressed** `.wasm.gz` on disk | 3,147,483 B | **246 ms** (216 / 246 / 265) — **2.6x FASTER** |
+
+The trap this exposes: `CompressionLayer` computing gzip per request is a
+**2.5x REGRESSION**, because the CPU cost of compressing 8 MB exceeds the wire
+saving on a fast local link. The win only exists as **PRECOMPRESSED static
+files** served with `Content-Encoding: gzip` + `Vary: Accept-Encoding` — which
+is what a build step and nginx/CDN do, and what `tower_http::services::fs`'s
+`ServeFile::with_precompressed_fallback` / `preset_compressed` is for.
+
 **The review's headline, from measurement:** the folklore "run wasm-opt for a
 30% win" is FALSE for this tree — the bundle is already trunk-release
 optimized, and wasm-opt's best level (`-Oz`) buys **1.9%** while risking
-semantic drift in a 324k-LOC codebase. The real, measured, zero-risk win is
-**transport compression: 61.5% off the wire** for an 8 MB first paint, and the
-server does not do it. Tune where the measurement points.
+semantic drift in a 324k-LOC codebase. The real win is **transport**, and its
+form matters: **precompressed gzip is a 2.6x first-paint win (648 -> 246 ms)
+and a 61.5% wire saving**, while runtime gzip is a 2.5x LOSS. The server does
+neither today (`tower-http` has `features = ["fs"]`, no compression feature,
+no `CompressionLayer`). Tune where the measurement points — and measure the
+FORM, not just the idea.
 
 ## X16 wo-review-audit — the review itself (harness-only, first)
 
@@ -357,13 +381,20 @@ invented numbers, zero code changed (a review does not refactor).
 
 Only what X16's numbers justify, each with a before/after in the artifact:
 
-1. **Transport compression (the measured 61.5%)** — `tower-http` gains the
-   `compression` feature; a `CompressionLayer` (gzip + br, `preset_compressed`
-   for the immutable hashed bundles) wraps the editor-bundle and ServeDir
-   routes in `wo-docserver`. The 8 MB wasm must serve as ~3.1 MB gzip (or
-   better with brotli) to a browser that offers it, and byte-identical to a
-   client that does not. `Content-Encoding` + `Vary: Accept-Encoding` + the
-   existing cache-aware headers (`editor_serve.rs`) must stay coherent.
+1. **Transport compression — PRECOMPRESSED ONLY (the measured 2.6x).** The
+   form is pinned by measurement: **runtime `CompressionLayer` is FORBIDDEN** —
+   it measured 1,635 ms vs raw 648 ms, a **2.5x REGRESSION** (compressing 8 MB
+   per request costs more CPU than the wire saves on a fast link). What ships:
+   the build emits `<name>.wasm.gz` (and `.br` if the tool exists) beside each
+   bundle, and `wo-docserver` serves the precompressed file with
+   `Content-Encoding: gzip` + `Vary: Accept-Encoding` when the client offers it,
+   falling back to the raw bytes otherwise (`ServeFile::with_precompressed_*` or
+   the explicit-suffix approach in `static_files.rs`/`editor_serve.rs` —
+   whichever the existing cache-aware handler can carry). The hashed bundle names
+   make this safe: a new build is a new filename, so a stale `.gz` can never be
+   served for a new bundle. `Content-Encoding` + `Vary` + the cache headers in
+   `editor_serve.rs` must stay coherent, and a client that does NOT offer gzip
+   gets byte-identical raw content.
 2. **The 13 unused dependencies** — removed from the manifests clippy named,
    `cargo build --workspace` green after each removal group.
 3. **The mechanical clippy fixes** — the safe lint class only
@@ -376,8 +407,13 @@ Only what X16's numbers justify, each with a before/after in the artifact:
    risks drift; if X17 disagrees it must re-run the sweep and quote it.
 
 Floor: the served bundle is **<= 45% of the raw size** over gzip (measured
-38.5% — the floor is the measurement minus margin, not a hope); a real browser
-request returns the wasm compressed and a non-offering client gets raw bytes;
+38.5%, 3,147,483 / 8,168,268 = 38.5% — the floor is the measurement minus
+margin, not a hope); a real browser request returns the wasm compressed and a
+non-offering client gets raw bytes; **AND the house boot check on the served
+dist reaches ready in <= 450 ms median over 3 runs** (the measured precompressed
+baseline is 246 ms, raw is 648 ms — the floor sits between them, so a runtime
+gzip regression CANNOT pass); the build emits the `.gz` beside the bundle and a
+stale `.gz` is never served for a renamed bundle;
 `cargo clippy --workspace --all-targets` warning count **<= 20** (from 33);
 all 2,831 tests still pass; the `paint` bench does not regress (it may improve);
 the six-editor parity sweep stays at TOTAL gaps <= 4 (X11's number — tuning may
