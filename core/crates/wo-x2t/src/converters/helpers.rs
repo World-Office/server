@@ -992,6 +992,9 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                 // opens as a proper list in Word.
                 // C2-2: <ol>/<ul> inline margin-left/text-indent -> w:ind.
                 let ind = list_style_to_ind(style.as_deref());
+                // X13-REGRESS (indent leg): the odt->html flatten's level
+                // spelling (margin-left: {30*level}px) recovers w:ilvl.
+                let style_level = list_level_from_margin_style(style.as_deref());
                 for item in items {
                     // ILVL-NESTING: a leading U+E000 depth sentinel (written
                     // by flatten_nested_list_markup for nested markup) is
@@ -1008,7 +1011,8 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), false)),
-                        ilvl: Some(u8::try_from(ilvl_depth).unwrap_or(u8::MAX)),
+                        ilvl: Some(u8::try_from(ilvl_depth.max(style_level as usize))
+                            .unwrap_or(u8::MAX)),
                         ..Default::default()
                     };
                     let props = apply_indent(props, &ind);
@@ -1032,6 +1036,9 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                 // C2-2: <ol>/<ul> inline margin-left/text-indent -> w:ind.
                 let list_start = start.filter(|v| *v != 1);
                 let ind = list_style_to_ind(style.as_deref());
+                // X13-REGRESS (indent leg): the odt->html flatten's level
+                // spelling (margin-left: {30*level}px) recovers w:ilvl.
+                let style_level = list_level_from_margin_style(style.as_deref());
                 for (idx, item) in items.iter().enumerate() {
                     // ILVL-NESTING: a leading U+E000 depth sentinel (written
                     // by flatten_nested_list_markup for nested markup) is
@@ -1048,7 +1055,8 @@ pub(crate) fn html_to_ooxml(html_doc: &HtmlDocument) -> OoxmlDocument {
                     }
                     let props = DocxParagraphProperties {
                         num_id: Some(num_id_for_css(style.as_deref(), true)),
-                        ilvl: Some(u8::try_from(ilvl_depth).unwrap_or(u8::MAX)),
+                        ilvl: Some(u8::try_from(ilvl_depth.max(style_level as usize))
+                            .unwrap_or(u8::MAX)),
                         start_value: if idx == 0 { list_start } else { None },
                         ..Default::default()
                     };
@@ -1478,6 +1486,36 @@ pub(crate) struct ListInd {
     left: Option<i32>,
     first: Option<i32>,
     hanging: Option<i32>,
+}
+
+/// X13-REGRESS (indent leg): the odt->html flatten spells a level>0 list
+/// group's depth as the C2-2 margin-left scale — EXACTLY
+/// `margin-left: {30 * level}px` (odf_content_to_html_blocks). Recover that
+/// one spelling as the list level so a level>0 list crosses the html hop as
+/// w:ilvl and not merely as an indent: the roundtrip walk's indent probe
+/// pins the LEVEL in the fresh editor model (`"ilvl":1`), which no w:ind can
+/// express. A margin-left that is not the writer's scale (a foreign
+/// html indent, C2-2's own 75px case) stays a plain indent — level 0.
+pub(crate) fn list_level_from_margin_style(style: Option<&str>) -> u32 {
+    let Some(style) = style else {
+        return 0;
+    };
+    for decl in style.split(';') {
+        let Some((prop, val)) = decl.split_once(':') else {
+            continue;
+        };
+        if prop.trim() != "margin-left" {
+            continue;
+        }
+        let Ok(px) = val.trim().trim_end_matches("px").trim().parse::<i32>() else {
+            return 0;
+        };
+        if px <= 0 || px % 30 != 0 {
+            return 0;
+        }
+        return ((px / 30) as u32).min(8);
+    }
+    0
 }
 
 pub(crate) fn list_style_to_ind(style: Option<&str>) -> ListInd {
