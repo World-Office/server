@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Delete selected annotation.
+// PDF-LEPTOS EFFECT PROBE — Edit > Delete selected annotation (the survivor verb).
 // One click removes the SELECTED annotation from the engine's model (page content is
 // immutable by design — the raw bytes never change). Setup through window.woSetup (the
 // place path selects the placed annotation, exactly like a click would), the control
@@ -9,7 +9,7 @@ const L = require('./effect-lib.cjs');
 module.exports.meta = { key: 'Annotate:cmd-delete-annotation', verdict: 'proved', effect: 'a placed Highlight selected — one click — the engine holds the fixture annotation only again; the nothing-selected AND stale-pointer refusals are honest (the selection pointer itself stays put — measured)' };
 module.exports.probe = async (page, L) => {
   await L.reset(page);
-  await L.tab(page, 'Annotate');
+  await L.tab(page, 'Edit');
   const refused = await L.click(page, 'cmd-delete-annotation', 3000);
   L.assert((refused || '').includes('select an annotation first'), `the empty selection refuses honestly ("${String(refused).slice(0, 70)}")`);
   L.assert((await L.doc(page)).annotations === 1, 'the refused delete left the model untouched');

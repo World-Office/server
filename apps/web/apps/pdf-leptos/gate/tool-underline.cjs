@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Underline.
+// PDF-LEPTOS EFFECT PROBE — Comment > Underline (the spec placement).
 // The toggle arms the tool (the engine's active-tool state), and a REAL page click places
 // a Underline annotation through the app's own click handler. Setup through window.woSetup,
 // the control driven by a REAL bus click, the result read OUT OF THE ENGINE with
@@ -10,10 +10,10 @@ module.exports.meta = { key: 'Annotate:cmd-toggle-underline', verdict: 'proved',
 module.exports.probe = async (page, L) => {
   await L.reset(page);
   L.assert((await L.render(page)).tool === null, 'no tool is active at boot');
-  await L.tab(page, 'Annotate');
-  await L.click(page, 'cmd-toggle-underline');
+  await L.tab(page, 'Comment');
+  await L.click(page, 'cmd-underline-annotation');
   L.assert((await L.render(page)).tool === 'underline', `the engine holds the armed tool ("${(await L.render(page)).tool}")`);
-  L.assert((await page.getAttribute('#cmd-toggle-underline', 'aria-pressed')) === 'true', 'the toggle shows pressed');
+  L.assert((await page.getAttribute('#cmd-underline-annotation', 'aria-pressed')) === 'true', 'the toggle shows pressed');
   // The tool's REAL use: a page click places the annotation (the click handler's path).
   const placed = await L.clickPage(page);
   L.assert((placed || '').includes('addunderline ok'), `the click placed honestly ("${String(placed).slice(0, 70)}")`);
@@ -31,6 +31,6 @@ module.exports.probe = async (page, L) => {
   L.assert(a.author === 'User', `authored by the editor (${a.author})`);
   L.assert(Array.isArray(a.quad_points) && a.quad_points.length === 8, 'the markup quad points travel with it');
   // A second click of the toggle disarms the tool (clicks select again).
-  await L.click(page, 'cmd-toggle-underline');
+  await L.click(page, 'cmd-underline-annotation');
   L.assert((await L.render(page)).tool === null, 'the second click disarms the tool');
 };

@@ -1,5 +1,5 @@
 'use strict';
-// PDF-LEPTOS EFFECT PROBE — Annotate > Clear all annotations.
+// PDF-LEPTOS EFFECT PROBE — Edit > Clear all annotations (the survivor verb).
 // One click empties the engine's annotation layer on EVERY page — the pages themselves
 // (sizes, text) stay untouched. Read OUT OF THE ENGINE with window.woProbe('doc').
 const L = require('./effect-lib.cjs');
@@ -9,7 +9,7 @@ module.exports.probe = async (page, L) => {
   await L.reset(page);
   await L.setup(page, 'place highlight 300 417');
   L.assert((await L.doc(page)).annotations === 2, 'the seed model holds 2 annotations');
-  await L.tab(page, 'Annotate');
+  await L.tab(page, 'Edit');
   await L.click(page, 'cmd-clear-annotations');
   const d = await L.doc(page);
   L.assert(d.annotations === 0, `the annotation layer is empty (${d.annotations})`);

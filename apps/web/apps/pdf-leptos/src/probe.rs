@@ -206,6 +206,19 @@ fn render_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// The chrome flags the spec's show/hide + theme controls drive (toolbar, status bar,
+/// theme, thumbnails, edit mode) — the `chrome` arm the View probes read; the DOM class
+/// on `.app` (`no-toolbar` / `no-statusbar`) and `data-theme` on `<html>` mirror it.
+fn chrome_json(ctx: &AppCtx) -> Value {
+    json!({
+        "edit_mode": ctx.edit_mode.get_untracked(),
+        "toolbar": ctx.toolbar.get_untracked(),
+        "statusbar": ctx.statusbar.get_untracked(),
+        "dark": ctx.dark.get_untracked(),
+        "thumbs": ctx.thumbs.get_untracked(),
+    })
+}
+
 /// The live command bar at the CURRENT edit-mode state: each visible tab's control ids +
 /// commands in render order, plus the pinned BAR_SPEC rows (tab/group/id/command). The
 /// ribbon gate cross-checks this against the DOM — the placement (tab/group) truth the
@@ -268,6 +281,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "chrome" => serde_json::to_string(&chrome_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
 }
@@ -478,6 +492,20 @@ mod tests {
         ok_setup("select none", &c);
         assert!(read("selection", &c)["page"].is_null());
         assert!(setup("select 0,9", &c).contains("no annotation"));
+    }
+
+    #[test]
+    fn chrome_reports_the_view_flags_the_show_hide_controls_drive() {
+        let c = ctx();
+        ok_setup("reset", &c);
+        let ch = read("chrome", &c);
+        assert_eq!(ch["edit_mode"], false);
+        assert_eq!(ch["toolbar"], true, "reset restores the toolbar");
+        assert_eq!(ch["statusbar"], true);
+        assert_eq!(ch["dark"], false, "reset restores the light theme");
+        assert_eq!(ch["thumbs"], false);
+        c.dark.set(true);
+        assert_eq!(read("chrome", &c)["dark"], true);
     }
 
     #[test]
