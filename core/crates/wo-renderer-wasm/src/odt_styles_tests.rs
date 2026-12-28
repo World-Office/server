@@ -306,7 +306,7 @@ fn odt_save_open_marks_paragraph_props_when_only_the_fill_or_border_changes() {
     if let Some(DocxBlock::Paragraph(p)) = body.blocks.get_mut(2) {
         p.properties.spacing_line = None;
     }
-    if let Some(DocxBlock::Paragraph(p)) = body.blocks.get_mut(0) {
+    if let Some(DocxBlock::Paragraph(p)) = body.blocks.first_mut() {
         for r in p.runs.iter_mut() {
             *r = DocxRun {
                 text: r.text.clone(),
