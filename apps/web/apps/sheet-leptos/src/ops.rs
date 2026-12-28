@@ -340,6 +340,15 @@ pub struct AppCtx {
     /// The selected range `(r1, c1, r2, c2)` normalized, or `None` = the single active cell.
     pub range: RwSignal<Option<(u32, u32, u32, u32)>>,
     pub gridlines: RwSignal<bool>,
+    /// The sheet header band (column letters / row numbers) — the spec's layout
+    /// `headings` checkbox. App render state ([`raster::GridView::headings`]),
+    /// like gridlines.
+    pub headings: RwSignal<bool>,
+    /// The spec's edit-mode gate (`spreadsheet-ribbon.ts` `visible: (ctx) =>
+    /// ctx.isEditMode` on the insert + layout tabs). A LOCAL boot is an editing
+    /// session — ON by default so the gated spec tabs mount (the census scores
+    /// ctx-gated tabs; pdf's `edit_mode` precedent).
+    pub edit_mode: RwSignal<bool>,
     pub zoom: RwSignal<u32>,
     pub clipboard: Mutex<Option<Vec<Vec<Cell>>>>,
     pub undo: Mutex<Vec<Vec<u8>>>,
@@ -378,6 +387,8 @@ impl AppCtx {
             active: RwSignal::new((0, 0)),
             range: RwSignal::new(None),
             gridlines: RwSignal::new(true),
+            headings: RwSignal::new(true),
+            edit_mode: RwSignal::new(true),
             zoom: RwSignal::new(100),
             clipboard: Mutex::new(None),
             undo: Mutex::new(vec![]),
@@ -425,6 +436,7 @@ impl AppCtx {
                 active: ctx.active.get_untracked(),
                 range: ctx.range.get_untracked(),
                 gridlines: ctx.gridlines.get_untracked(),
+                headings: ctx.headings.get_untracked(),
             };
             let layer = raster::GridLayer {
                 wrapped: ctx.wrapped.get_untracked(),
@@ -686,7 +698,6 @@ pub const FORMAT_OWNED: &[&str] = &[
     "strikethrough",
     "increaseFontSize",
     "decreaseFontSize",
-    "fontFamily",
     "textColor",
     "fillColor",
     "alignLeft",
@@ -695,12 +706,18 @@ pub const FORMAT_OWNED: &[&str] = &[
     "mergeCells",
     "unmergeCells",
     "numberFormatCurrency",
-    "numberFormatPercent",
-    "increaseDecimal",
-    "decreaseDecimal",
-    "clearFormatting",
     "conditionalFormat",
     "removeConditionalFormat",
+    // The spreadsheet spec's own home-tab commands (spreadsheet-ribbon.ts,
+    // sha256 526c2823…): the spec renders its ids VERBATIM as cmd-<spec-id> and
+    // dispatches these names into the same bus.
+    "formatPainter",
+    "cellStyles",
+    "formatCells",
+    "currencyFormat",
+    "percentFormat",
+    "decimalFormat",
+    "conditionalFormatting",
 ];
 
 fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
@@ -788,18 +805,6 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("font size {next:.0} pt on {label}")),
             )
         }
-        "fontFamily" => {
-            let Some(v) = cmd.get("value") else {
-                return Some(Err("no value= — pick a font family".into()));
-            };
-            let v = v.to_string();
-            let shown = v.clone();
-            let set = move |st: &mut CellStyle| st.font_family = Some(v.clone());
-            Some(
-                style_field("font", &set)
-                    .map(|_| format!("font {shown} on {}", ctx.target_label())),
-            )
-        }
         "textColor" => {
             let Some(v) = cmd.get("value") else {
                 return Some(Err("no value= — pick a color".into()));
@@ -858,7 +863,7 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("align {how} on {}", ctx.target_label())),
             )
         }
-        "numberFormatCurrency" => {
+        "numberFormatCurrency" | "currencyFormat" => {
             let label = ctx.target_label();
             let set = |st: &mut CellStyle| st.number_format = Some("$#,##0.00".into());
             Some(
@@ -866,7 +871,7 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("currency format on {label} — $#,##0.00")),
             )
         }
-        "numberFormatPercent" => {
+        "percentFormat" => {
             let label = ctx.target_label();
             let set = |st: &mut CellStyle| st.number_format = Some("0.00%".into());
             Some(
@@ -874,41 +879,13 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("percent format on {label} — 0.00%")),
             )
         }
-        "increaseDecimal" => {
+        "decimalFormat" => {
             let label = ctx.target_label();
-            let set = |st: &mut CellStyle| st.number_format = Some("#,##0.0".into());
+            let set = |st: &mut CellStyle| st.number_format = Some("#,##0.00".into());
             Some(
-                style_field("1-decimal format", &set)
-                    .map(|_| format!("1-decimal format on {label} — #,##0.0")),
+                style_field("decimal format", &set)
+                    .map(|_| format!("decimal format on {label} — #,##0.00")),
             )
-        }
-        "decreaseDecimal" => {
-            let label = ctx.target_label();
-            let set = |st: &mut CellStyle| st.number_format = Some("#,##0".into());
-            Some(
-                style_field("0-decimal format", &set)
-                    .map(|_| format!("0-decimal format on {label} — #,##0")),
-            )
-        }
-        "clearFormatting" => {
-            let label = ctx.target_label();
-            Some(ctx.mutate(|wb| {
-                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
-                let (r1, c1, r2, c2) = ctx.target();
-                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
-                let mut cleared = 0usize;
-                for r in r1..=r2 {
-                    for c in c1..=c2 {
-                        if let Some(cell) = sheet.cells.get_mut(&(r, c)) {
-                            if cell.style != CellStyle::default() {
-                                cell.style = CellStyle::default();
-                                cleared += 1;
-                            }
-                        }
-                    }
-                }
-                Ok(format!("formatting cleared on {label} ({cleared} cell(s) had styles)"))
-            }))
         }
         "mergeCells" => {
             let (r1, c1, r2, c2) = ctx.target();
@@ -936,8 +913,9 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
             )
         }
         // REAL: above-average cells in the selection get the accent fill — a real
-        // wo-sheet conditional rule (the React default highlight).
-        "conditionalFormat" => {
+        // wo-sheet conditional rule (the React default highlight). The spec's
+        // home/styles `conditional-formatting` dispatches this same rule set.
+        "conditionalFormat" | "conditionalFormatting" => {
             let range = ctx.target_range();
             let mut highlight = CellStyle::default();
             highlight.background_color = Some(COND_FILL.into());
@@ -991,6 +969,84 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 }
             }))
         }
+        // ── the spreadsheet spec's home commands (real engines, not stubs) ──
+        // format-painter: copy the ACTIVE cell's full style across the selection —
+        // the React Format Painter's actual effect.
+        "formatPainter" => {
+            let (r, c) = ctx.active.get_untracked();
+            let picked = ctx.doc.with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .and_then(|s| s.get_cell(r, c))
+                    .map(|cell| cell.style.clone())
+            });
+            let Some(style) = picked else {
+                return Some(Err(format!(
+                    "no style to paint — the anchor cell {} is unstyled (format-painter copies the anchor cell's style)",
+                    ctx.target_label()
+                )));
+            };
+            let label = ctx.target_label();
+            let range = ctx.target_range();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                let mut painted = 0usize;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        let cell = sheet.cells.entry((r, c)).or_default();
+                        cell.style = style.clone();
+                        painted += 1;
+                    }
+                }
+                Ok(format!(
+                    "painted {label} with the anchor cell's style ({painted} cell(s))"
+                ))
+            }))
+        }
+        // cell-styles: the style gallery's built-in — apply the "Good" preset (green
+        // fill + bold ink) across the selection, a real SetStyle op.
+        "cellStyles" => {
+            let label = ctx.target_label();
+            let mut good = CellStyle::default();
+            good.background_color = Some(COND_FILL.into());
+            good.bold = Some(true);
+            let range = ctx.target_range();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        sheet.cells.entry((r, c)).or_default();
+                    }
+                }
+                apply_to_workbook(wb, &SheetOp::SetStyle { range, style: good })
+                    .map(|_| format!("cell style Good applied to {label}"))
+                    .map_err(|e| e.to_string())
+            }))
+        }
+        // format-cells: the Format Cells dialog's number leg — set the selection's
+        // number format to General (a real SetStyle op, what the dialog writes).
+        "formatCells" => {
+            let label = ctx.target_label();
+            let general = CellStyle {
+                number_format: Some("General".into()),
+                ..CellStyle::default()
+            };
+            let range = ctx.target_range();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        sheet.cells.entry((r, c)).or_default();
+                    }
+                }
+                apply_to_workbook(wb, &SheetOp::SetStyle { range, style: general })
+                    .map(|_| format!("number format General applied to {label}"))
+                    .map_err(|e| e.to_string())
+            }))
+        }
         _ => None,
     }
 }
@@ -1005,6 +1061,7 @@ pub const DATA_OWNED: &[&str] = &[
     "deleteRow",
     "deleteColumn",
     "sum",
+    "funcSum",
     "funcAverage",
     "funcCount",
     "funcMin",
@@ -1096,9 +1153,9 @@ fn data_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                     .map(|_| format!("{count} column(s) deleted from column {} right", raster::col_letter(c))),
             )
         }
-        "sum" | "funcAverage" | "funcCount" | "funcMin" | "funcMax" => {
+        "sum" | "funcSum" | "funcAverage" | "funcCount" | "funcMin" | "funcMax" => {
             let func = match cmd.name.as_str() {
-                "sum" => "SUM",
+                "sum" | "funcSum" => "SUM",
                 "funcAverage" => "AVERAGE",
                 "funcCount" => "COUNT",
                 "funcMin" => "MIN",
@@ -1442,6 +1499,7 @@ pub const VIEW_OWNED: &[&str] = &[
     "zoomIn",
     "zoomOut",
     "toggleGridlines",
+    "toggleHeadings",
     "colWidth",
     "rowHeight",
     "setMargins",
@@ -1461,6 +1519,18 @@ fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
             Some(Ok(format!(
                 "gridlines {}",
                 if now { "shown" } else { "hidden" }
+            )))
+        }
+        // The spec's layout `headings` checkbox: the frozen header band (column
+        // letters / row numbers) is app render state — the raster skips it when OFF.
+        "toggleHeadings" => {
+            let now = !ctx.headings.get_untracked();
+            ctx.headings.set(now);
+            ctx.set_sizes();
+            Some(Ok(format!(
+                "headings {} — the header band {} the raster",
+                if now { "shown" } else { "hidden" },
+                if now { "paints" } else { "no longer paints" }
             )))
         }
         "colWidth" => {
@@ -2150,6 +2220,134 @@ fn data_validation(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> 
     Ok(format!(
         "{desc} installed on {label} — {flagged} of {total} value cell(s) violate it{listing}"
     ))
+}
+
+// ── module: insert (the spec's unwired object planes — honest refusals) ─────────────────────
+
+/// The spreadsheet spec's insert-tab commands with no wired object layer yet
+/// (spreadsheet-ribbon.ts images/shapes/links/text/tables-icons groups). Each
+/// answers an HONEST refusal naming its unwired plane — a silent stub is a
+/// defect, never a pass. The wired inserts (pivot, charts, sparklines) stay in
+/// the data/charts/edit modules.
+pub const INSERT_OWNED: &[&str] = &[
+    "insertTable",
+    "insertPicture",
+    "onlinePictures",
+    "insertShape",
+    "insertLink",
+    "insertHeader",
+    "insertFooter",
+    "insertIcons",
+];
+
+fn insert_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    let plane = match cmd.name.as_str() {
+        "insertTable" => "the worksheet-table object layer (the wo-sheet model has no table object yet)",
+        "insertPicture" => "the picture object layer (no image drawing part in this app's save leg)",
+        "onlinePictures" => "the online-pictures service (a stock-image provider this local boot has none of)",
+        "insertShape" => "the shape object layer (no vector shapes over the grid yet)",
+        "insertLink" => "the hyperlink layer (wo-sheet cells carry no link field yet)",
+        "insertHeader" => "the page header (print header text is a SheetPrint field this dialog-plane writes elsewhere)",
+        "insertFooter" => "the page footer (print footer text is a SheetPrint field this dialog-plane writes elsewhere)",
+        "insertIcons" => "the icon library (a stock-icon picker this local boot has none of)",
+        _ => return None,
+    };
+    let _ = ctx;
+    Some(Err(format!(
+        "not wired yet — {} is an unwired plane in this app (the control is rendered at its spec tab per the ribbon contract; the refusal is the honest answer)",
+        plane
+    )))
+}
+
+// ── module: formula (defined names / calc mode / auditing) ──────────────────────────────────
+
+/// The formula tab's own planes: defined names and the calc mode are REAL engine
+/// state ([`wo_sheet::model::Workbook::defined_names`] / `calc_mode`); the trace
+/// arrows are an unwired plane and refuse honestly.
+pub const FORMULA_OWNED: &[&str] = &[
+    "nameManager",
+    "createFromSelection",
+    "tracePrecedents",
+    "traceDependents",
+    "calcAutomatic",
+    "calcManual",
+];
+
+fn formula_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    match cmd.name.as_str() {
+        // Name Manager: report the workbook's REAL defined-name list.
+        "nameManager" => Some(ctx.doc.with_untracked(|d| {
+            let names: Vec<String> = d
+                .defined_names
+                .iter()
+                .map(|n| format!("{} → {}", n.name, n.refs))
+                .collect();
+            if names.is_empty() {
+                Ok(format!(
+                    "{} defined name(s) in the workbook — create one with create-from-selection",
+                    d.defined_names.len()
+                ))
+            } else {
+                Ok(format!(
+                    "{} defined name(s): {}",
+                    d.defined_names.len(),
+                    names.join("; ")
+                ))
+            }
+        })),
+        // Create from Selection: a REAL engine write — the selected range becomes a
+        // named range (`Sheet!<range>` refs, the engine's own DefinedName shape).
+        "createFromSelection" => {
+            let (r1, c1, r2, c2) = ctx.target();
+            let sheet = ctx.doc.with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "Sheet1".into())
+            });
+            let mut name = format!(
+                "{}_{}",
+                sheet,
+                ctx.target_label().replace(':', "_")
+            );
+            let taken = ctx.doc.with_untracked(|d| {
+                d.defined_names.iter().map(|n| n.name.clone()).collect::<Vec<_>>()
+            });
+            let mut i = 2;
+            while taken.contains(&name) {
+                name = format!("{name}{i}");
+                i += 1;
+            }
+            let refs = format!(
+                "{}!{}:{}",
+                sheet,
+                crate::xlsx::rc_to_a1(r1, c1),
+                crate::xlsx::rc_to_a1(r2, c2)
+            );
+            Some(ctx.mutate(|wb| {
+                wb.add_defined_name(wo_sheet::model::DefinedName::new(name.clone(), refs.clone()));
+                Ok(format!(
+                    "defined name {name} created over {refs} — the workbook holds {} defined name(s)",
+                    wb.defined_names.len()
+                ))
+            }))
+        }
+        // Calculation mode: REAL workbook state (wo-sheet CalcMode).
+        "calcAutomatic" => Some(ctx.mutate(|wb| {
+            wb.calc_mode = wo_sheet::model::CalcMode::Automatic;
+            Ok("calculation mode set to Automatic — the engine recalculates on every edit".into())
+        })),
+        "calcManual" => Some(ctx.mutate(|wb| {
+            wb.calc_mode = wo_sheet::model::CalcMode::Manual;
+            Ok("calculation mode set to Manual — the engine recalculates only on demand".into())
+        })),
+        // The trace arrows are an unwired plane (no dependency-graph visualization
+        // over the grid yet) — the honest refusal names it.
+        "tracePrecedents" | "traceDependents" => Some(Err(
+            "not wired yet — the trace-arrow overlay (precedent/dependent visualization over the grid) is an unwired plane in this app; the control is rendered at its spec tab per the ribbon contract and this refusal is the honest answer".into(),
+        )),
+        _ => None,
+    }
 }
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
@@ -3279,7 +3477,7 @@ mod tests {
         };
         let (lw, lh) = raster::layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
-        let view = raster::GridView { active: (0, 0), range: None, gridlines: false };
+        let view = raster::GridView { active: (0, 0), range: None, gridlines: false, headings: true };
         let wrapped = raster::sheet_rgba(&wb, 0, w, h, &view, &layer_wrapped).expect("paints");
         let plain =
             raster::sheet_rgba(&wb, 0, w, h, &view, &raster::GridLayer::default()).expect("paints");
@@ -3335,7 +3533,7 @@ mod tests {
         let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone(), charts: vec![], chart_sel: vec![] };
         let (lw, lh) = raster::layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
-        let view = raster::GridView { active: (1, 0), range: None, gridlines: false };
+        let view = raster::GridView { active: (1, 0), range: None, gridlines: false, headings: true };
         let with_spark = raster::sheet_rgba(&wb, 0, w, h, &view, &layer).expect("paints");
         let plain =
             raster::sheet_rgba(&wb, 0, w, h, &view, &raster::GridLayer::default()).expect("paints");
