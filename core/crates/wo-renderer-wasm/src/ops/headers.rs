@@ -207,7 +207,7 @@ fn set_watermark(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
     // A previous watermark is recognised by its furniture signature — a LARGE coloured
     // run in the header (watermarks are 36 pt+; headers run 9–12 pt) — so a re-apply
     // with a custom colour/size still replaces it instead of stacking a second one.
-    let is_watermark = |r: &DocxRun| r.color.is_some() && r.font_size.map_or(false, |hp| hp >= 72);
+    let is_watermark = |r: &DocxRun| r.color.is_some() && r.font_size.is_some_and(|hp| hp >= 72);
     let hf = ctx.body.header.get_or_insert_with(HeaderFooter::new);
     for block in &mut hf.blocks {
         if let DocxBlock::Paragraph(para) = block {

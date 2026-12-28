@@ -31,7 +31,10 @@ pub(crate) struct ChartDrawing {
 /// While inside a complex field's result (after `separate`), plain runs feed
 /// the field's cached result text; the instruction accumulates from the
 /// `w:instrText` chunks between `begin` and `separate`.
-struct OpenField {
+// pub(crate), not private: it appears in the pub(crate) revision_span signature
+// (open_fields: &mut Vec<OpenField>), and CI runs clippy -D warnings
+// (private_interfaces) — a private type in a crate-visible signature fails the build.
+pub(crate) struct OpenField {
     instruction: String,
     has_separate: bool,
     cached_result: String,

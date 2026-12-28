@@ -218,7 +218,7 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
             page_layouts
                 .iter()
                 .find(|l| l.page_width.is_some() && l.page_height.is_some())
-                .and_then(|l| canonical_sect_pr_from_fo(l))
+                .and_then(canonical_sect_pr_from_fo)
         });
 
     DocxBody {

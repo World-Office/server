@@ -88,7 +88,6 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
-cxx = "1"
 axum = { version = "0.8", features = ["ws"] }
 metrics = "0.24"
 metrics-exporter-prometheus = "0.18"
@@ -97,7 +96,6 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
-dirs = "6"
 zip = { version = "2", default-features = false, features = ["deflate", "time"] }
 flate2 = "1"
 encoding_rs = "0.8"
@@ -128,4 +126,3 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 diamond-types = "1"
 proptest = "1"
 wasm-bindgen-test = "0.3"
-rustc-hash = "2"

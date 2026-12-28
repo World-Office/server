@@ -1546,7 +1546,7 @@ impl OdfParser {
                             .map(|c| child_of(c, ns_prefixes))
                             .collect(),
                     }
-                };
+                }
                 for child in node.children() {
                     if child.has_tag_name((STYLE_NS, "page-layout-properties")) {
                         layout.page_width = child

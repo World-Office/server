@@ -661,6 +661,10 @@ fn scan_one_element(body: &str, at: usize) -> Option<ScanedElement> {
     let close = format!("</w:{}>", name);
     let mut base = i;
     loop {
+        // clippy::question_mark says `?` here — WRONG for this site: the let-else is
+        // inside `loop`, so `?` would return None from scan_one_element instead of
+        // ending one scan attempt. keep the let-else (CI runs clippy -D warnings).
+        #[allow(clippy::question_mark)]
         let Some(rel) = body[base..].find("</w:") else {
             return None;
         };

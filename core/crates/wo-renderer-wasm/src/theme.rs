@@ -315,7 +315,7 @@ fn parse_theme_xml(xml: &str) -> Option<DocumentTheme> {
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let at = tag.find(&format!("{name}=\""))?;
     let rest = &tag[at + name.len() + 2..];
-    Some(rest.split('"').next()?)
+    rest.split('"').next()
 }
 
 /// A clrScheme slot body's `#RRGGBB`: `a:srgbClr val`, else `a:sysClr`'s `lastClr` (falling
