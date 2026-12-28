@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# push-mirrors.sh — push main to Codeberg (source of truth) and the GitHub
+# push-mirrors.sh — push main to GitHub (source of truth) and the Codeberg
 # mirror in one step, so the two remotes can never drift apart again.
 #
 # Usage: scripts/push-mirrors.sh [--force]
-#   (no args)  pushes Codeberg, then GitHub (fast-forward only; refuses on
+#   (no args)  pushes GitHub, then Codeberg (fast-forward only; refuses on
 #              divergence with a diagnostic instead of silently dropping work)
-#   --force    force-push the GitHub mirror to match main after you have
+#   --force    force-push the Codeberg mirror to match main after you have
 #              verified every patch is present in main
 #
 # Why this exists (2026-12-27): Codeberg main carried 90 commits while the
@@ -24,14 +24,7 @@ BRANCH="${BRANCH:-main}"
 force=""
 [ "${1:-}" = "--force" ] && force="--force-with-lease"
 
-echo "== pushing $BRANCH to codeberg (source of truth) =="
-for i in 1 2 3 4 5 6 7 8; do
-    git push codeberg "$BRANCH" && break
-    echo "codeberg push retry $i (504s are transient)" >&2
-    sleep 15
-done
-
-echo "== pushing $BRANCH to github mirror =="
+echo "== pushing $BRANCH to github (source of truth) =="
 if ! git push $force "$GH_REMOTE" "$BRANCH" 2>&1; then
   cat >&2 <<EOF
 
@@ -46,7 +39,15 @@ EOF
   exit 1
 fi
 
-# Prove the invariant: mirror tip must equal codeberg tip.
+# Codeberg mirror: retried (its git transport 504s) but never blocks the source.
+echo "== pushing $BRANCH to codeberg mirror =="
+for i in 1 2 3 4 5 6 7 8; do
+    git push codeberg "$BRANCH" && break
+    echo "codeberg push retry $i (504s are transient)" >&2
+    sleep 15
+done
+
+# Prove the invariant: mirror tip must equal source-of-truth tip.
 gh_tip="$(git ls-remote "$GH_REMOTE" "refs/heads/$BRANCH" | cut -f1)"
 cb_tip="$(git ls-remote codeberg "refs/heads/$BRANCH" | cut -f1)"
 if [ "$gh_tip" = "$cb_tip" ]; then
