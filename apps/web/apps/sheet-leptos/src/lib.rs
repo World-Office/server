@@ -452,7 +452,11 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
         }
     });
 
-    let tabs = ops::bar_tabs();
+    // The bar through the SPEC's own edit-mode gate (spreadsheet-ribbon.ts `visible:` on
+    // the insert + layout tabs). A LOCAL boot is an editing session — `edit_mode` starts
+    // ON — so the gated tabs mount; the reactive read keeps the DOM and the probe's
+    // `bar` arm on the same predicate.
+    let tabs = ops::bar_tabs_visible(ctx.edit_mode.get_untracked());
     let ctx_tabs = ctx.clone();
     let ctx_panel = ctx.clone();
     install_escape_close(ctx.clone());
