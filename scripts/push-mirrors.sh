@@ -39,16 +39,24 @@ EOF
   exit 1
 fi
 
-# Codeberg mirror: retried (its git transport 504s) but never blocks the source.
+# Codeberg mirror: best-effort. Retried (its git transport 504s) but an outage
+# must NEVER block the source-of-truth push or the campaign loop — the mirror
+# catches up on a later run.
 echo "== pushing $BRANCH to codeberg mirror =="
+cb_ok=0
 for i in 1 2 3 4 5 6 7 8; do
-    git push codeberg "$BRANCH" && break
+    if git push codeberg "$BRANCH" 2>>"$REPO/.git/push-errors.log"; then cb_ok=1; break; fi
     echo "codeberg push retry $i (504s are transient)" >&2
     sleep 15
 done
 
 # Prove the invariant: mirror tip must equal source-of-truth tip.
 gh_tip="$(git ls-remote "$GH_REMOTE" "refs/heads/$BRANCH" | cut -f1)"
+if [ "$cb_ok" -eq 0 ]; then
+  echo "WARNING: codeberg mirror unreachable after 8 retries — source of truth is $gh_tip; run again later" >&2
+  echo "== source of truth pushed: $gh_tip =="
+  exit 0
+fi
 cb_tip="$(git ls-remote codeberg "refs/heads/$BRANCH" | cut -f1)"
 if [ "$gh_tip" = "$cb_tip" ]; then
   echo "== mirrors in sync: $gh_tip =="
