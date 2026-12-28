@@ -402,6 +402,41 @@ fn charts_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// The live command bar at the CURRENT edit-mode state: each visible tab's control ids +
+/// commands in render order, plus the pinned BAR_SPEC rows (tab/group/id/command). The
+/// ribbon gate cross-checks this against the DOM — the placement (tab/group) truth the
+/// shell's flat panel cannot carry (the pdf app's `bar` arm, same shape).
+fn bar_json(ctx: &AppCtx) -> Value {
+    let edit_mode = ctx.edit_mode.get_untracked();
+    json!({
+        "edit_mode": edit_mode,
+        "tabs": crate::ops::bar_tabs_visible(edit_mode)
+            .iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "label": t.label,
+                    "controls": t
+                        .controls
+                        .iter()
+                        .filter(|c| c.command().is_some())
+                        .map(|c| json!({ "id": c.id, "command": c.command() }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "spec": crate::ops::BAR_SPEC
+            .iter()
+            .map(|r| json!({
+                "tab": r.tab,
+                "group": r.group,
+                "id": r.id,
+                "command": r.command,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// `woProbe(what)` — the arms. Unknown arms answer `{"error": …}`, never a guess.
 pub fn probe(what: &str, ctx: &AppCtx) -> String {
     let arm = what.trim();
@@ -439,6 +474,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "charts" => serde_json::to_string(&charts_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         // CE-IDENTITY: the boot's presence name ("Demo User" on a plain boot) — the
         // gate can pin what the grid/co-edit claim about the user.
         "user" => serde_json::json!(crate::current_user()).to_string(),

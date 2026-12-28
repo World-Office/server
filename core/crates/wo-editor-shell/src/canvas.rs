@@ -50,9 +50,9 @@ impl Default for Pages {
 }
 
 /// The app's rasterizer: `(page, width, height) → the page's RGBA bytes`. The shell calls it
-/// from a repaint effect; `Err` goes to the status line (a paint failure is user-visible,
-/// never a panic). Arc-shared (leptos's `For` requires Send closures) so the component can
-/// hand it down per page.
+/// from a repaint effect; `Err` goes to the console (a paint failure is a diagnostic — the
+/// `role=status` line stays the command acks', see the Effect below). Arc-shared (leptos's
+/// `For` requires Send closures) so the component can hand it down per page.
 pub type PagePixels = Arc<dyn Fn(u32, u32, u32) -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// `(client_x, client_y)` (event coords) → `(x, y)` in CANVAS px: subtract the canvas's
@@ -167,11 +167,22 @@ fn CanvasPage(
     status: RwSignal<String>,
 ) -> impl IntoView {
     let canvas: NodeRef<leptos::html::Canvas> = NodeRef::new();
+    // The status signal stays the COMMAND acks' channel (the census classifies its
+    // sentences); the page components hold the handle only for API stability.
+    let _ = &status;
     Effect::new(move |_| {
         pages.rev.track();
         if let Some(c) = canvas.get() {
             if let Err(e) = paint(&c, &pixels, page as u32, w, h) {
-                status.set(format!("paint page {} failed — {e}", page + 1));
+                // A paint failure is a DIAGNOSTIC, never a command ack: during a
+                // structural change (e.g. a sheet deleted) the repaint of a shrinking
+                // page can race the sizes signal by one frame, and writing that
+                // transient error into the `role=status` line CLOBBERS the honest
+                // bus answer the census/gates classify — the measured "silent ack".
+                // The ack line stays the command's; the failure lands in the console.
+                web_sys::console::error_1(
+                    &format!("paint page {} failed — {e}", page + 1).into(),
+                );
             }
         }
     });

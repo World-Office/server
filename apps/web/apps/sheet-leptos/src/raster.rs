@@ -31,6 +31,9 @@ pub struct GridView {
     pub range: Option<(u32, u32, u32, u32)>,
     /// Are the hairline gridlines painted?
     pub gridlines: bool,
+    /// Is the frozen header band (column letters / row numbers) painted? The
+    /// spec's layout `headings` checkbox toggles it.
+    pub headings: bool,
 }
 
 /// The app's render layer: wrapped cells + sparklines + the chart object layer.
@@ -686,37 +689,43 @@ pub fn sheet_rgba(
     let head_w = (HEAD_W * sx).round() as i64;
     let head_h = (HEAD_H * sy).round() as i64;
 
-    // Header bands: column letters + row numbers, light gray like every spreadsheet chrome.
-    fill_rect(&mut buf, w, h, 0, 0, w as i64 - 1, head_h, head_fill);
-    fill_rect(&mut buf, w, h, 0, 0, head_w, h as i64 - 1, head_fill);
-    let scale = (sx.round() as i64).clamp(1, 3);
-    for c in 0..cols {
-        let x0 = head_w + (c as f64 * COL_W * sx).round() as i64;
-        let xc = head_w + ((c as f64 + 0.5) * COL_W * sx).round() as i64;
-        draw_text_at(
-            &mut buf,
-            w,
-            h,
-            &col_letter(c),
-            xc - (2 * scale * col_letter(c).len() as i64) / 2,
-            head_h / 2 - (5 * scale) / 2,
-            scale,
-            head_text,
-        );
+    // Header bands: column letters + row numbers, light gray like every spreadsheet
+    // chrome. The spec's layout `headings` checkbox hides them (the cells paint from the
+    // top-left like a printout).
+    if view.headings {
+        fill_rect(&mut buf, w, h, 0, 0, w as i64 - 1, head_h, head_fill);
+        fill_rect(&mut buf, w, h, 0, 0, head_w, h as i64 - 1, head_fill);
     }
-    for r in 0..rows {
-        let yc = head_h + ((r as f64 + 0.5) * ROW_H * sy).round() as i64;
-        let num = (r + 1).to_string();
-        draw_text_at(
-            &mut buf,
-            w,
-            h,
-            &num,
-            head_w / 2 - (2 * scale * num.len() as i64) / 2,
-            yc - (5 * scale) / 2,
-            scale,
-            head_text,
-        );
+    let scale = (sx.round() as i64).clamp(1, 3);
+    if view.headings {
+        for c in 0..cols {
+            let x0 = head_w + (c as f64 * COL_W * sx).round() as i64;
+            let xc = head_w + ((c as f64 + 0.5) * COL_W * sx).round() as i64;
+            draw_text_at(
+                &mut buf,
+                w,
+                h,
+                &col_letter(c),
+                xc - (2 * scale * col_letter(c).len() as i64) / 2,
+                head_h / 2 - (5 * scale) / 2,
+                scale,
+                head_text,
+            );
+        }
+        for r in 0..rows {
+            let yc = head_h + ((r as f64 + 0.5) * ROW_H * sy).round() as i64;
+            let num = (r + 1).to_string();
+            draw_text_at(
+                &mut buf,
+                w,
+                h,
+                &num,
+                head_w / 2 - (2 * scale * num.len() as i64) / 2,
+                yc - (5 * scale) / 2,
+                scale,
+                head_text,
+            );
+        }
     }
 
     // Gridlines: hairlines under every cell, header band excluded.
@@ -986,6 +995,7 @@ mod tests {
             active: (1, 1),
             range: None,
             gridlines: true,
+            headings: true,
         };
         let (lw, lh) = layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
@@ -1037,11 +1047,13 @@ mod tests {
             active: (0, 0),
             range: None,
             gridlines: false,
+            headings: true,
         };
         let with_grid = GridView {
             active: (0, 0),
             range: None,
             gridlines: true,
+            headings: true,
         };
         let a = sheet_rgba(&wb, 0, w, h, &no_grid, &GridLayer::default()).expect("paints");
         let b = sheet_rgba(&wb, 0, w, h, &with_grid, &GridLayer::default()).expect("paints");
@@ -1062,6 +1074,7 @@ mod tests {
             active: (0, 0),
             range: None,
             gridlines: true,
+            headings: true,
         };
         let rgba = sheet_rgba(&wb, 0, 320, 160, &view, &GridLayer::default()).expect("paints");
         assert_eq!(rgba.len(), 320 * 160 * 4);
@@ -1100,7 +1113,7 @@ mod tests {
     fn full_scale(wb: &Workbook, layer: &GridLayer) -> (Vec<u8>, u32, u32) {
         let (lw, lh) = layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
-        let view = GridView { active: (20, 10), range: None, gridlines: false };
+        let view = GridView { active: (20, 10), range: None, gridlines: false, headings: true };
         (sheet_rgba(wb, 0, w, h, &view, layer).expect("paints"), w, h)
     }
 
