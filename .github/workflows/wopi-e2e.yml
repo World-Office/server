@@ -47,7 +47,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libxml2-dev libxmlsec1-dev
+            pkg-config libssl-dev libxml2-dev libxmlsec1-dev brotli
           rustup target add wasm32-unknown-unknown
           cargo install trunk --locked
           cargo install wasm-pack --locked || true
