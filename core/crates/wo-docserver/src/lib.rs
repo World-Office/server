@@ -383,10 +383,10 @@ pub fn create_app(config: DocServerConfig) -> Router {
     // ten handwritten serve_{word,sheet,slide,diagram,pdf}_{index,assets}
     // wrappers).
     let api_auth = axum::middleware::from_fn_with_state(state.clone(), auth::require_api_auth);
-    // Kept as its own one-line `let` so the literal list (incl. "word-dom")
+    // Kept as its own one-line `let` so the literal list stays grep-able.
     // stays grep-able and rustfmt-stable; a single chained statement with
     // all six literals would exceed max_width and get rewrapped.
-    let app = editor_routes!(router, "word", "sheet", "slide", "diagram", "pdf", "word-dom");
+    let app = editor_routes!(router, "word", "sheet", "slide", "diagram", "pdf");
     let mut app = app.layer(api_auth).with_state(state);
 
     // Serve editor UI if the directory exists, otherwise fall back to landing page

@@ -2,9 +2,10 @@
 # deploy-appset.check.sh — proves the deploy's deployed-sha verification cannot
 # silently verify LESS than what staging produces.
 #
-# The bug this closes: /word-dom/ sat at 404 on prod while it was described as
-# "wired in", because the compose had no bind-mount for it AND the verification
-# loop that was supposed to catch an unserved editor had a hardcoded app list.
+# The bug this closes (2026-12-14; the sixth editor, word-dom, has since been
+# retired): /word-dom/ sat at 404 on prod while it was described as "wired in",
+# because the compose had no bind-mount for it AND the verification loop that
+# was supposed to catch an unserved editor had a hardcoded app list.
 # A hardcoded list is the same hole one step later: add a seventh editor and the
 # loop simply never looks at it. deploy-legion.sh therefore DERIVES its set from
 # tests/parity/make-editor-ui.sh's own staging pairs.
@@ -77,17 +78,18 @@ EXPECTED="$(grep -oE '"[a-z0-9-]+ [a-z0-9-]+"' "$STAGING" | tr -d '"' | awk '{pr
   || fail "derived [$DERIVED_N] != staging's apps [$EXPECTED]"
 COUNT=$(echo "$DERIVED_N" | wc -w)
 echo "  derived set: $DERIVED ($COUNT apps)"
-# word-dom is the app this whole check exists for; it must be in the set
+# word (the flagship) must be in the set — the derivation tracking staging is
+# only meaningful if the flagship is among the verified apps
 case " $DERIVED " in
-  *" word-dom "*) ok "word-dom is in the verified set" ;;
-  *) fail "word-dom is NOT in the derived set — the deploy would stop checking it" ;;
+  *" word "*) ok "word is in the verified set" ;;
+  *) fail "word is NOT in the derived set — the deploy would stop checking the flagship" ;;
 esac
 ok "the derived set equals staging's declared apps ($COUNT)"
 
 # ── 3. a NEW staging pair is picked up with no edit to the deploy script ─────────────────────
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-sed 's|"word-dom word-dom"|"word-dom word-dom" "brandnew-app brandnew-app"|' "$STAGING" > "$TMP"
+sed 's|"pdf-leptos pdf"|"pdf-leptos pdf" "brandnew-app brandnew-app"|' "$STAGING" > "$TMP"
 grep -q 'brandnew-app' "$TMP" || fail "the test fixture did not inject a new pair (staging shape changed)"
 AFTER="$(derive "$TMP")"
 case " $AFTER " in

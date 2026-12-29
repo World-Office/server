@@ -22,7 +22,7 @@ ignore = [
     # migration of every service's timestamp surface — tracked, not silent.
     "RUSTSEC-2026-0543",
     # paste 1.0.15 unmaintained. Via leptos 0.8.23 -> either_of 0.1.9
-    # (word-dom dev-deps) — upstream leptos pins it; no downstream bump exists.
+    # (was word-dom dev-deps; word-dom retired 2026-12-29) — upstream leptos pins it; no downstream bump exists.
     "RUSTSEC-2024-0436",
     # rustybuzz 0.20.1 unmaintained. Direct dep of wo-renderer (shaping);
     # last release 2026-07, successor not yet published upstream.

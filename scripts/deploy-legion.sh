@@ -2,9 +2,9 @@
 # deploy-legion.sh — deploy the current tree to legion production.
 #
 # Runs on legion (the self-hosted runner) because production is VPN-only.
-# Stages all six wasm editors (word, sheet, slide, diagram, pdf, word-dom) from
+# Stages the five wasm editors (word, sheet, slide, diagram, pdf) from
 # THIS tree, builds the docserver image from the staged UI, wires the compose
-# docserver service (AI env, dataprovider URL, the word-dom editor-ui mount),
+# docserver service (AI env, dataprovider URL),
 # upgrades OpenCloud to the pinned rolling version, flips ~/editor-ui-latest to
 # the new bundle and brings the compose stack up. Verifies the live endpoints,
 # then — since X30 — asserts that the DEPLOYED bundle equals the STAGED tree.
@@ -396,12 +396,11 @@ if [ "$DRY_RUN" = "1" ]; then
     compose_deltas=""
     grep -q 'AI_API_KEY:' "$COMPOSE" || compose_deltas="$compose_deltas ai-env"
     grep -q 'STORAGE_USERS_DATA_SERVER_URL:' "$COMPOSE" || compose_deltas="$compose_deltas dataprovider-url"
-    grep -q 'editor-ui-latest/word-dom:/app/editor-ui/word-dom:ro' "$COMPOSE" || compose_deltas="$compose_deltas word-dom-mount"
     grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE" || compose_deltas="$compose_deltas version-pin:$OPENCLOUD_VERSION"
     if [ -n "$compose_deltas" ]; then
       echo "compose: would wire:$compose_deltas (idempotent greps, backup taken first — only with --apply)"
     else
-      echo "compose: ai-env, dataprovider-url, word-dom-mount and version-pin all present — nothing to edit"
+      echo "compose: ai-env, dataprovider-url and version-pin all present — nothing to edit"
     fi
   fi
 
@@ -453,7 +452,7 @@ fi
 
 # ── 2. Build the docserver image ONLY when the SERVER changed ───────────────
 # Measured 2026-12-12: the compose file bind-mounts ~/editor-ui-latest/{word,sheet,slide,
-# diagram,pdf,word-dom} over /app/editor-ui, so the image's own COPY frontend-dist layer is SHADOWED
+# diagram,pdf} over /app/editor-ui, so the image's own COPY frontend-dist layer is SHADOWED
 # on every deploy (verified: the image layer carries the files, the running container serves
 # the mounts). Rebuilding the image for a UI-only change therefore re-bakes ~15 MB nothing
 # reads. Two paths, one rule — the image is rebuilt when the SERVER can change:
@@ -530,32 +529,6 @@ open(path, "w").write(text.replace(anchor, add, 1))
 PY
 fi
 
-# ── 2d. Wire the word-dom editor-ui mount into the compose docserver service ─
-# word-dom is the sixth editor: step 1 stages ~/editor-ui-<sha>/word-dom and wo-docserver
-# registers the /word-dom/ routes, but a route without a mount serves nothing -- on
-# 2026-12-14 https://editor.cloud.graphwiz.ai/word-dom/ 404'd while the bundle sat staged,
-# because the compose listed the five original mounts only. The five were written by hand;
-# this one is wired like 2b/2c: idempotent, backed up first, same shape as its siblings.
-# A NEW bind-mount is a compose CONFIG change, not a UI-only flip: step 3's `up -d` then
-# gives the docserver a fresh container, because a `restart` keeps the mount set the
-# container was created with and would go on serving the old five.
-WORD_DOM_MOUNT_ADDED=0
-if ! grep -q 'editor-ui-latest/word-dom:/app/editor-ui/word-dom:ro' "$COMPOSE"; then
-  cp -a "$COMPOSE" "$COMPOSE.bak-word-dom-$SHA-$(date +%Y%m%d%H%M%S)"
-  /usr/bin/python3 - "$COMPOSE" <<'PY'
-import sys
-path = sys.argv[1]
-text = open(path).read()
-anchor = "      - /home/weiss/editor-ui-latest/pdf:/app/editor-ui/pdf:ro\n"
-if text.count(anchor) != 1:
-    sys.exit("docserver pdf editor-ui mount anchor not found (or ambiguous) in compose")
-add = anchor + "      - /home/weiss/editor-ui-latest/word-dom:/app/editor-ui/word-dom:ro\n"
-open(path, "w").write(text.replace(anchor, add, 1))
-PY
-  WORD_DOM_MOUNT_ADDED=1
-  echo "compose: word-dom editor-ui mount added (backup $COMPOSE.bak-word-dom-*)"
-fi
-
 # ── 3. Pin OpenCloud rolling version and bring the stack up ────────────────
 if ! grep -q "opencloud-rolling:$OPENCLOUD_VERSION" "$COMPOSE"; then
   cp -a "$COMPOSE" "$COMPOSE.bak-deploy-$SHA-$(date +%Y%m%d%H%M%S)"
@@ -569,22 +542,6 @@ docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
 # deploy flips the editor-ui-latest symlink WITHOUT rebuilding the image, so the container
 # would keep serving the previous bundle. Restart the docserver explicitly in that case: the
 # bind mounts are re-read on restart, which is the whole point of the volume-mounted UI.
-# A NEW mount (2d) is different: it only exists for a container CREATED after the compose
-# edit, which `up -d` does because the service config changed. Prove it did — a container
-# that kept its id kept its old mount set, and a later 404 on /word-dom/ would be the
-# first symptom. The check is scoped to the deploy that added the mount, so a restart-only
-# UI flip (same id, by design) is not mistaken for it.
-if [ "$WORD_DOM_MOUNT_ADDED" = "1" ]; then
-  DS_AFTER="$(docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
-    -f "$COMPOSE" ps -q docserver 2>/dev/null || true)"
-  if [ -z "$DS_AFTER" ] || [ "$DS_AFTER" = "$DS_BEFORE" ]; then
-    echo "compose gained the word-dom mount but the docserver container was NOT replaced" \
-         "(id ${DS_AFTER:-none}, was ${DS_BEFORE:-none}) — a restart cannot pick up a new bind-mount" >&2
-    tail -n 20 /tmp/compose-up.log >&2 || true
-    exit 1
-  fi
-  echo "docserver container replaced for the word-dom mount (${DS_BEFORE:-none} -> $DS_AFTER)"
-fi
 if [ "$SERVER_CHANGED" != "1" ]; then
   docker compose -p opencloud-compose --project-directory "$COMPOSE_DIR" \
     -f "$COMPOSE" restart docserver >>/tmp/compose-up.log 2>&1
@@ -610,7 +567,7 @@ fi
 # lets the build-info check below race the restart and read the PREVIOUS bundle. Poll the
 # assertion itself instead: 60 x 2s is generous for a container that took ~10s to come back,
 # and a wrong bundle after that is a real failure. A 404 that never clears names the app:
-# that is a mount the compose lacks (2026-12-14, /word-dom/) or a route the running image
+# that is a mount the compose lacks (the 2026-12-14 /word-dom/ incident, since retired) or a route the running image
 # predates, never a race.
 # Cheap poll first: every live build-info.json must BYTE-EQUAL the staged one — sha AND
 # builtAt, not just the sha (X30: a bundle with the right sha and the wrong build date is

@@ -1658,3 +1658,28 @@ matches the new API); every floor above green; X29's premise probe for the zip
 premises is REMOVED (its premise no longer exists — the probes for any
 remaining allows stay). A call site whose 2→9 semantics genuinely changed is a
 FINDING with the behavioral diff — not a silent workaround.
+
+## word-dom RETIRED (2026-12-29, owner directive)
+
+The word-dom approach — the contenteditable semantic-DOM spike, the sixth
+editor — is retired completely. The demo face stopped linking it earlier the
+same day; the same day the format matrix made ribbon-leptos standalone-honest.
+
+REMOVED: the app crate (apps/web/apps/word-dom), the WD-BRIDGE compile-gate
+adapter (core/crates/wo-ooxml/word-dom + wo-ooxml's dev-dep), its CI workflow
+(.github/workflows/word-dom-gate.yml), the docserver routes (/word-dom/),
+the deploy staging pair + compose mount wiring, the parity sweep's word-dom
+line (now 5 editors), bundle-size's entry, the demo's word-dom dir, the
+wo-worddom-deploy timer.
+
+KEPT (the audit trail — history is never deleted): every committed census
+artifact (word-dom-flows-results.json, the 22/22 accept logs, the PARITY
+word-dom lines in ledger history) — the spike's measurements remain true
+statements about the past. wo-ooxml-ops itself stays: it is shared core
+infrastructure (word-dom was one consumer, not the reason it exists).
+
+The architecture bet is recorded: the browser owning layout/caret/IME while
+Rust owns the model (the Pivot-1 kill criterion — caret survives every
+keystroke) is PROVEN by the spike's flows and lives on inside ribbon-leptos's
+model/reconcile design. The second editor was the experiment's second copy,
+not a product lane.
