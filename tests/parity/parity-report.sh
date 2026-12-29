@@ -30,6 +30,8 @@ if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && ! ls "$HOME/.cache/ms-playwright" 2
   export PLAYWRIGHT_BROWSERS_PATH=/home/weiss/.cache/ms-playwright
 fi
 
+ROOT="$(git rev-parse --show-toplevel)"
+
 STAGE="$(mktemp -d)"
 PORT=""
 for p in $(shuf -i 8750-8799); do
@@ -49,6 +51,7 @@ for app in ribbon-leptos sheet-leptos presentation-leptos visio-leptos pdf-lepto
   fi
   # fixtures (so commands that need a doc can find one at the app root)
   [ -d "apps/web/apps/$app/tests/fixture" ] && cp -a "apps/web/apps/$app/tests/fixture/." "$STAGE/$dir/" 2>/dev/null || true
+done
 
 /usr/bin/python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$STAGE" >/dev/null 2>&1 &
 SRV=$!
