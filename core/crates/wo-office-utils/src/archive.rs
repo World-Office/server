@@ -35,7 +35,10 @@ impl ArchiveReader {
                 message: e.to_string(),
             })?;
 
-            let name = file.name().to_owned();
+            let name = file.name().map_err(|e| CoreError::Parse {
+                format: "ZIP".into(),
+                message: e.to_string(),
+            })?.into_owned();
             let compressed_size = file.compressed_size();
             let uncompressed_size = file.size();
 

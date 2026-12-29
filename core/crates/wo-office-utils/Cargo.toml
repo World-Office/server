@@ -12,5 +12,5 @@ categories = ["compression"]
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 wo-common = { path = "../wo-common", version = "0.1.0" }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = { workspace = true }
