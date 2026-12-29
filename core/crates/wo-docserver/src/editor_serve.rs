@@ -110,22 +110,49 @@ pub(crate) async fn serve_dictionary(
     Ok((axum::http::StatusCode::OK, headers, data))
 }
 
-// ── Precompressed serving (X17-COMPRESS) ────────────────────────────
+// ── Precompressed serving (X17-COMPRESS gzip, X19-BRSERVE brotli) ───
 
-/// Does the client offer gzip in `Accept-Encoding`? A bare `*` counts; an
-/// explicit `;q=0` on the coding refuses it; no header at all → no offer, so
-/// the caller serves the raw bytes unchanged.
-pub(crate) fn client_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
-    let Some(v) = headers
-        .get(axum::http::header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    for part in v.split(',') {
+/// A precompressed coding the server can serve from a staged sibling file.
+/// Both variants are built ONCE by scripts/build-*-wasm.sh and served AS
+/// STORED — there is no request-time compression anywhere in this server
+/// (X17 measured a runtime compression layer at a 2.5x first-paint
+/// REGRESSION; it must never come back).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PrecompressedCoding {
+    /// brotli — the measured winner on the shipped word bundle: 2,211,570 B
+    /// = 27.1% of raw, 29.7% fewer bytes than gzip, at ~19 s to ENCODE (a
+    /// build-time cost only — never a request-path cost).
+    Brotli,
+    /// gzip — the universal fallback (measured 38.5% of raw).
+    Gzip,
+}
+
+impl PrecompressedCoding {
+    /// The `Content-Encoding` token for the wire.
+    fn content_encoding(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gzip",
+        }
+    }
+
+    /// The staged sibling suffix the build emits for this coding.
+    fn sibling_suffix(self) -> &'static str {
+        match self {
+            Self::Brotli => ".br",
+            Self::Gzip => ".gz",
+        }
+    }
+}
+
+/// Is `coding` offered (q > 0) in a raw `Accept-Encoding` value? A bare `*`
+/// counts as an offer; an explicit `;q=0` on the coding refuses it; no
+/// matching entry → no offer.
+fn coding_offered(accept_encoding: &str, coding: &str) -> bool {
+    for part in accept_encoding.split(',') {
         let mut segs = part.split(';');
-        let coding = segs.next().unwrap_or("").trim();
-        if !(coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("*")) {
+        let name = segs.next().unwrap_or("").trim();
+        if !name.eq_ignore_ascii_case(coding) {
             continue;
         }
         // an explicit q=0 on this coding refuses it; any other/absent q accepts
@@ -144,30 +171,65 @@ pub(crate) fn client_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
     false
 }
 
-/// The precompressed sibling `<file>.gz` for a gzip-offering client, if the
-/// build staged one (scripts/build-*-wasm.sh emit it with gzip -9 beside each
-/// hashed bundle). `None` → the caller serves the raw bytes.
+/// The client's acceptable precompressed codings in preference order —
+/// br > gzip > identity:
+/// - brotli ONLY on an explicit `br` offer: a bare `*` says "anything you
+///   like", it does not say "I can decode brotli", so `*` offers gzip (the
+///   coding every HTTP/1.1 client decompresses);
+/// - gzip on an explicit `gzip` offer or via `*`;
+/// - an empty slice → identity: the caller serves the raw bytes unchanged.
+fn offered_codings(headers: &axum::http::HeaderMap) -> &'static [PrecompressedCoding] {
+    let Some(v) = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return &[];
+    };
+    let br = coding_offered(v, "br");
+    let gzip = coding_offered(v, "gzip") || coding_offered(v, "*");
+    match (br, gzip) {
+        (true, true) => &[PrecompressedCoding::Brotli, PrecompressedCoding::Gzip],
+        (true, false) => &[PrecompressedCoding::Brotli],
+        (false, true) => &[PrecompressedCoding::Gzip],
+        (false, false) => &[],
+    }
+}
+
+/// The single coding the client prefers (the head of [`offered_codings`]).
+/// Test-facing accessor — the serving path walks [`offered_codings`] directly
+/// so a preferred-but-unstaged variant can fall back down the offer list.
+#[cfg(test)]
+pub(crate) fn negotiated_coding(headers: &axum::http::HeaderMap) -> Option<PrecompressedCoding> {
+    offered_codings(headers).first().copied()
+}
+
+/// The staged precompressed sibling for the best coding the build actually
+/// staged, read from disk and served AS STORED. Preference is br > gzip;
+/// when no sibling exists for a preferred coding (a pre-X19 dist), the next
+/// offered coding is tried before falling back to raw (`None`).
 async fn precompressed_variant(
     file_path: &std::path::Path,
     headers: &axum::http::HeaderMap,
-) -> Option<Vec<u8>> {
-    if !client_accepts_gzip(headers) {
-        return None;
+) -> Option<(PrecompressedCoding, Vec<u8>)> {
+    for coding in offered_codings(headers) {
+        let mut sibling = file_path.as_os_str().to_os_string();
+        sibling.push(coding.sibling_suffix());
+        if let Ok(bytes) = tokio::fs::read(std::path::Path::new(&sibling)).await {
+            return Some((*coding, bytes));
+        }
     }
-    let mut gz_path = file_path.as_os_str().to_os_string();
-    gz_path.push(".gz");
-    tokio::fs::read(std::path::Path::new(&gz_path)).await.ok()
+    None
 }
 
 /// Response headers for an asset variant. The compressed and the raw form
 /// carry the IDENTICAL content type and cache policy — the compressed form
-/// adds only `Content-Encoding: gzip` — and BOTH carry `Vary:
-/// Accept-Encoding` so shared caches key the two variants apart and never
-/// hand a compressed body to a client that did not offer gzip.
+/// adds only `Content-Encoding` — and BOTH carry `Vary: Accept-Encoding` so
+/// shared caches key the variants apart and never hand a compressed body to
+/// a client that did not offer that coding.
 fn variant_headers(
     file_path: &std::path::Path,
     cache_control: &str,
-    gz: bool,
+    coding: Option<PrecompressedCoding>,
 ) -> axum::http::HeaderMap {
     let mut headers = axum::http::HeaderMap::new();
     if let Ok(v) = axum::http::HeaderValue::from_str(mime_for_filename(file_path)) {
@@ -176,11 +238,10 @@ fn variant_headers(
     if let Ok(v) = axum::http::HeaderValue::from_str(cache_control) {
         headers.insert(axum::http::header::CACHE_CONTROL, v);
     }
-    if gz {
-        headers.insert(
-            axum::http::header::CONTENT_ENCODING,
-            axum::http::HeaderValue::from_static("gzip"),
-        );
+    if let Some(coding) = coding {
+        if let Ok(v) = axum::http::HeaderValue::from_str(coding.content_encoding()) {
+            headers.insert(axum::http::header::CONTENT_ENCODING, v);
+        }
     }
     headers.insert(
         axum::http::header::VARY,
@@ -263,19 +324,20 @@ pub(crate) async fn serve_editor_assets(
         "no-cache, no-store, must-revalidate".to_string()
     };
 
-    // X17-COMPRESS: the gzip-offering client reads the PRECOMPRESSED sibling
-    // (gzip -9 at build time — zero request-time compression CPU); everyone
-    // else gets the byte-identical raw bundle.
-    if let Some(gz) = precompressed_variant(&file_path, &headers).await {
+    // X17-COMPRESS + X19-BRSERVE: the br/gzip-offering client reads the
+    // PRECOMPRESSED sibling (gzip -9 / brotli -q 11 at build time — zero
+    // request-time compression CPU), br preferred over gzip; everyone else
+    // gets the byte-identical raw bundle.
+    if let Some((coding, bytes)) = precompressed_variant(&file_path, &headers).await {
         return Ok((
             axum::http::StatusCode::OK,
-            variant_headers(&file_path, &cache_header, true),
-            gz,
+            variant_headers(&file_path, &cache_header, Some(coding)),
+            bytes,
         ));
     }
     Ok((
         axum::http::StatusCode::OK,
-        variant_headers(&file_path, &cache_header, false),
+        variant_headers(&file_path, &cache_header, None),
         data,
     ))
 }
@@ -300,19 +362,19 @@ pub(crate) async fn serve_ui_fallback(
         .await
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
 
-    // X17-COMPRESS: precompressed variant for the gzip-offering client, same
-    // content type + no-cache policy as the raw form (the flat dist's hashed
-    // wasm rides this handler).
-    if let Some(gz) = precompressed_variant(&file_path, &headers).await {
+    // X17-COMPRESS + X19-BRSERVE: precompressed variant for the br/gzip-
+    // offering client (br preferred), same content type + no-cache policy as
+    // the raw form (the flat dist's hashed wasm rides this handler).
+    if let Some((coding, bytes)) = precompressed_variant(&file_path, &headers).await {
         return Ok((
             axum::http::StatusCode::OK,
-            variant_headers(&file_path, "no-cache", true),
-            gz,
+            variant_headers(&file_path, "no-cache", Some(coding)),
+            bytes,
         ));
     }
     Ok((
         axum::http::StatusCode::OK,
-        variant_headers(&file_path, "no-cache", false),
+        variant_headers(&file_path, "no-cache", None),
         data,
     ))
 }

@@ -79,4 +79,16 @@ for w in "$OUT"/*_bg.wasm; do
     || { echo "build-editor-wasm: gzip -9 FAILED for $w" >&2; exit 1; }
 done
 
+# X19-BRSERVE: emit the BROTLI variant - <name>.wasm.br (`brotli -q 11`) beside
+# each bundle, same as build-word-wasm.sh. MEASURED on the word bundle:
+# 2,211,570 B = 27.1% of raw, 29.7% fewer bytes than gzip's 38.5%, at ~19 s to
+# encode - build-time only, wo-docserver negotiates br > gzip > identity from
+# the staged files and never compresses in a request path.
+command -v brotli >/dev/null 2>&1 \
+  || { echo "build-editor-wasm: brotli not on PATH (apt install brotli)" >&2; exit 1; }
+for w in "$OUT"/*_bg.wasm; do
+  brotli -q 11 -c "$w" > "$w.br" \
+    || { echo "build-editor-wasm: brotli -q 11 FAILED for $w" >&2; exit 1; }
+done
+
 echo "build-editor-wasm: staged wasm $APP_NAME in $OUT ($(ls "$OUT" | wc -l) files)"

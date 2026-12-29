@@ -3086,12 +3086,13 @@ async fn wopi_check_file_info_wrong_lock_header_still_sees_read_only() {
     assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(false));
 }
 
-// ── X17-COMPRESS: precompressed serving floors ──────────────────────
+// ── X17-COMPRESS gzip + X19-BRSERVE brotli: precompressed serving floors ──
 //
-// The build stages <name>.wasm.gz (gzip -9) beside each hashed bundle; the
-// server serves it AS STORED with Content-Encoding: gzip + Vary:
-// Accept-Encoding to a gzip-offering client, the byte-identical raw bundle to
-// everyone else, and NEVER an orphaned .gz whose raw bundle is gone.
+// The build stages <name>.wasm.gz (gzip -9) and <name>.wasm.br (brotli -q 11)
+// beside each hashed bundle; the server serves a staged variant AS STORED with
+// Content-Encoding + Vary: Accept-Encoding — br preferred over gzip — the
+// byte-identical raw bundle to everyone else, and NEVER an orphaned variant
+// whose raw bundle is gone.
 
 /// A real `gzip -9` blob of `b"X17-COMPRESS precompressed sibling payload
 /// 0123456789abcdef"` (roundtrip-verified with gunzip when pinned).
@@ -3104,6 +3105,17 @@ const X17_GZ: &[u8] = &[
     0xc9, 0x29, 0xa9, 0x69, 0x00, 0x59, 0x03, 0xca, 0xea, 0x3b, 0x00, 0x00, 0x00,
 ];
 const X17_RAW: &[u8] = b"X17-COMPRESS precompressed sibling payload 0123456789abcdef";
+/// A real `brotli -q 11` blob of the same X17_RAW payload (roundtrip-verified
+/// with `brotli -d` when pinned — X19-BRSERVE). On a payload this tiny brotli
+/// framing puts it ABOVE raw (63 > 59 B); the size floors live in
+/// gate/precompressed-paint.cjs over the real 8 MB bundle, where br measures
+/// 2,211,570 B = 27.1% of raw. This blob pins only the AS-STORED contract.
+const X19_BR: &[u8] = &[
+    0xa1, 0xd0, 0x01, 0xc0, 0x2f, 0xe7, 0x8d, 0x52, 0x15, 0x8a, 0xcd, 0xf9, 0x8e, 0x2c, 0x9b, 0xaa,
+    0x9e, 0x73, 0x9a, 0x31, 0x0d, 0x4c, 0xe4, 0xc0, 0x2d, 0x82, 0x40, 0xdb, 0x41, 0xe4, 0xcd, 0x4d,
+    0x3c, 0x14, 0xe1, 0xa4, 0x1d, 0x50, 0x97, 0x56, 0x07, 0x90, 0xb9, 0x4f, 0xf8, 0x6c, 0x3f, 0x64,
+    0x44, 0x75, 0xe9, 0x83, 0x5c, 0x03, 0xd6, 0xf9, 0x10, 0x31, 0x65, 0x1a, 0x3c, 0x65, 0x01,
+];
 const X17_BUNDLE: &str = "ribbon-abc123_bg.wasm";
 
 fn x17_stage_ui_dir(dir: &std::path::Path) -> DocServerConfig {
@@ -3111,6 +3123,7 @@ fn x17_stage_ui_dir(dir: &std::path::Path) -> DocServerConfig {
     std::fs::create_dir_all(&word).unwrap();
     std::fs::write(word.join(X17_BUNDLE), X17_RAW).unwrap();
     std::fs::write(word.join(format!("{X17_BUNDLE}.gz")), X17_GZ).unwrap();
+    std::fs::write(word.join(format!("{X17_BUNDLE}.br")), X19_BR).unwrap();
     let mut config = test_config();
     config.editor_ui_dir = dir.to_string_lossy().into_owned();
     config
@@ -3129,12 +3142,14 @@ async fn x17_gzip_offering_client_reads_the_precompressed_variant() {
     let dir = std::env::temp_dir().join(format!("wo-x17-gz-{}", std::process::id()));
     let app = create_app(x17_stage_ui_dir(&dir));
 
-    // through the flat-dist fallback handler (the hashed wasm's real lane)
+    // through the flat-dist fallback handler (the hashed wasm's real lane);
+    // the offer is gzip-ONLY so X19's br preference cannot hijack the pin —
+    // a client offering br too is covered by the X19 tests below
     let resp = app
         .clone()
         .oneshot(x17_get(
             "/word/ribbon-abc123_bg.wasm",
-            Some("gzip, deflate, br, zstd"),
+            Some("gzip, deflate"),
         ))
         .await
         .unwrap();
@@ -3229,8 +3244,102 @@ async fn x17_stale_gz_is_never_served_for_a_renamed_bundle() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+// ── X19-BRSERVE: brotli negotiation floors ──────────────────────────
+//
+// br > gzip > identity: a br-offering client reads the .br variant AS STORED
+// (Content-Encoding: br), a gzip-only client still gets gz even with .br
+// staged, and a preferred-but-unstaged coding falls back down the offer list
+// instead of breaking the response.
+
+async fn x19_body(resp: axum::http::Response<axum::body::Body>) -> Vec<u8> {
+    axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+#[tokio::test]
+async fn x19_br_offering_client_reads_the_brotli_variant_as_stored() {
+    let dir = std::env::temp_dir().join(format!("wo-x19-br-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    // through the flat-dist fallback handler (the hashed wasm's real lane):
+    // br beats gzip when the client offers both — the measured 27.1% of raw
+    let resp = app
+        .clone()
+        .oneshot(x17_get(
+            "/word/ribbon-abc123_bg.wasm",
+            Some("gzip, deflate, br, zstd"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-encoding"], "br");
+    assert_eq!(resp.headers()["vary"], "Accept-Encoding");
+    // the variant carries the RAW bundle's type and cache policy, coherent
+    assert_eq!(resp.headers()["content-type"], "application/wasm");
+    assert_eq!(resp.headers()["cache-control"], "no-cache");
+    assert_eq!(
+        x19_body(resp).await,
+        X19_BR,
+        "as stored, never recompressed"
+    );
+
+    // through the /editors/{type}/{*asset_path} handler too (immutable policy)
+    let resp = app
+        .clone()
+        .oneshot(x17_get("/editors/word/ribbon-abc123_bg.wasm", Some("br")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-encoding"], "br");
+    assert_eq!(
+        resp.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(x19_body(resp).await, X19_BR);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn x19_br_preferred_but_unstaged_falls_back_to_staged_gzip() {
+    let dir = std::env::temp_dir().join(format!("wo-x19-fb-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    // a pre-X19 dist stages only .gz: the br offer walks down the offer list
+    // to the staged gzip instead of degrading to raw or erroring
+    std::fs::remove_file(dir.join("word").join(format!("{X17_BUNDLE}.br"))).unwrap();
+    let resp = app
+        .oneshot(x17_get(
+            "/word/ribbon-abc123_bg.wasm",
+            Some("gzip, deflate, br, zstd"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-encoding"], "gzip");
+    assert_eq!(x19_body(resp).await, X17_GZ);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn x19_stale_br_is_never_served_for_a_renamed_bundle() {
+    let dir = std::env::temp_dir().join(format!("wo-x19-stale-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    // same structural rule as the .gz sibling: raw gone → 404, never the
+    // orphaned .br, no matter what the client offers
+    std::fs::remove_file(dir.join("word").join(X17_BUNDLE)).unwrap();
+    let resp = app
+        .oneshot(x17_get("/word/ribbon-abc123_bg.wasm", Some("br, gzip")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
-fn x17_accept_encoding_negotiation_matches_the_rfc() {
+fn x19_accept_encoding_negotiation_matches_the_rfc_br_over_gzip() {
     let ae = |v: &str| {
         let mut h = axum::http::HeaderMap::new();
         h.insert(
@@ -3239,21 +3348,23 @@ fn x17_accept_encoding_negotiation_matches_the_rfc() {
         );
         h
     };
-    // what the real browsers send
-    assert!(crate::editor_serve::client_accepts_gzip(&ae(
-        "gzip, deflate, br, zstd"
-    )));
-    assert!(crate::editor_serve::client_accepts_gzip(&ae("gzip")));
-    assert!(crate::editor_serve::client_accepts_gzip(&ae(
-        "deflate, gzip;q=1.0, *;q=0.5"
-    )));
-    assert!(crate::editor_serve::client_accepts_gzip(&ae("*")));
-    // refusals
-    assert!(!crate::editor_serve::client_accepts_gzip(&ae("gzip;q=0")));
-    assert!(!crate::editor_serve::client_accepts_gzip(&ae("*;q=0")));
-    assert!(!crate::editor_serve::client_accepts_gzip(&ae("identity")));
-    assert!(!crate::editor_serve::client_accepts_gzip(&ae("")));
-    assert!(!crate::editor_serve::client_accepts_gzip(
-        &axum::http::HeaderMap::new()
-    ));
+    let got = |h: &axum::http::HeaderMap| {
+        crate::editor_serve::negotiated_coding(h)
+            .map(|c| format!("{c:?}"))
+            .unwrap_or_else(|| "none".into())
+    };
+    // what the real browsers send — br wins over gzip (X19-BRSERVE)
+    assert_eq!(got(&ae("gzip, deflate, br, zstd")), "Brotli");
+    // gzip-only clients (and a bare `*`, which must never mean brotli)
+    assert_eq!(got(&ae("gzip")), "Gzip");
+    assert_eq!(got(&ae("deflate, gzip;q=1.0, *;q=0.5")), "Gzip");
+    assert_eq!(got(&ae("*")), "Gzip");
+    assert_eq!(got(&ae("br")), "Brotli");
+    // explicit refusals steer the choice
+    assert_eq!(got(&ae("br;q=0, gzip")), "Gzip");
+    assert_eq!(got(&ae("gzip;q=0, br;q=0.5")), "Brotli");
+    assert_eq!(got(&ae("*;q=0")), "none");
+    assert_eq!(got(&ae("identity")), "none");
+    assert_eq!(got(&ae("")), "none");
+    assert_eq!(got(&axum::http::HeaderMap::new()), "none");
 }
