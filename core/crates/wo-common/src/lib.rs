@@ -5,6 +5,7 @@
 
 pub mod test_harness;
 
+pub mod bounded_json;
 pub mod document;
 pub mod encoding;
 pub mod error;

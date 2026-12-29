@@ -4,6 +4,50 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/) and the
 project uses [Conventional Commits](https://www.conventionalcommits.org/).
 
+## X23-CONTAIN — 2026-12-29 — contain the 5 Rust advisories
+
+`cargo audit` exits **0**: 0 vulnerabilities, 1 allowed warning. The weekly
+Security workflow's `error: 5 vulnerabilities found!` is closed. Full
+per-advisory write-up with measured reachability:
+`docs/security-advisory-dispositions-2026-12.md`.
+
+### Fixed (eliminated — patched releases existed by 2026-12-29, contradicting the 12-28 "NO FIX YET" measurement)
+
+- serde_json 1.0.149 -> 1.0.157: RUSTSEC-2026-0650, RUSTSEC-2026-0659,
+  RUSTSEC-2026-0649.
+- url 2.5.8 -> 2.5.9: RUSTSEC-2026-0592.
+- anyhow 1.0.102 -> 1.0.105 (RUSTSEC-2026-0190), rustix 1.1.4 -> 1.1.7
+  (RUSTSEC-2026-0486), pin-project-lite 0.2.17 -> 0.2.19 (yanked, un-yanked).
+
+### Added (containment kept as defense-in-depth)
+
+- `wo_common::bounded_json` (core/crates/wo-common/src/bounded_json.rs):
+  1 MiB size cap + linear non-recursive depth pre-scan (127 levels, pinned
+  to serde_json's measured default) reject untrusted JSON **before** the
+  parser runs. Wired into the wasm bundle's untrusted boundary
+  `apply_op` (core/crates/wo-renderer-wasm/src/lib.rs). 8 tests prove the
+  gate (5 module + 3 on the exported boundary).
+
+### Findings (measured, recorded — not silently dropped)
+
+- **RUSTSEC-2026-0620 (curve25519-dalek) premise disproven**: the crate is
+  no longer in the dependency graph at all — the oauth2 migration removed
+  openidconnect from Cargo.lock (`cargo tree -i curve25519-dalek`:
+  "did not match any packages"; `grep curve25519 Cargo.lock`: 0 hits). The
+  advisory was resolved before this task; openidconnect must NOT be
+  re-added. The task brief's "main.rs uses it 31x" is also stale:
+  `grep -c openidconnect services/identity-service/src/main.rs` = 0; the
+  `oidc` feature is an empty compatibility default.
+- **secure-gate 0.9.0-rc.12 yanked and unsilenceable**: cargo-audit has no
+  ignore mechanism for yanked crates (advisory IDs only) and no update path
+  exists (`cargo update -p secure-gate --dry-run` and `cargo update -p
+  msoffice-crypto --dry-run` both lock 0 packages — msoffice-crypto
+  0.1.0-rc.5, itself unreplaced, pins it). It is a warning; the audit still
+  exits 0. Revisit when msoffice-crypto publishes a release without it.
+- Warning-class allow-with-reason entries recorded in `.cargo/audit.toml`:
+  chrono (RUSTSEC-2026-0543), paste (RUSTSEC-2024-0436), rustybuzz
+  (RUSTSEC-2026-0206), ttf-parser x2 (RUSTSEC-2026-0192).
+
 ## v1.0.0 — WITHDRAWN 2026-12-28 (do not install, do not trust)
 
 > **This section describes a tag that no longer means what it claimed.** The

@@ -21,4 +21,21 @@ ignore = [
     # 1.0.0 (last release 2023, no fix exists). coauthoring-service only
     # decompresses CRDT snapshots it compressed itself, not attacker input.
     "RUSTSEC-2026-0041",
+    # --- X23-CONTAIN dispositions (2026-12-29), unmaintained-warning class ---
+    # Reachability evidence per entry was measured with `cargo tree -i` at
+    # repo root; full write-up: docs/security-advisory-dispositions-2026-12.md
+    # chrono 0.4.45 unmaintained. Direct dep of 4 services + via oauth2 5.0.0
+    # and pdfium-render 0.9.3. Replacement (jiff/time) is a cross-cutting
+    # migration of every service's timestamp surface — tracked, not silent.
+    "RUSTSEC-2026-0543",
+    # paste 1.0.15 unmaintained. Via leptos 0.8.23 -> either_of 0.1.9
+    # (word-dom dev-deps) — upstream leptos pins it; no downstream bump exists.
+    "RUSTSEC-2024-0436",
+    # rustybuzz 0.20.1 unmaintained. Direct dep of wo-renderer (shaping);
+    # last release 2026-07, successor not yet published upstream.
+    "RUSTSEC-2026-0206",
+    # ttf-parser 0.20.0 AND 0.25.1 unmaintained (same advisory, two versions
+    # in-graph via fontdue + rustybuzz/swash). Parser-only surface on fonts
+    # we render; upstream replacement not yet published.
+    "RUSTSEC-2026-0192",
 ]

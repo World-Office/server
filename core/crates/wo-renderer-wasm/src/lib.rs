@@ -6129,8 +6129,11 @@ pub fn apply_op_ordered(
     if op_json.is_empty() {
         return Err("op_json is empty".to_string());
     }
-    let op: wo_common::op::ModelOp =
-        serde_json::from_str(op_json).map_err(|e| format!("Invalid op JSON: {}", e))?;
+    // RUSTSEC-2026-0650 containment: op_json arrives over the JS/collab
+    // boundary — untrusted. Parse through wo-common's size+depth gate so a
+    // pathological payload is rejected before serde_json runs.
+    let op: wo_common::op::ModelOp = wo_common::bounded_json::parse_str(op_json)
+        .map_err(|e| format!("Invalid op JSON: {}", e))?;
 
     // Try stub model first
     {
@@ -7552,6 +7555,8 @@ mod odt_open_tests;
 mod odt_save_tests;
 #[cfg(test)]
 mod odt_styles_tests;
+#[cfg(test)]
+mod op_bound_tests;
 #[cfg(test)]
 mod page_geometry_tests;
 #[cfg(test)]
