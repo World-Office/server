@@ -19,6 +19,14 @@ Documents you create/upload in OpenCloud open in the **World-Office**
 editors (word/sheet/slide/diagram/pdf) through the WOPI protocol — edits save
 straight back into OpenCloud storage.
 
+This sandbox is not the public demo: the rebuilt side-by-side comparison rig
+(OnlyOffice reference vs our ribbon-leptos/word-dom editors, with the census
+numbers panel and its does-NOT-prove list) lives in the separate
+[wo-website repo](https://github.com/tobias-weiss-ai-xr/wo-website) and is
+served at [`world-office.graphwiz.ai/demo/`](https://world-office.graphwiz.ai/demo/).
+Both READMEs tell the same truth, including the named gaps and the stale
+OO golden (`oo.json`, capturedAt 2026-11-27, de-DE, 827 px).
+
 ## Prerequisites
 
 - Docker (this repo's own images + the OpenCloud image)

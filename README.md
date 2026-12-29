@@ -231,6 +231,24 @@ docker compose -f deploy/demo/docker-compose.yml up -d
 # → http://<HOST_IP>:8082/word  (World-Office word editor)
 ```
 
+### The public comparison demo (`world-office.graphwiz.ai/demo/`)
+
+The rebuilt editor-comparison rig lives in its own repo
+([tobias-weiss-ai-xr/wo-website](https://github.com/tobias-weiss-ai-xr/wo-website))
+and is served at [`world-office.graphwiz.ai/demo/`](https://world-office.graphwiz.ai/demo/):
+the OnlyOffice reference engine next to our own ribbon-leptos editor (207 controls,
+word-dom fallback, 35 controls), a guided tour, and a numbers panel whose every figure is
+copied from a committed census artifact with the artifact path quoted next to it
+(`wo-test-harness/census/ledger/...`). This README and the wo-website README tell the
+same truth, including what the demo does NOT prove: the 4 named parity gaps (sheet
+insertTable, presentation formatPainter + insertIcons, visio toggleEditorMode), the
+oosurface height finding, the ODT keep-rate 57/94, the L4 deferrals (11 math / 8 chart /
+4 tracked-changes / draw:frame), and the stale OO golden (`gate/oosurface/oo.json`,
+capturedAt 2026-11-27, Bericht.docx, de-DE at 827 px, WO side captured with
+`--tag demo827-de-DE`) — never presented as live, never compared against an unnamed
+OO version (the two host containers run `nc-ooh-onlyoffice-1` at digest `3ab6ebc7…` and
+`oo-rig-ds` at image ID `9f1f9ada…`).
+
 ### Build & publish images
 
 ```bash
