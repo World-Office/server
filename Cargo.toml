@@ -96,7 +96,7 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
-zip = { version = "2", default-features = false, features = ["deflate", "time"] }
+zip = { version = "9", default-features = false, features = ["deflate", "time"] }
 flate2 = "1"
 encoding_rs = "0.8"
 ttf-parser = "0.25"
