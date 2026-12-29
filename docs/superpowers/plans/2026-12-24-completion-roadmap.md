@@ -952,3 +952,100 @@ on a sibling repo is reporting on half the tree.
 (i) the advisory ID, (ii) the reason, (iii) a premise a future reader can
 RE-RUN as a command, and (iv) a probe that fails when the premise breaks.
 X23 satisfied (i)–(iii) by hand; X29 makes (iv) permanent.
+
+---
+
+# The operations track — closing X15's owner items that ARE automatable (X30–X32)
+
+Added 2026-12-29 on the fly. X15's verdict named four OWNER items. Auditing
+them: **two are already automated, one is correctly not automatable, and one is
+a real gap with a sub-gap nobody had noticed.** This track takes the automatable
+half and records the rest honestly.
+
+## The four owner items, measured
+
+| X15's owner item | measurement | verdict |
+|---|---|---|
+| **1. Deploy freshness** — prod runs dist `fa1d3a44` (2026-12-26), predating both X6 flip carriers; `PROD-FLIP-STALE ×3` (page.a3, page.custom-margins, page.us-letter) | prod IS reachable from this host (`https://editor.cloud.graphwiz.ai/word/` → **200**), so the staleness is *verifiable*, not hearsay. `scripts/deploy-legion.sh` exists (stages all six wasm editors, builds the docserver image, recreates the compose containers, verifies the live endpoints) — but it has **no dry-run** and no confirmation gate, and it recreates production containers | **X30 — automatable, but only with a safe path first** |
+| **2. Mirror sync** at release time | **already automated**: the watchdog's `complete_campaign` calls `sync_mirrors()` on every campaign completion, and `scripts/push-mirrors.sh` retries Codeberg 8×15s with GitHub as the source of truth | **NOTHING TO QUEUE** — recorded so nobody re-queues it |
+| **3. The 37-row L4-deferred ODT set** | measured: the ledger carries exactly **57 L3 + 37 L4** rows tagged `wo-odt-serde`, and `knowledge/ODT-PLANE.md` names **97 table rows** — the register IS per-row, not bucketed | **NOTHING TO QUEUE** — the deferrals are already named; reopening one is a scoped campaign, not roadmap drift |
+| **4. Phase 4 (Android / desktop)** | deferred by the 2026-12-06 cloud-focus directive | **NOT QUEUEABLE** — a directive, not a finding |
+
+## The sub-gap nobody had noticed: there is NO ROLLBACK
+
+`ls scripts/*rollback* scripts/*revert*` → **nothing**. `release-checklist.md`
+(117 lines, 32 items) mentions rollback **zero times**. So the deploy path can
+move production forward and has no documented way back — which is precisely the
+condition that makes an un-dry-runnable deploy script dangerous.
+
+**X31 wo-rollback-path — the way back (server, small).** A
+`scripts/rollback-legion.sh` (or a documented section of the deploy script)
+that returns production to the PREVIOUS staged bundle: the deploy script already
+stages to `/tmp/editor-ui-$SHA` and swaps a symlink rather than writing through
+it, so the rollback primitive is the symlink — but it must be tested, timed,
+and written down. Plus the rollback section `release-checklist.md` is missing.
+
+Floor: a rollback script exists and its mechanism is proven (the staged
+directory + symlink swap, verified against a test deploy or a dry-run mode);
+`release-checklist.md` gains a rollback section naming the commands, the
+expected duration and the verification step; the deploy script documents how to
+reach it. No production container is touched by authoring this.
+
+## X30 wo-deploy-safe — make the deploy path safe BEFORE it is automated
+
+The deploy script recreates production containers with no dry-run and no
+confirmation. Automating it (to clear X15's stale-deploy item) without a safe
+path first is how a homelab becomes an outage.
+
+The work, in order: (1) a `--dry-run` mode that stages, builds and verifies
+WITHOUT recreating containers — the staging half is already side-effect-free;
+(2) a confirmation gate for the real run (an explicit flag, not a prompt — a
+campaign runs non-interactively); (3) a post-deploy verification that asserts
+the deployed bundle's `builtAt`/hash matches the staged tree, so "deployed"
+means deployed and not "the container restarted"; (4) THEN the campaign can
+redeploy prod and re-measure the three PROD-FLIP rows.
+
+Floor: `--dry-run` completes without touching containers (proven); the real run
+requires an explicit flag; the post-deploy verification compares the live
+bundle to the staged one and fails loudly on a mismatch; `scripts/deploy-legion.sh`
+documents all of it. Whether prod actually gets redeployed is a SEPARATE,
+explicit step — a campaign does not recreate production containers as a side
+effect of a code task.
+
+## X32 wo-release-dryrun — rehearse the release without cutting it (harness)
+
+X15 said the v1.0.0 tag "stays a human gate; never auto-created". Agree — but a
+gate nobody has rehearsed is a guess. `release-checklist.md` has 32 items and no
+evidence that any of them has ever been walked end to end.
+
+The work: walk the checklist against the CURRENT tree and record, per item,
+PASS / FAIL / NOT-APPLICABLE with the command that decided it. Emit
+`census/ledger/release-dryrun-results.json` + a section in the checklist's
+companion doc. Do NOT tag, do NOT publish, do NOT deploy — a dry run measures
+readiness, it does not exercise the gate.
+
+Floor: every one of the 32 checklist items carries a verdict and its deciding
+command; the artifact emits; the FAIL items are named (a checklist that is all
+PASS on an unrehearsed path is a checklist nobody ran); zero tags, zero
+publishes, zero deploys.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (running) ─→ X26 wo-auth-gaps ─→ X27 wo-security-ledger ─┐
+X28 wo-harness-audit ─→ X29 wo-allow-premise-guard ───────────────────────────┤
+X31 wo-rollback-path ─→ X30 wo-deploy-safe ─→ X32 wo-release-dryrun ──────────┴─→ the owner's tag decision
+```
+
+X31 before X30 (a deploy path needs its way back before it gets automated).
+X30 before X32 (a release rehearsal on a path with no rollback is theatre).
+X32 is the last campaign in the queue: it measures readiness and stops — the
+tag itself stays the owner's.
+
+## What this track deliberately does NOT do
+
+- **No automatic tag, publish or prod deploy.** X15's rule stands: the tag is a
+  human gate. X30 makes the deploy path SAFE; it does not decide when to use it.
+- **No re-queueing of what is already done** (mirror sync) or already named
+  (the 37 L4 deferrals) or directive-bound (Phase 4). Each rejection is recorded
+  above with its measurement, so the next planner does not re-litigate it.
