@@ -1049,3 +1049,112 @@ tag itself stays the owner's.
 - **No re-queueing of what is already done** (mirror sync) or already named
   (the 37 L4 deferrals) or directive-bound (Phase 4). Each rejection is recorded
   above with its measurement, so the next planner does not re-litigate it.
+
+---
+
+# The demo track — show WO next to OO, honestly (X33–X35)
+
+Added 2026-12-29. The question was "how do we improve the demo (side-by-side
+with OnlyOffice) so users get a comprehensive idea of what WO can do". Before
+proposing anything, I measured what already exists and what actually RUNS — and
+the answer changed the shape of the plan twice.
+
+## What already exists (measured, not assumed)
+
+| asset | state | what it gives a demo |
+|---|---|---|
+| **`gate/oosurface/oo.json`** | real file, captured 2026-11-27 from `onlyoffice-demo` opening `Bericht.docx` at 827×874, locale `de-DE` | OO's ribbon DOM measured: `tabbar` with 12 entries (key/label/x/y/w/h), per-tab geometry |
+| **`gate/oosurface/groups-oo-golden.json`** | real file | OO's toolbar/panel geometry AND its group layout per tab — a CONTROL-level golden |
+| **`gate/oosurface/oo-fullscreen-golden.png`** + `fullframe-diff.py` | real, and X11 ran it: **97.0% pixel match** (tolerance 40, ≥90 gate) at 827×1064 | a working visual-diff pipeline against OO's rendered page |
+| **`census/ledger/beh29-oo-reference.json`** | real (schema/type/reference/inputScript/state/join/assertion) | the behaviour-level join: a scripted input, OO's expected state, WO's observed state |
+| **`scripts/make-demo-docx.py`** | real; regenerates `assets/demo.docx` AND the base64 block embedded in `wo-docserver/src/lib.rs` from the same bytes | a showcase document that cannot drift between the image and the embedded fallback |
+| **`deploy/demo/`** | real: docker-compose.yml (9.9 KB), nginx config, autostart.sh, .env.example | a deployment shape for a demo stack |
+| **`tests/coediting-demo.gif`** + `scripts/create-demo-gif.js` | real | the collab demo exists as a gif |
+
+## What actually RUNS right now (this is the part that matters)
+
+```
+$ docker ps --format '{{.Names}}\t{{.Status}}' | grep -iE 'onlyoffice|oo-rig'
+nc-ooh-onlyoffice-1   Up 2 weeks (healthy)
+oo-rig-ds             Up 2 weeks          (onlyoffice/documentserver:latest)
+$ curl -s http://127.0.0.1:8099/healthcheck
+true
+```
+
+**Two OnlyOffice instances are live and healthy on this host**, one of them
+(`oo-rig-ds`) published on `:8099` and answering its healthcheck. The census has
+already been capturing OO's DOM from a container named `nc-ooh-onlyoffice-1` for
+months. So a side-by-side demo is not a research project — **the hard part
+(measuring OO) is already built and running.**
+
+## The honest constraint the demo must respect
+
+Everything above measures WO against OO **at the control and pixel level**, and
+the results are mixed in a way a demo must not hide:
+
+- word parity: **0 gaps of 207 controls** (ok 160) — genuinely strong
+- but: sheet **1 gap**, presentation **2**, visio **1** (TOTAL 4, all named)
+- fullframe pixel match **97.0%**, not 100%
+- oosurface: coverage 100% on 8 tabs, 92.86% on ins/review
+- the ODT keep-rate is **57/94**, not 94/94
+- and prod is running a **stale bundle** (X15's finding)
+
+A demo that claims parity and gets checked is worse than no demo. The plan
+therefore builds the demo ON the census artifacts — the same numbers the audit
+emits — so the demo cannot overstate what the gates do not.
+
+## X33 wo-demo-side-by-side — the comparison rig (server, the core)
+
+A single local page (or two panes) that renders **WO and OO side by side on the
+same document**, with the comparison numbers underneath, all read from the
+committed artifacts:
+
+- **Pane A**: WO's editor on the local dist (the house boot check proves it's up).
+- **Pane B**: OO — either the live `oo-rig-ds` on `:8099` (it is running and
+  healthy) or a captured frame from the golden pipeline, clearly labelled which.
+- **The same document** in both: `assets/demo.docx` (the one
+  `make-demo-docx.py` generates, so the showcase file cannot drift).
+- **The numbers panel, from the artifacts, not from prose**: per-tab control
+  coverage (the oosurface verdicts), the parity line (`PARITY ribbon-leptos
+  controls=207 ok=160 gaps=0`), the pixel-match percentage, the ODT keep-rate,
+  and the 4 named gaps. Each figure carries the command or artifact it came from.
+- **The gaps are SHOWN, not hidden**: the 4 named parity gaps and the oosurface
+  height finding render as visible items, because a user who discovers them
+  anyway should find the product honest rather than caught out.
+
+Floor: the rig runs locally and shows both panes on the same document; every
+number on the page is read from a committed artifact (a grep-able path, not a
+literal in the HTML); the gaps section lists the named gaps; a stale artifact
+fails the page loudly rather than rendering last quarter's numbers.
+
+## X34 wo-demo-tour — the guided walkthrough (server, second)
+
+A side-by-side shows differences; a tour shows **what WO can do**. A scripted
+tour drives real operations in both editors on the same fixture and captures
+each step: open → format → table → comment → track-changes → collab → export.
+For each step the tour states, from the ledger: what WO does, what OO does, and
+the verdict (equivalent / WO-honest-gap / OO-only). Reuse `make-demo-docx.py`'s
+fixture and the census's probe patterns — do not invent a second fixture.
+
+Floor: every tour step names its ledger row and verdict; a step WO cannot do is
+labelled (the ledger's L4 deferrals are exactly this: 11 math, 8 chart, 4
+tracked-changes, 4 draw:frame — named, not hidden); the tour is re-runnable
+from the committed artifact.
+
+## X35 wo-demo-deploy — put it where users can see it (harness/server, last)
+
+`deploy/demo/` exists (compose + nginx + autostart) but nothing says the demo
+is part of it. Wire the rig + tour into the demo compose so a visitor reaches a
+URL, and state plainly in the README what the demo proves and what it does not.
+
+Floor: the demo stack brings up the rig; the README's demo section quotes the
+same artifact numbers; no claim in the README exceeds an artifact.
+
+## What this track deliberately does NOT do
+
+- **No parity claim the artifacts do not make.** The demo renders the census's
+  own numbers; if a gate is red, the demo shows it red.
+- **No OO scraping beyond what the census already does.** The goldens exist;
+  the rig reads them (or the live container, clearly labelled).
+- **No marketing page.** A demo that hides the 4 gaps and the 57/94 keep-rate
+  is the v1.0.0 release notes again — and that already had to be withdrawn.
