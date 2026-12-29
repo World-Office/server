@@ -733,6 +733,48 @@ land before X15 re-emits the audit and before any tag is cut. X24 may surface
 findings that need product decisions — those are recorded, not fixed silently,
 and X15's verdict names them.
 
+## The deployment ground truth (measured 2026-12-29, saturation pass)
+
+Auditing how the live demo actually deploys found **three more facts** that
+hone this track further — one of them is a live breakage:
+
+1. **`wo-website` deploys by bind-mount.** The live nginx container
+   (`wo-website-web-1`) bind-mounts `/home/weiss/git/wo-website/demo` read-only
+   — so **X33/X34's edits are already LIVE** the moment they hit that directory
+   (verified: the container serves the rebuilt page; a direct hit on the
+   container IP shows 24 `ribbon-leptos` mentions).
+2. **The public edge is stale on purpose-ish.** `world-office.graphwiz.ai` is
+   served by traefik (host network) → an nginx whose `last-modified` is
+   **Dec 26** and whose content-length is the OLD file (8,967 B vs 34,546 B).
+   The edge is NOT serving the rebuilt page even though the origin container
+   has it — the edge chain (traefik → upstream) needs investigating in X35;
+   the container-side serving is proven.
+3. **A 5-minute timer is failing and failing loudly:**
+   `wo-worddom-deploy.timer` → `wo-worddom-deploy.service` **fails every 5
+   minutes with "no such branch: leptos-port"** — it deploys `word-dom` from
+   the branch that the 2026-12-29 branch cleanup deleted. This is a direct
+   casualty of that cleanup, discovered only by hunting the deployment chain.
+   It must be re-pointed at `main` (or retired if word-dom staging is now the
+   demo rig's job).
+
+## X36-addendum: fix the failing timer (small, immediate)
+
+`systemctl --user edit wo-worddom-deploy.service`: re-point
+`WO_DEMO_SRC`/`WO_DEMO_BRANCH` at `main` (or disable the timer and fold
+word-dom staging into the demo rig's build). Then
+`systemctl --user start wo-worddom-deploy.service` must succeed. Until fixed,
+every 5 minutes produces a failed unit — and the failure log has been spamming
+since the branch deletion.
+
+## X35-honed: verify the EDGE serves what the origin serves
+
+X35's scope grows one step: after wiring the demo stack, verify **the public
+URL** serves the rebuilt page (grep `ribbon-leptos` through
+`https://world-office.graphwiz.ai/demo/` — currently 0), not just the origin
+container. The traefik→nginx chain for `world-office.graphwiz.ai` is the thing
+to trace (the domain is NOT in traefik's static `routers.yml` — it is routed
+somewhere else; find where, or the demo rebuild stays invisible to users).
+
 ## What this track deliberately does NOT do
 
 - **No tag until the evidence exists.** X15's verdict + X23's clean audit +
