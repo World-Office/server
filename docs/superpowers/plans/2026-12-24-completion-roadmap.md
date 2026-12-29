@@ -1054,6 +1054,400 @@ tag itself stays the owner's.
 
 # The demo track — show WO next to OO, honestly (X33–X35)
 
+Added 2026-12-29, HONED 2026-12-29 after a second measurement pass found the
+ground truth — which changed X33's scope materially:
+
+## THE DISCOVERY: a side-by-side demo ALREADY EXISTS and is LIVE
+
+`https://world-office.graphwiz.ai/demo/` (repo `wo-website/demo/`, 177-line
+index.html) is **already a WO-vs-OO comparison**: a `.row` grid of
+`1fr 1fr`, an "OnlyOffice Referenz-Engine" panel, an embedded WO editor, the
+OO API loaded from `world-office-demo.graphwiz.ai`. It is reachable (200).
+
+**But it compares `word-dom`** — the DOM-editor (35 controls, parity 35/35
+gaps 0) — **not `ribbon-leptos`** (the real editor, 207 controls, parity
+0 gaps / ok 160). And it shows **zero comparison numbers**: no parity line, no
+gaps, no pixel-match, no keep-rate (`grep -icE 'gaps|0/207|97.0|57/94'` = 0).
+
+So the task is NOT "build a side-by-side" — it is "**rebuild the existing one
+around ribbon-leptos and the census numbers**". That is a different, smaller,
+honest thing.
+
+## The measured weaknesses of the existing demo (each becomes work)
+
+| weakness | measurement |
+|---|---|
+| compares **word-dom** (35 controls), not **ribbon-leptos** (207 controls, the real editor) | `demo/word-dom/wo-word-dom-*.wasm` staged; no ribbon dist on the site |
+| **zero comparison numbers** | `grep -icE 'gaps|0/207|97.0|57/94' index.html` = **0** |
+| the OO golden is **33 days old** (capturedAt 2026-11-27, de-DE, 827×874) | `jq -r .capturedAt` — OO updates constantly; a demo against a 33-day-old snapshot must say so |
+| the two live OO instances are **DIFFERENT image digests** — `nc-ooh-onlyoffice-1` = `3ab6ebc7…`, `oo-rig-ds` = `9f1f9ada…` | `docker inspect` — the census's golden came from one; pointing a pane at the other compares against a DIFFERENT OO version. The demo must NAME the version it compares against |
+| the OO golden is **de-DE** (`Bericht.docx`, locale `de-DE`) and the WO side is captured with `--tag demo827-de-DE` at the same 827px | so the comparison is locale+width-matched TODAY, but nothing guarantees a future capture stays matched |
+
+## The comparison basis the plan inherits (all real, all committed)
+
+- `gate/oosurface/oo.json` — OO's ribbon DOM: tabbar 12 entries + per-tab geometry
+- `gate/oosurface/groups-oo-golden.json` — control-level group goldens
+- `gate/oosurface/oo-fullscreen-golden.png` + `fullframe-diff.py` — X11: **97.0%**
+- `census/ledger/beh29-oo-reference.json` — the behaviour join
+- `scripts/make-demo-docx.py` — demo.docx + the embedded base64, cannot drift
+- `deploy/demo/` — compose + nginx + autostart
+- `wo-website/demo/` — the live page, its grid, its OO embed
+- OO document fixtures: `Bericht.docx` at `/home/weiss/world-office/demo/files/`
+  AND `/home/weiss/git/wo-website/demo/files/`
+
+## X33 wo-demo-side-by-side (HONED): rebuild the existing demo around ribbon-leptos + census numbers
+
+1. Stage the **ribbon-leptos** dist (the 207-control editor) on the demo site
+   beside word-dom (or replacing it — the ledger has both; the rig can switch).
+2. **Numbers panel from the artifacts, baked at build with a grep-able source
+   path per figure**: per-tab oosurface coverage, `PARITY ribbon-leptos
+   controls=207 ok=160 gaps=0`, pixel-match 97.0%, ODT keep-rate 57/94, and the
+   4 named gaps (sheet insertTable, presentation formatPainter + insertIcons,
+   visio toggleEditorMode).
+3. **Name the OO version and the capture date** the demo compares against
+   (the digest / DocumentServer version, + `capturedAt`) — and pin the OO
+   container the rig uses, so a silent OO upgrade cannot change the
+   comparison out from under the numbers.
+4. The gaps render visibly. A stale artifact fails the page loudly.
+
+## X34 wo-demo-tour (unchanged in substance, one addition)
+
+Same fixture rule (make-demo-docx.py, no second fixture), same ledger-verdict
+rule. ADDITION: the tour must state which editor it drives per step — the
+word-dom editor and ribbon-leptos have different surfaces, and a tour that
+mixes them without saying so is a false demo.
+
+## X35 wo-demo-deploy (HONED): the demo site is a SEPARATE repo
+
+`wo-website` is its own repo (`github.com/tobias-weiss-ai-xr/wo-website`),
+not part of the server tree. So this campaign: (a) updates that repo's
+`demo/` with the rebuilt rig; (b) its own CI/verification (the site is
+deployed from that repo, 200 today); (c) the README demo section with the
+"what this does NOT prove" list; (d) a **re-capture of the OO golden** if the
+demo is to compare against LIVE OO rather than the 33-day-old snapshot —
+clearly labelled which it is.
+
+## What this track deliberately does NOT do
+
+- **No tag until the evidence exists.** X15's verdict + X23's clean audit +
+  X24's property list are the precondition; a tag before that repeats the
+  2026-12-06 mistake.
+- **No security rewrite.** The audit proves properties; a rewrite is a
+  different campaign with a different owner.
+- **No silenced advisories.** An unfixed advisory is named in the CHANGELOG and
+  the verdict, not `ignored` into green.
+
+---
+
+# The security track — X24's findings are LIVE holes, not notes (X25–X26)
+
+Added 2026-12-29 after auditing the overnight campaigns. X24-AUDIT did exactly
+what it was scoped to do: it enumerated the properties, pinned them with tests,
+and **recorded five findings instead of hiding them**. Auditing those five
+findings changed the plan: two of them are not "properties that do not hold" —
+they are **exploitable holes in the shipped server**.
+
+## X24-F4 / X24-F5 — arbitrary file read, VERIFIED (measured by X24, quoted here)
+
+From `docs/auth-wopi-security-properties.md` (X24's own words):
+
+> **X24-F4 (route `/dictionaries/{*path}`)** — the `..` guard exists but the
+> `Path::join` is not canonicalized. A percent-encoded absolute target makes
+> `join` DISCARD the dictionaries root: `GET /dictionaries/%2fetc%2fhosts`
+> serves `/etc/hosts` with **200** and the exact file bytes (measured). No
+> `canonicalize`/`starts_with(root)` containment anywhere in the leg.
+
+> **X24-F5** — the same on the editor-asset legs.
+
+Verified by me 2026-12-29: the route is REAL and registered —
+`core/crates/wo-docserver/src/lib.rs:374` `.route("/dictionaries/{*path}",
+get(serve_dictionary))`. The P4.1 test proves `..` is blocked (raw, encoded,
+embedded) and P4.4 proves the UI fallback neutralizes absolute targets — so the
+codebase KNOWS how to do this correctly in one leg and does not in these two.
+That makes the fix mechanical and the regression test already written (X24's
+finding tests fail today; they must pass after).
+
+**X25 wo-traversal-fix — close F4/F5 (server, URGENT, first in the queue).**
+Canonicalize + `starts_with(root)` containment on both legs (the P4.4 pattern
+is the house template), keep X24's `..` tests green, and flip the two finding
+tests from FAIL to PASS. A finding test that cannot pass is the proof.
+
+Floor: `GET /dictionaries/%2fetc%2fhosts` and the editor-asset equivalent no
+longer serve the file (403/404); X24's P4.1/P4.4 `..` tests still pass;
+`auth_audit::p4_finding_*` tests now PASS (they are the regression proof —
+leaving them failing would be leaving the hole open); `cargo fmt --all --check`
+clean; `cargo clippy --workspace --all-targets -- -D warnings` = 0 errors;
+all workspace lib tests pass; CI green; `cargo audit` stays at 0
+vulnerabilities.
+
+**DONE — X25-TRAVERSAL closed F4/F5 (2026-12-29).** Canonicalize +
+`starts_with(root)` containment (`editor_serve::contained_under`) now guards
+both legs after the join: resolved-outside ⇒ 403, missing ⇒ 404. The two
+X24 finding pins were renamed-in-place to containment proofs —
+`p4_dictionary_absolute_targets_are_contained_in_the_root` and
+`p4_editor_assets_absolute_targets_are_contained_in_the_ui_root` — and both
+were verified to FAIL while the pre-fix handler was in place (the escape file
+came back 200 with its exact bytes) and PASS after. P4.1/P4.4 stay green; the
+ledger (`docs/auth-wopi-security-properties.md`) flips P4.2/P4.3 to HOLDS.
+
+## X24-F1 / F2 / F3 — the remaining three findings (server, second)
+
+- **F2 (WOPI token `iss`)** — `Claims` (wopi.rs) has no issuer field, so a
+  token minted for one purpose is accepted where another is expected.
+- **F1 / F3 (auth gate coverage)** — every mutating `/api/*` route rejects an
+  unauthenticated caller (all 23, walked), but the two **non-`/api` legs**
+  (`/hosting/wopi/{*path}` and one more, named in the doc) are outside the
+  gate's prefix and answer differently.
+
+These are real but narrower than F4/F5: F2 is a token-scope weakness (a valid
+token, wrong context) and F1/F3 are gate-coverage gaps on two named routes.
+Fix them or, where a fix requires a product decision (e.g. what issuer the
+WOPI provider should mint), record the decision needed — do NOT silence the
+finding test.
+
+Floor: each of F1/F2/F3 either CLOSED (its finding test passes) or recorded
+with the exact product decision it needs; no finding test deleted or weakened;
+the same CI/test/audit floors as X25.
+
+## X27 wo-security-ledger — the findings become LEDGER rows (harness, third)
+
+**The gap the audit found:** the five X24 findings have **NO ledger row** —
+`jq '[.features[] | select(.feature|test("X24-F"))] | length'` = **0**. They
+are documented in `docs/auth-wopi-security-properties.md` and pinned by tests,
+but the ledger (the thing every audit re-emits and every verdict quotes) does
+not know they exist. A finding that is not in the ledger is a finding that
+disappears at the next re-tier.
+
+The work: add the security rows to the ledger (the build.py merge tuple and
+coverage-check APPS conventions, as CM-PDF-VISIO and X7 did), one row per
+property class with its verdict (HOLDS / FINDING-closed / FINDING-open), the
+evidence tag, and the level rules applied honestly — a closed hole is not an
+L3 feature, it is a security property with its proof. Regenerate, keep the
+guards green, and make X15's re-emit able to quote them.
+
+Floor: every X24 property class has a ledger row with its verdict and evidence;
+row count grows by exactly the security rows (no drift); build.py,
+coverage-check, test-no-parked and stale-evidence all green; totals == scan.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (F4/F5 — URGENT) ─→ X26 wo-auth-gaps (F1/F2/F3) ─→ X27 wo-security-ledger ─┐
+                                                                                                  ├─→ X15 v1-readiness re-emits
+X15 (currently running) ──────────────────────────────────────────────────────────────────────────┘
+```
+
+X25 is first and urgent: an unauthenticated arbitrary-file-read on a registered
+route is a CVE, not a backlog item. X26 follows (same surface, narrower
+findings). X27 lands the whole security tier in the ledger so the next audit
+cannot forget it. X15 re-emits last — it is running now and will need a
+re-run after these land (that is normal: an audit measures the HEAD it runs
+on).
+
+## What this track does NOT do
+
+- **No new scan tooling.** X24's property ledger + finding tests are the
+  detection; they already work (they found this).
+- **No silent closure.** Every finding is closed by its own test turning green,
+  or recorded with the decision it needs.
+- **No ledger cosmetics.** The security rows carry verdicts and evidence, not
+  a level bump for appearance.
+
+---
+
+# The dependency-hygiene track — what the audits did NOT cover (X28–X29)
+
+Added 2026-12-29 on the fly, while X25 was running. Two measurements turned up
+gaps that no campaign has covered, and one honest justification that deserves
+to be recorded rather than re-litigated.
+
+## Measured findings
+
+| finding | measurement | status |
+|---|---|---|
+| **wo-test-harness has 4 open dependabot alerts** | `gh api .../dependabot/alerts?state=open`: **1 critical + 1 high + 2 moderate** — `zip <= 9.0.4` (critical), `zip >= 1.3.0` and `zip >= 0.6.0` (high), `rsa < 0.10.0` (medium) | NEVER AUDITED. X23 covered the *server*; the harness is a Rust workspace of its own (`conformance`, `conformance-docx`, `sheet-oracle/engine`) and nobody has run an audit on it |
+| the harness's vulnerable `zip` is TRANSITIVE | `cargo tree -i zip@2.6.1`: pulled by `wo-docx-renderer`, `wo-odf`, `wo-office-utils`, `wo-ooxml` — all vendored from the server's `main` at `7cd8ec36` | so the harness inherits the server's pin; fixing one may fix both, but they must be verified SEPARATELY |
+| the harness's `rsa` | `rsa 0.9.10 <- jsonwebtoken 10.4.0 <- wo-conformance` | a direct dep of the conformance crate |
+| **the SERVER pins `zip = "2"` (resolves 2.4.2)** — the vulnerable range | `Cargo.toml:99`; `cargo tree -i zip` = 2.4.2 | **already dispositioned by X23, honestly** — see below |
+
+## X23's zip allow-list is HONEST — recorded so nobody "fixes" it wrongly
+
+`.cargo/audit.toml` allows the zip extract-family advisories
+(RUSTSEC-2026-0367/0368/0369/0429 + one more) with this reasoning, verbatim:
+
+> zip 2.4.2 extract()-family advisories. Codebase never calls
+> `ZipArchive::extract` / `ZipStreamReader::extract` (grep-verified); wo-*
+> crates only read entries via `by_name`/`by_index` into memory.
+> Remove when the zip 2 -> 9 migration lands.
+
+**I verified the premise 2026-12-29:** `grep -rn 'ZipArchive::extract\|\.extract(' `
+across wo-docx-renderer, wo-epub and wo-docserver returns **nothing** — the
+codebase genuinely never extracts to disk, so an extract-path traversal cannot
+reach it. The allow is correct. What is NOT correct is leaving it implicit:
+an allow-list entry with a *verifiable* premise is a control, and the
+verification must be re-run when the premise can change (someone adds an
+`extract()` call). That is X28's job.
+
+## X28 wo-harness-audit — audit the harness (the repo nobody scanned)
+
+The harness has never had a dependency audit. Run `cargo audit` on the harness
+workspace, disposition every finding the same way X23 did (fix, or allow with
+the RUSTSEC ID + reason + a VERIFIABLE premise), and clear the 4 dependabot
+alerts (2 of which are the critical/high `zip` ones).
+
+The zip/rsa situation: `zip` is transitive from the server's vendored crates,
+`rsa` is direct (`jsonwebtoken` in `wo-conformance`). A bump may be blocked by
+the vendored pin — if so, that is a finding naming the vendored crate and the
+commit it came from (`7cd8ec36`), not a silent allow.
+
+Floor: `cargo audit` on the harness workspace exits clean (fixed or
+allowed-with-evidence); the 4 dependabot alerts are closed or dispositioned
+with the same evidence standard; `cargo build --workspace` and
+`cargo test --workspace` stay green; the allow entries carry a premise that a
+future reader can RE-RUN (a grep command, not a claim).
+
+## X29 wo-allow-premise-guard — the allow-lists must be re-verified, not trusted
+
+X23's allow-list is correct TODAY. It becomes wrong the day someone calls
+`ZipArchive::extract()` — and nothing would notice. The harness's census is
+exactly the place to notice: a probe that greps the server tree for the
+forbidden call and fails if it appears turns every allow's premise into a
+tested control.
+
+The work: for each allow entry in the server's `.cargo/audit.toml` and the
+harness's (once X28 lands), a census probe asserting its premise still holds —
+for the zip family: **no `ZipArchive::extract` / `ZipStreamReader::extract`
+call anywhere in the server tree**; for any other allow: its own stated
+premise, expressed as a checkable command. Wire it into the census so X15-style
+audits run it, and record in GATES.md that an allow without a probe is a
+time-limited waiver.
+
+Floor: every allow entry has a probe; each probe PASSES today (the premises
+were verified by hand 2026-12-29); a deliberately-added `extract()` call in a
+scratch copy makes its probe FAIL (the negative test — a probe that cannot
+fail is not a probe); the census runs green.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (running) ─→ X26 wo-auth-gaps ─→ X27 wo-security-ledger ─┐
+                                                                              ├─→ X15 re-emits
+X28 wo-harness-audit ─→ X29 wo-allow-premise-guard ───────────────────────────┘
+```
+
+X28/X29 are independent of the security track (different repo, different
+surface) but both must land before the next audit re-emit, because an audit
+that reports "0 vulnerabilities" while a critical dependabot alert sits open
+on a sibling repo is reporting on half the tree.
+
+## The standing rule this track adds
+
+**An allow-list entry is a control, not a conclusion.** Every waiver carries
+(i) the advisory ID, (ii) the reason, (iii) a premise a future reader can
+RE-RUN as a command, and (iv) a probe that fails when the premise breaks.
+X23 satisfied (i)–(iii) by hand; X29 makes (iv) permanent.
+
+---
+
+# The operations track — closing X15's owner items that ARE automatable (X30–X32)
+
+Added 2026-12-29 on the fly. X15's verdict named four OWNER items. Auditing
+them: **two are already automated, one is correctly not automatable, and one is
+a real gap with a sub-gap nobody had noticed.** This track takes the automatable
+half and records the rest honestly.
+
+## The four owner items, measured
+
+| X15's owner item | measurement | verdict |
+|---|---|---|
+| **1. Deploy freshness** — prod runs dist `fa1d3a44` (2026-12-26), predating both X6 flip carriers; `PROD-FLIP-STALE ×3` (page.a3, page.custom-margins, page.us-letter) | prod IS reachable from this host (`https://editor.cloud.graphwiz.ai/word/` → **200**), so the staleness is *verifiable*, not hearsay. `scripts/deploy-legion.sh` exists (stages all six wasm editors, builds the docserver image, recreates the compose containers, verifies the live endpoints) — but it has **no dry-run** and no confirmation gate, and it recreates production containers | **X30 — automatable, but only with a safe path first** |
+| **2. Mirror sync** at release time | **already automated**: the watchdog's `complete_campaign` calls `sync_mirrors()` on every campaign completion, and `scripts/push-mirrors.sh` retries Codeberg 8×15s with GitHub as the source of truth | **NOTHING TO QUEUE** — recorded so nobody re-queues it |
+| **3. The 37-row L4-deferred ODT set** | measured: the ledger carries exactly **57 L3 + 37 L4** rows tagged `wo-odt-serde`, and `knowledge/ODT-PLANE.md` names **97 table rows** — the register IS per-row, not bucketed | **NOTHING TO QUEUE** — the deferrals are already named; reopening one is a scoped campaign, not roadmap drift |
+| **4. Phase 4 (Android / desktop)** | deferred by the 2026-12-06 cloud-focus directive | **NOT QUEUEABLE** — a directive, not a finding |
+
+## The sub-gap nobody had noticed: there is NO ROLLBACK
+
+`ls scripts/*rollback* scripts/*revert*` → **nothing**. `release-checklist.md`
+(117 lines, 32 items) mentions rollback **zero times**. So the deploy path can
+move production forward and has no documented way back — which is precisely the
+condition that makes an un-dry-runnable deploy script dangerous.
+
+**X31 wo-rollback-path — the way back (server, small).** A
+`scripts/rollback-legion.sh` (or a documented section of the deploy script)
+that returns production to the PREVIOUS staged bundle: the deploy script already
+stages to `/tmp/editor-ui-$SHA` and swaps a symlink rather than writing through
+it, so the rollback primitive is the symlink — but it must be tested, timed,
+and written down. Plus the rollback section `release-checklist.md` is missing.
+
+Floor: a rollback script exists and its mechanism is proven (the staged
+directory + symlink swap, verified against a test deploy or a dry-run mode);
+`release-checklist.md` gains a rollback section naming the commands, the
+expected duration and the verification step; the deploy script documents how to
+reach it. No production container is touched by authoring this.
+
+## X30 wo-deploy-safe — make the deploy path safe BEFORE it is automated
+
+The deploy script recreates production containers with no dry-run and no
+confirmation. Automating it (to clear X15's stale-deploy item) without a safe
+path first is how a homelab becomes an outage.
+
+The work, in order: (1) a `--dry-run` mode that stages, builds and verifies
+WITHOUT recreating containers — the staging half is already side-effect-free;
+(2) a confirmation gate for the real run (an explicit flag, not a prompt — a
+campaign runs non-interactively); (3) a post-deploy verification that asserts
+the deployed bundle's `builtAt`/hash matches the staged tree, so "deployed"
+means deployed and not "the container restarted"; (4) THEN the campaign can
+redeploy prod and re-measure the three PROD-FLIP rows.
+
+Floor: `--dry-run` completes without touching containers (proven); the real run
+requires an explicit flag; the post-deploy verification compares the live
+bundle to the staged one and fails loudly on a mismatch; `scripts/deploy-legion.sh`
+documents all of it. Whether prod actually gets redeployed is a SEPARATE,
+explicit step — a campaign does not recreate production containers as a side
+effect of a code task.
+
+## X32 wo-release-dryrun — rehearse the release without cutting it (harness)
+
+X15 said the v1.0.0 tag "stays a human gate; never auto-created". Agree — but a
+gate nobody has rehearsed is a guess. `release-checklist.md` has 32 items and no
+evidence that any of them has ever been walked end to end.
+
+The work: walk the checklist against the CURRENT tree and record, per item,
+PASS / FAIL / NOT-APPLICABLE with the command that decided it. Emit
+`census/ledger/release-dryrun-results.json` + a section in the checklist's
+companion doc. Do NOT tag, do NOT publish, do NOT deploy — a dry run measures
+readiness, it does not exercise the gate.
+
+Floor: every one of the 32 checklist items carries a verdict and its deciding
+command; the artifact emits; the FAIL items are named (a checklist that is all
+PASS on an unrehearsed path is a checklist nobody ran); zero tags, zero
+publishes, zero deploys.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (running) ─→ X26 wo-auth-gaps ─→ X27 wo-security-ledger ─┐
+X28 wo-harness-audit ─→ X29 wo-allow-premise-guard ───────────────────────────┤
+X31 wo-rollback-path ─→ X30 wo-deploy-safe ─→ X32 wo-release-dryrun ──────────┴─→ the owner's tag decision
+```
+
+X31 before X30 (a deploy path needs its way back before it gets automated).
+X30 before X32 (a release rehearsal on a path with no rollback is theatre).
+X32 is the last campaign in the queue: it measures readiness and stops — the
+tag itself stays the owner's.
+
+## What this track deliberately does NOT do
+
+- **No automatic tag, publish or prod deploy.** X15's rule stands: the tag is a
+  human gate. X30 makes the deploy path SAFE; it does not decide when to use it.
+- **No re-queueing of what is already done** (mirror sync) or already named
+  (the 37 L4 deferrals) or directive-bound (Phase 4). Each rejection is recorded
+  above with its measurement, so the next planner does not re-litigate it.
+
+---
+
+# The demo track — show WO next to OO, honestly (X33–X35)
+
 Added 2026-12-29. The question was "how do we improve the demo (side-by-side
 with OnlyOffice) so users get a comprehensive idea of what WO can do". Before
 proposing anything, I measured what already exists and what actually RUNS — and
