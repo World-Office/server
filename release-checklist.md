@@ -113,5 +113,68 @@ deployment push are maintainer-owned, out of campaign scope:
 
 ---
 
+## 5. Rollback — the way back (legion production)
+
+A production deploy moves forward by flipping the `~/editor-ui-latest` symlink
+to a new staged bundle and restarting the docserver so its ro bind mounts
+re-read it (`scripts/deploy-legion.sh` steps 1 and 3). The rollback is that
+same mechanism in reverse, automated by `scripts/rollback-legion.sh`:
+
+- the flip is `ln -sfn editor-ui-<prev> /home/weiss/editor-ui-latest` — the
+  path the compose file mounts literally, never a write-through;
+- the restart is `docker compose -p opencloud-compose --project-directory
+  /home/weiss/opencloud-compose -f .../docker-compose.yml restart docserver`
+  (restart, NOT recreate: no image build, no compose edit, no new container);
+- the proof is every staged editor's live `/​<app>/build-info.json` reporting
+  the previous sha.
+
+"Previous" comes from the deploy history file `~/.editor-ui-history` (a flip
+log; `deploy-legion.sh` appends each deployed sha, the rollback appends each
+sha it rolls to, so repeated rollbacks walk backwards one bundle per run).
+The bundle dirs' mtimes order BUILDS (`cp -a` preserves them), not deploys —
+they are shown by `--list` as candidates only, never guessed as the target.
+
+- [ ] Dry-run first (mutates nothing — no symlink, no docker, no curl):
+      `bash scripts/rollback-legion.sh --dry-run`
+- [ ] See what is served now and which bundles are candidates:
+      `bash scripts/rollback-legion.sh --list`
+      (measured 2026-12-29 on legion: serving `editor-ui-fa1d3a44`, no
+      history on record yet — the first post-fix deploy writes it; until then
+      a live rollback refuses and needs `--to <sha>`)
+- [ ] Roll back (real run — VPN/legion only, it restarts the docserver):
+      `bash scripts/rollback-legion.sh` — or name the bundle when no history
+      records it: `bash scripts/rollback-legion.sh --to <sha7>`
+      A live run REFUSES (non-zero exit, no mutation) when there is nothing
+      to roll back to: no history entry before the served sha and no `--to`.
+      If the post-rollback verification fails, the script flips the symlink
+      BACK to the bundle that was serving and restarts again, so a bad
+      rollback leaves production where it was.
+- [ ] Expected duration: the symlink flip is ~1 ms (measured 2026-12-29,
+      `date +%s%N` around a real `ln -sfn` in a sandbox); the mechanism only
+      (flip + restart + verify against stubbed docker/curl) ran end-to-end in
+      37 ms (`bash scripts/rollback-legion.sh --test`, PROVEN output); the
+      dominant cost is the docserver restart, which `scripts/deploy-legion.sh`
+      records as a container that took ~10 s to come back. Budget under a
+      minute plus the build-info poll (60 × 2 s worst case in the script).
+- [ ] Verification step — the old bundle is SERVING again, not just linked:
+      the script polls every staged editor (the set is derived from
+      `tests/parity/make-editor-ui.sh`, so staging and verification cannot
+      drift) until each reports the previous sha. Prove it independently:
+      `curl -fsS http://192.168.42.42:8082/word/build-info.json` (and the
+      other five: sheet, slide, diagram, pdf, word-dom) must show
+      `"sha":"<previous-sha>"`, and `.../health` must answer `ok`.
+- [ ] Mechanism proof without touching production:
+      `bash scripts/rollback-legion.sh --test` — end-to-end sandbox self-test
+      (stub docker + stub curl, throwaway bundles) proving the refusal when
+      nothing precedes the served bundle, the exact flip, the exact
+      `docker compose restart docserver` argv, the `--to` path, the
+      missing-target refusal, and the auto-restore on a failed verification.
+      Run 2026-12-29: all six PROVEN checks pass, exit 0, the live symlink
+      (`editor-ui-fa1d3a44`) and all containers untouched.
+
+No step here recreates a container, cuts a tag, or publishes anything.
+
+---
+
 Done when: sections 1–2 fully checked by CI/agents, sections 3–4 checked by
 the release owner. Any red item stops the release — no partial cuts.

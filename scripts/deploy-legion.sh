@@ -10,6 +10,15 @@
 #
 # Usage: OPENCLOUD_VERSION=9.2.0 scripts/deploy-legion.sh
 #
+# The way back: scripts/rollback-legion.sh. A UI-only deploy is a symlink flip
+# plus a docserver restart (step 3), so the rollback is the same two
+# primitives in reverse: flip ~/editor-ui-latest to the PREVIOUS staged
+# bundle, restart the docserver, verify the live build-info.json reports the
+# old sha for every staged editor. This script appends each deployed sha to
+# ~/.editor-ui-history (step 1) so the rollback resolves "previous" exactly —
+# the bundle dirs' mtimes order builds (cp -a preserves them), not deploys.
+# Run its --dry-run first; it refuses when no previous bundle is on record.
+#
 # AI gateway wiring: the docserver's POST /ai/generate calls the litellm
 # gateway (AI_BASE_URL, default http://192.168.42.20:4000/v1) and forwards
 # AI_API_KEY as the bearer. The key never lives in this repo or in the compose
@@ -64,6 +73,15 @@ if [ ! -e "$NEW" ]; then
   cp -a "$STAGE" "$NEW"          # new release dir; never write through a symlink
 fi
 ln -sfn "editor-ui-$SHA" "$HOME/editor-ui-latest"
+
+# Deploy history for the rollback path (scripts/rollback-legion.sh): a flip
+# log, one sha per line, this deploy appended on top. The rollback reads it
+# bottom-up to find the bundle that was serving before the current one; a
+# missing or stale entry makes the rollback REFUSE and ask for --to rather
+# than guess. Idempotent: re-running the same deploy does not duplicate.
+if [ "$(tail -n 1 "$HOME/.editor-ui-history" 2>/dev/null)" != "$SHA" ]; then
+  echo "$SHA" >> "$HOME/.editor-ui-history"
+fi
 
 # ── 2. Build the docserver image ONLY when the SERVER changed ───────────────
 # Measured 2026-12-12: the compose file bind-mounts ~/editor-ui-latest/{word,sheet,slide,
