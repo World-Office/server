@@ -115,7 +115,7 @@ pub(crate) async fn serve_dictionary(
 /// A precompressed coding the server can serve from a staged sibling file.
 /// Both variants are built ONCE by scripts/build-*-wasm.sh and served AS
 /// STORED — there is no request-time compression anywhere in this server
-/// (X17 measured a runtime CompressionLayer at a 2.5x first-paint
+/// (X17 measured a runtime compression layer at a 2.5x first-paint
 /// REGRESSION; it must never come back).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PrecompressedCoding {
