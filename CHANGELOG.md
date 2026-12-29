@@ -72,15 +72,43 @@ per-advisory write-up with measured reachability:
 > `docs/superpowers/plans/2026-12-24-completion-roadmap.md`, "The release
 > track".
 >
-> `Cargo.toml` says `version = "0.1.0"`, and that is the version this tree is.
+> `Cargo.toml` says `version = "0.1.0"`, and that is the version this tree is
+> (verified 2026-12-29, X22-TAG).
 
-### Historical notes (claimed 2026-12-06, unverified at that commit)
+### Disposition (2026-12-29, X22-TAG — the remote now agrees with this section)
+
+- The `v1.0.0` tag is **deleted**: remote (`git push origin
+  :refs/tags/v1.0.0` → `- [deleted] v1.0.0`; verified `git ls-remote --tags
+  origin` shows no `v1.*` ref) and local (`git tag -d v1.0.0`, was
+  `4ef67179e`). `git ls-remote --tags origin` now agrees with this account:
+  the tag marks nothing anywhere.
+- GitHub **no longer serves the withdrawn release as Latest**: measured after
+  the deletion, `GET /releases/latest` returns **404** and the public
+  releases list is `[]`. The Release *object* (id 471570585) itself could not
+  be deleted from this environment — `gh` is unauthenticated (exit 4, "not
+  logged into any GitHub hosts", no `GH_TOKEN`/`GITHUB_TOKEN`), so
+  `gh release edit --latest=false` / `gh release delete` were **refused and
+  recorded as the finding**, not faked; the tag deletion demoted it out of
+  Latest regardless. Full transcript:
+  `docs/release-v1.0.0-withdrawal-2026-12-29.md`.
+- **No new tag was created.** A real v1.0.0 still requires the release track:
+  X23 (advisory containment), X24 (auth audit), then X15's re-audit. This
+  task REMOVES a false claim; it does not add a new one.
+
+### Historical notes — frozen claim record (claimed 2026-12-06, superseded by the WITHDRAWN block above)
+
+Everything below is quoted from the withdrawn 2026-12-06 release notes as
+they were published. It is **not a live changelog**: the "Claimed added /
+Claimed fixed" headings are the withdrawn release's own categories, kept
+verbatim as the record of what was claimed, and two of the claims were
+disproven by measurement (annotated inline; see the WITHDRAWN block above for
+the full evidence).
 
 First stable release of the World Office Leptos/WASM suite. This milestone
 distills the 1,600+ conventional commits since v0.1.0 (865 `feat`, 382 `fix`)
-into the highlights below.
+into the claimed highlights below.
 
-### Added
+#### Claimed added
 
 - **Five-editor WASM suite**: `visio-leptos` reference port on the distilled
   `wo-editor-shell` substrate (docclient, canvas pages, command bus, app
@@ -94,6 +122,8 @@ into the highlights below.
   canonical ODT save in the engine and docserver (File > Save stores ODT,
   DOCX is the alternative export), and the direct `DocxBody <-> OdfDocument`
   bridge in `wo-x2t` routing all converters.
+  *(DISPROVEN at withdrawal: the ODT lane's honest keep-rate was 15/94 when
+  the tag was cut; X6 raised it to 57/94 afterwards.)*
 - **Conversion & document API**: docserver split into domain modules with
   `/api/conversion/convert`, `/api/documents`, page thumbnails
   (`pages/{n}.png`), save-form and WOPI endpoints; `wo-x2t` converters split
@@ -104,8 +134,10 @@ into the highlights below.
 - **Parity conformance**: cross-editor parity rig at 0 command gaps across
   the five editors, with behavioral L2 probes (dialogs, keys, selection)
   consolidated in the census ledger.
+  *(DISPROVEN at withdrawal: X11 measures TOTAL gaps = 4 — sheet 1,
+  presentation 2, visio 1; word and pdf 0.)*
 
-### Fixed
+#### Claimed fixed
 
 - Command parity defects found by the shared probes (sheets: rename/find/
   replace/dataValidation dispatch; undo deep-restore BUG7 cohort; context
