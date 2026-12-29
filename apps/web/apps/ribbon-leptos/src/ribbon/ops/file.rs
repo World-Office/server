@@ -342,7 +342,7 @@ const EXPORT_TARGETS: &[(&str, &str, &str)] = &[
 ];
 
 /// The default Download-As target (the File menu select opens on it).
-const DEFAULT_EXPORT_TARGET: &str = "pdf";
+const DEFAULT_EXPORT_TARGET: &str = "odt";
 
 /// (`extension`, `mime`) of a known export target, or `None` for a name the
 /// docserver conversion service would refuse anyway — refused here, by name.
@@ -364,6 +364,34 @@ fn export_doc(ui: &Ui, target: Option<&str>) -> Result<String, String> {
     let target = target
         .filter(|t| !t.is_empty())
         .unwrap_or(DEFAULT_EXPORT_TARGET);
+    // ODT and DOCX are the engine's OWN serializers — they work standalone AND
+    // in a docserver session, no conversion service needed. The select offers
+    // them first; the conversion targets below are the docserver's extras.
+    if target == "odt" {
+        let bytes = doc_to_odt(ui)?;
+        if bytes.is_empty() {
+            return Err("serialization produced no bytes".to_string());
+        }
+        return download_bytes(
+            "document.odt",
+            "application/vnd.oasis.opendocument.text",
+            &bytes,
+        );
+    }
+    if target == "docx" {
+        let bytes = ui
+            .doc()
+            .to_docx()
+            .map_err(|e| format!("serialize failed — {e}"))?;
+        if bytes.is_empty() {
+            return Err("serialization produced no bytes".to_string());
+        }
+        return download_bytes(
+            "document.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &bytes,
+        );
+    }
     let Some((ext, mime)) = export_target_meta(target) else {
         return Err(format!(
             "\"{target}\" is none of the docserver conversion targets \
@@ -1022,6 +1050,38 @@ mod tests {
             is_odt_bytes(&source),
             "the conversion source is the canonical ODT serialization"
         );
+        drop_the_client_standin();
+        clear_doc_session();
+    }
+
+    #[test]
+    fn a_standalone_export_of_odt_or_docx_is_a_real_download() {
+        // The engine's OWN serializers — odt/docx work with NO docserver: the
+        // standalone export is a download, not a refusal. Host twin: no browser,
+        // so download_bytes names the package and the size (its documented
+        // convention). The conversion service is never touched.
+        clear_doc_session();
+        stand_in_for_the_client(ClientStandin {
+            new_document: Box::new(|| panic!("odt/docx export → no docserver call")),
+            load_contents: Box::new(|_| panic!("no session → must not load")),
+            save_contents: Box::new(|_, _| panic!("no session → must not PUT")),
+            convert: Box::new(|_, _| panic!("odt/docx are client-side → must not convert")),
+        });
+        let ui = ui();
+        for (target, file) in [("odt", "document.odt"), ("docx", "document.docx")] {
+            let cmd = Cmd {
+                id: "export-doc",
+                command: "exportDoc",
+                value: Some(target.to_string()),
+            };
+            let result = exec(&cmd, &ui).expect("owned");
+            let msg = result.expect("standalone odt/docx export is a download, not an error");
+            assert!(
+                msg.contains("download ok"),
+                "the answer names the real download: {msg}"
+            );
+            assert!(msg.contains(file), "the download names the file: {msg}");
+        }
         drop_the_client_standin();
         clear_doc_session();
     }

@@ -47,6 +47,18 @@ pub fn tabs() -> Vec<Tab> {
                         when: None,
                         kind: Kind::Select {
                             options: vec![
+                                // ODT is the standard format; DOCX the alternative —
+                                // both are the engine's own serializers and work
+                                // standalone. The rest need the docserver conversion
+                                // service (the standalone refusal names that).
+                                SelectOption {
+                                    value: "odt",
+                                    label: "ODT (OpenDocument)",
+                                },
+                                SelectOption {
+                                    value: "docx",
+                                    label: "DOCX",
+                                },
                                 SelectOption {
                                     value: "pdf",
                                     label: "PDF",
@@ -68,7 +80,7 @@ pub fn tabs() -> Vec<Tab> {
                                     label: "Plain text",
                                 },
                             ],
-                            value: "pdf",
+                            value: "odt",
                             command: Some("exportDoc"),
                         },
                     },
