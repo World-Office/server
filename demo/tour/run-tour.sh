@@ -189,12 +189,12 @@ cat <<'PLAN'
 
 tour: the driving plan — 7 steps, editor · ledger row · verdict
 tour:  1. open           | ribbon-leptos + word-dom | file.file (L2)                                  | equivalent
-tour:  2. format         | ribbon-leptos            | formatting.bold-ctrl-b / -italic / -underline (L3) | equivalent
-tour:  3. table          | ribbon-leptos            | table.table + table.insert-custom-table (L3)    | equivalent (+ deferred [l1]: draw-table, erase-table)
-tour:  4. comment        | ribbon-leptos            | review.add-comment / ctx.add-comment (L3)       | equivalent (+ L4 gap: dialog.comment-dialog.l4 probe BROKEN)
-tour:  5. track-changes  | ribbon-leptos            | review.track-changes (L3)                       | equivalent toggle (+ tracked-changes 4, deferred [odt]: accept/reject persistence)
-tour:  6. collab         | ribbon-leptos            | file.collaboration / review.co-editing-mode (L2)| equivalent (+ OO-only: coeditingmode, verdict-review.json)
-tour:  7. export         | ribbon-leptos            | shortcut.save / shortcut.saveas (L2)            | equivalent docx roundtrip (+ file.save / file.download-as noop; ODT keep-rate 57/94 = the 37 labelled deferrals)
+tour:  2. format         | ribbon-leptos + word-dom | formatting.bold-ctrl-b / -italic / -underline (L3) · word-dom.flows.gate (font 6/6) | equivalent
+tour:  3. table          | ribbon-leptos + word-dom | table.table + table.insert-custom-table (L3) · word-dom.flows.gate (itable 5/5, table 19/19) | equivalent (+ deferred [l1]: draw-table, erase-table)
+tour:  4. comment        | ribbon-leptos + word-dom | review.add-comment / ctx.add-comment (L3) · word-dom.flows.gate (comments 5/5) | word-dom equivalent; ribbon-leptos WO-honest-gap (serializer gap review.comment, L4 dialog probe BROKEN)
+tour:  5. track-changes  | ribbon-leptos + word-dom | review.track-changes (L3) · word-dom.flows.gate (track 5/5) | equivalent toggle (+ tracked-changes 4, deferred [odt]: accept/reject ODT persistence)
+tour:  6. collab         | ribbon-leptos            | file.collaboration / review.co-editing-mode (L2)| equivalent (+ OO-only: coeditingmode, verdict-review.json; word-dom hat hier keine eigene Oberfläche)
+tour:  7. export         | word-dom + ribbon-leptos | word-dom.flows.gate (fileio 4/4) · shortcut.save / shortcut.saveas (L2) | word-dom equivalent; docx roundtrip 28/28 equivalent (+ file.save / file.download-as noop; ODT keep-rate 57/94 = the 37 labelled deferrals)
 PLAN
 
 if [ "$fails" -gt 0 ]; then
