@@ -76,14 +76,30 @@ against jsonwebtoken 12.0.0 (`Validation::default()`).
 | P2.9 | WOPI token signature verified (different secret → rejected) | `auth_audit::p2_wopi_token_wrong_secret_is_rejected` | HOLDS |
 | P2.10 | `alg: none` WOPI token rejected | `auth_audit::p2_wopi_token_alg_none_is_rejected` | HOLDS |
 | P2.11 | WOPI token audience strict-when-present (foreign `aud` → rejected) | `auth_audit::p2_wopi_token_foreign_audience_claim_is_rejected` | HOLDS |
-| P2.12 | WOPI token **issuer** is checked | `auth_audit::p2_finding_wopi_token_issuer_is_not_checked` | **FINDING X24-F2** |
+| P2.12 | WOPI token **issuer** is checked | `auth_audit::p2_wopi_token_foreign_issuer_is_rejected` | **HOLDS** (was **FINDING X24-F2**, closed X26-AUTHGAPS) |
 
-**X24-F2 (claim `iss` of the WOPI access token)** — `Claims` (wopi.rs) has no
-`iss` field and the validation sets no expected issuer, so a token minted by
-ANY issuer under the same shared secret is accepted; trust rests solely on
-secret possession. Measured: `validate_token` returns Ok for a token with
-`"iss":"https://attacker.example"`. Pinned by
-`p2_finding_wopi_token_issuer_is_not_checked`.
+**X24-F2 (claim `iss` of the WOPI access token)** — CLOSED (X26-AUTHGAPS,
+2026-12-29). As measured at audit time: `Claims` had no `iss` field and the
+validation set no expected issuer, so a token minted by ANY issuer under the
+same shared secret was accepted (measured: `validate_token` returned Ok for
+`"iss":"https://attacker.example"`). The fix adds `iss: Option<String>` to
+`Claims` and enforces the **provider/verifier agreement** in
+`WopiClient::validate_token`: the only issuer the provider side
+(`encode_token`, used by the put-relative mint) stamps is the module constant
+`WOPI_TOKEN_ISSUER` (`"wo-docserver"`), and the verifier rejects any token
+that PRESENTS a different one (mismatch ⇒ error, never a silent accept).
+The check is **strict-when-present** — the same compatibility rule the
+audience pin P2.11 records: real OCIS collaboration tokens omit `iss`
+(their documented shape carries only `WopiContext`/`exp`), so demanding the
+claim unconditionally would 401 every real OCIS-issued WOPI token; an
+issuer-less token still has to present a valid signature + unexpired `exp`,
+so trust never rests on more than secret possession + issuer agreement.
+Pinned by `p2_wopi_token_foreign_issuer_is_rejected`: foreign issuer under
+our own secret ⇒ rejected with an `issuer mismatch` error; agreed issuer ⇒
+accepted; the provider mint path round-trips; the issuer-less OCIS shape
+stays valid. (Follow-up if the strict variant is ever wanted: a
+`WOPI_TOKEN_ISSUER`-style config knob plus an OCIS-side mint change — not
+taken here because it breaks every deployed OCIS token without a migration.)
 
 ## P3 — WOPI CORRECTNESS (lock lifecycle + discovery shape)
 

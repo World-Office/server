@@ -560,25 +560,77 @@ fn p2_session_token_foreign_audience_claim_is_rejected() {
 }
 
 #[test]
-fn p2_finding_wopi_token_issuer_is_not_checked() {
-    // FINDING X24-F2: the WOPI leg (wopi.rs `validate_token`) verifies only
-    // the HS256 signature and `exp`. `Claims` carries no `iss` field and the
-    // validation sets no expected issuer, so a token minted under the SAME
-    // secret by ANY issuer is accepted — trust rests solely on secret
-    // possession. (Audience is strict-when-present — see the pin above.)
-    // Pinned measured behaviour:
+fn p2_wopi_token_foreign_issuer_is_rejected() {
+    // X24-F2 — CLOSED (X26-AUTHGAPS): `Claims` now carries `iss` and
+    // `validate_token` enforces the provider/verifier agreement on it. A
+    // token minted under the SAME secret by a foreign issuer is rejected
+    // instead of silently accepted (the pre-fix behaviour this test used to
+    // pin — measured: validate_token returned Ok for `"iss":
+    // "https://attacker.example"`).
     let secret = "audit-secret";
     let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
-    let claims = json!({
-        "sub": "audit-file",
-        "exp": chrono::Utc::now().timestamp() + 3600,
-        "iss": "https://attacker.example",
-    });
-    let token = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap();
-    let ok = WopiClient::validate_token(&token, secret);
+
+    // 1. The disproving case, now rejected: our secret, foreign issuer.
+    let foreign = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+            "iss": "https://attacker.example",
+        }),
+        &key,
+    )
+    .unwrap();
+    let err = WopiClient::validate_token(&foreign, secret).unwrap_err();
     assert!(
-        ok.is_ok(),
-        "FINDING X24-F2 no longer reproduces: WOPI tokens now check the issuer — update register + doc"
+        err.to_string().contains("issuer mismatch"),
+        "a foreign-issuer WOPI token must be rejected by the issuer check, got: {err}"
+    );
+
+    // 2. Positive control: the issuer the provider mints is accepted.
+    let ours = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+            "iss": crate::wopi::WOPI_TOKEN_ISSUER,
+        }),
+        &key,
+    )
+    .unwrap();
+    let claims = WopiClient::validate_token(&ours, secret).unwrap();
+    assert_eq!(claims.iss.as_deref(), Some(crate::wopi::WOPI_TOKEN_ISSUER));
+
+    // 3. Provider/verifier agreement end-to-end: `encode_token` (the mint
+    // path `put_relative_file` uses) produces a token the verifier accepts.
+    let minted = WopiClient::encode_token(
+        &Claims {
+            sub: "audit-file".into(),
+            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            iat: None,
+            user_id: None,
+            iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
+        },
+        secret,
+    )
+    .unwrap();
+    assert!(WopiClient::validate_token(&minted, secret).is_ok());
+
+    // 4. Compatibility control (same rule as the aud pin): real OCIS
+    // collaboration tokens omit `iss` entirely — they still authenticate on
+    // the signature, and stay subject to expiry + secret possession.
+    let ocis = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+        }),
+        &key,
+    )
+    .unwrap();
+    assert!(
+        WopiClient::validate_token(&ocis, secret).is_ok(),
+        "an issuer-less OCIS-shaped token with a valid signature stays valid"
     );
 }
 
@@ -608,6 +660,7 @@ fn p2_wopi_token_expired_is_rejected() {
         exp: (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp() as usize,
         iat: None,
         user_id: None,
+        iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
     };
     let token = WopiClient::encode_token(&claims, "audit-secret").unwrap();
     assert!(
@@ -623,6 +676,7 @@ fn p2_wopi_token_wrong_secret_is_rejected() {
         exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
         iat: None,
         user_id: None,
+        iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
     };
     let token = WopiClient::encode_token(&claims, "issuer-secret").unwrap();
     assert!(
@@ -755,6 +809,7 @@ async fn p3_putfile_under_a_live_lock_requires_the_holder_lock() {
             exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             iat: None,
             user_id: None,
+            iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
         };
         WopiClient::encode_token(&claims, "audit-secret").unwrap()
     };
