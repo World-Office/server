@@ -17,6 +17,11 @@
 //! `GET /api/auth/status` reports what is enforced so operators and the
 //! editor UI can discover the auth mode at runtime.
 //!
+//! One mutating leg lives outside the `/api/` prefix — `POST /ai/generate`
+//! (the LLM-spend route, X24-F1). The gate covers it by exact path match
+//! (`GATED_NON_API_ROUTES`) so it demands the same credential as the
+//! `/api` mutations; the GET-only legs beside it stay reachable.
+//!
 //! Endpoints (registered in [`crate::create_app`]):
 //! - `POST /api/auth/login`   exchange a credential for a session JWT
 //! - `GET  /api/auth/status`  enforcement state (exempt bootstrap endpoint)
@@ -40,6 +45,17 @@ pub const API_KEY_HEADER: &str = "x-api-key";
 pub const BEARER_PREFIX: &str = "Bearer ";
 /// Routes under `/api/` that bootstrap auth and are therefore exempt.
 const AUTH_BOOTSTRAP_PREFIX: &str = "/api/auth/";
+
+/// Mutating legs registered OUTSIDE the `/api/` prefix that carry the same
+/// server-spend risk as the `/api` mutations and are therefore gated by
+/// exact path match (X24-F1: `POST /ai/generate` is the LLM-spend route —
+/// with the gate ON it must demand the same credential `/api/*` demands).
+/// Exact-match on purpose: the GET-only legs beside them (`/ai/config`)
+/// stay reachable so editor boot is not broken; the route-walk audit
+/// (`auth_audit::p1_every_mutating_route_rejects_unauthenticated_request`)
+/// re-walks the whole table on every build, so any NEW un-gated mutation
+/// lands in the finding register the moment it is registered.
+const GATED_NON_API_ROUTES: &[&str] = &["/ai/generate"];
 
 /// Session-token claims minted by [`token_login`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,9 +163,11 @@ fn extract_credential(headers: &HeaderMap, query: Option<&str>) -> Option<String
     None
 }
 
-/// Middleware gate: enforce a valid credential on `/api/*` routes when cloud
-/// auth is enabled. `/api/auth/*` bootstrap routes, and everything outside
-/// `/api/` (health, WOPI proxy, hosting discovery, editor UI), pass through.
+/// Middleware gate: enforce a valid credential on `/api/*` routes and the
+/// registered non-`/api` mutating legs ([`GATED_NON_API_ROUTES`]) when
+/// cloud auth is enabled. `/api/auth/*` bootstrap routes, and everything
+/// else outside the gated set (health, WOPI proxy, hosting discovery,
+/// editor UI), pass through.
 pub async fn require_api_auth(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -162,7 +180,8 @@ pub async fn require_api_auth(
         return Ok(next.run(req).await);
     }
     let path = req.uri().path();
-    if !path.starts_with("/api/") || path.starts_with(AUTH_BOOTSTRAP_PREFIX) {
+    let gated = path.starts_with("/api/") || GATED_NON_API_ROUTES.contains(&path);
+    if !gated || path.starts_with(AUTH_BOOTSTRAP_PREFIX) {
         return Ok(next.run(req).await);
     }
     match extract_credential(req.headers(), req.uri().query()) {
@@ -219,7 +238,7 @@ pub async fn auth_status(State(state): State<AppState>) -> Json<Value> {
         "auth_enabled": cfg.auth_enabled,
         "api_token_configured": !cfg.api_token.is_empty(),
         "session_ttl_secs": 3600,
-        "enforced_routes": "/api/*",
+        "enforced_routes": "/api/* plus the non-/api mutation POST /ai/generate",
         "exempt": ["/api/auth/login", "/api/auth/status", "/health", "/wopi/*", "/hosting/*"],
         "bearer": "Authorization: Bearer <token> | X-API-Key: <token> | ?access_token=<token>",
     }))

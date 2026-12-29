@@ -1,7 +1,9 @@
 # Security property ledger — the auth/WOPI surface (X24-AUDIT)
 
 Measured 2026-12-28 (this worktree, `wc -l`): the authentication/authorization
-surface is **4,604 lines with 4 pre-existing tests** in the auth module:
+surface is **4,604 lines with 4 pre-existing tests** in the auth module. The
+route counts quoted below come from the parse at audit time; the current
+gated set is noted where it changed (X26-AUTHGAPS).
 
 | file | lines | pre-existing tests |
 |---|---|---|
@@ -31,23 +33,40 @@ route registrations, 29 mutating** (method ≠ GET) — 23 gated `/api/*`
 mutations, 1 by-design public bootstrap route (`/api/auth/login`, its own
 property below), and 5 non-`/api` mutations (`/wopi/files/{file_id}`,
 `/wopi/files/{file_id}/contents`, `/wopi/files/{file_id}/put_relative_file`,
-`/ai/generate`, `/hosting/wopi/{*path}`).
+`/ai/generate`, `/hosting/wopi/{*path}`). **Current state (X26-AUTHGAPS)**:
+the same walk now sees 24 gated mutations — the 23 `/api/*` legs plus
+`POST /ai/generate`, which `require_api_auth` gates by exact path match —
+and the three `/wopi/files/*` proxy legs answer 401 to the forged-token
+probe the walk sends; only `/hosting/wopi/{*path}` stays public, by the
+recorded decision under X24-F3 below.
 
 | # | Property | Pinned by | Verdict |
 |---|---|---|---|
-| P1.1 | With `DOCSERVER_AUTH_ENABLED=true` + `DOCSERVER_API_TOKEN` set, every mutating `/api/*` route (all 23, POST/PUT/DELETE, full walk) answers **401** to an unauthenticated caller | `wo-docserver::auth_audit::p1_every_mutating_route_rejects_unauthenticated_request` | **FINDING X24-F1, X24-F3** (the two non-`/api` legs below) |
+| P1.1 | With `DOCSERVER_AUTH_ENABLED=true` + `DOCSERVER_API_TOKEN` set, every mutating `/api/*` route (all 23, POST/PUT/DELETE, full walk) answers **401** to an unauthenticated caller — and since X26-AUTHGAPS so does the one non-`/api` mutation that carries server spend (`POST /ai/generate`, gated by exact path match) | `wo-docserver::auth_audit::p1_every_mutating_route_rejects_unauthenticated_request` | **HOLDS** (X24-F1 closed; X24-F3 stays public by recorded decision, below) |
 | P1.2 | `/api/auth/login` (documented bootstrap exemption) still **rejects a wrong credential** — 401, no session minted for `{"token":"wrong"}` or `{}` | `wo-docserver::auth_audit::p1_login_rejects_invalid_credentials` | HOLDS |
 | P1.3 | The gate exempts **only** the `/api/auth/` prefix and accepts the valid bearer: wrong token → 401 on `/api/documents`, `/api/upload`; `/api/auth/status` stays reachable; correct shared token → 200 | `wo-docserver::auth_audit::p1_api_gate_exempts_only_the_bootstrap_prefix` | HOLDS |
 | P1.4 | The route-walk parser is honest (method chains `get(x).post(y)`, `axum::routing::delete`, `any`, macro `concat!` paths skipped) | `wo-docserver::auth_audit::p1_route_table_parser_handles_macros_and_method_chains` | HOLDS (meta) |
 
 **X24-F1 (route `/ai/generate`, claim disproven: "every mutating route rejects
-an unauthenticated request")** — `POST /ai/generate` is registered OUTSIDE the
-`/api/` prefix that `require_api_auth` enforces (`lib.rs`:
-`.route("/ai/generate", post(ai::ai_generate))`). With the gate fully ON, an
-unauthenticated POST reaches the route; the measured answer is **415**
+an unauthenticated request")** — CLOSED (X26-AUTHGAPS, 2026-12-29). As
+measured at audit time: the route was registered OUTSIDE the `/api/` prefix
+that `require_api_auth` enforced (`lib.rs`:
+`.route("/ai/generate", post(ai::ai_generate))`), so with the gate fully ON an
+unauthenticated POST reached the route and the measured answer was **415**
 (the `Json` extractor rejecting the empty body) — the request was *processed*
-without any credential, i.e. the LLM-spend route is not access-controlled.
-Pinned by `p1_finding_ai_generate_sits_outside_the_auth_gate`.
+without any credential, i.e. the LLM-spend route was not access-controlled.
+The fix brings the leg under the gate WITHOUT moving the route (the path is
+an external contract: the WASM plugins and the helm chart call
+`POST /ai/generate` verbatim): `require_api_auth` now gates
+`auth::GATED_NON_API_ROUTES` (`["/ai/generate"]`, exact path match) in
+addition to the `/api/` prefix. Enforcement stays opt-in — gate-off
+(same-network dev) deployments keep the leg reachable, exactly like `/api/*`.
+Pinned by `p1_ai_generate_sits_under_the_auth_gate`: gate ON + no credential
+⇒ **401** before the route is reached; gate ON + valid shared token ⇒ the
+request passes the gate (the extractor's 415 on the empty body, now only
+WITH a credential); gate OFF ⇒ reachable, the dev contract unchanged. The
+route-walk (P1.1) dropped the leg from its finding register, so a regression
+re-fails the walk immediately.
 
 **X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — registered with
 `any(...)`, which includes the mutating POST of the OCIS flow, and outside the

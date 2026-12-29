@@ -204,15 +204,16 @@ fn concrete_target(path: &str) -> String {
     target
 }
 
-/// Routes where the unauthenticated-mutation property is KNOWN NOT to hold.
-/// Each entry must stay pinned by its own `p1_finding_*` test and carry its
-/// finding id in `docs/auth-wopi-security-properties.md`. If this test ever
-/// fails because one of these routes now returns 401, the property HOLDS
-/// again — fix the register, the doc and delete the finding test.
-const UNAUTHENTICATED_MUTATION_FINDINGS: &[(&str, &str)] = &[
-    ("/ai/generate", "X24-F1"),
-    ("/hosting/wopi/{*path}", "X24-F3"),
-];
+/// Routes where the unauthenticated-mutation property is KNOWN NOT to hold,
+/// by recorded decision (X24-F3, below — the WOPI landing leg is the
+/// browser-facing entry of the OCIS collaboration flow and cannot demand
+/// the service bearer). Each entry must stay pinned by its own test and
+/// carry its finding id in `docs/auth-wopi-security-properties.md`. If this
+/// test ever fails because one of these routes now returns 401, the
+/// property HOLDS again — fix the register, the doc and drop the entry.
+/// (X24-F1 `/ai/generate` left this register in X26-AUTHGAPS: the leg is
+/// gated now, and the walk above is what forced it to 401.)
+const UNAUTHENTICATED_MUTATION_FINDINGS: &[(&str, &str)] = &[("/hosting/wopi/{*path}", "X24-F3")];
 
 /// By-design PUBLIC bootstrap route (auth.rs `AUTH_BOOTSTRAP_PREFIX`): a
 /// login endpoint cannot demand a credential — its own security property is
@@ -326,13 +327,13 @@ async fn p1_login_rejects_invalid_credentials() {
 }
 
 #[tokio::test]
-async fn p1_finding_ai_generate_sits_outside_the_auth_gate() {
-    // X24-F1: `POST /ai/generate` is registered OUTSIDE the `/api/` prefix
-    // that `require_api_auth` enforces (lib.rs: `.route("/ai/generate", …)`),
-    // so with DOCSERVER_AUTH_ENABLED=true the request below reaches the
-    // route WITHOUT any credential. The handler's Json extractor rejects the
-    // empty body (415) — proving the route answered on the merits of the
-    // request alone, no credential ever demanded.
+async fn p1_ai_generate_sits_under_the_auth_gate() {
+    // X24-F1 — CLOSED (X26-AUTHGAPS): `POST /ai/generate` (the LLM-spend
+    // route) is now covered by `require_api_auth` by exact path match
+    // (`auth::GATED_NON_API_ROUTES`), so with the gate fully ON an
+    // unauthenticated POST is answered 401 BEFORE the route is reached —
+    // the pre-fix behaviour this test used to pin was 415 from the Json
+    // extractor, i.e. the request was processed without any credential.
     let app = create_app(gated_config());
     let resp = app
         .oneshot(
@@ -344,23 +345,54 @@ async fn p1_finding_ai_generate_sits_outside_the_auth_gate() {
         )
         .await
         .unwrap();
-    let status = resp.status();
-    assert_ne!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "FINDING X24-F1 no longer reproduces: /ai/generate now demands a credential"
-    );
-    assert_ne!(
-        status,
-        StatusCode::FORBIDDEN,
-        "FINDING X24-F1 no longer reproduces: /ai/generate now forbids anonymous callers"
-    );
-    // The measured answer (415 Unsupported Media Type from the extractor):
-    // the route processed the request unauthenticated.
     assert_eq!(
-        status,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "measured behaviour changed — re-audit X24-F1"
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "X24-F1 closed: /ai/generate must demand a credential when the gate is ON"
+    );
+
+    // The gate is the ONLY thing standing there: with the presented
+    // credential the request passes the gate and reaches the handler (the
+    // Json extractor answers 415 on the empty body — same measured answer
+    // as the audit recorded, now only WITH a credential).
+    let app = create_app(gated_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/generate")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    "Bearer audit-shared-token",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "the valid shared token must pass the gate on /ai/generate"
+    );
+
+    // Enforcement stays opt-in (the dev contract): with the gate OFF the
+    // leg is reachable without a credential, exactly as for /api/*.
+    let app = create_app(audit_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/generate")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "gate-off (dev) mode must keep /ai/generate reachable"
     );
 }
 
