@@ -858,3 +858,97 @@ on).
   or recorded with the decision it needs.
 - **No ledger cosmetics.** The security rows carry verdicts and evidence, not
   a level bump for appearance.
+
+---
+
+# The dependency-hygiene track — what the audits did NOT cover (X28–X29)
+
+Added 2026-12-29 on the fly, while X25 was running. Two measurements turned up
+gaps that no campaign has covered, and one honest justification that deserves
+to be recorded rather than re-litigated.
+
+## Measured findings
+
+| finding | measurement | status |
+|---|---|---|
+| **wo-test-harness has 4 open dependabot alerts** | `gh api .../dependabot/alerts?state=open`: **1 critical + 1 high + 2 moderate** — `zip <= 9.0.4` (critical), `zip >= 1.3.0` and `zip >= 0.6.0` (high), `rsa < 0.10.0` (medium) | NEVER AUDITED. X23 covered the *server*; the harness is a Rust workspace of its own (`conformance`, `conformance-docx`, `sheet-oracle/engine`) and nobody has run an audit on it |
+| the harness's vulnerable `zip` is TRANSITIVE | `cargo tree -i zip@2.6.1`: pulled by `wo-docx-renderer`, `wo-odf`, `wo-office-utils`, `wo-ooxml` — all vendored from the server's `main` at `7cd8ec36` | so the harness inherits the server's pin; fixing one may fix both, but they must be verified SEPARATELY |
+| the harness's `rsa` | `rsa 0.9.10 <- jsonwebtoken 10.4.0 <- wo-conformance` | a direct dep of the conformance crate |
+| **the SERVER pins `zip = "2"` (resolves 2.4.2)** — the vulnerable range | `Cargo.toml:99`; `cargo tree -i zip` = 2.4.2 | **already dispositioned by X23, honestly** — see below |
+
+## X23's zip allow-list is HONEST — recorded so nobody "fixes" it wrongly
+
+`.cargo/audit.toml` allows the zip extract-family advisories
+(RUSTSEC-2026-0367/0368/0369/0429 + one more) with this reasoning, verbatim:
+
+> zip 2.4.2 extract()-family advisories. Codebase never calls
+> `ZipArchive::extract` / `ZipStreamReader::extract` (grep-verified); wo-*
+> crates only read entries via `by_name`/`by_index` into memory.
+> Remove when the zip 2 -> 9 migration lands.
+
+**I verified the premise 2026-12-29:** `grep -rn 'ZipArchive::extract\|\.extract(' `
+across wo-docx-renderer, wo-epub and wo-docserver returns **nothing** — the
+codebase genuinely never extracts to disk, so an extract-path traversal cannot
+reach it. The allow is correct. What is NOT correct is leaving it implicit:
+an allow-list entry with a *verifiable* premise is a control, and the
+verification must be re-run when the premise can change (someone adds an
+`extract()` call). That is X28's job.
+
+## X28 wo-harness-audit — audit the harness (the repo nobody scanned)
+
+The harness has never had a dependency audit. Run `cargo audit` on the harness
+workspace, disposition every finding the same way X23 did (fix, or allow with
+the RUSTSEC ID + reason + a VERIFIABLE premise), and clear the 4 dependabot
+alerts (2 of which are the critical/high `zip` ones).
+
+The zip/rsa situation: `zip` is transitive from the server's vendored crates,
+`rsa` is direct (`jsonwebtoken` in `wo-conformance`). A bump may be blocked by
+the vendored pin — if so, that is a finding naming the vendored crate and the
+commit it came from (`7cd8ec36`), not a silent allow.
+
+Floor: `cargo audit` on the harness workspace exits clean (fixed or
+allowed-with-evidence); the 4 dependabot alerts are closed or dispositioned
+with the same evidence standard; `cargo build --workspace` and
+`cargo test --workspace` stay green; the allow entries carry a premise that a
+future reader can RE-RUN (a grep command, not a claim).
+
+## X29 wo-allow-premise-guard — the allow-lists must be re-verified, not trusted
+
+X23's allow-list is correct TODAY. It becomes wrong the day someone calls
+`ZipArchive::extract()` — and nothing would notice. The harness's census is
+exactly the place to notice: a probe that greps the server tree for the
+forbidden call and fails if it appears turns every allow's premise into a
+tested control.
+
+The work: for each allow entry in the server's `.cargo/audit.toml` and the
+harness's (once X28 lands), a census probe asserting its premise still holds —
+for the zip family: **no `ZipArchive::extract` / `ZipStreamReader::extract`
+call anywhere in the server tree**; for any other allow: its own stated
+premise, expressed as a checkable command. Wire it into the census so X15-style
+audits run it, and record in GATES.md that an allow without a probe is a
+time-limited waiver.
+
+Floor: every allow entry has a probe; each probe PASSES today (the premises
+were verified by hand 2026-12-29); a deliberately-added `extract()` call in a
+scratch copy makes its probe FAIL (the negative test — a probe that cannot
+fail is not a probe); the census runs green.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (running) ─→ X26 wo-auth-gaps ─→ X27 wo-security-ledger ─┐
+                                                                              ├─→ X15 re-emits
+X28 wo-harness-audit ─→ X29 wo-allow-premise-guard ───────────────────────────┘
+```
+
+X28/X29 are independent of the security track (different repo, different
+surface) but both must land before the next audit re-emit, because an audit
+that reports "0 vulnerabilities" while a critical dependabot alert sits open
+on a sibling repo is reporting on half the tree.
+
+## The standing rule this track adds
+
+**An allow-list entry is a control, not a conclusion.** Every waiver carries
+(i) the advisory ID, (ii) the reason, (iii) a premise a future reader can
+RE-RUN as a command, and (iv) a probe that fails when the premise breaks.
+X23 satisfied (i)–(iii) by hand; X29 makes (iv) permanent.
