@@ -775,6 +775,24 @@ container. The traefik→nginx chain for `world-office.graphwiz.ai` is the thing
 to trace (the domain is NOT in traefik's static `routers.yml` — it is routed
 somewhere else; find where, or the demo rebuild stays invisible to users).
 
+**DONE — X35 verified the EDGE serves the rebuilt page (2026-12-29).** The
+saturation pass's staleness is gone: `https://world-office.graphwiz.ai/demo/`
+answers 200 with `content-length: 34546` (the rebuilt file, not the old
+8,967 B), `last-modified: Tue, 29 Dec 2026 12:54:28 GMT`, and **24
+`ribbon-leptos` mentions** in the served body (was 0). The edge is no longer
+stale; whatever chain the saturation pass could not trace is now serving what
+the origin bind-mount serves. Carried findings, recorded not silenced:
+(1) `wo-worddom-deploy.timer` still fails every 5 minutes (no such branch
+`leptos-port`) — X36's fix; (2) the live pane's upstream `api.js` md5 drifted
+within a day (595e8801… at page creation → c35a0bb3… on re-fetch), the reason
+the demo never presents the live pane as evidence; (3) the wo-website `demo/`
+tree still carries uncommitted X33/X34 changes (live by bind-mount, but
+uncommitted in that repo); (4) the OO golden ages (capturedAt 2026-11-27 —
+32 days at the bake), a re-capture stays the ops follow-up. Both READMEs (the
+wo-website repo's and the server's, incl. `deploy/demo/README.md`) now carry
+the same truth: every figure with its artifact path, and the does-NOT-prove
+list matching the census's own findings.
+
 ## What this track deliberately does NOT do
 
 - **No tag until the evidence exists.** X15's verdict + X23's clean audit +
