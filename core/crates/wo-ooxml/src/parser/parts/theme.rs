@@ -16,7 +16,7 @@ impl OoxmlParser {
         let theme_names: Vec<String> = (0..archive.len())
             .filter_map(|i| {
                 archive.by_index(i).ok().and_then(|e| {
-                    let name = e.name().to_string();
+                    let name = e.name().ok()?.into_owned();
                     if name.starts_with("ppt/theme/theme") && name.ends_with(".xml") {
                         Some(name)
                     } else {
@@ -382,7 +382,7 @@ impl OoxmlParser {
         let master_names: Vec<String> = (0..archive.len())
             .filter_map(|i| {
                 archive.by_index(i).ok().and_then(|e| {
-                    let name = e.name().to_string();
+                    let name = e.name().ok()?.into_owned();
                     if name.starts_with("ppt/slideMasters/slideMaster") && name.ends_with(".xml") {
                         Some(name)
                     } else {

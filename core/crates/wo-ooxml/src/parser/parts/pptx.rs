@@ -126,7 +126,11 @@ impl OoxmlParser {
         let mut slide_entries: Vec<(u32, String)> = Vec::new();
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index(i) {
-                let name = entry.name().to_string();
+                // zip 9: entry names decode fallibly; an undecodable raw name
+                // skips the entry instead of entering the slide table mangled.
+                let Some(name) = entry.name().ok().map(|n| n.into_owned()) else {
+                    continue;
+                };
                 if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                     let idx: u32 = name
                         .trim_start_matches("ppt/slides/slide")
@@ -422,7 +426,11 @@ impl OoxmlParser {
         let mut slide_entries: Vec<(u32, String)> = Vec::new();
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index(i) {
-                let name = entry.name().to_string();
+                // zip 9: entry names decode fallibly; an undecodable raw name
+                // skips the entry instead of entering the slide table mangled.
+                let Some(name) = entry.name().ok().map(|n| n.into_owned()) else {
+                    continue;
+                };
                 if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                     let idx: u32 = name
                         .trim_start_matches("ppt/slides/slide")
@@ -480,7 +488,11 @@ impl OoxmlParser {
         let mut slide_entries: Vec<(u32, String)> = Vec::new();
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index(i) {
-                let name = entry.name().to_string();
+                // zip 9: entry names decode fallibly; an undecodable raw name
+                // skips the entry instead of entering the slide table mangled.
+                let Some(name) = entry.name().ok().map(|n| n.into_owned()) else {
+                    continue;
+                };
                 if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                     let idx: u32 = name
                         .trim_start_matches("ppt/slides/slide")

@@ -25,7 +25,12 @@ fn read_zip_entry(bytes: &[u8], name: &str) -> Option<String> {
 fn zip_names(bytes: &[u8]) -> Vec<String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("a zip");
     (0..archive.len())
-        .filter_map(|i| archive.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|e| e.name().ok().map(|n| n.into_owned()))
+        })
         .collect()
 }
 
@@ -718,7 +723,7 @@ fn chart3_parse_skips_a_chart_drawing_without_its_part() {
         let opts = zip::write::SimpleFileOptions::default();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).unwrap();
-            let name = entry.name().to_string();
+            let name = entry.name().unwrap().into_owned();
             if name == "word/charts/chart2.xml" {
                 continue;
             }
@@ -749,7 +754,7 @@ fn chart3_parse_leaves_a_header_chart_verbatim_and_bagged() {
         let opts = zip::write::SimpleFileOptions::default();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).unwrap();
-            let name = entry.name().to_string();
+            let name = entry.name().unwrap().into_owned();
             let mut data = Vec::new();
             entry.read_to_end(&mut data).unwrap();
             if name == "word/_rels/document.xml.rels" {

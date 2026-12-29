@@ -189,8 +189,9 @@ impl OoxmlParser {
         // image_rid -> data-URI <img> through these instead of dropping the image.
         let media_names: Vec<String> = archive
             .file_names()
+            .flatten()
             .filter(|n| n.starts_with("word/media/"))
-            .map(|n| n.to_string())
+            .map(|n| n.into_owned())
             .collect();
         for name in media_names {
             if let Ok(bytes) = self.read_zip_entry_bytes(archive, &name) {

@@ -102,15 +102,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arbitrary"
-version = "1.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
-dependencies = [
- "derive_arbitrary",
-]
-
-[[package]]
 name = "async-lock"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1046,17 +1037,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "derive_arbitrary"
-version = "1.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e567bd82dcff979e4b03460c307b3cdc9e96fde3d73bed1496d2bc75d9dd62a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
 ]
 
 [[package]]
@@ -4777,6 +4757,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c"
 dependencies = [
  "deranged",
+ "js-sys",
  "num-conv",
  "powerfmt",
  "serde_core",
@@ -5968,7 +5949,7 @@ dependencies = [
  "wo-docx-renderer",
  "wo-pdf-render",
  "wo-x2t",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -5984,7 +5965,7 @@ dependencies = [
  "wo-common",
  "wo-ooxml",
  "wo-renderer",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -5998,7 +5979,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wo-common",
  "wo-office-utils",
- "zip 9.4.1",
+ "zip",
 ]
 
 [[package]]
@@ -6063,7 +6044,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "wo-common",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6076,7 +6057,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wo-common",
  "wo-office-utils",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6090,7 +6071,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wo-common",
  "wo-office-utils",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6101,7 +6082,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "wo-common",
- "zip 9.4.1",
+ "zip",
 ]
 
 [[package]]
@@ -6115,7 +6096,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wo-common",
  "word-dom",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6194,7 +6175,7 @@ dependencies = [
  "wo-ooxml-ops",
  "wo-renderer",
  "wo-spell",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6227,7 +6208,7 @@ dependencies = [
  "wo-common",
  "wo-formula",
  "wo-odf",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6281,7 +6262,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "uuid",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6353,7 +6334,7 @@ dependencies = [
  "wo-txt",
  "wo-visio",
  "wo-xps",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6379,7 +6360,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wo-common",
  "wo-office-utils",
- "zip 2.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -6553,22 +6534,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
-dependencies = [
- "arbitrary",
- "crc32fast",
- "crossbeam-utils",
- "flate2",
- "indexmap",
- "memchr",
- "time",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
 version = "9.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f17fbc870bfac28c6228aed7d6e6df352e26bf7015c4313727e16a7a01ce5e"
@@ -6580,6 +6545,7 @@ dependencies = [
  "libc",
  "memchr",
  "nix",
+ "time",
  "typed-path",
  "windows-sys 0.61.2",
  "zopfli",
