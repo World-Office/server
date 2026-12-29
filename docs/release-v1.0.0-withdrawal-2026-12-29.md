@@ -41,7 +41,28 @@ claim and must not add a new one.
    be measured and quoted in the verification section below.
 3. **No new tag** — none will be created.
 
-## Verification (filled in after the destructive step)
+## Verification (measured 2026-12-29, after the destructive step)
 
-Pending — this section is completed by the follow-up commit that records the
-measured post-state.
+Evidence commit `e34c6d4b0` (this file, pre-state + plan) precedes the
+deletion. Then `git push origin :refs/tags/v1.0.0` → `- [deleted] v1.0.0`
+(rc=0), `git tag -d v1.0.0` → "Deleted tag 'v1.0.0' (was 4ef67179e)".
+
+| probe (post-deletion) | result |
+| --- | --- |
+| `git ls-remote --tags origin \| grep v1` | **no output** (grep rc=1) — the remote has no `v1.*` tag; agrees with the CHANGELOG's account |
+| `git tag -l 'v1.*'` (local) | **empty** |
+| `GET /releases/latest` (unauth) | **HTTP 404** — GitHub no longer serves the withdrawn release as Latest (the tag deletion demoted it; the latest endpoint and the public list exclude it) |
+| `GET /releases?per_page=10` (unauth) | `[]`, HTTP 200 — the public releases list is empty |
+| `GET /git/ref/tags/v1.0.0` (unauth) | **HTTP 404** — the tag no longer resolves |
+
+## Finding (refused step, recorded — not faked)
+
+Deleting the Release *object* itself (id 471570585) and the authenticated
+`gh` views were **refused** in this environment: `gh release edit v1.0.0
+--latest=false`, `gh release view v1.0.0` and `gh release list` all exit
+**4** ("not logged into any GitHub hosts"; no `GH_TOKEN`/`GITHUB_TOKEN` is
+set). The refusal is moot for the floor — the tag deletion already removed
+the release from Latest and from the public list (404 / `[]` above) — but it
+is recorded because a maintainer with a token may still want to purge the
+draft object server-side. No attempt was made to fake the state (no tag
+re-creation, no re-pointing). **No new tag exists.**
