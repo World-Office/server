@@ -397,13 +397,22 @@ async fn p1_ai_generate_sits_under_the_auth_gate() {
 }
 
 #[tokio::test]
-async fn p1_finding_hosting_wopi_accepts_unauthenticated_posts() {
-    // X24-F3: `/hosting/wopi/{*path}` is registered with `any(...)`, i.e. it
-    // also serves the mutating POST the OCIS collaboration flow sends, and
-    // `require_api_auth` only gates `/api/`. A bare unauthenticated POST is
-    // answered 200 (redirect shell). With a form body carrying file_id and
-    // access_token it additionally mints a WOPI doc-session
-    // (state.wopi_docs.register) from wholly unvalidated caller input.
+async fn p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded() {
+    // X24-F3 — decision + closure (X26-AUTHGAPS). Two halves:
+    //
+    // 1. THE DECISION (recorded in the ledger): `/hosting/wopi/{*path}`
+    //    stays DELIBERATELY PUBLIC. It is the browser-facing landing leg of
+    //    the OpenCloud collaboration flow: the browser POST arrives from the
+    //    OCIS Web UI carrying the WOPI access_token in the form body, and a
+    //    browser holds no service bearer / API key — the `/api` credential
+    //    gate cannot apply here without breaking the flow. The handler
+    //    exposes nothing server-side: the response is an HTML redirect shell
+    //    whose every value (editor route, minted doc_id, echoed query) is
+    //    caller input or a fixed route table; the WOPI access_token it
+    //    carries is validated where the resource is served (the
+    //    `/wopi/files/*` proxy legs, jwt mode, and by OCIS upstream). With
+    //    the gate fully ON an unauthenticated POST therefore STILL answers
+    //    200 (the redirect shell):
     let app = create_app(gated_config());
     let resp = app
         .oneshot(
@@ -418,7 +427,40 @@ async fn p1_finding_hosting_wopi_accepts_unauthenticated_posts() {
     assert_eq!(
         resp.status(),
         StatusCode::OK,
-        "FINDING X24-F3 no longer reproduces: /hosting/wopi no longer accepts unauthenticated POSTs — update register + doc"
+        "/hosting/wopi is public by recorded decision (X24-F3) — if this flips, re-audit"
+    );
+    //
+    // 2. THE CLOSURE (the finding's real tooth, fixed not waived): the leg
+    //    used to mint `wopi_docs.register` entries from wholly unvalidated
+    //    caller input — unauthenticated memory/state growth. The store is
+    //    now bounded: beyond `MAX_WOPI_DOC_SESSIONS` the oldest session is
+    //    evicted, so an unauthenticated flood of distinct file_ids can
+    //    never grow the registry past the cap. Proven at MAX + 25:
+    let store = crate::wopi_doc::WopiDocStore::new();
+    let overflow = crate::wopi_doc::MAX_WOPI_DOC_SESSIONS + 25;
+    let first_doc_id = store
+        .register("audit-first", "t", "http://ocis", "word")
+        .await;
+    for i in 1..overflow {
+        store
+            .register(&format!("audit-flood-{i}"), "t", "http://ocis", "word")
+            .await;
+    }
+    let last_doc_id = store
+        .register("audit-last", "t", "http://ocis", "word")
+        .await;
+    assert_eq!(
+        store.len().await,
+        crate::wopi_doc::MAX_WOPI_DOC_SESSIONS,
+        "the registry must stay pinned at the cap under an unauthenticated flood"
+    );
+    assert!(
+        store.get(&first_doc_id).await.is_none(),
+        "the first-registered session must have been evicted (oldest-first)"
+    );
+    assert!(
+        store.get(&last_doc_id).await.is_some(),
+        "the freshest session must survive the eviction"
     );
 }
 

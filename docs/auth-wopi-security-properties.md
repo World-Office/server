@@ -68,13 +68,38 @@ WITH a credential); gate OFF ⇒ reachable, the dev contract unchanged. The
 route-walk (P1.1) dropped the leg from its finding register, so a regression
 re-fails the walk immediately.
 
-**X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — registered with
-`any(...)`, which includes the mutating POST of the OCIS flow, and outside the
-`/api/` gate. An unauthenticated POST is answered **200**; with a form body
-carrying `file_id` + `access_token` it additionally mints a WOPI doc-session
-(`wopi_docs.register`) from wholly unvalidated caller input (unauthenticated
-memory/state growth; the token itself is only validated later at the WOPI
-proxy). Pinned by `p1_finding_hosting_wopi_accepts_unauthenticated_posts`.
+**X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — RECORDED DECISION +
+closure (X26-AUTHGAPS, 2026-12-29). **The decision: this leg stays
+deliberately public.** As measured at audit time it is registered with
+`any(...)` — which includes the mutating POST of the OCIS collaboration flow
+— and outside the `/api/` gate; an unauthenticated POST is answered **200**.
+It cannot be brought under the bearer gate without breaking the flow it
+exists for: the caller is the user's BROWSER, redirected from the OpenCloud
+Web UI, and the credential the flow carries is the WOPI `access_token` in the
+form body — a browser holds no service bearer / API key to satisfy
+`require_api_auth`. **The evidence that it exposes nothing sensitive:** the
+handler returns only an HTML redirect shell; every value in it is caller
+input or a fixed route table (editor type → one of five known routes; the
+minted `wopi_<file_id>`; the echoed query params), it reads no server-side
+state and returns no bytes, and the WOPI access_token it carries is validated
+where the resource actually is served — the `/wopi/files/*` proxy legs
+(signature + expiry in jwt mode) and by OCIS upstream on every proxied call.
+**The one thing the leg DID expose — and which is fixed here, not waived —
+was the state-growth vector the audit named:** `wopi_docs.register` minted a
+registry entry per distinct caller-supplied `file_id`, unbounded and
+unauthenticated. The store is now a bounded ring
+(`wopi_doc::MAX_WOPI_DOC_SESSIONS = 1024`): at capacity the oldest session is
+evicted before the insert, so an unauthenticated flood can never grow the map
+past the cap (trade-off recorded: a genuine session squeezed out by an active
+flood re-registers on the next hosting entry, and the registration
+timestamps are strictly monotonic so "oldest" is exactly "first registered").
+Pinned by `p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded`:
+the 200 redirect shell under the fully-ON gate is asserted as the DECISION
+(it flips ⇒ re-audit, not silently), and the bound is proven at cap + 25
+registrations — size pinned at the cap, first-registered evicted, freshest
+alive. The route-walk (P1.1) keeps the leg in its register, so if a future
+change ever gates it the walk forces the register and this section to be
+updated.
 
 ## P2 — TOKEN VALIDATION
 
@@ -199,14 +224,25 @@ registry's behaviour stays fully observable without network.
   property, zero properties left unnamed, zero skipped/ignored.
 * The walk parses the route table from `lib.rs` source (`include_str!`) so the
   audit cannot go stale: add a mutating route ⇒ it joins the walk.
-* Findings are recorded, not silently dropped: X24-F1, X24-F2, X24-F3 remain
-  open (each pinned by its finding test); **X24-F4 and X24-F5 are CLOSED** by
-  X25-TRAVERSAL (2026-12-29) with canonicalize + `starts_with(root)`
+* Findings are recorded, not silently dropped. **All five X24 findings are
+  now closed with evidence, none silenced**: **X24-F4 and X24-F5 were
+  CLOSED** by X25-TRAVERSAL (2026-12-29) with canonicalize + `starts_with(root)`
   containment on both legs — their pins were flipped to containment proofs
   (`p4_dictionary_absolute_targets_are_contained_in_the_root`,
   `p4_editor_assets_absolute_targets_are_contained_in_the_ui_root`), each of
   which was verified to FAIL against the pre-fix handler, so the hole can
-  neither come back nor have been "fixed" on paper only. The test COUNT did
-  not change (rename-in-place, assertions strengthened, controls added).
+  neither come back nor have been "fixed" on paper only. **X24-F1 and
+  X24-F2 were CLOSED** by X26-AUTHGAPS (2026-12-29) — F1 by gating
+  `POST /ai/generate` (`auth::GATED_NON_API_ROUTES`), F2 by the WOPI-token
+  issuer agreement (`Claims.iss` + `WOPI_TOKEN_ISSUER`) — with their pins
+  flipped in place to rejection proofs
+  (`p1_ai_generate_sits_under_the_auth_gate`,
+  `p2_wopi_token_foreign_issuer_is_rejected`). **X24-F3 is recorded as a
+  deliberate-public decision with its state-growth vector fixed** (the
+  bounded `WopiDocStore` ring), pinned by
+  `p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded`. The test
+  COUNT did not change at any step (28 pins in `auth_audit.rs`, exactly as at
+  audit time; rename-in-place, assertions strengthened, controls added) —
+  no finding test was deleted, weakened or inverted to pass.
 * Measured-surface numbers at the top are from `wc -l` on this worktree at
   audit time; route counts come from the parsed table itself.
