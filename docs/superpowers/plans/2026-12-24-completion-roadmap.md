@@ -742,3 +742,109 @@ and X15's verdict names them.
   different campaign with a different owner.
 - **No silenced advisories.** An unfixed advisory is named in the CHANGELOG and
   the verdict, not `ignored` into green.
+
+---
+
+# The security track — X24's findings are LIVE holes, not notes (X25–X26)
+
+Added 2026-12-29 after auditing the overnight campaigns. X24-AUDIT did exactly
+what it was scoped to do: it enumerated the properties, pinned them with tests,
+and **recorded five findings instead of hiding them**. Auditing those five
+findings changed the plan: two of them are not "properties that do not hold" —
+they are **exploitable holes in the shipped server**.
+
+## X24-F4 / X24-F5 — arbitrary file read, VERIFIED (measured by X24, quoted here)
+
+From `docs/auth-wopi-security-properties.md` (X24's own words):
+
+> **X24-F4 (route `/dictionaries/{*path}`)** — the `..` guard exists but the
+> `Path::join` is not canonicalized. A percent-encoded absolute target makes
+> `join` DISCARD the dictionaries root: `GET /dictionaries/%2fetc%2fhosts`
+> serves `/etc/hosts` with **200** and the exact file bytes (measured). No
+> `canonicalize`/`starts_with(root)` containment anywhere in the leg.
+
+> **X24-F5** — the same on the editor-asset legs.
+
+Verified by me 2026-12-29: the route is REAL and registered —
+`core/crates/wo-docserver/src/lib.rs:374` `.route("/dictionaries/{*path}",
+get(serve_dictionary))`. The P4.1 test proves `..` is blocked (raw, encoded,
+embedded) and P4.4 proves the UI fallback neutralizes absolute targets — so the
+codebase KNOWS how to do this correctly in one leg and does not in these two.
+That makes the fix mechanical and the regression test already written (X24's
+finding tests fail today; they must pass after).
+
+**X25 wo-traversal-fix — close F4/F5 (server, URGENT, first in the queue).**
+Canonicalize + `starts_with(root)` containment on both legs (the P4.4 pattern
+is the house template), keep X24's `..` tests green, and flip the two finding
+tests from FAIL to PASS. A finding test that cannot pass is the proof.
+
+Floor: `GET /dictionaries/%2fetc%2fhosts` and the editor-asset equivalent no
+longer serve the file (403/404); X24's P4.1/P4.4 `..` tests still pass;
+`auth_audit::p4_finding_*` tests now PASS (they are the regression proof —
+leaving them failing would be leaving the hole open); `cargo fmt --all --check`
+clean; `cargo clippy --workspace --all-targets -- -D warnings` = 0 errors;
+all workspace lib tests pass; CI green; `cargo audit` stays at 0
+vulnerabilities.
+
+## X24-F1 / F2 / F3 — the remaining three findings (server, second)
+
+- **F2 (WOPI token `iss`)** — `Claims` (wopi.rs) has no issuer field, so a
+  token minted for one purpose is accepted where another is expected.
+- **F1 / F3 (auth gate coverage)** — every mutating `/api/*` route rejects an
+  unauthenticated caller (all 23, walked), but the two **non-`/api` legs**
+  (`/hosting/wopi/{*path}` and one more, named in the doc) are outside the
+  gate's prefix and answer differently.
+
+These are real but narrower than F4/F5: F2 is a token-scope weakness (a valid
+token, wrong context) and F1/F3 are gate-coverage gaps on two named routes.
+Fix them or, where a fix requires a product decision (e.g. what issuer the
+WOPI provider should mint), record the decision needed — do NOT silence the
+finding test.
+
+Floor: each of F1/F2/F3 either CLOSED (its finding test passes) or recorded
+with the exact product decision it needs; no finding test deleted or weakened;
+the same CI/test/audit floors as X25.
+
+## X27 wo-security-ledger — the findings become LEDGER rows (harness, third)
+
+**The gap the audit found:** the five X24 findings have **NO ledger row** —
+`jq '[.features[] | select(.feature|test("X24-F"))] | length'` = **0**. They
+are documented in `docs/auth-wopi-security-properties.md` and pinned by tests,
+but the ledger (the thing every audit re-emits and every verdict quotes) does
+not know they exist. A finding that is not in the ledger is a finding that
+disappears at the next re-tier.
+
+The work: add the security rows to the ledger (the build.py merge tuple and
+coverage-check APPS conventions, as CM-PDF-VISIO and X7 did), one row per
+property class with its verdict (HOLDS / FINDING-closed / FINDING-open), the
+evidence tag, and the level rules applied honestly — a closed hole is not an
+L3 feature, it is a security property with its proof. Regenerate, keep the
+guards green, and make X15's re-emit able to quote them.
+
+Floor: every X24 property class has a ledger row with its verdict and evidence;
+row count grows by exactly the security rows (no drift); build.py,
+coverage-check, test-no-parked and stale-evidence all green; totals == scan.
+
+## The execution order (dependency-true)
+
+```
+X25 wo-traversal-fix (F4/F5 — URGENT) ─→ X26 wo-auth-gaps (F1/F2/F3) ─→ X27 wo-security-ledger ─┐
+                                                                                                  ├─→ X15 v1-readiness re-emits
+X15 (currently running) ──────────────────────────────────────────────────────────────────────────┘
+```
+
+X25 is first and urgent: an unauthenticated arbitrary-file-read on a registered
+route is a CVE, not a backlog item. X26 follows (same surface, narrower
+findings). X27 lands the whole security tier in the ledger so the next audit
+cannot forget it. X15 re-emits last — it is running now and will need a
+re-run after these land (that is normal: an audit measures the HEAD it runs
+on).
+
+## What this track does NOT do
+
+- **No new scan tooling.** X24's property ledger + finding tests are the
+  detection; they already work (they found this).
+- **No silent closure.** Every finding is closed by its own test turning green,
+  or recorded with the decision it needs.
+- **No ledger cosmetics.** The security rows carry verdicts and evidence, not
+  a level bump for appearance.
