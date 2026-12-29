@@ -9,7 +9,7 @@
 //! paragraph it belonged to. The caller applies the ops in order and records the inverses as
 //! ONE history entry, so one Undo takes the whole paste back.
 //!
-//! The HTML → [`RichPaste`] half lives with the editor (word-dom's `html_paste`, over
+//! The HTML → [`RichPaste`] half lives with the editor (`html_paste`, over
 //! `wo-html`); nothing here knows HTML. The native tests apply the ops and their inverses.
 
 use serde::{Deserialize, Serialize};
