@@ -54,10 +54,12 @@ pub async fn landing_page_handler() -> Html<&'static str> {
 /// If the directory does not exist or is empty, the caller should
 /// fall back to [`landing_page_handler`].
 ///
-/// Precompressed siblings (`<file>.gz`, staged by scripts/build-*-wasm.sh,
-/// X17-COMPRESS) are served as-is with `Content-Encoding: gzip` when the
-/// client offers gzip — the precompressed bytes ship as stored, there is no
-/// request-time compression anywhere in this server.
+/// Precompressed siblings (`<file>.gz`, `<file>.br` — staged by
+/// scripts/build-*-wasm.sh with gzip -9, X17-COMPRESS, and brotli -q 11,
+/// X19-BRSERVE) are served as-is with the matching `Content-Encoding` when
+/// the client offers the coding (br preferred over gzip) — the precompressed
+/// bytes ship as stored, there is no request-time compression anywhere in
+/// this server.
 pub fn editor_ui_service(editor_ui_dir: &str) -> Option<ServeDir> {
     let dir = Path::new(editor_ui_dir);
     if !dir.exists() || !dir.is_dir() {
@@ -70,5 +72,5 @@ pub fn editor_ui_service(editor_ui_dir: &str) -> Option<ServeDir> {
     if !has_files {
         return None;
     }
-    Some(ServeDir::new(dir).precompressed_gzip())
+    Some(ServeDir::new(dir).precompressed_gzip().precompressed_br())
 }
