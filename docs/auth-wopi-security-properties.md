@@ -109,22 +109,38 @@ This docserver is the lock authority (`WopiLockStore`, 15-min TTL).
 | # | Property | Pinned by | Verdict |
 |---|---|---|---|
 | P4.1 | `/dictionaries/{*path}` rejects `..` segments — raw (`../..`), percent-encoded (`..%2f..`), and embedded (`en-US/../../../etc/hosts`) all answer 403 | `auth_audit::p4_dictionary_rejects_dotdot_traversal` | HOLDS |
-| P4.2 | The dictionary leg cannot be walked out of its root with an **absolute** target | `auth_audit::p4_finding_dictionary_absolute_path_escapes_the_root` | **FINDING X24-F4** |
-| P4.3 | The editor-asset legs cannot be walked out of the UI root with an **absolute** target | `auth_audit::p4_finding_editor_assets_absolute_path_escapes_the_ui_root` | **FINDING X24-F5** |
+| P4.2 | The dictionary leg cannot be walked out of its root with an **absolute** target | `auth_audit::p4_dictionary_absolute_targets_are_contained_in_the_root` | HOLDS (was **FINDING X24-F4**, closed X25-TRAVERSAL) |
+| P4.3 | The editor-asset legs cannot be walked out of the UI root with an **absolute** target | `auth_audit::p4_editor_assets_absolute_targets_are_contained_in_the_ui_root` | HOLDS (was **FINDING X24-F5**, closed X25-TRAVERSAL) |
 | P4.4 | The UI fallback (ServeDir replacement) rejects `..` (raw + encoded) and neutralizes absolute targets (`//etc/hosts`, `%2fetc%2fhosts` degrade to misses inside the root); in-root control file still serves 200 | `auth_audit::p4_ui_fallback_rejects_traversal_and_absolute_targets` | HOLDS |
 
-**X24-F4 (route `/dictionaries/{*path}`)** — the `..` guard exists but the
-`Path::join` is not canonicalized. A percent-encoded absolute target makes
-`join` DISCARD the dictionaries root: `GET /dictionaries/%2fetc%2fhosts`
-serves `/etc/hosts` with **200** and the exact file bytes (measured). No
-`canonicalize`/`starts_with(root)` containment anywhere in the leg.
+**X24-F4 (route `/dictionaries/{*path}`)** — CLOSED (X25-TRAVERSAL,
+2026-12-29). As measured at audit time: the `..` guard existed but the
+`Path::join` was not canonicalized, so a percent-encoded absolute target made
+`join` DISCARD the dictionaries root and `GET /dictionaries/%2fetc%2fhosts`
+served `/etc/hosts` with **200** and the exact file bytes (X24 measurement,
+quoted verbatim above). The fix follows the P4.4 pattern: after the join the
+handler canonicalizes both the dictionaries root and the joined path and
+refuses anything that resolves outside the canonical root
+(`editor_serve::contained_under` — resolved-outside ⇒ **403**, missing ⇒ 404).
+Pinned by `p4_dictionary_absolute_targets_are_contained_in_the_root`, which
+fails against the pre-fix handler (verified: with the vulnerable
+`editor_serve.rs` stashed, both absolute-target pins answer 200 with the
+out-of-root bytes and the test panics) and proves the positive path too (an
+in-root dictionary still serves 200 with its exact bytes against a hermetic
+`DICTIONARIES_DIR`).
 
-**X24-F5 (route `/editors/{type}/{*asset_path}`)** — same
-join-without-canonicalization class in `serve_editor_assets`:
-`GET /editors/word/%2fetc%2fhosts` serves `/etc/hosts` with **200**
-(measured). Note the sibling leg `/word/assets/{*asset_path}` prepends
-`assets/`, which keeps the join relative — that variant is neutral (covered
-by P4.1's encoded-walk pins).
+**X24-F5 (route `/editors/{type}/{*asset_path}`)** — CLOSED (X25-TRAVERSAL,
+2026-12-29). Same join-without-canonicalization class in
+`serve_editor_assets`: the capture is percent-decoded by the `Path`
+extractor, the `..` guard passed an absolute target untouched, and
+`editor_ui_dir/word.join("/etc/hosts")` resolved to /etc/hosts with **200**
+(X24 measurement). Same containment as F4 on the app's UI directory; the
+index leg (`/editors/{type}/`) carries it too for defense in depth. The
+sibling leg `/word/assets/{*asset_path}` prepends `assets/`, which keeps the
+join relative — that variant stays neutral and is pinned in the same test.
+Pinned by `p4_editor_assets_absolute_targets_are_contained_in_the_ui_root`,
+which fails against the pre-fix handler (verified as above) and keeps the
+in-root index/asset controls serving 200.
 
 ## P5 — IDENTITY / SESSIONS (`services/identity-service`, OIDC flow)
 
@@ -148,8 +164,14 @@ registry's behaviour stays fully observable without network.
   property, zero properties left unnamed, zero skipped/ignored.
 * The walk parses the route table from `lib.rs` source (`include_str!`) so the
   audit cannot go stale: add a mutating route ⇒ it joins the walk.
-* Findings are recorded, not fixed: X24-F1, X24-F2, X24-F3, X24-F4, X24-F5.
-  Each has a pinned test that fails the moment the behaviour moves, so the
-  findings cannot rot silently in either direction.
+* Findings are recorded, not silently dropped: X24-F1, X24-F2, X24-F3 remain
+  open (each pinned by its finding test); **X24-F4 and X24-F5 are CLOSED** by
+  X25-TRAVERSAL (2026-12-29) with canonicalize + `starts_with(root)`
+  containment on both legs — their pins were flipped to containment proofs
+  (`p4_dictionary_absolute_targets_are_contained_in_the_root`,
+  `p4_editor_assets_absolute_targets_are_contained_in_the_ui_root`), each of
+  which was verified to FAIL against the pre-fix handler, so the hole can
+  neither come back nor have been "fixed" on paper only. The test COUNT did
+  not change (rename-in-place, assertions strengthened, controls added).
 * Measured-surface numbers at the top are from `wc -l` on this worktree at
   audit time; route counts come from the parsed table itself.

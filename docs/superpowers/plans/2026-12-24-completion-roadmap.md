@@ -786,6 +786,16 @@ clean; `cargo clippy --workspace --all-targets -- -D warnings` = 0 errors;
 all workspace lib tests pass; CI green; `cargo audit` stays at 0
 vulnerabilities.
 
+**DONE — X25-TRAVERSAL closed F4/F5 (2026-12-29).** Canonicalize +
+`starts_with(root)` containment (`editor_serve::contained_under`) now guards
+both legs after the join: resolved-outside ⇒ 403, missing ⇒ 404. The two
+X24 finding pins were renamed-in-place to containment proofs —
+`p4_dictionary_absolute_targets_are_contained_in_the_root` and
+`p4_editor_assets_absolute_targets_are_contained_in_the_ui_root` — and both
+were verified to FAIL while the pre-fix handler was in place (the escape file
+came back 200 with its exact bytes) and PASS after. P4.1/P4.4 stay green; the
+ledger (`docs/auth-wopi-security-properties.md`) flips P4.2/P4.3 to HOLDS.
+
 ## X24-F1 / F2 / F3 — the remaining three findings (server, second)
 
 - **F2 (WOPI token `iss`)** — `Claims` (wopi.rs) has no issuer field, so a

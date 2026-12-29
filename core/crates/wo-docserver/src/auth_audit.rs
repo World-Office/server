@@ -868,74 +868,218 @@ async fn p4_dictionary_rejects_dotdot_traversal() {
 }
 
 #[tokio::test]
-async fn p4_finding_dictionary_absolute_path_escapes_the_root() {
-    // FINDING X24-F4: serve_dictionary guards `..` segments but then does
-    // `Path::join` with the raw capture. An ABSOLUTE target (raw `//…` or a
-    // percent-encoded `%2f…`) makes `join` DISCARD the dictionaries root and
-    // read arbitrary filesystem paths. Measured: GET
-    // /dictionaries/%2fetc%2fhosts serves /etc/hosts with 200.
-    let expected = std::fs::read("/etc/hosts").expect("/etc/hosts must exist for the pin");
+#[serial_test::serial]
+async fn p4_dictionary_absolute_targets_are_contained_in_the_root() {
+    // X24-F4 (CLOSED by X25-TRAVERSAL): serve_dictionary used to `Path::join`
+    // the raw capture after only the `..` guard, so an ABSOLUTE target
+    // (`%2fetc%2fhosts` → the capture arrives percent-decoded) made `join`
+    // DISCARD the dictionaries root and served filesystem paths verbatim
+    // (measured by X24: GET /dictionaries/%2fetc%2fhosts → 200 with the
+    // exact /etc/hosts bytes). The leg now canonicalizes and refuses
+    // anything that resolves outside the root: absolute targets answer 403,
+    // plain misses stay 404, and real in-root dictionaries still serve 200.
+    let dict_root = std::env::temp_dir().join(format!("wo-audit-dict-root-{}", std::process::id()));
+    std::fs::create_dir_all(dict_root.join("en_US")).unwrap();
+    let dict_bytes = b"TRY aff#\nhermetic dictionary bytes\n".to_vec();
+    std::fs::write(dict_root.join("en_US").join("en_US.aff"), &dict_bytes).unwrap();
+    // A REAL file outside the dictionaries root (hermetic stand-in for
+    // /etc/hosts — the pin must not depend on the host's filesystem shape).
+    let escape = std::env::temp_dir().join(format!("wo-audit-dict-escape-{}", std::process::id()));
+    std::fs::write(&escape, b"outside-the-dictionaries-root").unwrap();
+
+    // Route the production handler at the hermetic root (the env read is the
+    // only thing between the axum handler and `serve_dictionary_from`).
+    let previous = std::env::var("DICTIONARIES_DIR").ok();
+    std::env::set_var("DICTIONARIES_DIR", &dict_root);
     let app = create_app(audit_config());
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/dictionaries/%2fetc%2fhosts")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-        .await
-        .unwrap()
-        .to_vec();
-    assert_ne!(
-        status,
-        StatusCode::FORBIDDEN,
-        "FINDING X24-F4 partially fixed: absolute target now forbidden"
-    );
-    assert!(
-        status == StatusCode::OK && body == expected,
-        "FINDING X24-F4 no longer reproduces (status {status}) — the dictionary root now holds absolute targets; update register + doc"
-    );
+    let outcome = async {
+        // Control: a real in-root dictionary still serves 200, exact bytes —
+        // containment must not brick the spellchecker leg.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dictionaries/en-US.aff")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "control: an in-root dictionary must still serve (got body {:?})",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(body, dict_bytes, "control: exact in-root bytes");
+
+        // The literal X24-F4 probe: /etc/hosts must NOT be served.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dictionaries/%2fetc%2fhosts")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec();
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "X24-F4 regression: /dictionaries/%2fetc%2fhosts served a body of {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_ne!(
+            body,
+            std::fs::read("/etc/hosts").unwrap_or_default(),
+            "X24-F4 regression: the absolute target leaked /etc/hosts bytes"
+        );
+
+        // Hermetic absolute target: an EXISTING file outside the root — the
+        // canonicalize + starts_with containment resolves it and refuses it.
+        let uri = format!(
+            "/dictionaries/%2F{}",
+            escape.to_string_lossy().replace('/', "%2F")
+        );
+        let resp = app
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "an absolute target must be contained (403), not served"
+        );
+    }
+    .await;
+    if let Some(v) = previous {
+        std::env::set_var("DICTIONARIES_DIR", v);
+    } else {
+        std::env::remove_var("DICTIONARIES_DIR");
+    }
+    let _ = std::fs::remove_dir_all(&dict_root);
+    let _ = std::fs::remove_file(&escape);
+    outcome
 }
 
 #[tokio::test]
-async fn p4_finding_editor_assets_absolute_path_escapes_the_ui_root() {
-    // FINDING X24-F5: same join-without-canonicalization class in
-    // serve_editor_assets on the `/editors/{type}/{*asset_path}` leg —
-    // the capture is percent-decoded by the Path extractor, the `..` guard
-    // passes an absolute target untouched, and
-    // `editor_ui_dir/word.join("/etc/hosts")` resolves to /etc/hosts.
-    // (The `/word/assets/{*asset_path}` leg prepends "assets/", which keeps
-    // the join relative — that variant is neutral, pinned by the traversal
-    // walk in p4_dictionary_rejects_dotdot_traversal's siblings.)
-    let expected = std::fs::read("/etc/hosts").expect("/etc/hosts must exist for the pin");
-    let app = create_app(audit_config());
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/editors/word/%2fetc%2fhosts")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-        .await
-        .unwrap()
-        .to_vec();
-    assert_ne!(
-        status,
-        StatusCode::FORBIDDEN,
-        "FINDING X24-F5 partially fixed: absolute asset path now forbidden"
+async fn p4_editor_assets_absolute_targets_are_contained_in_the_ui_root() {
+    // X24-F5 (CLOSED by X25-TRAVERSAL): same join-without-canonicalization
+    // class in serve_editor_assets on the `/editors/{type}/{*asset_path}`
+    // leg — the capture is percent-decoded by the Path extractor, the `..`
+    // guard passed an absolute target untouched, and
+    // `editor_ui_dir/word.join("/etc/hosts")` resolved to /etc/hosts
+    // (measured by X24: GET /editors/word/%2fetc%2fhosts → 200). The leg
+    // now canonicalizes and refuses anything that resolves outside the
+    // app's UI directory. (The `/word/assets/{*asset_path}` leg prepends
+    // "assets/", which keeps the join relative — pinned here too.)
+    let ui_root = std::env::temp_dir().join(format!("wo-audit-ui-word-{}", std::process::id()));
+    std::fs::create_dir_all(ui_root.join("word")).unwrap();
+    std::fs::write(
+        ui_root.join("word").join("index.html"),
+        b"<html>audit</html>",
+    )
+    .unwrap();
+    std::fs::write(
+        ui_root.join("word").join("probe.js"),
+        b"console.log('audit');",
+    )
+    .unwrap();
+    // A REAL file outside the UI root (hermetic stand-in for /etc/hosts).
+    let escape = std::env::temp_dir().join(format!("wo-audit-ui-escape-{}", std::process::id()));
+    std::fs::write(&escape, b"outside-the-ui-root").unwrap();
+
+    let config = DocServerConfig {
+        editor_ui_dir: ui_root.to_string_lossy().into_owned(),
+        ..audit_config()
+    };
+    let app = create_app(config);
+    let escape_uri = format!(
+        "/editors/word/%2F{}",
+        escape.to_string_lossy().replace('/', "%2F")
     );
-    assert!(
-        status == StatusCode::OK && body == expected,
-        "FINDING X24-F5 no longer reproduces (status {status}) — update register + doc"
-    );
+    let outcome = async {
+        // Control: the editor index and a real in-root asset still serve 200
+        // — containment must not brick the editor-asset legs.
+        for (uri, expected) in [
+            ("/editors/word/", "<html>audit</html>".as_bytes()),
+            ("/editors/word/probe.js", "console.log('audit');".as_bytes()),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec();
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "control: {uri} must still serve (got body {:?})",
+                String::from_utf8_lossy(&body)
+            );
+            assert_eq!(body, expected, "control: exact in-root bytes for {uri}");
+        }
+
+        // Absolute targets must never be served: the literal X24-F5 probe
+        // (/etc/hosts), an existing out-of-root file (403), and the
+        // `assets/`-prefixed sibling leg X24 measured as neutral.
+        for uri in [
+            "/editors/word/%2fetc%2fhosts",
+            "/editors/word//etc/hosts",
+            escape_uri.as_str(),
+            "/word/assets/%2fetc%2fhosts",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_ne!(
+                status,
+                StatusCode::OK,
+                "editor-asset leg must never serve {uri} (got the body {:?})",
+                String::from_utf8_lossy(&body)
+            );
+        }
+        // And the existing out-of-root file is refused outright.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(escape_uri.as_str())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "an absolute target must be contained (403), not served"
+        );
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&ui_root);
+    let _ = std::fs::remove_file(&escape);
+    outcome
 }
 
 #[tokio::test]

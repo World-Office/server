@@ -41,6 +41,46 @@ fn mime_for_filename(path: &std::path::Path) -> &'static str {
     }
 }
 
+// ── Path containment (X24-F4/F5, closed by X25-TRAVERSAL) ───────────
+
+/// Resolve `joined` under `root` and refuse anything that lands outside it.
+///
+/// X24-F4/F5: `Path::join` with an ABSOLUTE target (a percent-encoded
+/// `%2fetc%2fhosts` reaches the handler already percent-decoded) DISCARDS
+/// `root`, so a `..`-segment guard alone leaves an unauthenticated
+/// arbitrary-file-read. The `..` guards stay (P4.1); this adds the
+/// canonicalize + `starts_with(root)` containment the audit ledger calls
+/// for: both sides are resolved through the filesystem (symlinks included)
+/// and the resolved path must still be inside the canonical root.
+///
+/// * `Ok(path)`  — resolved INSIDE `root`;
+/// * `Err(403)`  — resolved outside the root (traversal / absolute target);
+/// * `Err(404)`  — root or target does not exist (the pre-existing miss).
+pub(crate) fn contained_under(
+    root: &std::path::Path,
+    joined: &std::path::Path,
+) -> Result<std::path::PathBuf, axum::http::StatusCode> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
+    let resolved = joined
+        .canonicalize()
+        .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
+    if resolved.starts_with(&canonical_root) {
+        Ok(resolved)
+    } else {
+        Err(axum::http::StatusCode::FORBIDDEN)
+    }
+}
+
+/// Reject a request path that carries a `..` segment — raw (`../..`),
+/// percent-encoded (`..%2f..`) or embedded (`en-US/../../../etc/hosts`).
+/// Percent-encoded forms are already decoded by the `Path` extractor, so a
+/// plain segment comparison sees every variant.
+fn has_dotdot_segment(path: &str) -> bool {
+    path.split('/').any(|seg| seg == "..")
+}
+
 // ── Dictionary serving ──────────────────────────────────────────────
 
 /// GET /dictionaries/{*path}
@@ -53,45 +93,58 @@ fn mime_for_filename(path: &std::path::Path) -> &'static str {
 pub(crate) async fn serve_dictionary(
     Path(path): Path<String>,
 ) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
-    if path.split('/').any(|seg| seg == "..") {
-        return Err(axum::http::StatusCode::FORBIDDEN);
-    }
-
     let dict_dir =
         std::env::var("DICTIONARIES_DIR").unwrap_or_else(|_| "/app/assets/dictionaries".into());
+    serve_dictionary_from(std::path::Path::new(&dict_dir), &path).await
+}
+
+/// The dictionary leg's body, parameterized over the dictionaries root so
+/// the audit pins exercise the EXACT production path against a hermetic
+/// root (X24-F4 containment, `auth_audit::p4_dictionary_*`).
+pub(crate) async fn serve_dictionary_from(
+    dict_dir: &std::path::Path,
+    path: &str,
+) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
+    if has_dotdot_segment(path) {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
 
     // Two accepted forms:
     //   1. Flat  "en-US.aff"  → dictionaries/en_US/en_US.aff   (locale.{ext})
     //   2. Subdir "en-US/hyph_en_US.dic" → dictionaries/en_US/hyph_en_US.dic
     //      (frontend hyphenation path, locale dir segment with a dash)
-    let ext = std::path::Path::new(&path)
+    let ext = std::path::Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    let file_path = if path.contains('/') {
+    let joined = if path.contains('/') {
         // Subdir form: normalize ONLY the locale directory segment
         // ("en-US/hyph_en_US.dic" → "en_US/hyph_en_US.dic").
         let mut segs: Vec<String> = path.split('/').map(String::from).collect();
         if let Some(first) = segs.first_mut() {
             *first = first.replace('-', "_");
         }
-        std::path::Path::new(&dict_dir).join(segs.join("/"))
+        dict_dir.join(segs.join("/"))
     } else {
         // Flat form: dictionaries/{locale}/{locale}.{ext}
-        let file_stem = std::path::Path::new(&path)
+        let file_stem = std::path::Path::new(path)
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or(&path);
+            .unwrap_or(path);
         let locale_norm = file_stem.replace('-', "_");
         let file_name = if ext.is_empty() {
             locale_norm.clone()
         } else {
             format!("{locale_norm}.{ext}")
         };
-        std::path::Path::new(&dict_dir)
-            .join(&locale_norm)
-            .join(&file_name)
+        dict_dir.join(&locale_norm).join(&file_name)
     };
+
+    // X24-F4 (X25-TRAVERSAL): an absolute target (`%2fetc%2fhosts`) makes
+    // `join` DISCARD the dictionaries root — canonicalize + starts_with
+    // containment decides AFTER the join, so the discarded root can no
+    // longer serve filesystem paths outside it (403); a plain miss is 404.
+    let file_path = contained_under(dict_dir, &joined)?;
 
     let data = tokio::fs::read(&file_path)
         .await
@@ -261,9 +314,11 @@ pub(crate) async fn serve_editor_index(
     State(state): State<AppState>,
 ) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
     let dir_name = resolve_editor_dir(&type_path).ok_or(axum::http::StatusCode::NOT_FOUND)?;
-    let index_path = std::path::Path::new(&state.config.editor_ui_dir)
-        .join(dir_name)
-        .join("index.html");
+    let app_dir = std::path::Path::new(&state.config.editor_ui_dir).join(dir_name);
+    // X24-F5 (X25-TRAVERSAL): the same canonicalize + starts_with
+    // containment as the asset leg (defense in depth — `dir_name` is a
+    // whitelist entry, so this leg has no caller-controlled join).
+    let index_path = contained_under(&app_dir, &app_dir.join("index.html"))?;
 
     let data = tokio::fs::read(&index_path)
         .await
@@ -292,14 +347,21 @@ pub(crate) async fn serve_editor_assets(
 ) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
     let dir_name = resolve_editor_dir(&type_path).ok_or(axum::http::StatusCode::NOT_FOUND)?;
 
-    // Prevent directory traversal
-    if asset_path.split('/').any(|seg| seg == "..") {
+    // Prevent directory traversal (P4.1 pattern — kept, raw + encoded + embedded)
+    if has_dotdot_segment(&asset_path) {
         return Err(axum::http::StatusCode::FORBIDDEN);
     }
 
-    let file_path = std::path::Path::new(&state.config.editor_ui_dir)
-        .join(dir_name)
-        .join(&asset_path);
+    let app_dir = std::path::Path::new(&state.config.editor_ui_dir).join(dir_name);
+    let joined = app_dir.join(&asset_path);
+
+    // X24-F5 (X25-TRAVERSAL): the percent-decoded capture can carry an
+    // ABSOLUTE target (`/editors/word/%2fetc%2fhosts` decodes to
+    // `/etc/hosts`), and `join` with an absolute path DISCARDS the UI root.
+    // Canonicalize + starts_with containment decides AFTER the join: an
+    // absolute target resolves outside the root and answers 403, a plain
+    // miss stays 404 (the raw-first read below is unchanged).
+    let file_path = contained_under(&app_dir, &joined)?;
 
     // The raw file is the source of truth: it is read FIRST, so a raw that is
     // gone is a 404 even when an orphaned .gz exists — a stale .gz is never
