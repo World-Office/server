@@ -178,3 +178,20 @@ No step here recreates a container, cuts a tag, or publishes anything.
 
 Done when: sections 1–2 fully checked by CI/agents, sections 3–4 checked by
 the release owner. Any red item stops the release — no partial cuts.
+
+## 5. FINDINGS from the first v1.0.0 tag run (2026-12-29, recorded — never hidden)
+
+- FINDING Release-Metadata: `.github/workflows/release-metadata.yml` fails at
+  "Checkout desktop-releases repo" — the `World-Office/desktop-releases`
+  repository (branch `pages`) does not exist (404 even authenticated). The
+  workflow (written 2026-12-06) references infrastructure that was never
+  created. Fix options: create the repo + pages branch, or retire the
+  metadata workflow until desktop packaging exists.
+- FINDING Release-Create: the `Create GitHub Release` step fails with
+  "Parameter token or opts.auth is required" — `GH_RELEASE_TOKEN` (repo
+  secret, dated 2026-12-06) resolves EMPTY at runtime (proven by a length
+  probe, run 52640814214). The build jobs themselves are GREEN (Build Web
+  Apps, Build Rust Crates) — the artifacts exist, only the release object is
+  blocked. Fix: the owner re-stores the secret with a PAT holding
+  `contents: write` on this repo, then re-runs the failed jobs of
+  run 52638813634 — no re-tag needed.
