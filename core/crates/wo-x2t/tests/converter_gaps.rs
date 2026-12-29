@@ -1617,7 +1617,11 @@ fn gap_xlsx_chart_roundtrip() {
         let cursor = std::io::Cursor::new(&reser[..]);
         let mut zip = zip::ZipArchive::new(cursor).unwrap();
         (0..zip.len())
-            .filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_string()))
+            .filter_map(|i| {
+                zip.by_index(i)
+                    .ok()
+                    .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+            })
             .collect()
     };
     assert!(

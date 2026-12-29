@@ -356,7 +356,14 @@ pub fn inject_theme_part(handle: u32, package: Vec<u8>) -> Result<Vec<u8>, Strin
         let mut f = in_zip
             .by_index(i)
             .map_err(|e| format!("theme zip entry: {e}"))?;
-        match f.name() {
+        let Ok(name) = f.name().map(|n| n.into_owned()) else {
+            // zip 9: an undecodable raw name cannot be routed against part
+            // names — copy it verbatim (same as any unmanaged part) instead
+            // of lossy-matching it.
+            out.raw_copy_file(f).map_err(|e| e.to_string())?;
+            continue;
+        };
+        match name.as_str() {
             // The part itself is re-added below; a stale one (or its absence) is the same.
             "word/theme/theme1.xml" => {}
             "word/_rels/document.xml.rels" => {

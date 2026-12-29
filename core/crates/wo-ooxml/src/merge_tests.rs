@@ -26,7 +26,7 @@ fn package(parts: &[(&str, &[u8])]) -> Vec<u8> {
 
 fn parts_of(bytes: &[u8]) -> Vec<String> {
     let z = ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
-    let mut names: Vec<String> = z.file_names().map(String::from).collect();
+    let mut names: Vec<String> = z.file_names().flatten().map(String::from).collect();
     names.sort();
     names
 }

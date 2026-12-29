@@ -3,16 +3,9 @@
 
 [advisories]
 ignore = [
-    # zip 2.4.2 extract()-family advisories. Codebase never calls
-    # ZipArchive::extract / ZipStreamReader::extract (grep-verified);
-    # wo-* crates only read entries via by_name/by_index into memory.
-    # Remove when the zip 2 -> 9 migration lands.
-    "RUSTSEC-2026-0367",
-    "RUSTSEC-2026-0368",
-    "RUSTSEC-2026-0369",
-    "RUSTSEC-2026-0429",
-    "RUSTSEC-2026-0545",
-    "RUSTSEC-2026-0548",
+    # The zip 2.4.2 extract()-family allows were REMOVED by X36-ZIP9: the
+    # workspace now pins zip 9 (>= 9.0.5), so those advisories no longer
+    # apply — an allow that outlives its advisory is dead weight.
     # rsa 0.9 Marvin timing attack. Upstream openidconnect 4.1.0 still pins
     # rsa 0.9; identity-service only VERIFIES IdP tokens (public-key ops),
     # the private-key timing channel does not apply.

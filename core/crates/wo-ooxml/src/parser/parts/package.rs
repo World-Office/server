@@ -89,7 +89,13 @@ fn rewrite_docxf_zip(data: &[u8], to_docxf: bool) -> Result<Vec<u8>> {
             format: "ooxml".into(),
             message: format!("ZIP entry {i}: {e}"),
         })?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| CoreError::Parse {
+                format: "ooxml".into(),
+                message: format!("ZIP entry name decode: {e}"),
+            })?
+            .into_owned();
         let options =
             zip::write::SimpleFileOptions::default().compression_method(entry.compression());
         let mut bytes = Vec::new();
@@ -422,10 +428,15 @@ impl OoxmlParser {
     ) -> Result<u32> {
         let mut count = 0u32;
         for i in 0..archive.len() {
-            if let Ok(name) = archive.by_index(i).map(|f| f.name().to_string()) {
-                if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
-                    count += 1;
-                }
+            let Some(name) = archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+            else {
+                continue;
+            };
+            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+                count += 1;
             }
         }
         Ok(count)
@@ -434,10 +445,15 @@ impl OoxmlParser {
     pub(crate) fn count_slides(&self, archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<u32> {
         let mut count = 0u32;
         for i in 0..archive.len() {
-            if let Ok(name) = archive.by_index(i).map(|f| f.name().to_string()) {
-                if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
-                    count += 1;
-                }
+            let Some(name) = archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+            else {
+                continue;
+            };
+            if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
+                count += 1;
             }
         }
         Ok(count)
@@ -572,7 +588,11 @@ impl OoxmlParser {
                 }
             }
         }
-        let names: Vec<String> = archive.file_names().map(|n| n.to_string()).collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .flatten()
+            .map(|n| n.into_owned())
+            .collect();
         for name in names {
             if Self::is_managed_docx_part(&name) {
                 continue;

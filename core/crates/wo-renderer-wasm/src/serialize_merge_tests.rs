@@ -54,7 +54,7 @@ mod tests {
             .compression_method(zip::CompressionMethod::Deflated);
         for i in 0..in_zip.len() {
             let mut f = in_zip.by_index(i).expect("entry");
-            let name = f.name().to_string();
+            let name = f.name().unwrap().into_owned();
             let mut bytes = Vec::new();
             f.read_to_end(&mut bytes).expect("read entry");
             out.start_file(name, opts).expect("start");
@@ -73,7 +73,7 @@ mod tests {
 
     fn part_names(bytes: &[u8]) -> Vec<String> {
         let z = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).expect("zip");
-        z.file_names().map(|s| s.to_string()).collect()
+        z.file_names().flatten().map(|s| s.to_string()).collect()
     }
 
     fn part(bytes: &[u8], name: &str) -> String {

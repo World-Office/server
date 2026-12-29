@@ -5031,7 +5031,9 @@ pub(crate) fn collect_xlsx_extra_parts(data: &[u8]) -> Vec<XlsxExtraPart> {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        let name = entry.name().to_string();
+        let Some(name) = entry.name().ok().map(|n| n.into_owned()) else {
+            continue;
+        };
         if entry.is_dir() || is_core(&name) {
             continue;
         }
@@ -5412,7 +5414,10 @@ pub(crate) fn rewrite_xlsx_with_extra_parts(
     let mut content_types_xml: Option<String> = None;
     for i in 0..src.len() {
         let mut entry = src.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("zip entry name: {e}"))?
+            .into_owned();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(|e| format!("{name}: {e}"))?;
         if name == "[Content_Types].xml" {
@@ -5530,7 +5535,9 @@ pub(crate) fn collect_pptx_extra_parts(data: &[u8]) -> Vec<PptxExtraPart> {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        let name = entry.name().to_string();
+        let Some(name) = entry.name().ok().map(|n| n.into_owned()) else {
+            continue;
+        };
         if entry.is_dir() || is_core(&name) {
             continue;
         }
@@ -5566,7 +5573,10 @@ pub(crate) fn rewrite_pptx_with_extra_parts(
     let mut content_types_xml: Option<String> = None;
     for i in 0..src.len() {
         let mut entry = src.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("zip entry name: {e}"))?
+            .into_owned();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(|e| format!("{name}: {e}"))?;
         if name == "[Content_Types].xml" {

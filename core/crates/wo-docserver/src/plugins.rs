@@ -226,7 +226,15 @@ impl PluginStore {
                 let mut file = archive
                     .by_index(i)
                     .map_err(|e| AppError::BadRequest(format!("bundle read failed: {e}")))?;
-                let name = file.name().to_string();
+                // zip 9 made entry names fallible: an undecodable raw name
+                // fails the zip-slip guard here (bundle rejected) instead of
+                // proceeding under a lossily-decoded path (zip 2 behavior).
+                let name = file
+                    .name()
+                    .map_err(|e| {
+                        AppError::BadRequest(format!("bundle entry name not decodable: {e}"))
+                    })?
+                    .into_owned();
                 // Zip-slip guard: reject absolute paths / `..` escapes.
                 let clean = Path::new(&name);
                 if clean.is_absolute() || name.split('/').any(|seg| seg == "..") {
@@ -466,7 +474,7 @@ pub fn manifest_from_bundle(bundle: &Bytes) -> Result<PluginManifest, AppError> 
         let mut file = archive
             .by_index(i)
             .map_err(|e| AppError::BadRequest(format!("bundle read failed: {e}")))?;
-        if file.name() != "manifest.json" {
+        if !file.name().is_ok_and(|n| n == "manifest.json") {
             continue;
         }
         let mut buf = Vec::with_capacity(file.size() as usize);

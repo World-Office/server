@@ -52,12 +52,19 @@ pub fn merge_package(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> 
     // in (the original's is kept verbatim otherwise), read off the edited package's own
     // content types.
     let original_names: Vec<String> = (0..original_zip.len())
-        .filter_map(|i| original_zip.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| {
+            original_zip
+                .by_index(i)
+                .ok()
+                .and_then(|e| e.name().ok().map(|n| n.into_owned()))
+        })
         .collect();
     let mut edited_names: Vec<String> = Vec::new();
     for i in 0..edited_zip.len() {
         if let Ok(f) = edited_zip.by_index(i) {
-            edited_names.push(f.name().to_string());
+            if let Ok(n) = f.name() {
+                edited_names.push(n.into_owned());
+            }
         }
     }
     let gained_parts: Vec<String> = edited_names
@@ -75,7 +82,14 @@ pub fn merge_package(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String> 
 
     for i in 0..original_zip.len() {
         let mut entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        // zip 9 made entry names fallible: a raw name that is neither UTF-8
+        // nor CP437-decodable fails the rebuild here instead of proceeding
+        // under a lossily-decoded name (zip 2 behavior) — the stricter
+        // decode is part of the advisory fix this migration lands.
+        let name = entry
+            .name()
+            .map_err(|e| format!("zip entry name: {e}"))?
+            .into_owned();
         if name == "word/document.xml" {
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(&new_doc_xml).map_err(|e| e.to_string())?;

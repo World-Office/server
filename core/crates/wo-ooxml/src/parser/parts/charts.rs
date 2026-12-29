@@ -41,10 +41,15 @@ impl OoxmlParser {
     ) -> Result<Vec<XlsxChartPart>> {
         let mut paths: Vec<String> = Vec::new();
         for i in 0..archive.len() {
-            if let Ok(name) = archive.by_index(i).map(|f| f.name().to_string()) {
-                if name.starts_with("xl/charts/chart") && name.ends_with(".xml") {
-                    paths.push(name);
-                }
+            let Some(name) = archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+            else {
+                continue;
+            };
+            if name.starts_with("xl/charts/chart") && name.ends_with(".xml") {
+                paths.push(name);
             }
         }
         paths.sort();

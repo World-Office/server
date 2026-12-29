@@ -508,7 +508,7 @@ mod headers_tests {
             let mut file = zip.by_index(i).expect("entry");
             let mut s = String::new();
             file.read_to_string(&mut s).expect("utf-8");
-            out.insert(file.name().to_string(), s);
+            out.insert(file.name().unwrap().into_owned(), s);
         }
         out
     }
