@@ -113,6 +113,11 @@ impl WopiDocStore {
         self.sessions.read().await.len()
     }
 
+    /// True when no session is registered.
+    pub async fn is_empty(&self) -> bool {
+        self.sessions.read().await.is_empty()
+    }
+
     /// Swap in a refreshed access token for a session (see
     /// [`crate::wopi::WopiClient::refresh_token`]). Returns false when the
     /// doc_id is not a registered WOPI session.
