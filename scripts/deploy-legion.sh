@@ -243,7 +243,8 @@ verify_staged_tree() {
       echo "staged tree: /$app has no files to serve" >&2
       bad=1
     fi
-    echo "staged /$app: sha $SHA, builtAt $(built_at "$info"), $n files hashable"
+    reported="$(/usr/bin/python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("sha",""))' "$info" 2>/dev/null || true)"
+    echo "staged /$app: reported sha ${reported:-<missing>}, builtAt $(built_at "$info"), $n files hashable"
   done
   return "$bad"
 }
@@ -334,6 +335,7 @@ decide_image_build() {
 # would make the next real run believe this image matches that tree.
 build_docserver_image() {
   local src="$1" record="${2:-0}"
+  cd "$REPO"   # frontend-dist and the Dockerfile path are repo-relative
   rm -rf frontend-dist
   mkdir -p frontend-dist
   cp -a "$src/." frontend-dist/
