@@ -25,7 +25,6 @@ wo-ooxml-ops = { path = "../wo-ooxml-ops" }
 # half of wo-x2t's odf_bridge is mirrored in this crate.
 wo-odf = { path = "../wo-odf" }
 wo-spell = { path = "../wo-spell" }
-console_error_panic_hook = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 zip = { workspace = true, default-features = false, features = ["deflate"] }
@@ -37,8 +36,12 @@ wo-chart = { path = "../wo-chart" }
 wasm-bindgen-test = { workspace = true }
 image = { workspace = true }
 
-[features]
-default = ["console_error_panic_hook"]
+# console_error_panic_hook is wasm-only (init() calls set_once() under
+# #[cfg(target_arch = "wasm32")]); declaring it here keeps the host target's
+# clippy from flagging it as an unused dependency while the wasm32 build is
+# unchanged.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = { workspace = true }
 
 # CI runners get throttled downloading wasm-pack's binaryen from GitHub
 # releases (transient 'failed to download binaryen' failures); the size

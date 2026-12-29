@@ -26,14 +26,12 @@ rusqlite = { workspace = true }
 uuid = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
-openidconnect = { version = "4.1.0", optional = true }
 ldap3 = { version = "0.12.1", optional = true }
 samael = { version = "0.0.22", optional = true }
 base64 = { workspace = true }
 url = "2"
 rand = "0.8"
 oauth2 = { version = "5.0.0", features = ["reqwest"] }
-quick-xml = { version = "0.41.0", features = ["serialize"] }
 reqwest.workspace = true
 
 [features]
@@ -48,7 +46,11 @@ reqwest.workspace = true
 # routes answer 501 "SAML support not enabled" — so dropping the default costs
 # nothing here and keeps the build green. Build with `--features saml` on a
 # static-xmlsec host (or once upstream adds the include) to enable it.
+# `oidc` used to pull the `openidconnect` crate, but since the oauth2 migration
+# the `#[cfg(feature = "oidc")]` module in main.rs is oauth2-only (grep: 0 hits
+# for openidconnect across src/) — X16 listed the dep as unused and the fresh
+# clippy run agrees, so the dep is gone and the feature is now a plain gate.
 default = ["oidc", "ldap"]
 saml = ["samael"]
-oidc = ["openidconnect"]
+oidc = []
 ldap = ["ldap3"]
