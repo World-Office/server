@@ -150,7 +150,9 @@ fn rewrite_content_types(data: &[u8], from: &str, to: &str) -> Result<Vec<u8>, a
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
+        // zip 9: entry names decode fallibly; an undecodable raw name fails
+        // the rewrite instead of proceeding under a lossy name (zip 2 did).
+        let name = entry.name()?.into_owned();
         let options =
             zip::write::SimpleFileOptions::default().compression_method(entry.compression());
         let mut bytes = Vec::new();

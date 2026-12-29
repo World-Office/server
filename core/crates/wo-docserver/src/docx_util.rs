@@ -181,7 +181,10 @@ pub fn write_protection(
         let mut file = zip
             .by_index(i)
             .map_err(|e| AppError::InternalError(format!("opc entry: {e}")))?;
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .map_err(|e| AppError::InternalError(format!("opc entry name: {e}")))?
+            .into_owned();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut bytes)
             .map_err(|e| AppError::InternalError(format!("opc read: {e}")))?;
@@ -255,7 +258,7 @@ fn settings_xml(data: &[u8]) -> Option<String> {
     let mut zip = zip::ZipArchive::new(cursor).ok()?;
     for i in 0..zip.len() {
         let mut file = zip.by_index(i).ok()?;
-        if file.name() == "word/settings.xml" {
+        if file.name().is_ok_and(|n| n == "word/settings.xml") {
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
             return Some(String::from_utf8_lossy(&bytes).into_owned());
