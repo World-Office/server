@@ -63,7 +63,7 @@ wo-formula = { path = "../../../../core/crates/wo-formula" }
 
 # The adapter reads xl/styles.xml itself (the engine's xlsx parse carries cells but drops
 # the style table) — the same two crates wo-ooxml uses, both already in the tree.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 
 # Gate hooks (src/probe.rs): serde_json serializes every woProbe arm (the model truth

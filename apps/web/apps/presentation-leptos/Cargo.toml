@@ -48,7 +48,7 @@ wo-editor-shell = { path = "../../../../core/crates/wo-editor-shell" }
 wo-ooxml = { path = "../../../../core/crates/wo-ooxml" }
 # The ZIP reader the parse path needs (the engine's own dependency, re-exposed here so
 # open_bytes can hand OoxmlParser::parse_pptx a ZipArchive).
-zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Gate hooks (src/probe.rs): serde_json serializes every woProbe arm (the deck truth the
 # browser gates read). Already in the tree — wo-editor-shell and wo-ooxml depend on it.
