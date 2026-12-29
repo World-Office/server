@@ -89,10 +89,13 @@ fn rewrite_docxf_zip(data: &[u8], to_docxf: bool) -> Result<Vec<u8>> {
             format: "ooxml".into(),
             message: format!("ZIP entry {i}: {e}"),
         })?;
-        let name = entry.name().map_err(|e| CoreError::Parse {
-            format: "ooxml".into(),
-            message: format!("ZIP entry name decode: {e}"),
-        })?.into_owned();
+        let name = entry
+            .name()
+            .map_err(|e| CoreError::Parse {
+                format: "ooxml".into(),
+                message: format!("ZIP entry name decode: {e}"),
+            })?
+            .into_owned();
         let options =
             zip::write::SimpleFileOptions::default().compression_method(entry.compression());
         let mut bytes = Vec::new();
