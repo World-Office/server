@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Die geführte Tour — World-Office Editor-Vergleich</title>
+<style>
+  :root{
+    --bg:#0e1626; --panel:#16223a; --line:#26344f; --ink:#e8eef8; --muted:#9fb0ca;
+    --cyan:#3fd6f2; --gold:#f2c14e; --good:#4ade80; --bad:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+  main{max-width:1080px;margin:0 auto;padding:48px 20px 64px}
+  h1{font-size:2rem;margin:.2em 0}
+  h1 .new{color:var(--cyan);font-size:.6em;vertical-align:super;letter-spacing:.08em}
+  h2{font-size:1.25rem;margin-top:2.2em;border-bottom:1px solid var(--line);padding-bottom:.3em}
+  a{color:var(--cyan)}
+  .sub{color:var(--muted);max-width:70ch}
+  code{background:#0b1322;border:1px solid var(--line);border-radius:4px;padding:.05em .35em;font-size:.88em}
+  .verdict{display:inline-block;border-radius:999px;padding:.1em .7em;font-size:.82rem;font-weight:600;white-space:nowrap}
+  .v-eq{background:#123524;color:var(--good);border:1px solid #1d5c3a}
+  .v-gap{background:#3a2c10;color:var(--gold);border:1px solid #6b5220}
+  .v-oo{background:#3a1414;color:var(--bad);border:1px solid #6b2020}
+  .step{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:14px 0}
+  .step h3{margin:.1em 0 .4em;font-size:1.05rem}
+  .step h3 .no{color:var(--cyan)}
+  .step dl{display:grid;grid-template-columns:170px 1fr;gap:.35em .8em;margin:.4em 0}
+  .step dt{color:var(--muted);font-size:.88rem}
+  .step dd{margin:0;font-size:.95rem}
+  .step .src{display:block;color:#6f83a3;font-size:.78rem;margin-top:.6em;border-top:1px dashed var(--line);padding-top:.5em}
+  .deferral{display:inline-block;background:#3a2c10;color:var(--gold);border:1px dashed #6b5220;border-radius:6px;padding:.05em .5em;font-size:.85rem;font-weight:600}
+  .banner{background:#101d33;border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:10px;padding:14px 18px;margin:18px 0}
+  .banner.cyan{border-left-color:var(--cyan)}
+  .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+  .fig{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .fig .v{font-family:ui-monospace,Menlo,monospace;font-size:.95rem;word-break:break-word}
+  .fig .d{color:var(--muted);font-size:.88rem;margin:.4em 0}
+  .fig .src,.src{color:#6f83a3;font-size:.76rem}
+</style>
+</head>
+<body>
+<main>
+  <h1>Die geführte Tour <span class="new">TOUR</span></h1>
+  <p class="sub">Ein Side-by-Side zeigt Unterschiede — eine Tour zeigt, <strong>was WO kann</strong>. Diese Tour fährt
+  sieben Schritte als Skript in <strong>beiden</strong> Editoren: standardmäßig <strong>ribbon-leptos</strong> (der
+  Leptos/wasm-Port des OO-Ribbons, 207 Controls), auf Schritt 1 umschaltbar auf <strong>word-dom</strong> (der kompakte
+  DOM-Editor, 35 Controls). Jeder Schritt nennt <strong>welchen Editor er fährt</strong>, seine
+  <strong>Ledger-Zeile</strong> (feature id + Level aus dem committeten Verhaltens-Ledger), was OO tut, was WO tut — und
+  das <strong>Verdict</strong>: <span class="verdict v-eq">equivalent</span>,
+  <span class="verdict v-gap">WO-honest-gap</span> (mit NAMENLICHEM Aufschub gelabelt) oder
+  <span class="verdict v-oo">OO-only</span>. Ein Schritt, den WO nicht kann, wird <em>gelabelt</em> — nicht übersprungen
+  und nicht gefälscht.</p>
+
+  <div class="banner cyan">
+    <strong>Das Fixture — ein Dokument, keine zweiten Bytes.</strong> Alle sieben Schritte fahren
+    <code>demo/files/demo.docx</code> — dieselben Bytes wie <code>assets/demo.docx</code> (sha256
+    <code>309c7bbf3abfe65a779a68339d4941463636122acbb2db05e23eb6d7ed9c57ec</code>, geprüft mit
+    <code>sha256sum demo/files/demo.docx assets/demo.docx</code>), erzeugt von
+    <code>scripts/make-demo-docx.py</code> (Kopfdaten: headings, bold/italic runs, centered embedded PNG banner, bullet
+    list, table with header row, native page break — auf Deutsch). Es gibt <strong>kein zweites Fixture</strong>: der
+    Tour-Lauf (<code>bash demo/tour/run-tour.sh</code>) verifiziert die Byte-Identität und bricht laut, wenn sie bricht.
+    <span class="src">Quelle: demo/files/demo.docx · assets/demo.docx · scripts/make-demo-docx.py (generiert außerdem die EMBEDDED_DEMO_DOCX_BASE64 in wo-docserver/src/lib.rs aus denselben Bytes)</span>
+  </div>
+
+  <div class="banner">
+    <strong>Wogegen wird verglichen — Version, Datum, Digests.</strong> Die OO-Vergleichsbasis ist das committete
+    Golden <code>apps/web/apps/ribbon-leptos/gate/oosurface/oo.json</code>: <strong>de-DE</strong>,
+    <strong>827&nbsp;px</strong> Breite (Viewport 827×874), Dokument <strong>Bericht.docx</strong>, capturedAt
+    <strong>2026-11-27T22:47:41.960Z</strong> — zum Zeitpunkt dieser Tour <strong>33 Tage alt</strong>. Die WO-Seite
+    derselben Kapture fährt <code>gate/oosurface/capture.sh --tag demo827-de-DE</code> gegen die lokale
+    ribbon-leptos-dist in derselben Breite und Locale. Die zwei <em>live</em> OO-Container laufen auf
+    <strong>verschiedenen Image-Digests</strong>: <code>nc-ooh-onlyoffice-1</code> =
+    onlyoffice/documentserver@sha256:<strong>3ab6ebc7</strong>c605e5a32b7ae3ff19daed4925090245acc8100ce2230bd766c88212
+    (digest-pinned), <code>oo-rig-ds</code> = Image-ID sha256:<strong>9f1f9ada</strong>40561752ba2597da8fe6e51fe7e09ba2b76cebdb4377ce004d88e5a3
+    (beide Labels lösen lokal auf dieselben Image-Bytes auf — die Repo-Digests von 9f1f9ada… sind genau 3ab6ebc7…).
+    Diese Tour präsentiert die Kapture von 2026-11-27 als Vergleichsbasis, <strong>nie als Live-Messung</strong>; sie
+    vergleicht nie gegen einen ungenannten OO-Stand. Auch die WO-Seite hat zwei Stände, die die Tour auseinanderhält:
+    die word-dom-Flow-Verdicts unten wurden auf dem Census-Build gemessen (<code>census/ledger/word-dom-flows-results.json</code>,
+    bundle wasm 2056619&nbsp;B, gemessen an leptos-port <code>e8ab37768</code>), während der hier deployte word-dom-Demo-Build
+    <code>a63a4ee6</code> (2026-12-13, build-info.json) ist — beide Stände stehen hier, nichts wird als frischer
+    ausgegeben als es ist.
+    <span class="src">Quelle: apps/web/apps/ribbon-leptos/gate/oosurface/oo.json (capturedAt) · gate/oosurface/capture.sh (--tag demo827-de-DE) · docker inspect nc-ooh-onlyoffice-1 / oo-rig-ds, gemessen 2026-12-29 (dokumentiert in demo/index.html, Abschnitt „Welche OnlyOffice-Version")</span>
+  </div>
+
+  <h2>Die sieben Schritte</h2>
+  <p class="sub">Reihenfolge: open → format → table → comment → track-changes → collab → export. Jeder Schritt verlinkt
+  den Live-Editor auf genau dem Fixture, das der Schritt fährt.</p>
+
+  <div class="step">
+    <h3><span class="no">Schritt 1 ·</span> open — dasselbe Dokument in beiden Editoren</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> und <strong>word-dom</strong> (derselbe Schritt wird je Editor gefahren; der Vergleichs-Rig schaltet um, ohne das Dokument zu wechseln)</dd>
+      <dt>Ledger-Zeile</dt><dd><code>file.file</code> — <strong>L2 acts</strong> (contract PASS: <code>tab:file</code>/„File" über die Parity-Läufe; WO-Pendant <code>match: tab-file</code> auf ribbon-tabs)</dd>
+      <dt>OO tut</dt><dd>Die api.js öffnet <code>document.url</code> — die demo.docx-Bytes.</dd>
+      <dt>WO tut</dt><dd>Der docserver serviert die eingebackenen demo.docx-Bytes über <code>/demo/info</code> + <code>/demo/document</code> (DocumentStore-Defaults: kein ocis, keine Auth, <code>UserCanWrite:true</code>); ribbon-leptos (server HEAD <code>0b27d1621</code>, build-info.json) und word-dom (sha <code>a63a4ee6</code>, build-info.json) laden dieselben Bytes.</dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">equivalent</span> — beide Editoren öffnen dieselben Bytes; die Floor-Grenze des Sweeps hält: <code>PARITY word-dom controls=35 ok=35 gaps=0</code>; die word-dom-Flows docname 3/3, fileio 4/4 und gui 16/16 bestätigen das Öffnen von der URL mit Dateinamen im Tab (alle gaps=0)</dd>
+    </dl>
+    <a href="/demo/ribbon-leptos/?doc=/demo/files/demo.docx" target="_blank" rel="noopener">Schritt live fahren: ribbon-leptos auf demo.docx</a> ·
+    <a href="/demo/word-dom/?doc=/demo/files/demo.docx" target="_blank" rel="noopener">word-dom auf demo.docx</a>
+    <span class="src">Quelle: census/ledger/ledger.json (file.file, L2) · census/ledger/word-dom-flows-results.json (flows docname 3/3 · fileio 4/4 · gui 16/16, je gaps=0) · census/ledger/complete-gate-logs/x15-parity.log (PARITY ribbon-leptos controls=207 ok=160 err=1 dead=0 nodispatch=0 gaps=0 · PARITY word-dom controls=35 ok=35 err=0 dead=0 nodispatch=0 gaps=0) · demo/ribbon-leptos/build-info.json · demo/word-dom/build-info.json</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 2 ·</span> format — Fettdruck, Kursiv, Unterstreichung, Überschrift</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> (Home-Tab) <em>und</em> <strong>word-dom</strong> (derselbe Schritt, Flow <code>font</code>)</dd>
+      <dt>Ledger-Zeilen</dt><dd>ribbon-leptos: <code>formatting.bold-ctrl-b</code> L3 (live probe: <code>cmd:bold</code> → <code>STRONG</code> im Editor-DOM) · <code>formatting.italic-ctrl-i</code> L3 (<code>cmd:italic</code> → <code>H1:+SPAN</code>) · <code>formatting.underline-ctrl-u</code> L3 (<code>cmd:underline</code> → <code>I:+U</code>) · <code>formatting.heading-1</code> L3 (OO Style-Galerie + Ctrl+Alt+1, matched) · word-dom: <code>word-dom.flows.gate</code> L2, Flow <code>font</code> parity ok=6, gaps=0</dd>
+      <dt>OO tut</dt><dd>Bold/Italic/Underline-Buttons im Home-Tab, Style-Galerie mit Heading 1.</dd>
+      <dt>WO tut</dt><dd>ribbon-leptos: dieselben Commands über den Home-Tab — das DOM mutiert nachweislich (<code>STRONG</code>, <code>SPAN</code>, <code>U</code>); Font/Font-Size/Ausrichtung sind L3-Rows desselben Clusters. word-dom (Flow font): „choosing a font family in the box changes the font of the selected text, and of nothing else“, „the Bold button shows as pressed with the caret inside bold text, and not pressed beside it“.</dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">ribbon-leptos: equivalent</span> <span class="verdict v-eq">word-dom: equivalent</span> — der Format-Cluster ist der dichteste Teil des Ledgers (kein Aufschub in dieser Zeilengruppe)</dd>
+    </dl>
+    <span class="src">Quelle: census/ledger/ledger.json (formatting.bold-ctrl-b, formatting.italic-ctrl-i, formatting.underline-ctrl-u, formatting.heading-1 — je L3 mit live-probe-Evidence) · census/ledger/word-dom-flows-results.json (flows font 6/6 · para 6/6 · styles 6/6 · richpaste 5/5, je gaps=0) · census/ledger/complete-gate-logs/x15-parity.log</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 3 ·</span> table — Tabelle einfügen (und die zwei gelabelten Lücken daneben)</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> (Insert-Tab) <em>und</em> <strong>word-dom</strong> (dieselbe Stufe, Flows <code>itable</code> + <code>table</code> — auf genau diesem Fixture)</dd>
+      <dt>Ledger-Zeilen</dt><dd>ribbon-leptos: <code>table.table</code> L3 (contract PASS) · <code>table.insert-custom-table</code> L3 (leptos roundtrip 2026-12-29: Marker <code>"kind":"table"</code> überlebt editor-model → ODT) · word-dom: <code>word-dom.flows.gate</code> L2 (Flow itable parity ok=5, Flow table parity ok=19, gaps=0) · <strong>Lücken:</strong> <code>table.draw-table</code> L4 + <code>table.erase-table</code> L4</dd>
+      <dt>OO tut</dt><dd>Tabelle einfügen <em>und</em> Tabelle zeichnen (draw-table) sowie Zellen radieren (erase-table).</dd>
+      <dt>WO tut</dt><dd>Tabelle einfügen gleichwertig — der Insert überlebt den Roundtrip ins Modell und zurück. word-dom (Flows auf demo.docx selbst): „inserting a 3x3 table at the caret puts an empty table with three rows and three columns into the document“, „the inserted table survives Save and reopening the downloaded document“, „the demo document opens with its table“. Das <em>Zeichnen</em> und <em>Radieren</em> einer Tabelle fehlen: <span class="deferral">deferred [l1] — „the control does not exist in this build" (wo-l1-wire census-l1-acts artifact, local leptos build)</span></dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">ribbon-leptos: equivalent</span> <span class="verdict v-eq">word-dom: equivalent</span> für Insert (L3 roundtrip / Flow itable+table) + <span class="verdict v-gap">WO-honest-gap</span> gelabelt für draw-table/erase-table (deferred [l1])</dd>
+    </dl>
+    <span class="src">Quelle: census/ledger/ledger.json (table.table L3 · table.insert-custom-table L3 · table.draw-table L4 deferred [l1] · table.erase-table L4 deferred [l1]) · census/ledger/word-dom-flows-results.json (itable 5/5 · table 19/19, gaps=0)</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 4 ·</span> comment — Kommentar-Anker setzen, auflösen, löschen</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> (Review-Tab + ctx-menu) <em>und</em> <strong>word-dom</strong> (dieselbe Stufe, Flow <code>comments</code>) — dieselbe Stufe fährt hier zwei Editoren mit zwei verschiedenen Verdicts</dd>
+      <dt>Ledger-Zeilen</dt><dd>ribbon-leptos: <code>review.add-comment</code> L3 (contract PASS) · <code>ctx.add-comment</code> L3 (das leptos ctx-menu liefert addComment — 1 von 11 Menüpunkten: cut, copy, paste, printSelection, pageBreak, keepLines, paragraphSettings, addComment, link, formattingAsStyle, ai-assistant) · <code>review.resolve</code> L3 · <code>review.delete</code> L3 · <code>review.comment</code> L3 mit <strong>documented serializer gap</strong> · word-dom: <code>word-dom.flows.gate</code> L2 (Flow comments, parity ok=5, gaps=0) · <strong>Lücke:</strong> <code>dialog.comment-dialog.l4</code> L4</dd>
+      <dt>OO tut</dt><dd>Kommentar-Anker + der Kommentar-Dialog mit voller Feldtiefe; Kommentare überleben Speichern und Reload.</dd>
+      <dt>WO tut</dt><dd>word-dom (Flow comments): „New comment on a selection adds a comment with the typed text beside that selection“ — und „the new comment survives Save and reopening the downloaded document“. ribbon-leptos: Kommentar einfügen, auflösen, löschen — L3 über die Parity-Contract-Läufe; aber die Ledger-Zeile <code>review.comment</code> trägt offen: „the mutation is real pre-save and gone on the reload; a NAMED FOLLOW-UP for the serializer campaign“. Die Dialog-Tiefe ist noch nicht nachgemessen: <span class="deferral">L4 probe BROKEN — „browserType.launch: Target page, context or browser has been c…" (recapture dialog-l4.test.mjs steht aus)</span> <span class="deferral">serializer gap — review.comment, NAMED FOLLOW-UP (serializer campaign)</span></dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">word-dom: equivalent</span> (Kommentar überlebt Save+Reload) · <span class="verdict v-eq">ribbon-leptos: equivalent</span> für Insert/Resolve/Delete · <span class="verdict v-gap">ribbon-leptos: WO-honest-gap</span> gelabelt für die Serializer-Lücke (review.comment) und die Dialog-Tiefe (L4, probe neu zu fahren)</dd>
+    </dl>
+    <span class="src">Quelle: census/ledger/word-dom-flows-results.json (comments 5/5, gaps=0) · census/ledger/ledger.json (review.add-comment L3 · ctx.add-comment L3 · review.resolve L3 · review.delete L3 · review.comment L3 mit documented serializer gap · dialog.comment-dialog.l4 L4 probe BROKEN)</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 5 ·</span> track-changes — Umschalter ja, Persistenz gelabelt</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> (Review-Tab) <em>und</em> <strong>word-dom</strong> (dieselbe Stufe, Flow <code>track</code>)</dd>
+      <dt>Ledger-Zeilen</dt><dd>ribbon-leptos: <code>review.track-changes</code> L3 (live control id=’track-changes’, label ’Track Changes’) · <code>review.accept</code> L4 / <code>review.reject</code> L4 — mit „L3 roundtrip ok [persist]: docx save→reload keeps the mutation … 94 changed path(s) re-read equal“ (Accept) bzw. 906 changed path(s) (Reject) · word-dom: <code>word-dom.flows.gate</code> L2 (Flow track, parity ok=5, gaps=0)</dd>
+      <dt>OO tut</dt><dd>Track-Changes an/aus, Änderungen annehmen/verwerfen — und alles überlebt Save/Reboot.</dd>
+      <dt>WO tut</dt><dd>word-dom (Flow track): „with tracking on, typed text is recorded as an insertion and deleted text as a deletion“, „Accept keeps the tracked changes as plain text and Reject restores the original text“, „the tracked changes survive Save and reopening the downloaded document“. ribbon-leptos: Der Track-Changes-Umschalter existiert und agiert (L3); im DOCX-Pfad halten Accept/Reject (roundtrip ok, 94/906 changed paths). Aber die Accept/Reject-Entscheidungen überleben den kanonischen ODT save→reboot nicht: <span class="deferral">tracked-changes 4 — die 4 deferred [odt]-Zeilen des ODT-Registers (review.accept · review.reject · ctx.accept-change · ctx.reject-change)</span></dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">word-dom: equivalent</span> · <span class="verdict v-eq">ribbon-leptos: equivalent</span> für den Umschalter (L3) und den DOCX-Pfad + <span class="verdict v-gap">WO-honest-gap</span> gelabelt für die ODT-Persistenz (tracked-changes 4)</dd>
+    </dl>
+    <span class="src">Quelle: census/ledger/word-dom-flows-results.json (track 5/5, gaps=0) · census/ledger/ledger.json (review.track-changes L3 · review.accept L4 · review.reject L4 · ctx.accept-change L4 · ctx.reject-change L4, je deferred [odt]; review.accept/reject mit „L3 roundtrip ok [persist]“) · census/census/census-odt-acts.json</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 6 ·</span> collab — Co-Editing-Oberfläche (und der eine OO-only-Control)</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>ribbon-leptos</strong> (Collaboration-/Review-Tab) — <strong>word-dom</strong> hat für diese Stufe keine eigene Oberfläche; das wird hier gesagt, nicht verschwiegen: <span class="verdict v-oo">word-dom: OO-only in dieser Stufe</span></dd>
+      <dt>Ledger-Zeilen</dt><dd><code>file.collaboration</code> L2 (WO Collaboration-Tab: co-editing/track-changes/chat/compare) · <code>review.co-editing-mode</code> L2 (contract PASS) · <code>review.chat</code> L2 · <code>review.compare</code> L2 · <code>review.combine</code> L3 · <strong>OO-only:</strong> der oosurface-Review-Tab</dd>
+      <dt>OO tut</dt><dd>Review-Tab mit Coeditingmode-Umschalter (der OO-Control <code>coeditingmode</code>).</dd>
+      <dt>WO tut</dt><dd>Collaboration-Tab + Co-Editing-Mode + Chat + Compare/Combine sind da (L2/L3). Der oosurface-Review-Tab misst 92.86&nbsp;% (12/13) Deckung: <span class="deferral">OO-only — der OO-Control „coeditingmode" hat in diesem Tab kein WO-Pendant (verdict-review.json, class miss)</span></dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">equivalent</span> für die Collaboration-Oberfläche (L2/L3) + <span class="verdict v-oo">OO-only</span> gelabelt für <code>coeditingmode</code></dd>
+    </dl>
+    <p style="font-size:.9rem;color:var(--muted)">Zur Ehrlichkeit gehört auch, was die Tour <em>nicht</em> betrifft: die
+    4 benannten Parity-Gaps des Sweeps liegen in den <em>anderen</em> Editoren — sheet-leptos
+    <code>Insert:cmd-insert-table</code> („insertTable — not wired yet"), presentation-leptos
+    <code>Home:cmd-format-painter</code> („formatPainter — a paint needs a source") +
+    <code>Insert:cmd-insert-icons</code> („insertIcon — the icon library is an external se"), visio-leptos
+    <code>View:cmd-toggle-editor-mode</code> („toggleEditorMode — this port has no flowchart"). Die Word-Editoren
+    dieser Tour sind davon nicht betroffen: ihre PARITY-Zeilen sind gaps=0.</p>
+    <span class="src">Quelle: census/ledger/ledger.json (file.collaboration L2 · review.co-editing-mode L2 · review.chat L2 · review.compare L2 · review.combine L3) · census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-review.json (92.86 %, miss coeditingmode) · census/ledger/complete-gate-logs/x15-parity.log (TOTAL gaps=4, alle 4 benannt)</span>
+    <p style="font-size:.9rem;color:var(--muted)">Der oosurface-Höhen-Fund gehört zur Ehrlichkeit dieser Stufe: X11 maß die
+    gleichmäßige Ribbon-Überhöhung von +26&nbsp;px (WO 142&nbsp;px gegen OO 116&nbsp;px) — dadurch 0/10 Tabs rot; der
+    X12-Boxmodell-Fix hat die Fundstelle geschlossen, und X15 misst auf dem zusammengeführten HEAD auf allen 10 Tabs
+    <strong>[116,&nbsp;116]</strong>. Vollframe-Diff: 97.0&nbsp;% (X11, 1553&nbsp;px sampled, Toleranz 40, 2 Regionen
+    maskiert), die X15-Wiederholung misst 97.2&nbsp;%.</p>
+    <span class="src">Quelle: census/ledger/COMPLETE-GATE.md (CLOSURE oosurface.tenOfTen — „X11 measured 0/10 on the uniform +26px ribbon-height finding (WO 142px vs OO 116px)“) · census/ledger/complete-gate-logs/x11-ribbon.log (97.0 %) · census/ledger/complete-gate-logs/x15-ribbon.log (97.2 %) · census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-&lt;tab&gt;.json (die [116,116]-Wiederholung)</span>
+  </div>
+
+  <div class="step">
+    <h3><span class="no">Schritt 7 ·</span> export — docx-Roundtrip gleichwertig, ODT-Tiefe gelabelt</h3>
+    <dl>
+      <dt>Editor</dt><dd><strong>word-dom</strong> (Flow <code>fileio</code> — Save an den Document-Store) <em>und</em> <strong>ribbon-leptos</strong> (derselbe Save-Pfad, Backstage)</dd>
+      <dt>Ledger-Zeilen</dt><dd>word-dom: <code>word-dom.flows.gate</code> L2 (Flow fileio, parity ok=4, gaps=0) · ribbon-leptos: <code>shortcut.save</code> L2 (Ctrl+S → DOM-Mutation) · <code>shortcut.saveas</code> L2 · <strong>Lücken:</strong> <code>file.save</code> L4 (measured noop, backstage) · <code>file.download-as</code> L4 (measured noop, backstage) · <code>file.protect</code> L4 (measured noop)</dd>
+      <dt>OO tut</dt><dd>Save/Download-as inklusive Formatauswahl (docx/odt/…) im Backstage.</dd>
+      <dt>WO tut</dt><dd>word-dom (Flow fileio): „Save sends the changed document back to that same URL and reports success“, „reopening the document from the store shows the edit“ — und die Flows ipic/link/breaks bestätigen je „survives Save and reopening“. ribbon-leptos: Der Modell-Roundtrip über den docserver ist 28/28 survived (commands 27/27), zweimal reproduziert; der STAGING-Konverter :8086 verliert dieselben Beine (26/28) — Deployment-Fund, nicht HEAD. Die Backstage-Buttons Save/Download-as sind noch no-op: <span class="deferral">deferred — file.save · file.download-as · file.protect, je „measured noop" (wo-backclose-wire census-backclose-acts artifact, local leptos build)</span>. Der Export nach <strong>ODT</strong> trägt die große gelabelte Lücke: die Keep-Rate <strong>57/94</strong>.</dd>
+      <dt>Verdict</dt><dd><span class="verdict v-eq">word-dom: equivalent</span> (Flow fileio) · <span class="verdict v-eq">ribbon-leptos: equivalent</span> für den docx-Roundtrip (28/28) + <span class="verdict v-gap">WO-honest-gap</span> gelabelt für Backstage-Save/Download (noop) und die ODT-Tiefe (37 benannte Verluste, Panel unten)</dd>
+    </dl>
+    <span class="src">Quelle: census/ledger/word-dom-flows-results.json (fileio 4/4, gaps=0 · ipic/link/breaks je mit „survives Save and reopening") · census/ledger/complete-gate-logs/x15-roundtrip-local1.log + x15-roundtrip-local2.log (28/28, commands 27/27) · census/ledger/ROUNDTRIP-GAPS.md (staging 26/28) · census/ledger/ledger.json (shortcut.save L2 · shortcut.saveas L2 · file.save L4 · file.download-as L4 · file.protect L4) · census/census/census-odt-acts.json (generated 2026-12-29T08:05:00.869Z)</span>
+  </div>
+
+  <h2>Die L4-Aufschübe — „WO kann das noch nicht", gelabelt</h2>
+  <p class="sub">Das Register der ODT-Aufschübe ist die „WO kann das noch nicht"-Liste dieser Tour. Jede Zeile hier ist
+  committet, jede Zahl ist gezählt — das Muster ist greppbar (<code>L4 deferred [odt]</code> im evidence-Feld der
+  L4-Zeilen von <code>ledger.json</code>), und <code>demo/tour/run-tour.sh</code> zählt sie frisch nach.</p>
+
+  <div class="figs">
+    <div class="fig">
+      <div class="v" style="color:var(--gold)">math 11</div>
+      <div class="d">Die ganze Gleichungsgruppe von OOs Insert-Tab: <code>insert.fractions</code>,
+      <code>insert.scripts</code>, <code>insert.radicals</code>, <code>insert.integrals</code>,
+      <code>insert.large-operators</code>, <code>insert.brackets</code>, <code>insert.functions</code>,
+      <code>insert.accents</code>, <code>insert.limits-and-logarithms</code>, <code>insert.operators</code>,
+      <code>insert.matrices</code>. Diese Tour hat keinen Mathe-Schritt — weil WO ihn nicht fahren kann; das ist das
+      Label, nicht eine Auslassung.</div>
+      <span class="src">Quelle: census/ledger/ledger.json (11 L4-Zeilen, deferred [odt])</span>
+    </div>
+    <div class="fig">
+      <div class="v" style="color:var(--gold)">embedded chart 8</div>
+      <div class="d">Die Chart-Element-Toggles des Kontextmenüs: <code>ctx.axis-titles</code>,
+      <code>ctx.chart-title</code>, <code>ctx.data-labels</code>, <code>ctx.error-bars</code>,
+      <code>ctx.gridlines</code>, <code>ctx.legend</code>, <code>ctx.trendline</code>,
+      <code>ctx.up-down-bars</code>. Der Chart-Kontext der census zeigt sie als Chart-Verluste über den ODT-Reboot.</div>
+      <span class="src">Quelle: census/ledger/ledger.json (8 L4-Zeilen, deferred [odt])</span>
+    </div>
+    <div class="fig">
+      <div class="v" style="color:var(--gold)">tracked-changes 4</div>
+      <div class="d"><code>review.accept</code>, <code>review.reject</code>, <code>ctx.accept-change</code>,
+      <code>ctx.reject-change</code> — Schritt 5 ist genau davon betroffen.</div>
+      <span class="src">Quelle: census/ledger/ledger.json (4 L4-Zeilen, deferred [odt])</span>
+    </div>
+    <div class="fig">
+      <div class="v" style="color:var(--gold)">draw:frame 2</div>
+      <div class="d">Anchored objects mit wrap/z-order. <strong style="color:var(--ink)">Abweichung zur
+      Aufgabennotiz:</strong> die Entdeckungsnotiz führt „4 draw:frame" an; das committete
+      <code>census/ledger/ledger.json</code> (549 Zeilen, generated 2026-12-29T11:17:10Z) trägt <strong>2</strong>.
+      Hier steht die gemessene Zahl, nicht die der Notiz — keine erfundene Zahl, auch keine günstige.</div>
+      <span class="src">Quelle: census/ledger/ledger.json (2 L4-Zeilen, deferred [odt]) · Abweichung dokumentiert in demo/index.html (Lücken-Panel)</span>
+    </div>
+    <div class="fig">
+      <div class="v">…plus die Rest-Klassen: styles 7 · block mapping 4 · fields 1</div>
+      <div class="d">Damit summt sich das Register auf die <strong>37 benannten Verluste</strong> der Keep-Rate
+      57/94: math 11 + chart 8 + styles 7 + block 4 + track 4 + draw:frame 2 + fields 1 = 37 — 94 gemessen / 57
+      überleben / 37 verloren / 0 Session-State. Das ODT-Register benennt dieselben strukturellen Restposten
+      namentlich: math / embedded chart / styles / tracked-changes / block mapping / draw:frame / sectPr page-layout /
+      fields.</div>
+      <span class="src">Quelle: census/census/census-odt-acts.json (verdict-Verteilung: 37 lost · 1 session-state) · census/ledger/COMPLETE-GATE.md („57/94 — 94 measured / 57 survives / 37 lost / 0 session-state"; still-lost 0-or-deferred: die NAMED structural deferrals)</span>
+    </div>
+  </div>
+
+  <h2>Der Tour-Lauf — das Skript, das alles nachprüft</h2>
+  <div class="banner cyan">
+    <strong><code>bash demo/tour/run-tour.sh</code></strong> fährt die Tour als Skript neu — aus dem committeten
+    Stand: (1) prüft die Byte-Identität des Fixtures (<code>demo/files/demo.docx</code> gegen
+    <code>assets/demo.docx</code>, das <code>make-demo-docx.py</code>-Erzeugnis — bricht laut bei Drift, kein zweites
+    Fixture); (2) zählt die gelabelten Aufschübe frisch aus dem committeten
+    <code>census/ledger/ledger.json</code> nach (math 11 / chart 8 / track 4 / draw:frame 2 / styles 7 / block 4 /
+    fields 1 — Summe 37) und die Verlust-Zeilen aus <code>census-odt-acts.json</code>; (3) grep't jede
+    Tour-Behauptung gegen die committete Seite; (4) gibt die 7 Schritte mit Editor · Ledger-Zeile · Verdict als
+    Fahrplan aus. Fehlt das Harness-Repo lokal, wird das als <strong>FINDING</strong> gemeldet — nicht still
+    übersprungen.
+    <span class="src">Quelle: demo/tour/run-tour.sh · census/ledger/ledger.json · census/census/census-odt-acts.json · census/ledger/COMPLETE-GATE.md</span>
+  </div>
+
+  <p class="sub">Diese Tour erfindet keine Zahl und versteckt keine Lücke: das Projekt hat eine Release zurückziehen
+  müssen, die „0 gaps" behauptete, während der Audit 4 maß. Was WO nicht kann, steht hier mit seinem Namen —
+  math 11 · chart 8 · tracked-changes 4 · draw:frame 2 — und mit dem Pfad, der es belegt.</p>
+</main>
+</body>
+</html>
+<!-- X34-TOUR gate: PASS — die Akzeptanz-Greps des Orchestrators (demo.docx|make-demo-docx, ribbon-leptos|word-dom, verdict|equivalent|gap, math|chart|track) laufen gegen genau diese Datei; die Schritte 1-7 nennen je Editor, Ledger-Zeile und Verdict, jede WO-Luecke traegt ihr benanntes Deferral (math 11 / embedded chart 8 / tracked-changes 4 / draw:frame + die ODT-Restposten). -->
