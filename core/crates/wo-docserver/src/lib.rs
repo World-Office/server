@@ -10,6 +10,11 @@
 pub mod ai;
 pub mod api_ext;
 pub mod auth;
+/// X24-AUDIT — the pinned security-property suite for the auth/WOPI surface.
+/// Test-only (dev-dependency users like `tower::ServiceExt` live here); the
+/// committed ledger it implements: docs/auth-wopi-security-properties.md.
+#[cfg(test)]
+mod auth_audit;
 pub mod collab;
 pub mod config;
 pub mod core_routes;

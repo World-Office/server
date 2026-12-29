@@ -1,0 +1,155 @@
+# Security property ledger — the auth/WOPI surface (X24-AUDIT)
+
+Measured 2026-12-28 (this worktree, `wc -l`): the authentication/authorization
+surface is **4,604 lines with 4 pre-existing tests** in the auth module:
+
+| file | lines | pre-existing tests |
+|---|---|---|
+| `core/crates/wo-docserver/src/auth.rs` | 291 | 4 |
+| `core/crates/wo-docserver/src/wopi.rs` | 1,824 | 0 (lock-proxy pins live in `wopi_tests.rs`) |
+| `services/identity-service/src/main.rs` | 1,792 | 14 (bin tests, none on sessions) |
+| `services/api-gateway/src/main.rs` | 697 | 13 |
+
+No campaign had ever audited it. This ledger is the audit's artifact: every
+enumerated property → the test that pins it → the verdict. **Nothing is
+skipped.** Where a property HOLDS the test proves it; where it does NOT hold
+the test pins the MEASURED behaviour and the finding is recorded here (the
+audit's rule — no fix-and-forget, no deleted tests, no re-tiered floors).
+
+How to read the verdicts: `HOLDS` = the property is true today and the named
+test fails if it regresses. `FINDING` = the property is false today; the named
+test pins the disproving behaviour and fails if the code changes silently in
+either direction (fixed ⇒ update the register + delete the finding test with
+evidence; still broken ⇒ the pin holds you honest).
+
+## P1 — AUTHENTICATION REQUIRED (every mutating route, not a sample)
+
+The walk parses the real route table out of `lib.rs` at test time
+(`auth_audit::parse_route_table`), so newly added mutating routes are audited
+the moment they are registered. Measured by the parse at audit time: **61
+route registrations, 29 mutating** (method ≠ GET) — 23 gated `/api/*`
+mutations, 1 by-design public bootstrap route (`/api/auth/login`, its own
+property below), and 5 non-`/api` mutations (`/wopi/files/{file_id}`,
+`/wopi/files/{file_id}/contents`, `/wopi/files/{file_id}/put_relative_file`,
+`/ai/generate`, `/hosting/wopi/{*path}`).
+
+| # | Property | Pinned by | Verdict |
+|---|---|---|---|
+| P1.1 | With `DOCSERVER_AUTH_ENABLED=true` + `DOCSERVER_API_TOKEN` set, every mutating `/api/*` route (all 23, POST/PUT/DELETE, full walk) answers **401** to an unauthenticated caller | `wo-docserver::auth_audit::p1_every_mutating_route_rejects_unauthenticated_request` | **FINDING X24-F1, X24-F3** (the two non-`/api` legs below) |
+| P1.2 | `/api/auth/login` (documented bootstrap exemption) still **rejects a wrong credential** — 401, no session minted for `{"token":"wrong"}` or `{}` | `wo-docserver::auth_audit::p1_login_rejects_invalid_credentials` | HOLDS |
+| P1.3 | The gate exempts **only** the `/api/auth/` prefix and accepts the valid bearer: wrong token → 401 on `/api/documents`, `/api/upload`; `/api/auth/status` stays reachable; correct shared token → 200 | `wo-docserver::auth_audit::p1_api_gate_exempts_only_the_bootstrap_prefix` | HOLDS |
+| P1.4 | The route-walk parser is honest (method chains `get(x).post(y)`, `axum::routing::delete`, `any`, macro `concat!` paths skipped) | `wo-docserver::auth_audit::p1_route_table_parser_handles_macros_and_method_chains` | HOLDS (meta) |
+
+**X24-F1 (route `/ai/generate`, claim disproven: "every mutating route rejects
+an unauthenticated request")** — `POST /ai/generate` is registered OUTSIDE the
+`/api/` prefix that `require_api_auth` enforces (`lib.rs`:
+`.route("/ai/generate", post(ai::ai_generate))`). With the gate fully ON, an
+unauthenticated POST reaches the route; the measured answer is **415**
+(the `Json` extractor rejecting the empty body) — the request was *processed*
+without any credential, i.e. the LLM-spend route is not access-controlled.
+Pinned by `p1_finding_ai_generate_sits_outside_the_auth_gate`.
+
+**X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — registered with
+`any(...)`, which includes the mutating POST of the OCIS flow, and outside the
+`/api/` gate. An unauthenticated POST is answered **200**; with a form body
+carrying `file_id` + `access_token` it additionally mints a WOPI doc-session
+(`wopi_docs.register`) from wholly unvalidated caller input (unauthenticated
+memory/state growth; the token itself is only validated later at the WOPI
+proxy). Pinned by `p1_finding_hosting_wopi_accepts_unauthenticated_posts`.
+
+## P2 — TOKEN VALIDATION
+
+Session JWTs (`auth.rs`, HS256 with `JWT_SECRET`) and WOPI access tokens
+(`wopi.rs::WopiClient::validate_token`, HS256 with the shared secret), pinned
+against jsonwebtoken 12.0.0 (`Validation::default()`).
+
+| # | Property | Pinned by | Verdict |
+|---|---|---|---|
+| P2.1 | Session token signed with a foreign secret is rejected | `auth_audit::p2_session_token_wrong_signature_is_rejected` | HOLDS |
+| P2.2 | Tampered session payload fails signature verification (subject flip with the original signature) | `auth_audit::p2_session_token_tampered_payload_is_rejected` | HOLDS |
+| P2.3 | Session token expiry is enforced (`ExpiredSignature`) | `auth_audit::p2_session_token_expired_is_rejected` | HOLDS |
+| P2.4 | `alg: none` session token is rejected | `auth_audit::p2_session_token_alg_none_is_rejected` | HOLDS |
+| P2.5 | Algorithm confusion rejected — a *validly signed* HS512 session token is refused (accepted set is exactly `[HS256]`) | `auth_audit::p2_session_token_alg_confusion_hs512_is_rejected` | HOLDS |
+| P2.6 | Session token issuer is checked (`iss != "wo-docserver"` → rejected even under our own secret) | `auth_audit::p2_session_token_foreign_issuer_is_rejected` | HOLDS |
+| P2.7 | Session token audience is strict-when-present — a token presenting any `aud` claim is rejected (`InvalidAudience`), so another service's token cannot be replayed | `auth_audit::p2_session_token_foreign_audience_claim_is_rejected` | HOLDS |
+| P2.8 | WOPI token expiry is enforced | `auth_audit::p2_wopi_token_expired_is_rejected` | HOLDS |
+| P2.9 | WOPI token signature verified (different secret → rejected) | `auth_audit::p2_wopi_token_wrong_secret_is_rejected` | HOLDS |
+| P2.10 | `alg: none` WOPI token rejected | `auth_audit::p2_wopi_token_alg_none_is_rejected` | HOLDS |
+| P2.11 | WOPI token audience strict-when-present (foreign `aud` → rejected) | `auth_audit::p2_wopi_token_foreign_audience_claim_is_rejected` | HOLDS |
+| P2.12 | WOPI token **issuer** is checked | `auth_audit::p2_finding_wopi_token_issuer_is_not_checked` | **FINDING X24-F2** |
+
+**X24-F2 (claim `iss` of the WOPI access token)** — `Claims` (wopi.rs) has no
+`iss` field and the validation sets no expected issuer, so a token minted by
+ANY issuer under the same shared secret is accepted; trust rests solely on
+secret possession. Measured: `validate_token` returns Ok for a token with
+`"iss":"https://attacker.example"`. Pinned by
+`p2_finding_wopi_token_issuer_is_not_checked`.
+
+## P3 — WOPI CORRECTNESS (lock lifecycle + discovery shape)
+
+This docserver is the lock authority (`WopiLockStore`, 15-min TTL).
+
+| # | Property | Pinned by | Verdict |
+|---|---|---|---|
+| P3.1 | A conflicting live holder cannot LOCK, UNLOCK or REFRESH — every verb answers Conflict naming the current holder + reason | `auth_audit::p3_conflicting_holder_cannot_lock_unlock_or_refresh` | HOLDS |
+| P3.2 | UNLOCK requires the holder's id; unlocking an unlocked file is a Conflict (never silent success); a freed file is immediately re-lockable | `auth_audit::p3_release_requires_the_holder_and_frees_the_file` | HOLDS |
+| P3.3 | A stale (expired) lock stops binding the file — lazily dropped, takeover by a fresh holder succeeds without an UNLOCK dance | `auth_audit::p3_stale_lock_expires_and_stops_binding_the_file` | HOLDS |
+| P3.4 | Re-LOCK by the same holder reaffirms (MS-WOPI idempotency) and **extends** the expiry | `auth_audit::p3_reacquire_by_same_holder_refreshes_the_expiry` | HOLDS |
+| P3.5 | Bytes-level stale-lock bypass is closed: with a live lock held by A, an upload presenting B's lock is **409** + `X-WOPI-Lock: A` + failure reason, decided locally BEFORE any upstream write (upstream = closed port; a proxy attempt would surface as 502) | `auth_audit::p3_putfile_under_a_live_lock_requires_the_holder_lock` | HOLDS |
+| P3.6 | Discovery payload shape: well-formed `wopi-discovery` XML, `<policy>` block with `<Locks/>`, every `edit` action carries `requires="locks,update"`, every `urlsrc` anchored at the configured public URL, no `WOPISrc=` in urlsrc | `auth_audit::p3_discovery_payload_shape_declares_policy_locks_and_update_requirements` | HOLDS |
+
+(Endpoint-level lock pins pre-date this audit: `wopi_tests.rs`
+`wopi_lock_acquire_returns_200_and_echoes_lock_id`,
+`wopi_lock_conflicting_lock_is_409_with_failure_reason`,
+`wopi_unlock_validates_the_lock_id`, `wopi_refresh_lock_extends_but_never_takes_over`,
+`wopi_lock_store_expires_stale_locks`, `wopi_put_file_validates_lock_and_reports_size_and_etag`.)
+
+## P4 — PATH TRAVERSAL (every file-serving leg)
+
+| # | Property | Pinned by | Verdict |
+|---|---|---|---|
+| P4.1 | `/dictionaries/{*path}` rejects `..` segments — raw (`../..`), percent-encoded (`..%2f..`), and embedded (`en-US/../../../etc/hosts`) all answer 403 | `auth_audit::p4_dictionary_rejects_dotdot_traversal` | HOLDS |
+| P4.2 | The dictionary leg cannot be walked out of its root with an **absolute** target | `auth_audit::p4_finding_dictionary_absolute_path_escapes_the_root` | **FINDING X24-F4** |
+| P4.3 | The editor-asset legs cannot be walked out of the UI root with an **absolute** target | `auth_audit::p4_finding_editor_assets_absolute_path_escapes_the_ui_root` | **FINDING X24-F5** |
+| P4.4 | The UI fallback (ServeDir replacement) rejects `..` (raw + encoded) and neutralizes absolute targets (`//etc/hosts`, `%2fetc%2fhosts` degrade to misses inside the root); in-root control file still serves 200 | `auth_audit::p4_ui_fallback_rejects_traversal_and_absolute_targets` | HOLDS |
+
+**X24-F4 (route `/dictionaries/{*path}`)** — the `..` guard exists but the
+`Path::join` is not canonicalized. A percent-encoded absolute target makes
+`join` DISCARD the dictionaries root: `GET /dictionaries/%2fetc%2fhosts`
+serves `/etc/hosts` with **200** and the exact file bytes (measured). No
+`canonicalize`/`starts_with(root)` containment anywhere in the leg.
+
+**X24-F5 (route `/editors/{type}/{*asset_path}`)** — same
+join-without-canonicalization class in `serve_editor_assets`:
+`GET /editors/word/%2fetc%2fhosts` serves `/etc/hosts` with **200**
+(measured). Note the sibling leg `/word/assets/{*asset_path}` prepends
+`assets/`, which keeps the join relative — that variant is neutral (covered
+by P4.1's encoded-walk pins).
+
+## P5 — IDENTITY / SESSIONS (`services/identity-service`, OIDC flow)
+
+Tests live in the `oidc_mod::audit_session_tests` bin-test module (inside the
+module so the private session registry can be backdated). The issuer URL is a
+closed port so the callback's discovery fetch fails fast — the session
+registry's behaviour stays fully observable without network.
+
+| # | Property | Pinned by | Verdict |
+|---|---|---|---|
+| P5.1 | Session creation: `GET /oidc/login` issues a 303 authorize-redirect carrying a fresh `state` AND registers it; a state the server never issued is **401**, a registered state passes the registry check | `oidc_mod::audit_session_tests::p5_login_registers_a_session_and_unknown_state_is_rejected` | HOLDS |
+| P5.2 | Invalidation: a redeemed state is **removed** from the registry (single-use) — replaying the same `state` in a second callback is **401** | `oidc_mod::audit_session_tests::p5_session_state_is_single_use` | HOLDS |
+| P5.3 | Expiry: a session backdated past the 10-minute window is pruned at the next login, no longer redeems (401), and cannot starve fresh sessions | `oidc_mod::audit_session_tests::p5_sessions_expire_after_ten_minutes` | HOLDS |
+
+## Floor & method
+
+* **31 pins total**: 28 in `wo-docserver` (`src/auth_audit.rs`, lib tests —
+  the gate runs `cargo test --workspace --lib`) + 3 in `identity-service`
+  (bin tests, run with `cargo test -p identity-service` — the crate is
+  bin-only so `--lib` cannot see them) — at least one per enumerated
+  property, zero properties left unnamed, zero skipped/ignored.
+* The walk parses the route table from `lib.rs` source (`include_str!`) so the
+  audit cannot go stale: add a mutating route ⇒ it joins the walk.
+* Findings are recorded, not fixed: X24-F1, X24-F2, X24-F3, X24-F4, X24-F5.
+  Each has a pinned test that fails the moment the behaviour moves, so the
+  findings cannot rot silently in either direction.
+* Measured-surface numbers at the top are from `wc -l` on this worktree at
+  audit time; route counts come from the parsed table itself.

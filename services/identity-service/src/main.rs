@@ -754,6 +754,170 @@ mod oidc_mod {
             expires_in: 86400,
         }))
     }
+
+    // ── X24-AUDIT — P5 identity/session property pins ──────────────────
+    // (inside `oidc_mod` on purpose: the pins need the private session
+    // registry to backdate `created_at`. Companion ledger:
+    // docs/auth-wopi-security-properties.md)
+    #[cfg(test)]
+    mod audit_session_tests {
+        use super::*;
+        use axum::body::Body;
+        use chrono::Duration as ChronoDuration;
+
+        /// State with one enabled OIDC provider whose issuer is a CLOSED
+        /// port: the callback's discovery fetch fails fast (no network in
+        /// tests) while every session-registry behaviour stays observable.
+        fn audit_state() -> Arc<AppState> {
+            let users_repo =
+                UserRepository::new_in_memory().expect("failed to create user repository");
+            Arc::new(AppState {
+                jwt_secret: "audit-secret".into(),
+                users: Arc::new(Mutex::new(users_repo)),
+                sso_config: SsoConfig {
+                    saml: None,
+                    ldap: None,
+                    oidc_providers: vec![OidcProvider {
+                        id: "audit-idp".into(),
+                        name: "Audit IdP".into(),
+                        issuer_url: "http://127.0.0.1:1".into(),
+                        client_id: "audit-client".into(),
+                        client_secret: "audit-client-secret".into(),
+                        redirect_url: "http://127.0.0.1:8081/oidc/callback".into(),
+                        scopes: vec!["openid".into()],
+                        enabled: true,
+                    }],
+                },
+            })
+        }
+
+        fn audit_router(state: Arc<AppState>) -> Router {
+            Router::new()
+                .route("/oidc/login", get(login_handler))
+                .route("/oidc/callback", get(callback_handler))
+                .with_state(state)
+        }
+
+        async fn send_get(router: &Router, uri: &str) -> axum::http::Response<Body> {
+            use tower::ServiceExt;
+            router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+
+        /// Drive GET /oidc/login?provider=audit-idp and return the fresh
+        /// CSRF `state` value from the redirect target.
+        async fn fresh_state(router: &Router) -> String {
+            let resp = send_get(router, "/oidc/login?provider=audit-idp").await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::SEE_OTHER,
+                "login must redirect to the IdP authorize URL"
+            );
+            let location = resp
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("redirect must carry a Location header")
+                .to_string();
+            let state = location
+                .split('&')
+                .find_map(|p| p.strip_prefix("state="))
+                .expect("authorize redirect must carry a state param")
+                .to_string();
+            assert!(
+                OIDC_SESSIONS
+                    .lock()
+                    .await
+                    .iter()
+                    .any(|s| s.state == state && s.provider_id == "audit-idp"),
+                "login must register the session state it just issued"
+            );
+            state
+        }
+
+        #[tokio::test]
+        async fn p5_login_registers_a_session_and_unknown_state_is_rejected() {
+            let router = audit_router(audit_state());
+            // A state the server never issued is unauthorized — never 200:
+            let resp = send_get(&router, "/oidc/callback?code=c&state=forged-state").await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "callback with an unknown state must be rejected"
+            );
+            // A state the server DID issue passes the registry check — the
+            // callback proceeds past it (here: fails at the dead issuer's
+            // discovery fetch, proving the check itself passed).
+            let state = fresh_state(&router).await;
+            let resp = send_get(&router, &format!("/oidc/callback?code=c&state={state}")).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "registered state must pass the session check (500 comes from the dead issuer)"
+            );
+        }
+
+        #[tokio::test]
+        async fn p5_session_state_is_single_use() {
+            let router = audit_router(audit_state());
+            let state = fresh_state(&router).await;
+            // First redemption consumes the session (reaches the dead issuer):
+            let resp = send_get(&router, &format!("/oidc/callback?code=c&state={state}")).await;
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(
+                !OIDC_SESSIONS.lock().await.iter().any(|s| s.state == state),
+                "a redeemed state must be removed from the registry"
+            );
+            // Replay of the SAME state is now unauthorized (no 2-for-1):
+            let resp = send_get(&router, &format!("/oidc/callback?code=c&state={state}")).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "a consumed state must not redeem twice"
+            );
+        }
+
+        #[tokio::test]
+        async fn p5_sessions_expire_after_ten_minutes() {
+            let router = audit_router(audit_state());
+            let state = fresh_state(&router).await;
+            // Backdate the session past the 10-minute validity window:
+            {
+                let mut sessions = OIDC_SESSIONS.lock().await;
+                for s in sessions.iter_mut() {
+                    if s.state == state {
+                        s.created_at = chrono::Utc::now() - ChronoDuration::minutes(11);
+                    }
+                }
+            }
+            // The next login prunes expired sessions before registering its own:
+            let fresh = fresh_state(&router).await;
+            {
+                let sessions = OIDC_SESSIONS.lock().await;
+                assert!(
+                    !sessions.iter().any(|s| s.state == state),
+                    "a session older than 10 minutes must be pruned at the next login"
+                );
+                assert!(
+                    sessions.iter().any(|s| s.state == fresh),
+                    "the fresh session must survive the prune"
+                );
+            }
+            // The expired state no longer redeems; the fresh one still does:
+            let resp = send_get(&router, &format!("/oidc/callback?code=c&state={state}")).await;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            let resp = send_get(&router, &format!("/oidc/callback?code=c&state={fresh}")).await;
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
 }
 
 #[cfg(not(feature = "oidc"))]
