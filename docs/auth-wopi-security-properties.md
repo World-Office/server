@@ -1,7 +1,9 @@
 # Security property ledger — the auth/WOPI surface (X24-AUDIT)
 
 Measured 2026-12-28 (this worktree, `wc -l`): the authentication/authorization
-surface is **4,604 lines with 4 pre-existing tests** in the auth module:
+surface is **4,604 lines with 4 pre-existing tests** in the auth module. The
+route counts quoted below come from the parse at audit time; the current
+gated set is noted where it changed (X26-AUTHGAPS).
 
 | file | lines | pre-existing tests |
 |---|---|---|
@@ -31,31 +33,73 @@ route registrations, 29 mutating** (method ≠ GET) — 23 gated `/api/*`
 mutations, 1 by-design public bootstrap route (`/api/auth/login`, its own
 property below), and 5 non-`/api` mutations (`/wopi/files/{file_id}`,
 `/wopi/files/{file_id}/contents`, `/wopi/files/{file_id}/put_relative_file`,
-`/ai/generate`, `/hosting/wopi/{*path}`).
+`/ai/generate`, `/hosting/wopi/{*path}`). **Current state (X26-AUTHGAPS)**:
+the same walk now sees 24 gated mutations — the 23 `/api/*` legs plus
+`POST /ai/generate`, which `require_api_auth` gates by exact path match —
+and the three `/wopi/files/*` proxy legs answer 401 to the forged-token
+probe the walk sends; only `/hosting/wopi/{*path}` stays public, by the
+recorded decision under X24-F3 below.
 
 | # | Property | Pinned by | Verdict |
 |---|---|---|---|
-| P1.1 | With `DOCSERVER_AUTH_ENABLED=true` + `DOCSERVER_API_TOKEN` set, every mutating `/api/*` route (all 23, POST/PUT/DELETE, full walk) answers **401** to an unauthenticated caller | `wo-docserver::auth_audit::p1_every_mutating_route_rejects_unauthenticated_request` | **FINDING X24-F1, X24-F3** (the two non-`/api` legs below) |
+| P1.1 | With `DOCSERVER_AUTH_ENABLED=true` + `DOCSERVER_API_TOKEN` set, every mutating `/api/*` route (all 23, POST/PUT/DELETE, full walk) answers **401** to an unauthenticated caller — and since X26-AUTHGAPS so does the one non-`/api` mutation that carries server spend (`POST /ai/generate`, gated by exact path match) | `wo-docserver::auth_audit::p1_every_mutating_route_rejects_unauthenticated_request` | **HOLDS** (X24-F1 closed; X24-F3 stays public by recorded decision, below) |
 | P1.2 | `/api/auth/login` (documented bootstrap exemption) still **rejects a wrong credential** — 401, no session minted for `{"token":"wrong"}` or `{}` | `wo-docserver::auth_audit::p1_login_rejects_invalid_credentials` | HOLDS |
 | P1.3 | The gate exempts **only** the `/api/auth/` prefix and accepts the valid bearer: wrong token → 401 on `/api/documents`, `/api/upload`; `/api/auth/status` stays reachable; correct shared token → 200 | `wo-docserver::auth_audit::p1_api_gate_exempts_only_the_bootstrap_prefix` | HOLDS |
 | P1.4 | The route-walk parser is honest (method chains `get(x).post(y)`, `axum::routing::delete`, `any`, macro `concat!` paths skipped) | `wo-docserver::auth_audit::p1_route_table_parser_handles_macros_and_method_chains` | HOLDS (meta) |
 
 **X24-F1 (route `/ai/generate`, claim disproven: "every mutating route rejects
-an unauthenticated request")** — `POST /ai/generate` is registered OUTSIDE the
-`/api/` prefix that `require_api_auth` enforces (`lib.rs`:
-`.route("/ai/generate", post(ai::ai_generate))`). With the gate fully ON, an
-unauthenticated POST reaches the route; the measured answer is **415**
+an unauthenticated request")** — CLOSED (X26-AUTHGAPS, 2026-12-29). As
+measured at audit time: the route was registered OUTSIDE the `/api/` prefix
+that `require_api_auth` enforced (`lib.rs`:
+`.route("/ai/generate", post(ai::ai_generate))`), so with the gate fully ON an
+unauthenticated POST reached the route and the measured answer was **415**
 (the `Json` extractor rejecting the empty body) — the request was *processed*
-without any credential, i.e. the LLM-spend route is not access-controlled.
-Pinned by `p1_finding_ai_generate_sits_outside_the_auth_gate`.
+without any credential, i.e. the LLM-spend route was not access-controlled.
+The fix brings the leg under the gate WITHOUT moving the route (the path is
+an external contract: the WASM plugins and the helm chart call
+`POST /ai/generate` verbatim): `require_api_auth` now gates
+`auth::GATED_NON_API_ROUTES` (`["/ai/generate"]`, exact path match) in
+addition to the `/api/` prefix. Enforcement stays opt-in — gate-off
+(same-network dev) deployments keep the leg reachable, exactly like `/api/*`.
+Pinned by `p1_ai_generate_sits_under_the_auth_gate`: gate ON + no credential
+⇒ **401** before the route is reached; gate ON + valid shared token ⇒ the
+request passes the gate (the extractor's 415 on the empty body, now only
+WITH a credential); gate OFF ⇒ reachable, the dev contract unchanged. The
+route-walk (P1.1) dropped the leg from its finding register, so a regression
+re-fails the walk immediately.
 
-**X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — registered with
-`any(...)`, which includes the mutating POST of the OCIS flow, and outside the
-`/api/` gate. An unauthenticated POST is answered **200**; with a form body
-carrying `file_id` + `access_token` it additionally mints a WOPI doc-session
-(`wopi_docs.register`) from wholly unvalidated caller input (unauthenticated
-memory/state growth; the token itself is only validated later at the WOPI
-proxy). Pinned by `p1_finding_hosting_wopi_accepts_unauthenticated_posts`.
+**X24-F3 (route `/hosting/wopi/{*path}`, same claim)** — RECORDED DECISION +
+closure (X26-AUTHGAPS, 2026-12-29). **The decision: this leg stays
+deliberately public.** As measured at audit time it is registered with
+`any(...)` — which includes the mutating POST of the OCIS collaboration flow
+— and outside the `/api/` gate; an unauthenticated POST is answered **200**.
+It cannot be brought under the bearer gate without breaking the flow it
+exists for: the caller is the user's BROWSER, redirected from the OpenCloud
+Web UI, and the credential the flow carries is the WOPI `access_token` in the
+form body — a browser holds no service bearer / API key to satisfy
+`require_api_auth`. **The evidence that it exposes nothing sensitive:** the
+handler returns only an HTML redirect shell; every value in it is caller
+input or a fixed route table (editor type → one of five known routes; the
+minted `wopi_<file_id>`; the echoed query params), it reads no server-side
+state and returns no bytes, and the WOPI access_token it carries is validated
+where the resource actually is served — the `/wopi/files/*` proxy legs
+(signature + expiry in jwt mode) and by OCIS upstream on every proxied call.
+**The one thing the leg DID expose — and which is fixed here, not waived —
+was the state-growth vector the audit named:** `wopi_docs.register` minted a
+registry entry per distinct caller-supplied `file_id`, unbounded and
+unauthenticated. The store is now a bounded ring
+(`wopi_doc::MAX_WOPI_DOC_SESSIONS = 1024`): at capacity the oldest session is
+evicted before the insert, so an unauthenticated flood can never grow the map
+past the cap (trade-off recorded: a genuine session squeezed out by an active
+flood re-registers on the next hosting entry, and the registration
+timestamps are strictly monotonic so "oldest" is exactly "first registered").
+Pinned by `p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded`:
+the 200 redirect shell under the fully-ON gate is asserted as the DECISION
+(it flips ⇒ re-audit, not silently), and the bound is proven at cap + 25
+registrations — size pinned at the cap, first-registered evicted, freshest
+alive. The route-walk (P1.1) keeps the leg in its register, so if a future
+change ever gates it the walk forces the register and this section to be
+updated.
 
 ## P2 — TOKEN VALIDATION
 
@@ -76,14 +120,30 @@ against jsonwebtoken 12.0.0 (`Validation::default()`).
 | P2.9 | WOPI token signature verified (different secret → rejected) | `auth_audit::p2_wopi_token_wrong_secret_is_rejected` | HOLDS |
 | P2.10 | `alg: none` WOPI token rejected | `auth_audit::p2_wopi_token_alg_none_is_rejected` | HOLDS |
 | P2.11 | WOPI token audience strict-when-present (foreign `aud` → rejected) | `auth_audit::p2_wopi_token_foreign_audience_claim_is_rejected` | HOLDS |
-| P2.12 | WOPI token **issuer** is checked | `auth_audit::p2_finding_wopi_token_issuer_is_not_checked` | **FINDING X24-F2** |
+| P2.12 | WOPI token **issuer** is checked | `auth_audit::p2_wopi_token_foreign_issuer_is_rejected` | **HOLDS** (was **FINDING X24-F2**, closed X26-AUTHGAPS) |
 
-**X24-F2 (claim `iss` of the WOPI access token)** — `Claims` (wopi.rs) has no
-`iss` field and the validation sets no expected issuer, so a token minted by
-ANY issuer under the same shared secret is accepted; trust rests solely on
-secret possession. Measured: `validate_token` returns Ok for a token with
-`"iss":"https://attacker.example"`. Pinned by
-`p2_finding_wopi_token_issuer_is_not_checked`.
+**X24-F2 (claim `iss` of the WOPI access token)** — CLOSED (X26-AUTHGAPS,
+2026-12-29). As measured at audit time: `Claims` had no `iss` field and the
+validation set no expected issuer, so a token minted by ANY issuer under the
+same shared secret was accepted (measured: `validate_token` returned Ok for
+`"iss":"https://attacker.example"`). The fix adds `iss: Option<String>` to
+`Claims` and enforces the **provider/verifier agreement** in
+`WopiClient::validate_token`: the only issuer the provider side
+(`encode_token`, used by the put-relative mint) stamps is the module constant
+`WOPI_TOKEN_ISSUER` (`"wo-docserver"`), and the verifier rejects any token
+that PRESENTS a different one (mismatch ⇒ error, never a silent accept).
+The check is **strict-when-present** — the same compatibility rule the
+audience pin P2.11 records: real OCIS collaboration tokens omit `iss`
+(their documented shape carries only `WopiContext`/`exp`), so demanding the
+claim unconditionally would 401 every real OCIS-issued WOPI token; an
+issuer-less token still has to present a valid signature + unexpired `exp`,
+so trust never rests on more than secret possession + issuer agreement.
+Pinned by `p2_wopi_token_foreign_issuer_is_rejected`: foreign issuer under
+our own secret ⇒ rejected with an `issuer mismatch` error; agreed issuer ⇒
+accepted; the provider mint path round-trips; the issuer-less OCIS shape
+stays valid. (Follow-up if the strict variant is ever wanted: a
+`WOPI_TOKEN_ISSUER`-style config knob plus an OCIS-side mint change — not
+taken here because it breaks every deployed OCIS token without a migration.)
 
 ## P3 — WOPI CORRECTNESS (lock lifecycle + discovery shape)
 
@@ -164,14 +224,25 @@ registry's behaviour stays fully observable without network.
   property, zero properties left unnamed, zero skipped/ignored.
 * The walk parses the route table from `lib.rs` source (`include_str!`) so the
   audit cannot go stale: add a mutating route ⇒ it joins the walk.
-* Findings are recorded, not silently dropped: X24-F1, X24-F2, X24-F3 remain
-  open (each pinned by its finding test); **X24-F4 and X24-F5 are CLOSED** by
-  X25-TRAVERSAL (2026-12-29) with canonicalize + `starts_with(root)`
+* Findings are recorded, not silently dropped. **All five X24 findings are
+  now closed with evidence, none silenced**: **X24-F4 and X24-F5 were
+  CLOSED** by X25-TRAVERSAL (2026-12-29) with canonicalize + `starts_with(root)`
   containment on both legs — their pins were flipped to containment proofs
   (`p4_dictionary_absolute_targets_are_contained_in_the_root`,
   `p4_editor_assets_absolute_targets_are_contained_in_the_ui_root`), each of
   which was verified to FAIL against the pre-fix handler, so the hole can
-  neither come back nor have been "fixed" on paper only. The test COUNT did
-  not change (rename-in-place, assertions strengthened, controls added).
+  neither come back nor have been "fixed" on paper only. **X24-F1 and
+  X24-F2 were CLOSED** by X26-AUTHGAPS (2026-12-29) — F1 by gating
+  `POST /ai/generate` (`auth::GATED_NON_API_ROUTES`), F2 by the WOPI-token
+  issuer agreement (`Claims.iss` + `WOPI_TOKEN_ISSUER`) — with their pins
+  flipped in place to rejection proofs
+  (`p1_ai_generate_sits_under_the_auth_gate`,
+  `p2_wopi_token_foreign_issuer_is_rejected`). **X24-F3 is recorded as a
+  deliberate-public decision with its state-growth vector fixed** (the
+  bounded `WopiDocStore` ring), pinned by
+  `p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded`. The test
+  COUNT did not change at any step (28 pins in `auth_audit.rs`, exactly as at
+  audit time; rename-in-place, assertions strengthened, controls added) —
+  no finding test was deleted, weakened or inverted to pass.
 * Measured-surface numbers at the top are from `wc -l` on this worktree at
   audit time; route counts come from the parsed table itself.

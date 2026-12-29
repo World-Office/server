@@ -204,15 +204,16 @@ fn concrete_target(path: &str) -> String {
     target
 }
 
-/// Routes where the unauthenticated-mutation property is KNOWN NOT to hold.
-/// Each entry must stay pinned by its own `p1_finding_*` test and carry its
-/// finding id in `docs/auth-wopi-security-properties.md`. If this test ever
-/// fails because one of these routes now returns 401, the property HOLDS
-/// again — fix the register, the doc and delete the finding test.
-const UNAUTHENTICATED_MUTATION_FINDINGS: &[(&str, &str)] = &[
-    ("/ai/generate", "X24-F1"),
-    ("/hosting/wopi/{*path}", "X24-F3"),
-];
+/// Routes where the unauthenticated-mutation property is KNOWN NOT to hold,
+/// by recorded decision (X24-F3, below — the WOPI landing leg is the
+/// browser-facing entry of the OCIS collaboration flow and cannot demand
+/// the service bearer). Each entry must stay pinned by its own test and
+/// carry its finding id in `docs/auth-wopi-security-properties.md`. If this
+/// test ever fails because one of these routes now returns 401, the
+/// property HOLDS again — fix the register, the doc and drop the entry.
+/// (X24-F1 `/ai/generate` left this register in X26-AUTHGAPS: the leg is
+/// gated now, and the walk above is what forced it to 401.)
+const UNAUTHENTICATED_MUTATION_FINDINGS: &[(&str, &str)] = &[("/hosting/wopi/{*path}", "X24-F3")];
 
 /// By-design PUBLIC bootstrap route (auth.rs `AUTH_BOOTSTRAP_PREFIX`): a
 /// login endpoint cannot demand a credential — its own security property is
@@ -326,13 +327,13 @@ async fn p1_login_rejects_invalid_credentials() {
 }
 
 #[tokio::test]
-async fn p1_finding_ai_generate_sits_outside_the_auth_gate() {
-    // X24-F1: `POST /ai/generate` is registered OUTSIDE the `/api/` prefix
-    // that `require_api_auth` enforces (lib.rs: `.route("/ai/generate", …)`),
-    // so with DOCSERVER_AUTH_ENABLED=true the request below reaches the
-    // route WITHOUT any credential. The handler's Json extractor rejects the
-    // empty body (415) — proving the route answered on the merits of the
-    // request alone, no credential ever demanded.
+async fn p1_ai_generate_sits_under_the_auth_gate() {
+    // X24-F1 — CLOSED (X26-AUTHGAPS): `POST /ai/generate` (the LLM-spend
+    // route) is now covered by `require_api_auth` by exact path match
+    // (`auth::GATED_NON_API_ROUTES`), so with the gate fully ON an
+    // unauthenticated POST is answered 401 BEFORE the route is reached —
+    // the pre-fix behaviour this test used to pin was 415 from the Json
+    // extractor, i.e. the request was processed without any credential.
     let app = create_app(gated_config());
     let resp = app
         .oneshot(
@@ -344,34 +345,74 @@ async fn p1_finding_ai_generate_sits_outside_the_auth_gate() {
         )
         .await
         .unwrap();
-    let status = resp.status();
-    assert_ne!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "FINDING X24-F1 no longer reproduces: /ai/generate now demands a credential"
-    );
-    assert_ne!(
-        status,
-        StatusCode::FORBIDDEN,
-        "FINDING X24-F1 no longer reproduces: /ai/generate now forbids anonymous callers"
-    );
-    // The measured answer (415 Unsupported Media Type from the extractor):
-    // the route processed the request unauthenticated.
     assert_eq!(
-        status,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        "measured behaviour changed — re-audit X24-F1"
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "X24-F1 closed: /ai/generate must demand a credential when the gate is ON"
+    );
+
+    // The gate is the ONLY thing standing there: with the presented
+    // credential the request passes the gate and reaches the handler (the
+    // Json extractor answers 415 on the empty body — same measured answer
+    // as the audit recorded, now only WITH a credential).
+    let app = create_app(gated_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/generate")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    "Bearer audit-shared-token",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "the valid shared token must pass the gate on /ai/generate"
+    );
+
+    // Enforcement stays opt-in (the dev contract): with the gate OFF the
+    // leg is reachable without a credential, exactly as for /api/*.
+    let app = create_app(audit_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/generate")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "gate-off (dev) mode must keep /ai/generate reachable"
     );
 }
 
 #[tokio::test]
-async fn p1_finding_hosting_wopi_accepts_unauthenticated_posts() {
-    // X24-F3: `/hosting/wopi/{*path}` is registered with `any(...)`, i.e. it
-    // also serves the mutating POST the OCIS collaboration flow sends, and
-    // `require_api_auth` only gates `/api/`. A bare unauthenticated POST is
-    // answered 200 (redirect shell). With a form body carrying file_id and
-    // access_token it additionally mints a WOPI doc-session
-    // (state.wopi_docs.register) from wholly unvalidated caller input.
+async fn p1_hosting_wopi_stays_public_by_decision_and_is_state_bounded() {
+    // X24-F3 — decision + closure (X26-AUTHGAPS). Two halves:
+    //
+    // 1. THE DECISION (recorded in the ledger): `/hosting/wopi/{*path}`
+    //    stays DELIBERATELY PUBLIC. It is the browser-facing landing leg of
+    //    the OpenCloud collaboration flow: the browser POST arrives from the
+    //    OCIS Web UI carrying the WOPI access_token in the form body, and a
+    //    browser holds no service bearer / API key — the `/api` credential
+    //    gate cannot apply here without breaking the flow. The handler
+    //    exposes nothing server-side: the response is an HTML redirect shell
+    //    whose every value (editor route, minted doc_id, echoed query) is
+    //    caller input or a fixed route table; the WOPI access_token it
+    //    carries is validated where the resource is served (the
+    //    `/wopi/files/*` proxy legs, jwt mode, and by OCIS upstream). With
+    //    the gate fully ON an unauthenticated POST therefore STILL answers
+    //    200 (the redirect shell):
     let app = create_app(gated_config());
     let resp = app
         .oneshot(
@@ -386,7 +427,40 @@ async fn p1_finding_hosting_wopi_accepts_unauthenticated_posts() {
     assert_eq!(
         resp.status(),
         StatusCode::OK,
-        "FINDING X24-F3 no longer reproduces: /hosting/wopi no longer accepts unauthenticated POSTs — update register + doc"
+        "/hosting/wopi is public by recorded decision (X24-F3) — if this flips, re-audit"
+    );
+    //
+    // 2. THE CLOSURE (the finding's real tooth, fixed not waived): the leg
+    //    used to mint `wopi_docs.register` entries from wholly unvalidated
+    //    caller input — unauthenticated memory/state growth. The store is
+    //    now bounded: beyond `MAX_WOPI_DOC_SESSIONS` the oldest session is
+    //    evicted, so an unauthenticated flood of distinct file_ids can
+    //    never grow the registry past the cap. Proven at MAX + 25:
+    let store = crate::wopi_doc::WopiDocStore::new();
+    let overflow = crate::wopi_doc::MAX_WOPI_DOC_SESSIONS + 25;
+    let first_doc_id = store
+        .register("audit-first", "t", "http://ocis", "word")
+        .await;
+    for i in 1..overflow {
+        store
+            .register(&format!("audit-flood-{i}"), "t", "http://ocis", "word")
+            .await;
+    }
+    let last_doc_id = store
+        .register("audit-last", "t", "http://ocis", "word")
+        .await;
+    assert_eq!(
+        store.len().await,
+        crate::wopi_doc::MAX_WOPI_DOC_SESSIONS,
+        "the registry must stay pinned at the cap under an unauthenticated flood"
+    );
+    assert!(
+        store.get(&first_doc_id).await.is_none(),
+        "the first-registered session must have been evicted (oldest-first)"
+    );
+    assert!(
+        store.get(&last_doc_id).await.is_some(),
+        "the freshest session must survive the eviction"
     );
 }
 
@@ -560,25 +634,77 @@ fn p2_session_token_foreign_audience_claim_is_rejected() {
 }
 
 #[test]
-fn p2_finding_wopi_token_issuer_is_not_checked() {
-    // FINDING X24-F2: the WOPI leg (wopi.rs `validate_token`) verifies only
-    // the HS256 signature and `exp`. `Claims` carries no `iss` field and the
-    // validation sets no expected issuer, so a token minted under the SAME
-    // secret by ANY issuer is accepted — trust rests solely on secret
-    // possession. (Audience is strict-when-present — see the pin above.)
-    // Pinned measured behaviour:
+fn p2_wopi_token_foreign_issuer_is_rejected() {
+    // X24-F2 — CLOSED (X26-AUTHGAPS): `Claims` now carries `iss` and
+    // `validate_token` enforces the provider/verifier agreement on it. A
+    // token minted under the SAME secret by a foreign issuer is rejected
+    // instead of silently accepted (the pre-fix behaviour this test used to
+    // pin — measured: validate_token returned Ok for `"iss":
+    // "https://attacker.example"`).
     let secret = "audit-secret";
     let key = jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap();
-    let claims = json!({
-        "sub": "audit-file",
-        "exp": chrono::Utc::now().timestamp() + 3600,
-        "iss": "https://attacker.example",
-    });
-    let token = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap();
-    let ok = WopiClient::validate_token(&token, secret);
+
+    // 1. The disproving case, now rejected: our secret, foreign issuer.
+    let foreign = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+            "iss": "https://attacker.example",
+        }),
+        &key,
+    )
+    .unwrap();
+    let err = WopiClient::validate_token(&foreign, secret).unwrap_err();
     assert!(
-        ok.is_ok(),
-        "FINDING X24-F2 no longer reproduces: WOPI tokens now check the issuer — update register + doc"
+        err.to_string().contains("issuer mismatch"),
+        "a foreign-issuer WOPI token must be rejected by the issuer check, got: {err}"
+    );
+
+    // 2. Positive control: the issuer the provider mints is accepted.
+    let ours = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+            "iss": crate::wopi::WOPI_TOKEN_ISSUER,
+        }),
+        &key,
+    )
+    .unwrap();
+    let claims = WopiClient::validate_token(&ours, secret).unwrap();
+    assert_eq!(claims.iss.as_deref(), Some(crate::wopi::WOPI_TOKEN_ISSUER));
+
+    // 3. Provider/verifier agreement end-to-end: `encode_token` (the mint
+    // path `put_relative_file` uses) produces a token the verifier accepts.
+    let minted = WopiClient::encode_token(
+        &Claims {
+            sub: "audit-file".into(),
+            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            iat: None,
+            user_id: None,
+            iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
+        },
+        secret,
+    )
+    .unwrap();
+    assert!(WopiClient::validate_token(&minted, secret).is_ok());
+
+    // 4. Compatibility control (same rule as the aud pin): real OCIS
+    // collaboration tokens omit `iss` entirely — they still authenticate on
+    // the signature, and stay subject to expiry + secret possession.
+    let ocis = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "audit-file",
+            "exp": chrono::Utc::now().timestamp() + 3600,
+        }),
+        &key,
+    )
+    .unwrap();
+    assert!(
+        WopiClient::validate_token(&ocis, secret).is_ok(),
+        "an issuer-less OCIS-shaped token with a valid signature stays valid"
     );
 }
 
@@ -608,6 +734,7 @@ fn p2_wopi_token_expired_is_rejected() {
         exp: (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp() as usize,
         iat: None,
         user_id: None,
+        iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
     };
     let token = WopiClient::encode_token(&claims, "audit-secret").unwrap();
     assert!(
@@ -623,6 +750,7 @@ fn p2_wopi_token_wrong_secret_is_rejected() {
         exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
         iat: None,
         user_id: None,
+        iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
     };
     let token = WopiClient::encode_token(&claims, "issuer-secret").unwrap();
     assert!(
@@ -755,6 +883,7 @@ async fn p3_putfile_under_a_live_lock_requires_the_holder_lock() {
             exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             iat: None,
             user_id: None,
+            iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
         };
         WopiClient::encode_token(&claims, "audit-secret").unwrap()
     };

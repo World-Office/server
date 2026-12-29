@@ -34,6 +34,14 @@ pub struct WopiDocSession {
     pub created_at: i64,
 }
 
+/// Registry bound: the maximum number of live WOPI-backed doc sessions.
+/// The hosting entry (`/hosting/wopi/{*path}`) is deliberately public (see
+/// the X24-F3 decision in `docs/auth-wopi-security-properties.md`), so this
+/// cap is what turns its session mint from unauthenticated memory growth
+/// into a bounded ring: beyond the cap the OLDEST session is evicted and
+/// the map size can never grow past [`WopiDocStore::MAX_SESSIONS`].
+pub const MAX_WOPI_DOC_SESSIONS: usize = 1024;
+
 /// In-memory registry of WOPI-backed doc sessions, keyed by the minted
 /// docserver doc_id (`wopi_<file_id>`). Lives on `AppState` (`Arc<RwLock>`)
 /// so the sharing is cheap and every `/api/documents/{id}` handler can look
@@ -61,6 +69,10 @@ impl WopiDocStore {
     /// Register (or refresh/re-register) the WOPI-backed session for a file
     /// and return the minted docserver doc_id. Deterministic per file_id so
     /// repeat hosting entries settle on the same editor id.
+    ///
+    /// Bounded (X24-F3): when the registry is full the oldest session is
+    /// evicted first, so unauthenticated hosting entries can never grow the
+    /// map past [`MAX_WOPI_DOC_SESSIONS`] entries.
     pub async fn register(
         &self,
         file_id: &str,
@@ -76,13 +88,34 @@ impl WopiDocStore {
             editor_type: editor_type.to_string(),
             created_at: now_millis(),
         };
-        self.sessions.write().await.insert(doc_id.clone(), session);
+        let mut guard = self.sessions.write().await;
+        if guard.len() >= MAX_WOPI_DOC_SESSIONS && !guard.contains_key(&doc_id) {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, s)| s.created_at)
+                .map(|(id, _)| id.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(doc_id.clone(), session);
         doc_id
     }
 
     /// Look up the WOPI-backed session behind a minted doc_id.
     pub async fn get(&self, doc_id: &str) -> Option<WopiDocSession> {
         self.sessions.read().await.get(doc_id).cloned()
+    }
+
+    /// Number of live sessions (the X24-F3 bound is
+    /// [`MAX_WOPI_DOC_SESSIONS`]; the audit pin asserts it directly).
+    pub async fn len(&self) -> usize {
+        self.sessions.read().await.len()
+    }
+
+    /// True when no session is registered.
+    pub async fn is_empty(&self) -> bool {
+        self.sessions.read().await.is_empty()
     }
 
     /// Swap in a refreshed access token for a session (see
@@ -122,12 +155,30 @@ fn mint_doc_id(file_id: &str) -> String {
     safe
 }
 
+/// Process-wide monotonic millisecond clock: guarantees every registration
+/// observes a STRICTLY larger `created_at` than the previous one (within one
+/// millisecond the counter advances instead of tying). The X24-F3 eviction
+/// pin relies on this — "oldest session" must mean exactly "first
+/// registered", not an arbitrary tie.
 fn now_millis() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .unwrap_or(0);
+    let mut candidate = wall;
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        if candidate <= last {
+            candidate = last + 1;
+        }
+        match LAST.compare_exchange_weak(last, candidate, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return candidate,
+            Err(actual) => last = actual,
+        }
+    }
 }
 
 #[cfg(test)]

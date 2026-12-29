@@ -20,6 +20,12 @@ use serde::{Deserialize, Serialize};
 use crate::AppError;
 use crate::AppState;
 
+/// Issuer stamped into every WOPI access token this server mints and
+/// required (strict-when-present, see [`WopiClient::validate_token`]) of
+/// every token it verifies — the provider and the verifier sides of the
+/// WOPI token space must agree on it.
+pub const WOPI_TOKEN_ISSUER: &str = "wo-docserver";
+
 /// JWT claims carried in access tokens issued by OCIS.
 ///
 /// OCIS-signed WOPI tokens have the shape:
@@ -40,6 +46,13 @@ pub struct Claims {
     /// User ID accessing the resource.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_id: Option<String>,
+    /// Token issuer. Tokens minted by this server always carry
+    /// [`WOPI_TOKEN_ISSUER`]. Real OCIS collaboration tokens historically
+    /// omit the claim (same compatibility rule as `aud`: strict-when-present
+    /// — a token that PRESENTS a foreign issuer is rejected, one that omits
+    /// it still has to present the shared secret's signature).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub iss: Option<String>,
 }
 
 /// Cached discovery XML with a fetch timestamp.
@@ -325,9 +338,25 @@ impl WopiClient {
     }
 
     /// Validate a JWT access token using the shared secret.
+    ///
+    /// Beyond signature + expiry this enforces the issuer agreement
+    /// (X24-F2): a token that PRESENTS any issuer other than
+    /// [`WOPI_TOKEN_ISSUER`] is rejected — a token minted for another
+    /// purpose under the same shared secret can never be replayed here.
+    /// Tokens that omit `iss` (the real OCIS collaboration shape, same
+    /// strict-when-present rule as `aud`) still have to carry a valid
+    /// signature, so trust never rests on more than secret possession
+    /// plus issuer agreement.
     pub fn validate_token(token: &str, secret: &str) -> Result<Claims> {
         let key = DecodingKey::from_secret(secret.as_bytes()).expect("jwt key");
         let data = decode::<Claims>(token, &key, &Validation::default())?;
+        if let Some(iss) = &data.claims.iss {
+            if iss != WOPI_TOKEN_ISSUER {
+                anyhow::bail!(
+                    "WOPI token issuer mismatch: expected '{WOPI_TOKEN_ISSUER}', got '{iss}'"
+                );
+            }
+        }
         Ok(data.claims)
     }
 
@@ -708,6 +737,9 @@ mod tests {
             exp: chrono::Utc::now().timestamp() as usize + 3600,
             iat: Some(chrono::Utc::now().timestamp() as usize),
             user_id: Some("alice".into()),
+            // Provider/verifier agreement (X24-F2): the issuer we mint is
+            // exactly the issuer the verifier accepts.
+            iss: Some(WOPI_TOKEN_ISSUER.into()),
         };
 
         let token = WopiClient::encode_token(&claims, secret).unwrap();
@@ -724,6 +756,7 @@ mod tests {
             exp: chrono::Utc::now().timestamp() as usize + 3600,
             iat: None,
             user_id: None,
+            iss: Some(WOPI_TOKEN_ISSUER.into()),
         };
 
         let token = WopiClient::encode_token(&claims, "correct-secret").unwrap();
@@ -738,6 +771,7 @@ mod tests {
             exp: chrono::Utc::now().timestamp() as usize - 100,
             iat: None,
             user_id: None,
+            iss: Some(WOPI_TOKEN_ISSUER.into()),
         };
 
         let token = WopiClient::encode_token(&claims, "secret").unwrap();
@@ -1497,6 +1531,10 @@ pub(crate) async fn wopi_put_relative_file(
             exp,
             iat: None,
             user_id: None,
+            // Provider side of the issuer agreement (X24-F2): tokens this
+            // server hands out always name their issuer, so the verifier
+            // (validate_token) accepts exactly what the provider mints.
+            iss: Some(WOPI_TOKEN_ISSUER.into()),
         },
         &state.config.jwt_secret,
     )?;

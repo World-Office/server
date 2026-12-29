@@ -96,6 +96,9 @@ fn valid_jwt() -> String {
             exp: chrono::Utc::now().timestamp() as usize + 3600,
             iat: None,
             user_id: Some("alice".into()),
+            // The issuer the provider mints is the issuer the verifier
+            // demands (X24-F2) — exercised end-to-end through the routes.
+            iss: Some(crate::wopi::WOPI_TOKEN_ISSUER.into()),
         },
         "test-secret",
     )
