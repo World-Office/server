@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>World-Office Testumgebung: Editor-Vergleich (ribbon-leptos, 207 Controls)</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="/assets/favicon.ico">
+<style>
+:root{
+  --void:#0b0b1e; --panel:#12122b; --panel2:#171738;
+  --indigo:#4f46e5; --cyan:#22d3ee; --gold:#f59e0b; --red:#ef4444; --green:#34d399;
+  --text:#e5e7f0; --muted:#9ca3c4; --line:rgba(79,70,229,.25);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--void);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6;min-height:100vh;display:flex;flex-direction:column}
+a{color:var(--cyan);text-decoration:none}
+header{padding:22px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header .brand{display:flex;align-items:center;gap:12px;font-weight:600}
+header img{height:30px}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;font-size:.75rem;border:1px solid var(--line);color:var(--cyan);margin-left:6px}
+.badge.gold{color:var(--gold)}
+main{flex:1;width:100%;max-width:1720px;margin:0 auto;padding:30px 24px}
+h1{font-size:1.45rem;margin-bottom:6px}
+h2{font-size:1.05rem;margin:26px 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.sub{color:var(--muted);margin-bottom:22px;font-size:.95rem}
+.pick{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;margin-bottom:10px}
+.file{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;transition:transform .15s,border-color .15s;display:block;flex:0 1 195px;cursor:pointer}
+.file:hover{transform:translateY(-3px);border-color:var(--cyan)}
+.file.sel{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+.file .ico{font-size:1.6rem;display:block;margin-bottom:10px}
+.file h3{font-size:1rem;margin-bottom:6px;color:var(--text)}
+.file p{color:var(--muted);font-size:.86rem}
+.new{color:var(--gold);font-size:.7rem;border:1px solid var(--gold);border-radius:99px;padding:1px 8px;vertical-align:middle;margin-left:6px}
+.edpick{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;margin:6px 0 18px}
+.edpick .file{flex:0 1 300px}
+.edpick .ctl{color:var(--cyan);font-size:.8rem;margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.edpick .parity{color:var(--muted);font-size:.72rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:4px;word-break:break-all}
+#compare{display:none;margin-bottom:14px}
+#compare.on{display:block}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:1150px){.row{grid-template-columns:1fr}}
+.panel{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2);min-width:0}
+.panel.stale{border-color:var(--red);box-shadow:0 0 0 1px var(--red) inset}
+.panel h3{font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:8px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.panel h3 .tag{font-size:.68rem;color:var(--cyan);border:1px solid var(--line);border-radius:99px;padding:1px 8px;white-space:nowrap}
+.panel h3 .tag.gold{color:var(--gold);border-color:var(--gold)}
+.panel h3 .tag.bad{color:#fff;background:var(--red);border-color:var(--red)}
+.panel h3 .tag.ok{color:var(--green);border-color:var(--green)}
+.panel .body{height:76vh;background:#fff;position:relative}
+.panel .body iframe,.panel .body > div{width:100%;height:100%;border:0;display:block}
+.panel .load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);background:#f6f6fa;font-size:.9rem}
+.back{display:inline-block;margin:6px 0 14px;color:var(--muted);font-size:.9rem}
+.solo{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
+.solo a{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 16px;font-size:.88rem;color:var(--text)}
+.solo a:hover{border-color:var(--cyan)}
+/* Numbers / gaps / provenance */
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
+.fig{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;min-width:0}
+.fig .v{font-size:1.5rem;font-weight:700;color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+.fig .v.good{color:var(--green)} .fig .v.warn{color:var(--gold)} .fig .v.bad{color:var(--red)}
+.fig .d{color:var(--muted);font-size:.85rem;margin-top:6px}
+.fig .src{display:block;color:#7c86a8;font-size:.72rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:8px;word-break:break-all}
+table.tabs{width:100%;border-collapse:collapse;font-size:.82rem;margin-top:10px}
+table.tabs th{color:var(--muted);text-align:left;font-weight:600;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+table.tabs td{padding:5px 8px;border-bottom:1px solid rgba(79,70,229,.12);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
+table.tabs td.src{color:#7c86a8;font-size:.68rem;white-space:normal;word-break:break-all}
+table.tabs td.pass{color:var(--green)} table.tabs td.miss{color:var(--gold)}
+.gap{background:var(--panel);border:1px solid rgba(245,158,11,.45);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+.gap h4{font-size:.9rem;color:var(--gold);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.gap p{color:var(--text);font-size:.85rem;margin-top:4px}
+.gap .q{color:var(--muted);font-style:italic}
+.gap .src{display:block;color:#7c86a8;font-size:.72rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:6px;word-break:break-all}
+.prov{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;font-size:.85rem}
+.prov dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px}
+.prov dt{color:var(--muted)} .prov dd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+.prov .warn{color:var(--gold)}
+#stale-banner{display:none;background:var(--red);color:#fff;border-radius:12px;padding:14px 18px;font-size:.9rem;margin-bottom:18px;font-weight:600}
+#stale-banner.on{display:block}
+#stale-banner code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:rgba(0,0,0,.25);padding:1px 6px;border-radius:6px}
+.freshline{font-size:.8rem;color:var(--muted);margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+footer{padding:18px 24px;border-top:1px solid rgba(255,255,255,.05);color:var(--muted);font-size:.82rem;text-align:center}
+footer a{color:var(--muted)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <img src="/assets/logo.svg" alt="World-Office">
+    <span>World-Office Testumgebung</span>
+  </div>
+  <div>
+    <span class="badge">anonym</span>
+    <span class="badge">keine Datenspeicherung</span>
+    <span class="badge gold">eigener Rust-Stack</span>
+  </div>
+</header>
+
+<main>
+  <h1>Editor-Vergleich <span class="new">Side-by-Side</span></h1>
+  <p class="sub">Dasselbe Dokument in zwei Editoren: links die OnlyOffice-Referenz-Engine, rechts der eigene World-Office-Editor (Rust-Stack) — standardmäßig der <strong>ribbon-leptos</strong>-Editor mit <strong>207 Controls</strong> (der Leptos-Port des OO-Ribbons), umschaltbar auf den kompakten word-dom-Editor (35 Controls). Alle Vergleichszahlen auf dieser Seite sind aus committeten Messartefakten übernommen — die Quell-Artefakte stehen unter jeder Zahl; die Lücken werden genannt, nicht versteckt.</p>
+
+  <div id="stale-banner" role="alert"></div>
+
+  <h2>Dokument</h2>
+  <div class="pick" id="pick">
+    <div class="file sel" id="doc-demo.docx" onclick="openCompare('demo.docx')" role="button" tabindex="0">
+      <span class="ico">📄</span><h3>demo.docx</h3><p>Das Showcase-Fixtures-Dokument (Skript <code>scripts/make-demo-docx.py</code>) — beide Editoren öffnen dieselben Bytes.</p>
+    </div>
+    <div class="file" id="doc-Bericht.docx" onclick="openCompare('Bericht.docx')" role="button" tabindex="0">
+      <span class="ico">📝</span><h3>Bericht.docx</h3><p>Das Dokument der OO-Referenz-Kapture (gate/oosurface/oo.json, de-DE, 827×874).</p>
+    </div>
+    <div class="file" id="doc-Notizen.docx" onclick="openCompare('Notizen.docx')" role="button" tabindex="0">
+      <span class="ico">🗒️</span><h3>Notizen.docx</h3><p>Freies Notizblatt zum Testen von Formatierung, Listen und Tabellen.</p>
+    </div>
+  </div>
+
+  <h2>World-Office-Editor (rechte Seite)</h2>
+  <p class="sub">Der Vergleichslauf wird zwischen den beiden committeten Editor-Builds umgeschaltet — jeder trägt seine Control-Zahl und seine PARITY-Zeile aus dem Sweep-Protokoll.</p>
+  <div class="edpick" id="edpick">
+    <div class="file sel" id="ed-ribbon-leptos" onclick="selectEditor('ribbon-leptos')" role="button" tabindex="0">
+      <span class="ico">🦀</span><h3>ribbon-leptos <span class="new">Standard</span></h3>
+      <p>Der Leptos/wasm-Port des OO-Ribbons — derselbe Build, den der oosurface-Gate und der Parity-Sweep messen.</p>
+      <div class="ctl">controls = 207</div>
+      <div class="parity">PARITY ribbon-leptos controls=207 ok=160 err=1 dead=0 nodispatch=0 gaps=0</div>
+      <div class="parity">Quelle: census/ledger/complete-gate-logs/x15-parity.log</div>
+    </div>
+    <div class="file" id="ed-word-dom" onclick="selectEditor('word-dom')" role="button" tabindex="0">
+      <span class="ico">🧩</span><h3>word-dom</h3>
+      <p>Der kompakte DOM-Editor (35 Controls) — die erzwungene Floor-Grenze des Sweeps, gaps=0.</p>
+      <div class="ctl">controls = 35</div>
+      <div class="parity">PARITY word-dom controls=35 ok=35 err=0 dead=0 nodispatch=0 gaps=0</div>
+      <div class="parity">Quelle: census/ledger/complete-gate-logs/x15-parity.log</div>
+    </div>
+  </div>
+
+  <div id="compare">
+    <a class="back" href="#" onclick="location.reload();return false">← zurück zur Auswahl</a>
+    <div class="row">
+      <div class="panel">
+        <h3>OnlyOffice <span class="tag">Referenz-Engine</span> <span class="tag" id="oo-version-tag">Vergleichsbasis: Kapture 2026-11-27</span></h3>
+        <div class="body"><div id="oo-editor"></div></div>
+      </div>
+      <div class="panel" id="wo-panel">
+        <h3><span id="wo-title">World-Office ribbon-leptos</span> <span class="tag gold" id="wo-controls">207 Controls</span> <span class="tag" id="wo-fresh">prüfe Frische …</span></h3>
+        <div class="body">
+          <div class="load" id="wo-load">World-Office-Editor lädt …</div>
+          <iframe id="wo-frame" style="display:none" title="World-Office Editor" allow="clipboard-write"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Die Zahlen — aus committeten Artefakten, jede mit Quellpfad</h2>
+  <p class="sub">Keine dieser Zahlen ist auf dieser Seite erfunden oder live gemessen: sie sind aus dem Census-/Gate-Artefakten des World-Office-Repos übernommen (Pfad unter jeder Figur). Gemessen 2026-12-29, Kampagne wo-complete-gate, Aufgabe X15-REEMIT.</p>
+  <div class="figs">
+    <div class="fig">
+      <div class="v good">PARITY ribbon-leptos controls=207 ok=160 err=1 dead=0 nodispatch=0 gaps=0</div>
+      <div class="d">Der ribbon-leptos-Sweep: 207 Controls, 160 ok, keine Lücken, kein toter Control. Die eine err=1 ist im Sweep-Protokoll benannt, nicht geschönt.</div>
+      <span class="src">Quelle: wo-test-harness census/ledger/complete-gate-logs/x15-parity.log (auch complete-gate-results.json, X15-REEMIT)</span>
+    </div>
+    <div class="fig">
+      <div class="v good">PARITY word-dom controls=35 ok=35 err=0 dead=0 nodispatch=0 gaps=0</div>
+      <div class="d">Der kompakte word-dom-Editor — die erzwungene Floor-Grenze: 35/35 Controls ok, gaps=0.</div>
+      <span class="src">Quelle: census/ledger/complete-gate-logs/x15-parity.log</span>
+    </div>
+    <div class="fig">
+      <div class="v warn">TOTAL gaps=4 across 6 editors</div>
+      <div class="d">Der Sweep verweigert eine leere Gesamtsumme: 4 benannte Lücken über die sechs Editoren (siehe Lücken-Panel unten). Protokoll endet rc 1 — absichtlich.</div>
+      <span class="src">Quelle: census/ledger/complete-gate-results.json · census/ledger/COMPLETE-GATE.md (FINDING 2)</span>
+    </div>
+    <div class="fig">
+      <div class="v good">Pixel-Match 97.0 % <span style="font-size:.9rem;color:var(--muted)">(827×1064)</span></div>
+      <div class="d">Vollframe-Diff gegen das committete OO-Golden: 1553 px sampled (2 Regionen maskiert), Toleranz 40. Die X15-Wiederholung auf dem zusammengeführten HEAD misst 97.2 % — beide Zahlen stehen im Protokoll.</div>
+      <span class="src">Quelle: census/ledger/complete-gate-logs/x11-ribbon.log (97.0 %) · census/ledger/complete-gate-logs/x15-ribbon.log (97.2 %) · Golden: apps/web/apps/ribbon-leptos/gate/oosurface/oo-fullscreen-golden.png + fullframe-diff.py</span>
+    </div>
+    <div class="fig">
+      <div class="v warn">ODT Keep-Rate 57/94</div>
+      <div class="d">94 Mutationen gemessen, 57 überleben den kanonischen ODT save→reboot, 37 verloren, 0 Session-State. Die 37 Verluste sind NAMENLICH — strukturelle L4-Aufschübe, siehe Lücken-Panel.</div>
+      <span class="src">Quelle: census/census/census-odt-acts.json (generated 2026-12-29T08:05:00.869Z) · census/ledger/COMPLETE-GATE.md (CENSUS-Abschnitt)</span>
+    </div>
+    <div class="fig">
+      <div class="v good">oosurface 10/10 Tabs PASS</div>
+      <div class="d">Per-Tab-Abgleich des Ribbon gegen die OO-Geometrie (Tabelle unten): Deckung, Zeilen, Ribbon-Höhe [OO, WO].</div>
+      <span class="src">Quelle: census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-&lt;tab&gt;.json · Gate: apps/web/apps/ribbon-leptos/gate/oosurface/score-tab.sh</span>
+    </div>
+    <div class="fig">
+      <div class="v">Ledger 549 Zeilen — L0 0 / L1 0 / L2 176 / L3 151 / L4 222</div>
+      <div class="d">Das Verhaltens-Ledger auf dem zusammengeführten HEAD: die L1=0-Terminbedingung hält; L4 sind die benannten, zitierten Aufschübe.</div>
+      <span class="src">Quelle: census/ledger/ledger.json (version 1, generated 2026-12-29T11:17:10.883Z) · census/ledger/LEDGER-REPORT.md</span>
+    </div>
+    <div class="fig">
+      <div class="v">Roundtrip 28/28 survived (commands 27/27)</div>
+      <div class="d">Das X13-Persistenz-Protokoll auf dem lokalen Merged-HEAD-Docserver, zweimal reproduziert. Der STAGING-Konverter :8086 verliert dieselben Beine (26/28) — Deployment-Fund, nicht HEAD.</div>
+      <span class="src">Quelle: census/ledger/complete-gate-logs/x15-roundtrip-local1.log + x15-roundtrip-local2.log · census/ledger/ROUNDTRIP-GAPS.md</span>
+    </div>
+  </div>
+
+  <h2>oosurface — per-Tab-Deckung gegen die OO-Geometrie</h2>
+  <p class="sub">Der Ribbon des staged ribbon-leptos-Builds, Tab für Tab gegen das committete OO-Golden (Bericht.docx, de-DE, 827 px) gescort. Höhe [OO, WO] in px — die Höhen-Fundstelle von X11 ist seit X12 geschlossen (siehe Lücken-Panel).</p>
+  <div class="fig" style="grid-template-columns:1fr;display:block">
+    <table class="tabs">
+      <thead><tr><th>Tab</th><th>Zeilen OO/WO</th><th>Höhe [OO, WO]</th><th>Deckung</th><th>fehlend (OO-Control ohne WO-Pendant)</th><th>Verdict</th><th>Quell-Artefakt</th></tr></thead>
+      <tbody>
+        <tr><td>home</td><td>2 / 2</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-home.json</td></tr>
+        <tr><td>ins</td><td>2 / 1</td><td>[116, 116]</td><td>92.86 % (12/13)</td><td class="miss">smartart</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-ins.json</td></tr>
+        <tr><td>draw</td><td>1 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-draw.json</td></tr>
+        <tr><td>layout</td><td>2 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-layout.json</td></tr>
+        <tr><td>links</td><td>2 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-links.json</td></tr>
+        <tr><td>review</td><td>2 / 1</td><td>[116, 116]</td><td>92.86 % (12/13)</td><td class="miss">coeditingmode</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-review.json</td></tr>
+        <tr><td>protect</td><td>1 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-protect.json</td></tr>
+        <tr><td>view</td><td>2 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-view.json</td></tr>
+        <tr><td>plugins</td><td>2 / 2</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-plugins.json</td></tr>
+        <tr><td>ai</td><td>2 / 1</td><td>[116, 116]</td><td>100.0 %</td><td class="pass">—</td><td class="pass">PASS</td><td class="src">census/ledger/complete-gate-logs/x15-oosurface-verdicts/verdict-ai.json</td></tr>
+      </tbody>
+    </table>
+    <span class="src" style="display:block;margin-top:8px">OO-Geometrie: apps/web/apps/ribbon-leptos/gate/oosurface/oo.json (tabbar 11 Einträge, 10 Tabs mit per-Button-Geometrie) · groups-oo-golden.json · Score: gate/oosurface/score-tab.sh, Capture: gate/oosurface/capture.sh (--tag demo827-de-DE)</span>
+  </div>
+
+  <h2>Die Lücken — benannt, nicht versteckt</h2>
+  <p class="sub">Dieses Projekt hat eine Release zurückziehen müssen, die „0 gaps“ behauptete, während der Audit 4 maß. Diese Seite zeigt die Lücken, wie das Census sie misst. Eine Demo, die sie versteckt, ist schlimmer als keine Demo.</p>
+
+  <div class="gap">
+    <h4>1–4 · Die 4 benannten Parity-Lücken des Sweeps (TOTAL gaps=4, je eine pro betroffenem Editor)</h4>
+    <p><strong>sheet-leptos · Insert:cmd-insert-table</strong> — <span class="q">„insertTable — not wired yet — the worksheet-table object lay“</span></p>
+    <p><strong>presentation-leptos · Home:cmd-format-painter</strong> — <span class="q">„formatPainter — a paint needs a source, then“</span></p>
+    <p><strong>presentation-leptos · Insert:cmd-insert-icons</strong> — <span class="q">„insertIcon — the icon library is an external se“</span></p>
+    <p><strong>visio-leptos · View:cmd-toggle-editor-mode</strong> — <span class="q">„toggleEditorMode — editor mode — this port has no flowchart“</span></p>
+    <p>Der ribbon-leptos-Editor (diese Seite) und word-dom gehören <em>nicht</em> dazu: deren PARITY-Zeilen sind gaps=0.</p>
+    <span class="src">Quelle: census/ledger/complete-gate-logs/x15-parity.log · census/ledger/COMPLETE-GATE.md (GATES → FINDING parity-report.sh) · census/ledger/RELEASE-DRYRUN.md (S1.11, FAIL — ehrlich verweigert)</span>
+  </div>
+
+  <div class="gap">
+    <h4>oosurface-Höhen-Fund (X11) — geschlossen durch X12, frisch nachgemessen</h4>
+    <p>X11 maß eine gleichmäßige Ribbon-Überhöhung von +26 px (WO 142 px gegen OO 116 px) — dadurch 0/10 Tabs rot. Der X12-Boxmodell-Fix hat das geschlossen; X15 misst auf dem zusammengeführten HEAD <strong>[116, 116] auf allen 10 Tabs</strong> (Tabelle oben). Die Fundstelle bleibt hier sichtbar, weil sie die Messmethode erklärt: die Höhen-Zeile jedes Verdicts ist das, was sie totgelegt hat.</p>
+    <span class="src">Quelle: census/ledger/COMPLETE-GATE.md (CLOSURE oosurface.tenOfTen) · census/ledger/complete-gate-logs/x11-ribbon.log (die +26-px-Messung) · census/ledger/complete-gate-logs/x15-oosurface-verdicts/ (die [116,116]-Wiederholung)</span>
+  </div>
+
+  <div class="gap">
+    <h4>ODT keep-rate 57/94 — die 37 verlorenen Zeilen, alle NAMENLICH (strukturelle L4-Aufschübe)</h4>
+    <p>Klassen und Zahlen, gezählt aus dem committeten Ledger (die Notiz der L4-Zeilen, Muster „L4 deferred [odt]“):</p>
+    <p><strong>math 11 · embedded chart 8 · tracked-changes 4 · draw:frame (anchored objects, wrap/z-order) 2 · run/paragraph auto-style props 7 · block mapping 4 · fields (hyperlink_rid → text:a) 1</strong> — Summe 37 = die 37 lost rows.</p>
+    <p style="color:var(--gold);font-size:.82rem">Abweichung zur Aufgabennotiz: die X33-Entdeckungsnotiz führt „4 draw:frame“ an; das committete census/ledger/ledger.json (Revision 549 Zeilen, generated 2026-12-29T11:17:10Z) trägt 2. Hier steht die gemessene Zahl, nicht die der Notiz — keine erfundene Zahl, auch keine günstige.</p>
+    <span class="src">Quelle: census/ledger/ledger.json (L4-Zeilen, evidence-Feld) · census/ledger/COMPLETE-GATE.md (TERMINAL CHECKLIST → still-lost 0-or-deferred) · census/census/census-odt-acts.json</span>
+  </div>
+
+  <div class="gap">
+    <h4>Weitere offene Fundstellen, die der Audit gemessen hat</h4>
+    <p><strong>prod-Deploy veraltet:</strong> die deployed dist fa1d3a44 (builtAt 2026-12-26) datiert VOR den X6-Flip-Carriern — die PROD-FLIP-STALE-Verdicts ×3 sind die ehrliche Messung, kein gefälschtes OK. <strong>Ribbon-Spezies-Wachstum:</strong> der Command-Set-Reshape wuchs 205→217 Controls (Sweep 214→207) — Wachstum, kein Regress. <strong>ribbon-leptos err=1:</strong> die PARITY-Zeile trägt einen fehlernden Control; der Report liegt unter /tmp/x15-gaps.md (Sweep-Lauf), gaps trotzdem 0.</p>
+    <span class="src">Quelle: census/ledger/COMPLETE-GATE.md (FINDINGS 1, 2, 6; PROD-Abschnitt) · census/ledger/complete-gate-logs/x15-parity.log</span>
+  </div>
+
+  <h2>Welche OnlyOffice-Version diese Seite vergleicht — Version, Datum, Digests</h2>
+  <div class="prov">
+    <dl>
+      <dt>Vergleichsbasis (Golden)</dt>
+      <dd>gate/oosurface/oo.json — capturedAt <strong>2026-11-27T22:47:41.960Z</strong>, engine <strong>onlyoffice-demo</strong>, Dokument <strong>Bericht.docx</strong>, Locale <strong>de-DE</strong>, Viewport <strong>827×874</strong> (Vollframe-Diff bei 827×1064)</dd>
+      <dt>Alter des Goldens</dt>
+      <dd id="golden-age">…</dd>
+      <dt>WO-Seite der Kapture</dt>
+      <dd>gate/oosurface/capture.sh mit <strong>--tag demo827-de-DE</strong> gegen die lokalen ribbon-leptos-dist (dieselbe Breite, dasselbe Locale)</dd>
+      <dt>OO-Container (gemessen 2026-12-29, docker inspect)</dt>
+      <dd>nc-ooh-onlyoffice-1 = <strong>onlyoffice/documentserver@sha256:3ab6ebc7c605e5a32b7ae3ff19daed4925090245acc8100ce2230bd766c88212</strong> (digest-pinned) · oo-rig-ds = <strong>onlyoffice/documentserver:latest</strong>, Image-ID <strong>sha256:9f1f9ada40561752ba2597da8fe6e51fe7e09ba2b76cebdb4377ce004d88e5a3</strong> (Image built 2026-07-22). Beide Labels lösen lokal auf <em>dieselben Image-Bytes</em> auf — die Repo-Digests des Images 9f1f9ada… sind genau 3ab6ebc7….</dd>
+      <dt>Das OO dieser Seite (live Pane)</dt>
+      <dd class="warn">Der eingebettete Editor lädt die OO-API von <strong>world-office-demo.graphwiz.ai</strong> — ein separates Deployment, das NICHT per Digest an diese Seite gebunden ist. Fingerabdruck bei Seitenerstellung (2026-12-29): api.js md5 <strong>595e88012a6521aae3e12cbebe76eb9e</strong> gegen dem oo-rig-ds-Build (Port 8099) md5 <strong>17f19f7851343e7b7100294585071b7d</strong> — <strong>verschiedene Builds</strong>. Diese Seite präsentiert die Kapture von 2026-11-27 als Vergleichsbasis, nie als Live-Messung; das live Pane ist zum Selbst-Ansehen da, nicht als Beweis.</dd>
+      <dt>Staging der WO-Builds</dt>
+      <dd>ribbon-leptos: /demo/ribbon-leptos/build-info.json — server HEAD 0b27d1621, wasm wo-ribbon-leptos-55f10a7a11b5e3be_bg.wasm (builtAt 2026-12-29T12:03:04Z) · word-dom: /demo/word-dom/build-info.json — sha a63a4ee6, builtAt 2026-12-13T23:12:19Z</dd>
+      <dt>Census-Basis</dt>
+      <dd>Kampagne wo-complete-gate, Aufgabe X15-REEMIT, measured 2026-12-29T08:13:24+00:00, merged HEAD 72f9795b0 (harness) / server ccf402df8 — census/ledger/COMPLETE-GATE.md</dd>
+    </dl>
+    <div class="freshline" id="fresh-line">Frische-Prüfung läuft …</div>
+  </div>
+
+  <h2>World-Office-Editoren einzeln öffnen</h2>
+  <p class="sub">Für den Full-Screen-Test eines einzelnen Editors (inklusive Demo-Dokument):</p>
+  <div class="solo">
+    <a href="/demo/ribbon-leptos/?doc=/demo/files/demo.docx" target="_blank" rel="noopener">🦀 ribbon-leptos (207 Controls)</a>
+    <a href="/demo/word-dom/?doc=/demo/files/demo.docx" target="_blank" rel="noopener">🧩 word-dom (35 Controls)</a>
+    <a href="https://editor.cloud.graphwiz.ai/word/" target="_blank" rel="noopener">📝 Text</a>
+    <a href="https://editor.cloud.graphwiz.ai/sheet/" target="_blank" rel="noopener">📊 Tabellen</a>
+    <a href="https://editor.cloud.graphwiz.ai/slide/" target="_blank" rel="noopener">📽️ Präsentation</a>
+    <a href="https://editor.cloud.graphwiz.ai/pdf/" target="_blank" rel="noopener">📕 PDF</a>
+    <a href="https://editor.cloud.graphwiz.ai/diagram/" target="_blank" rel="noopener">🔀 Diagramme</a>
+  </div>
+</main>
+
+<footer>
+  World-Office ist eine unabhängige, Open-Source Dokumenten-Suite in Rust (AGPL-3.0). ·
+  <a href="/">← Hauptseite</a> ·
+  <a href="/imprint/">Impressum</a> ·
+  <a href="/ai-statement/">KI-Statement</a> ·
+  <a href="/privacy/">Datenschutz</a> ·
+  <a href="https://codeberg.org/World-Office/server">Codeberg</a>
+</footer>
+
+<script src="https://world-office-demo.graphwiz.ai/web-apps/apps/api/documents/api.js"></script>
+<script>
+// ---------------------------------------------------------------------------
+// Baked comparison basis (X33-SBS). Every figure on this page is copied from a
+// committed artifact; the artifact path is rendered next to it. STALE_BUILDS is
+// what the page was baked against — the freshness gate below re-reads the
+// staged build-info.json files and FAILS LOUDLY if the served bytes drifted.
+// ---------------------------------------------------------------------------
+var STALE_BUILDS = {
+  'ribbon-leptos': { info: '/demo/ribbon-leptos/build-info.json', sha: '0b27d1621', builtAt: '2026-12-29T12:03:04Z', wasm: 'wo-ribbon-leptos-55f10a7a11b5e3be_bg.wasm' },
+  'word-dom':      { info: '/demo/word-dom/build-info.json',      sha: 'a63a4ee6',   builtAt: '2026-12-13T23:12:19Z', wasm: 'wo-word-dom-f10386cc0513d243_bg.wasm' }
+};
+var OO_GOLDEN = { capturedAt: '2026-11-27T22:47:41.960Z', artifact: 'apps/web/apps/ribbon-leptos/gate/oosurface/oo.json' };
+
+var currentEditor = 'ribbon-leptos';
+var currentDoc = 'demo.docx';
+var staleProblems = [];
+var staleChecked = false;
+
+function selectDoc(name){
+  currentDoc = name;
+  document.querySelectorAll('#pick .file').forEach(function(el){ el.classList.remove('sel'); });
+  var el = document.getElementById('doc-' + name);
+  if (el) el.classList.add('sel');
+}
+
+function selectEditor(name){
+  currentEditor = name;
+  document.querySelectorAll('#edpick .file').forEach(function(el){ el.classList.remove('sel'); });
+  document.getElementById('ed-' + name).classList.add('sel');
+  document.getElementById('wo-title').textContent = name === 'ribbon-leptos' ? 'World-Office ribbon-leptos' : 'World-Office word-dom';
+  document.getElementById('wo-controls').textContent = name === 'ribbon-leptos' ? '207 Controls' : '35 Controls';
+  // If the compare view is open, swap the running frame to the picked editor.
+  var frame = document.getElementById('wo-frame');
+  if (document.getElementById('compare').classList.contains('on')) {
+    document.getElementById('wo-load').style.display = 'flex';
+    frame.style.display = 'none';
+    frame.src = '/demo/' + name + '/?doc=' + encodeURIComponent('/demo/files/' + currentDoc);
+  }
+}
+
+// Doc key is unique per open; every click gets a pristine copy of the
+// document (no cross-session "Version wurde geändert" conflicts). The OO
+// container purge cleans the storage periodically.
+function openKey(name){
+  return name + '-' + Date.now().toString(36);
+}
+
+// --- the freshness gate: a stale artifact fails the page LOUDLY -----------
+function staleFail(msg){
+  staleProblems.push(msg);
+  var b = document.getElementById('stale-banner');
+  b.innerHTML = '⚠️ STALE ARTIFACT — die Zahlen auf dieser Seite sind gegen andere Build-Stände gebacken als die hier servierte: <br>' +
+    staleProblems.map(function(p){ return '<code>' + p + '</code>'; }).join('<br>') +
+    '<br>Die Zahlenpanels bleiben sichtbar (nichts wird versteckt), aber sie sind NICHT verifiziert. Frisch einbacken: die Artefakte in wo-test-harness census/ledger/ neu messen und demo/index.html + build-info.json aktualisieren.';
+  b.classList.add('on');
+  document.getElementById('wo-panel').classList.add('stale');
+  var t = document.getElementById('wo-fresh');
+  t.textContent = 'ARTIFACT STALE';
+  t.className = 'tag bad';
+  document.getElementById('fresh-line').textContent = 'Frische-Prüfung FEHLGESCHLAGEN: ' + staleProblems.join(' | ');
+  document.getElementById('fresh-line').style.color = '#f87171';
+}
+
+async function checkBuild(name){
+  var baked = STALE_BUILDS[name];
+  var info;
+  try {
+    var res = await fetch(baked.info, { cache: 'no-store' });
+    if (!res.ok) { staleFail(name + ': ' + baked.info + ' fetch ' + res.status); return; }
+    info = await res.json();
+  } catch (e) { staleFail(name + ': ' + baked.info + ' nicht ladbar (' + e.message + ')'); return; }
+  if (info.sha !== baked.sha || info.builtAt !== baked.builtAt) {
+    staleFail(name + ': ' + baked.info + ' meldet sha ' + info.sha + ' builtAt ' + info.builtAt + ', die Seite ist gegen sha ' + baked.sha + ' builtAt ' + baked.builtAt + ' gebacken');
+  }
+  try {
+    var head = await fetch('/demo/' + name + '/' + baked.wasm, { method: 'HEAD', cache: 'no-store' });
+    if (!head.ok) staleFail(name + ': das gebackene wasm ' + baked.wasm + ' fehlt unter /demo/' + name + '/ (HEAD ' + head.status + ')');
+  } catch (e) { staleFail(name + ': wasm HEAD fehlgeschlagen (' + e.message + ')'); }
+  return info;
+}
+
+async function freshnessGate(){
+  var infos = {};
+  for (var name of Object.keys(STALE_BUILDS)) {
+    var info = await checkBuild(name);
+    if (info) infos[name] = info;
+  }
+  staleChecked = true;
+  if (staleProblems.length === 0) {
+    var line = 'Frische-Prüfung OK: ';
+    for (var n of Object.keys(infos)) line += n + ' sha ' + infos[n].sha + ' (builtAt ' + infos[n].builtAt + ') servierte Bytes == gebackene Basis · ';
+    document.getElementById('fresh-line').textContent = line.replace(/ · $/, '');
+    document.getElementById('fresh-line').style.color = '#34d399';
+    var t = document.getElementById('wo-fresh');
+    var cur = infos[currentEditor];
+    if (cur) { t.textContent = 'Build frisch: ' + cur.sha; t.className = 'tag ok'; }
+  }
+  // The OO golden age is stated, never hidden: computed live from the baked capture date.
+  var ageMs = Date.now() - new Date(OO_GOLDEN.capturedAt).getTime();
+  var days = Math.floor(ageMs / 86400000);
+  document.getElementById('golden-age').textContent =
+    days + ' Tage (capturedAt ' + OO_GOLDEN.capturedAt + ' — ' + OO_GOLDEN.artifact + '). ' +
+    'Das Golden ist eine Kapture, KEINE Live-Messung: je älter, desto mehr kann das live OO gegenüber dem Golden drifted sein (siehe Digests oben).';
+  document.getElementById('oo-version-tag').textContent = 'Vergleichsbasis: Kapture ' + OO_GOLDEN.capturedAt.slice(0, 10) + ' (vor ' + days + ' Tagen)';
+  if (days > 45) {
+    staleFail('OO-Golden ' + OO_GOLDEN.artifact + ' ist ' + days + ' Tage alt (capturedAt ' + OO_GOLDEN.capturedAt + ') — frisch kapturieren, bevor die Seite als Vergleichsbasis dienen darf');
+  }
+}
+
+// --- the editors ----------------------------------------------------------
+async function openCompare(name){
+  selectDoc(name);
+  document.getElementById('pick').style.display = 'none';
+  document.getElementById('compare').classList.add('on');
+
+  // --- OnlyOffice reference (left) --------------------------------------
+  new DocsAPI.DocEditor('oo-editor', {
+    document: {
+      fileType: 'docx',
+      key: openKey(name),
+      title: name,
+      url: 'https://world-office.graphwiz.ai/demo/files/' + name
+    },
+    documentType: 'word',
+    type: 'desktop',
+    editorConfig: {
+      user: { name: 'Gast', id: 'guest' },
+      callbackUrl: 'https://world-office.graphwiz.ai/wo-demo/callback',
+      lang: 'de',
+      customization: {
+        hideRightMenu: true,
+        hideRulers: true,
+        forcesave: false,
+        compactHeader: true
+      }
+    }
+  });
+
+  // --- World-Office own stack (right) ------------------------------------
+  var frame = document.getElementById('wo-frame');
+  var load  = document.getElementById('wo-load');
+  try {
+    var res = await fetch('/demo/files/' + name);
+    if (!res.ok) throw new Error('fetch ' + name + ': ' + res.status);
+    await res.arrayBuffer(); // probe fetch: the file exists and is fetchable for ?doc=
+    // Both WO editors boot on the SAME file OO edits: ?doc=<url>, same origin as this page.
+    // The editor switch (ribbon-leptos 207 controls vs word-dom 35) decides the frame.
+    frame.src = '/demo/' + currentEditor + '/?doc=' + encodeURIComponent('/demo/files/' + name);
+    frame.onload = function(){
+      frame.style.display = 'block';
+      load.style.display = 'none';
+    };
+  } catch (e) {
+    load.textContent = 'World-Office-Editor konnte nicht geladen werden (' + e.message + '). Im eigenen Tab öffnen: ' + name;
+  }
+}
+
+freshnessGate();
+</script>
+</body>
+</html>
