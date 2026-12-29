@@ -3085,3 +3085,152 @@ async fn wopi_check_file_info_wrong_lock_header_still_sees_read_only() {
     assert_eq!(info["ReadOnly"], serde_json::Value::Bool(true));
     assert_eq!(info["UserCanWrite"], serde_json::Value::Bool(false));
 }
+
+// ── X17-COMPRESS: precompressed serving floors ──────────────────────
+//
+// The build stages <name>.wasm.gz (gzip -9) beside each hashed bundle; the
+// server serves it AS STORED with Content-Encoding: gzip + Vary:
+// Accept-Encoding to a gzip-offering client, the byte-identical raw bundle to
+// everyone else, and NEVER an orphaned .gz whose raw bundle is gone.
+
+/// A real `gzip -9` blob of `b"X17-COMPRESS precompressed sibling payload
+/// 0123456789abcdef"` (roundtrip-verified with gunzip when pinned).
+const X17_GZ: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x08, 0x1c, 0xf8, 0x32, 0x6b, 0x02, 0x03, 0x78, 0x31, 0x37, 0x2d, 0x70,
+    0x61, 0x79, 0x6c, 0x6f, 0x61, 0x64, 0x2e, 0x62, 0x69, 0x6e, 0x00, 0x8b, 0x30, 0x34, 0xd7,
+    0x75, 0xf6, 0xf7, 0x0d, 0x08, 0x72, 0x0d, 0x0e, 0x56, 0x28, 0x28, 0x4a, 0x4d, 0xce, 0xcf,
+    0x05, 0x92, 0xc5, 0xc5, 0xa9, 0x29, 0x0a, 0xc5, 0x99, 0x49, 0x39, 0x99, 0x79, 0xe9, 0x0a,
+    0x05, 0x89, 0x95, 0x39, 0xf9, 0x89, 0x29, 0x0a, 0x06, 0x86, 0x46, 0xc6, 0x26, 0xa6, 0x66,
+    0xe6, 0x16, 0x96, 0x89, 0x49, 0xc9, 0x29, 0xa9, 0x69, 0x00, 0x59, 0x03, 0xca, 0xea, 0x3b,
+    0x00, 0x00, 0x00,
+];
+const X17_RAW: &[u8] = b"X17-COMPRESS precompressed sibling payload 0123456789abcdef";
+const X17_BUNDLE: &str = "ribbon-abc123_bg.wasm";
+
+fn x17_stage_ui_dir(dir: &std::path::Path) -> DocServerConfig {
+    let word = dir.join("word");
+    std::fs::create_dir_all(&word).unwrap();
+    std::fs::write(word.join(X17_BUNDLE), X17_RAW).unwrap();
+    std::fs::write(word.join(format!("{X17_BUNDLE}.gz")), X17_GZ).unwrap();
+    let mut config = test_config();
+    config.editor_ui_dir = dir.to_string_lossy().into_owned();
+    config
+}
+
+fn x17_get(uri: &str, accept_encoding: Option<&str>) -> axum::http::Request<axum::body::Body> {
+    let mut b = Request::builder().uri(uri);
+    if let Some(ae) = accept_encoding {
+        b = b.header("accept-encoding", ae);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn x17_gzip_offering_client_reads_the_precompressed_variant() {
+    let dir = std::env::temp_dir().join(format!("wo-x17-gz-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    // through the flat-dist fallback handler (the hashed wasm's real lane)
+    let resp = app
+        .clone()
+        .oneshot(x17_get("/word/ribbon-abc123_bg.wasm", Some("gzip, deflate, br, zstd")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-encoding"], "gzip");
+    assert_eq!(resp.headers()["vary"], "Accept-Encoding");
+    // the variant carries the RAW bundle's type and cache policy, coherent
+    assert_eq!(resp.headers()["content-type"], "application/wasm");
+    // the fallback lane's own cache policy (no-cache) rides the variant too —
+    // the .gz form inherits the raw form's headers, only encoding is added
+    assert_eq!(resp.headers()["cache-control"], "no-cache");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(&bytes[..], X17_GZ, "precompressed bytes must ship as stored");
+
+    // through the /editors/{type}/{*asset_path} handler too (its hashed-asset
+    // immutable policy)
+    let resp = app
+        .clone()
+        .oneshot(x17_get("/editors/word/ribbon-abc123_bg.wasm", Some("gzip")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-encoding"], "gzip");
+    assert_eq!(
+        resp.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(&bytes[..], X17_GZ);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn x17_non_offering_client_gets_byte_identical_raw() {
+    let dir = std::env::temp_dir().join(format!("wo-x17-raw-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    let resp = app
+        .clone()
+        .oneshot(x17_get("/word/ribbon-abc123_bg.wasm", None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().get("content-encoding").is_none(),
+        "a client that offers nothing must never receive a compressed body"
+    );
+    assert_eq!(resp.headers()["vary"], "Accept-Encoding");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(&bytes[..], X17_RAW);
+
+    // an explicit q=0 refuses the coding too
+    let resp = app
+        .oneshot(x17_get("/word/ribbon-abc123_bg.wasm", Some("gzip;q=0, deflate")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get("content-encoding").is_none());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(&bytes[..], X17_RAW);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn x17_stale_gz_is_never_served_for_a_renamed_bundle() {
+    let dir = std::env::temp_dir().join(format!("wo-x17-stale-{}", std::process::id()));
+    let app = create_app(x17_stage_ui_dir(&dir));
+
+    // the bundle is renamed away (a new build is a new hashed filename); the
+    // orphaned .gz stays behind — it must NOT be served
+    std::fs::remove_file(dir.join("word").join(X17_BUNDLE)).unwrap();
+    let resp = app
+        .oneshot(x17_get("/word/ribbon-abc123_bg.wasm", Some("gzip")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn x17_accept_encoding_negotiation_matches_the_rfc() {
+    let ae = |v: &str| {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            axum::http::header::ACCEPT_ENCODING,
+            axum::http::HeaderValue::from_str(v).unwrap(),
+        );
+        h
+    };
+    // what the real browsers send
+    assert!(crate::editor_serve::client_accepts_gzip(&ae("gzip, deflate, br, zstd")));
+    assert!(crate::editor_serve::client_accepts_gzip(&ae("gzip")));
+    assert!(crate::editor_serve::client_accepts_gzip(&ae("deflate, gzip;q=1.0, *;q=0.5")));
+    assert!(crate::editor_serve::client_accepts_gzip(&ae("*")));
+    // refusals
+    assert!(!crate::editor_serve::client_accepts_gzip(&ae("gzip;q=0")));
+    assert!(!crate::editor_serve::client_accepts_gzip(&ae("*;q=0")));
+    assert!(!crate::editor_serve::client_accepts_gzip(&ae("identity")));
+    assert!(!crate::editor_serve::client_accepts_gzip(&ae("")));
+    assert!(!crate::editor_serve::client_accepts_gzip(&axum::http::HeaderMap::new()));
+}

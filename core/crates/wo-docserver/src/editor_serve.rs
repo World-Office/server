@@ -110,6 +110,85 @@ pub(crate) async fn serve_dictionary(
     Ok((axum::http::StatusCode::OK, headers, data))
 }
 
+// ── Precompressed serving (X17-COMPRESS) ────────────────────────────
+
+/// Does the client offer gzip in `Accept-Encoding`? A bare `*` counts; an
+/// explicit `;q=0` on the coding refuses it; no header at all → no offer, so
+/// the caller serves the raw bytes unchanged.
+pub(crate) fn client_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let Some(v) = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    for part in v.split(',') {
+        let mut segs = part.split(';');
+        let coding = segs.next().unwrap_or("").trim();
+        if !(coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("*")) {
+            continue;
+        }
+        // an explicit q=0 on this coding refuses it; any other/absent q accepts
+        let offered = segs.all(|p| {
+            let p = p.trim();
+            p.rsplit_once('=')
+                .filter(|(k, _)| k.eq_ignore_ascii_case("q"))
+                .and_then(|(_, q)| q.trim().parse::<f32>().ok())
+                .map(|q| q > 0.0)
+                .unwrap_or(true)
+        });
+        if offered {
+            return true;
+        }
+    }
+    false
+}
+
+/// The precompressed sibling `<file>.gz` for a gzip-offering client, if the
+/// build staged one (scripts/build-*-wasm.sh emit it with gzip -9 beside each
+/// hashed bundle). `None` → the caller serves the raw bytes.
+async fn precompressed_variant(
+    file_path: &std::path::Path,
+    headers: &axum::http::HeaderMap,
+) -> Option<Vec<u8>> {
+    if !client_accepts_gzip(headers) {
+        return None;
+    }
+    let mut gz_path = file_path.as_os_str().to_os_string();
+    gz_path.push(".gz");
+    tokio::fs::read(std::path::Path::new(&gz_path)).await.ok()
+}
+
+/// Response headers for an asset variant. The compressed and the raw form
+/// carry the IDENTICAL content type and cache policy — the compressed form
+/// adds only `Content-Encoding: gzip` — and BOTH carry `Vary:
+/// Accept-Encoding` so shared caches key the two variants apart and never
+/// hand a compressed body to a client that did not offer gzip.
+fn variant_headers(
+    file_path: &std::path::Path,
+    cache_control: &str,
+    gz: bool,
+) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    if let Ok(v) = axum::http::HeaderValue::from_str(mime_for_filename(file_path)) {
+        headers.insert(axum::http::header::CONTENT_TYPE, v);
+    }
+    if let Ok(v) = axum::http::HeaderValue::from_str(cache_control) {
+        headers.insert(axum::http::header::CACHE_CONTROL, v);
+    }
+    if gz {
+        headers.insert(
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip"),
+        );
+    }
+    headers.insert(
+        axum::http::header::VARY,
+        axum::http::HeaderValue::from_static("Accept-Encoding"),
+    );
+    headers
+}
+
 // ── Editor bundle serving handlers ──────────────────────────────────
 
 /// GET /editors/{type}/
@@ -147,6 +226,7 @@ pub(crate) async fn serve_editor_index(
 /// build directory.  Used by the editor index.html to load its resources.
 pub(crate) async fn serve_editor_assets(
     Path((type_path, asset_path)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
     let dir_name = resolve_editor_dir(&type_path).ok_or(axum::http::StatusCode::NOT_FOUND)?;
@@ -160,11 +240,12 @@ pub(crate) async fn serve_editor_assets(
         .join(dir_name)
         .join(&asset_path);
 
+    // The raw file is the source of truth: it is read FIRST, so a raw that is
+    // gone is a 404 even when an orphaned .gz exists — a stale .gz is never
+    // served for a renamed bundle (hashed names: a new build is a new name).
     let data = tokio::fs::read(&file_path)
         .await
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
-
-    let content_type = mime_for_filename(&file_path);
 
     // Cache policy: hashed build assets (index-XXXX.js, vendor-XXXX.js, *.wasm)
     // are immutable — cache aggressively. Everything else (index.html) must
@@ -182,14 +263,21 @@ pub(crate) async fn serve_editor_assets(
         "no-cache, no-store, must-revalidate".to_string()
     };
 
-    let mut headers = axum::http::HeaderMap::new();
-    if let Ok(v) = axum::http::HeaderValue::from_str(content_type) {
-        headers.insert(axum::http::header::CONTENT_TYPE, v);
+    // X17-COMPRESS: the gzip-offering client reads the PRECOMPRESSED sibling
+    // (gzip -9 at build time — zero request-time compression CPU); everyone
+    // else gets the byte-identical raw bundle.
+    if let Some(gz) = precompressed_variant(&file_path, &headers).await {
+        return Ok((
+            axum::http::StatusCode::OK,
+            variant_headers(&file_path, &cache_header, true),
+            gz,
+        ));
     }
-    if let Ok(v) = axum::http::HeaderValue::from_str(&cache_header) {
-        headers.insert(axum::http::header::CACHE_CONTROL, v);
-    }
-    Ok((axum::http::StatusCode::OK, headers, data))
+    Ok((
+        axum::http::StatusCode::OK,
+        variant_headers(&file_path, &cache_header, false),
+        data,
+    ))
 }
 
 /// Fallback for flat editor-UI files (word/editor.js, word/wo-bridge.js,…)
@@ -198,6 +286,7 @@ pub(crate) async fn serve_editor_assets(
 /// for hours after a deploy (the prod "old editor.js" incident).
 pub(crate) async fn serve_ui_fallback(
     uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> Result<(axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>), axum::http::StatusCode> {
     let rel = uri.path().trim_start_matches('/');
@@ -205,17 +294,25 @@ pub(crate) async fn serve_ui_fallback(
         return Err(axum::http::StatusCode::NOT_FOUND);
     }
     let file_path = std::path::Path::new(&state.config.editor_ui_dir).join(rel);
+    // Raw first (see serve_editor_assets): an orphaned .gz can never be served
+    // for a raw bundle that is gone.
     let data = tokio::fs::read(&file_path)
         .await
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
 
-    let mut headers = axum::http::HeaderMap::new();
-    if let Ok(v) = axum::http::HeaderValue::from_str(mime_for_filename(&file_path)) {
-        headers.insert(axum::http::header::CONTENT_TYPE, v);
+    // X17-COMPRESS: precompressed variant for the gzip-offering client, same
+    // content type + no-cache policy as the raw form (the flat dist's hashed
+    // wasm rides this handler).
+    if let Some(gz) = precompressed_variant(&file_path, &headers).await {
+        return Ok((
+            axum::http::StatusCode::OK,
+            variant_headers(&file_path, "no-cache", true),
+            gz,
+        ));
     }
-    headers.insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-cache"),
-    );
-    Ok((axum::http::StatusCode::OK, headers, data))
+    Ok((
+        axum::http::StatusCode::OK,
+        variant_headers(&file_path, "no-cache", false),
+        data,
+    ))
 }
