@@ -1552,3 +1552,49 @@ same artifact numbers; no claim in the README exceeds an artifact.
   the rig reads them (or the live container, clearly labelled).
 - **No marketing page.** A demo that hides the 4 gaps and the 57/94 keep-rate
   is the v1.0.0 release notes again — and that already had to be withdrawn.
+
+---
+
+# The zip migration — the durable fix for the whole zip family (X36)
+
+Added 2026-12-29 when closing the gaps: X23 (server) and X28 (harness) both
+**allowed** the zip@2.x extract-family advisories with tested premises instead
+of fixing them, because `zip` is unpinnable from the harness (it is transitive
+from the server's vendored crates, FINDING F1). The waivers are *tested
+controls* — but a tested waiver is still a waiver, and the advisory that forced
+the dependabot dismissals (GHSA-m665-v7pm-7grj / CVE-2026-115905, CVSS 9.4
+"Zip Cloaking": CDFH/LFH parser differential → security-gateway evasion →
+arbitrary file overwrite → RCE, fixed in 9.0.5) makes the durable fix worth its
+cost. All three dependabot alerts were dismissed with reason `fix_started` —
+this campaign is the "started".
+
+## X36 wo-zip-nine — migrate the server to zip 9 (server)
+
+MEASURED 2026-12-29: the server pins `zip = "2"` (Cargo.toml:99, resolves
+2.4.2). The migration surface is bounded and counted:
+
+- **25 call sites** across 8 files: `wo-docserver` (docx_util, plugins, render,
+  wopi_tests), `wo-docx-renderer` (pipeline, roundtrip), `wo-epub` (parser,
+  roundtrip)
+- **27 uses** of the `SimpleFileOptions`/`FileOptions` API (the main 2→9
+  breaking change: `FileOptions` → `SimpleFileOptions`, method renames)
+- the harness inherits the fix through its vendored crates — **both repos'
+  advisories clear with one migration**, and X28's FINDING F1 expires by its
+  own terms
+
+THE WORK: bump `zip = "9"` in the server workspace (and `wo-epub`'s own pin),
+work through the 25 call sites (the API diff is mostly mechanical renames),
+then: `cargo build --workspace` green; all workspace lib tests green;
+`cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets --
+-D warnings` = 0 errors; CI green; the six-editor parity TOTAL gaps stay ≤ 4;
+the harness `cargo audit` clean **without the zip waivers** (X28's allow
+entries are removed — that is the point), and the dependabot alerts stay closed
+automatically.
+
+Floor: `cargo audit` clean on BOTH repos **with the zip-family allow entries
+REMOVED from `.cargo/audit.toml`** (an allow that outlives its advisory is
+dead weight); all 25 call sites migrated (grep `SimpleFileOptions` count
+matches the new API); every floor above green; X29's premise probe for the zip
+premises is REMOVED (its premise no longer exists — the probes for any
+remaining allows stay). A call site whose 2→9 semantics genuinely changed is a
+FINDING with the behavioral diff — not a silent workaround.
