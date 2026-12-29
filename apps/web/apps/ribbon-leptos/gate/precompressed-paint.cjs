@@ -64,33 +64,35 @@ const clientAcceptsGzip = (ae) => {
 };
 
 // what the lane actually served per path — the boot assertion reads this
+// (via='browser' = the request carried sec-fetch-*, i.e. the real page)
 const served = [];
 let servePort = 0;
 const serve = http.createServer((req, res) => {
+  const viaBrowser = !!req.headers['sec-fetch-dest'];
   let p = decodeURIComponent((req.url || '/').split('?')[0]);
   if (p === '/') p = '/index.html';
   const file = path.join(DIST, path.normalize(p).replace(/^([/\\])+/, ''));
   const gzWanted = clientAcceptsGzip(req.headers['accept-encoding']);
   fs.readFile(file, (err, raw) => {
     if (err) {
-      served.push({ path: p, status: 404, gz: false, wire: 0 });
+      served.push({ path: p, status: 404, gz: false, wire: 0, viaBrowser });
       res.writeHead(404); res.end('not found'); return;
     }
     const base = { 'Vary': 'Accept-Encoding', 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
     if (gzWanted) {
       fs.readFile(file + '.gz', (err2, gz) => {
         if (!err2) {
-          served.push({ path: p, status: 200, gz: true, wire: gz.length });
+          served.push({ path: p, status: 200, gz: true, wire: gz.length, viaBrowser });
           res.writeHead(200, { ...base, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
           res.end(gz);
         } else {
-          served.push({ path: p, status: 200, gz: false, wire: raw.length });
+          served.push({ path: p, status: 200, gz: false, wire: raw.length, viaBrowser });
           res.writeHead(200, { ...base, 'Content-Length': raw.length });
           res.end(raw);
         }
       });
     } else {
-      served.push({ path: p, status: 200, gz: false, wire: raw.length });
+      served.push({ path: p, status: 200, gz: false, wire: raw.length, viaBrowser });
       res.writeHead(200, { ...base, 'Content-Length': raw.length });
       res.end(raw);
     }
@@ -199,7 +201,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const median = runs.length === 3 ? runs[1] : Infinity;
     check(`median ms-to-ready over 3 runs <= ${PAINT_FLOOR_MS}`, median <= PAINT_FLOOR_MS,
       `runs=${runs.join(' / ')} median=${median === Infinity ? 'n/a' : median} ms (measured: raw 648, precompressed 246)`);
-    const wasmServedGz = served.filter((s) => s.path.endsWith('_bg.wasm') && s.status === 200);
+    const wasmServedGz = served.filter((s) => s.viaBrowser && s.path.endsWith('_bg.wasm') && s.status === 200);
     check('the boots fetched the wasm COMPRESSED through the serving lane (real browser request)',
       wasmServedGz.length >= 3 && wasmServedGz.every((s) => s.gz),
       wasmServedGz.map((s) => `${s.gz ? 'gzip' : 'RAW'}:${s.wire}B`).join(' ') || 'no wasm request recorded');
