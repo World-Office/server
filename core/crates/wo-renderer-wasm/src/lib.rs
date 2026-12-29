@@ -4206,7 +4206,12 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
     // one. Each gained part needs its [Content_Types] Override patched in (the original's
     // is kept verbatim otherwise).
     let original_names: Vec<String> = (0..original_zip.len())
-        .filter_map(|i| original_zip.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| {
+            original_zip
+                .by_index(i)
+                .ok()
+                .and_then(|e| e.name().ok().map(|n| n.into_owned()))
+        })
         .collect();
     let gained_numbering = !original_names.iter().any(|n| n == "word/numbering.xml")
         && edited_zip.by_name("word/numbering.xml").is_ok();
@@ -4223,7 +4228,9 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
             Ok(f) => f,
             Err(_) => continue,
         };
-        let name = f.name().to_string();
+        let Some(name) = f.name().ok().map(|n| n.into_owned()) else {
+            continue;
+        };
         if !(is_word_chart_part(&name) || is_model_owned_part(&name)) {
             continue;
         }
@@ -4247,7 +4254,14 @@ fn merge_document_xml(original: &[u8], edited: &[u8]) -> Result<Vec<u8>, String>
 
     for i in 0..original_zip.len() {
         let mut entry = original_zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        // zip 9 made entry names fallible: a raw name that is neither UTF-8
+        // nor CP437-decodable fails the rebuild here instead of proceeding
+        // under a lossily-decoded name (zip 2 behavior) — the stricter
+        // decode is part of the advisory fix this migration lands.
+        let name = entry
+            .name()
+            .map_err(|e| format!("zip entry name: {e}"))?
+            .into_owned();
         if name == "word/document.xml" {
             out.start_file(&name, opts).map_err(|e| e.to_string())?;
             out.write_all(&new_doc_xml).map_err(|e| e.to_string())?;
