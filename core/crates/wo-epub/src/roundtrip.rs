@@ -126,6 +126,7 @@ mod tests {
         assert!(archive.by_name("mimetype").is_ok());
         assert!(archive
             .file_names()
+            .flatten()
             .any(|n| n == "META-INF/container.xml" || n == "OEBPS/content.opf"));
     }
 }
