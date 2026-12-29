@@ -192,9 +192,10 @@ macro_rules! editor_routes {
                 )
                 .route(
                     concat!("/", $app, "/assets/{*asset_path}"),
-                    get(|Path(asset_path): Path<String>, State(state): State<AppState>| async move {
+                    get(|Path(asset_path): Path<String>, headers: axum::http::HeaderMap, State(state): State<AppState>| async move {
                         serve_editor_assets(
                             Path(($app.to_string(), format!("assets/{asset_path}"))),
+                            headers,
                             axum::extract::State(state),
                         )
                         .await

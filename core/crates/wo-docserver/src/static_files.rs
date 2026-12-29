@@ -53,6 +53,11 @@ pub async fn landing_page_handler() -> Html<&'static str> {
 /// Returns a tower service that serves files from `editor_ui_dir`.
 /// If the directory does not exist or is empty, the caller should
 /// fall back to [`landing_page_handler`].
+///
+/// Precompressed siblings (`<file>.gz`, staged by scripts/build-*-wasm.sh,
+/// X17-COMPRESS) are served as-is with `Content-Encoding: gzip` when the
+/// client offers gzip — the precompressed bytes ship as stored, there is no
+/// request-time compression anywhere in this server.
 pub fn editor_ui_service(editor_ui_dir: &str) -> Option<ServeDir> {
     let dir = Path::new(editor_ui_dir);
     if !dir.exists() || !dir.is_dir() {
@@ -65,5 +70,5 @@ pub fn editor_ui_service(editor_ui_dir: &str) -> Option<ServeDir> {
     if !has_files {
         return None;
     }
-    Some(ServeDir::new(dir))
+    Some(ServeDir::new(dir).precompressed_gzip())
 }
