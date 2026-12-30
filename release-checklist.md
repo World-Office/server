@@ -187,6 +187,18 @@ the release owner. Any red item stops the release — no partial cuts.
   workflow (written 2026-12-06) references infrastructure that was never
   created. Fix options: create the repo + pages branch, or retire the
   metadata workflow until desktop packaging exists.
+  RESOLVED 2026-12-30 (create option taken; retirement stays noted here as
+  the alternative): the org-owned public repo `World-Office/desktop-releases`
+  was created (description "Release metadata pages for World-Office desktop
+  packaging") with an orphan `pages` branch seeded by a placeholder
+  `index.html` (honest one-liner: this branch is written by the
+  release-metadata workflow; no desktop packaging exists yet). The workflow
+  has NO workflow_dispatch (only the `v*` tag-push trigger), so the supported
+  trigger path was `gh run rerun` on the latest failed run — run 52638813725
+  re-ran GREEN on 2026-12-30: "Checkout desktop-releases repo",
+  "Generate releases.json" and "Commit and push" all succeeded, and
+  `releases.json` (latest_version 1.0.0 + download/notes URLs) landed on
+  `pages`. Pending nothing — this one IS verifiable now.
 - FINDING Release-Create: the `Create GitHub Release` step fails with
   "Parameter token or opts.auth is required" — `GH_RELEASE_TOKEN` (repo
   secret, dated 2026-12-06) resolves EMPTY at runtime (proven by a length
