@@ -861,6 +861,54 @@ pub fn apply_to_sheet(sheet: &mut Sheet, op: &SheetOp) -> SheetOpResult<()> {
             sheet.validations.retain(|r| !r.range.overlaps(range));
             Ok(())
         }
+        SheetOp::SetTable { table } => {
+            if table.range.start_row > table.range.end_row
+                || table.range.start_col > table.range.end_col
+            {
+                return Err(SheetOpError::InvalidRange {
+                    start_row: table.range.start_row,
+                    start_col: table.range.start_col,
+                    end_row: table.range.end_row,
+                    end_col: table.range.end_col,
+                });
+            }
+            // Same id or same range = a re-author, not a duplicate (the
+            // validation rules' rule); a name collision is refused, never renamed.
+            if sheet
+                .tables
+                .iter()
+                .any(|t| t.id != table.id && t.name == table.name)
+            {
+                return Err(SheetOpError::InvalidSort {
+                    reason: format!("a table named {} already exists", table.name),
+                });
+            }
+            let replaced = sheet
+                .tables
+                .iter()
+                .find(|t| t.id == table.id || t.range == table.range)
+                .cloned();
+            sheet
+                .tables
+                .retain(|t| t.id != table.id && t.range != table.range);
+            sheet.tables.push(table.clone());
+            // Un-paint what the replaced table imposed, then paint the new look.
+            if let Some(old) = replaced {
+                crate::table::clear_table_style(sheet, &old);
+            }
+            crate::table::apply_table_style(sheet, table);
+            Ok(())
+        }
+        SheetOp::RemoveTable { id } => {
+            let Some(pos) = sheet.tables.iter().position(|t| &t.id == id) else {
+                return Err(SheetOpError::InvalidSort {
+                    reason: format!("no table with id {id} on this sheet"),
+                });
+            };
+            let table = sheet.tables.remove(pos);
+            crate::table::clear_table_style(sheet, &table);
+            Ok(())
+        }
     }
 }
 
@@ -939,6 +987,11 @@ fn op_touched_region(op: &SheetOp) -> Option<OpTouchedRegion> {
         SheetOp::ClearAutoFilter => None,
         SheetOp::SetValidation { .. } => None,
         SheetOp::ClearValidations { .. } => None,
+        SheetOp::SetTable { table, .. } => Some(OpTouchedRegion::Range(table.range.clone())),
+        // RemoveTable un-paints styles; its extent lives in the sheet's table
+        // list (not in the op), so like the validation verbs it takes no
+        // protection check here — the sheet is reachable only at apply time.
+        SheetOp::RemoveTable { .. } => None,
         SheetOp::ApplyPivot { source, config, at } => Some(OpTouchedRegion::Pivot {
             source: source.clone(),
             config: config.clone(),
@@ -1517,6 +1570,22 @@ pub fn invert_sheetop(op: &SheetOp, _sheet: &Sheet) -> SheetOp {
                     super::validation::ValidationOperator::Between,
                     "0",
                     Some("0"),
+                ),
+            }
+        }
+        SheetOp::SetTable { table } => SheetOp::RemoveTable {
+            id: table.id.clone(),
+        },
+        SheetOp::RemoveTable { id } => {
+            // The removed table isn't recorded in the op; the placeholder covers
+            // nothing the app relies on (byte-snapshot undo in the app restores
+            // the real table and its painted styling).
+            SheetOp::SetTable {
+                table: crate::table::WorksheetTable::new(
+                    id.clone(),
+                    id.clone(),
+                    Range2d::new(0, 0, 0, 0),
+                    false,
                 ),
             }
         }
@@ -3124,5 +3193,181 @@ mod tests {
         };
         let err = apply_to_workbook(&mut wb, &op).unwrap_err();
         assert!(err.to_string().contains("no data rows"), "{err}");
+    }
+
+    // ── worksheet tables (SetTable / RemoveTable — the object layer + its paint) ──
+
+    fn table_test_sheet() -> Sheet {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set_cell(0, 0, Cell::with_text("Item"));
+        sheet.set_cell(0, 1, Cell::with_text("Qty"));
+        sheet.set_cell(1, 0, Cell::with_text("Pads"));
+        sheet.set_cell(1, 1, Cell::with_num(4.0));
+        sheet.set_cell(2, 0, Cell::with_text("Keys"));
+        sheet.set_cell(2, 1, Cell::with_num(2.0));
+        sheet
+    }
+
+    fn table_test_op() -> SheetOp {
+        SheetOp::SetTable {
+            table: crate::table::WorksheetTable::new(
+                "table1",
+                "Table1",
+                Range2d::new(0, 0, 2, 1),
+                true,
+            ),
+        }
+    }
+
+    #[test]
+    fn test_set_table_records_the_object_and_paints_the_range() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(table_test_sheet());
+        apply_to_workbook(&mut wb, &table_test_op()).unwrap();
+
+        // the object is in the model
+        assert_eq!(wb.sheets[0].tables.len(), 1);
+        let t = &wb.sheets[0].tables[0];
+        assert_eq!(t.id, "table1");
+        assert_eq!(t.name, "Table1");
+        assert_eq!(t.range, Range2d::new(0, 0, 2, 1));
+        assert!(t.header);
+
+        // the look is in the CELLS (what every export format carries)
+        let header = &wb.sheets[0].get_cell(0, 0).unwrap().style;
+        assert_eq!(header.bold, Some(true));
+        assert_eq!(header.background_color.as_deref(), Some(crate::table::HEADER_FILL));
+        // body banding: row 2 banded, row 1 plain
+        assert_eq!(
+            wb.sheets[0].get_cell(2, 1).unwrap().style.background_color.as_deref(),
+            Some(crate::table::BAND_FILL)
+        );
+        assert_eq!(wb.sheets[0].get_cell(1, 0).unwrap().style.background_color, None);
+        // the data is untouched by the styling pass
+        assert_eq!(wb.sheets[0].get_cell(1, 1).unwrap().value, CellValue::Num(4.0));
+    }
+
+    #[test]
+    fn test_set_table_inverts_to_remove_table_and_round_trips_the_state() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(table_test_sheet());
+        let op = table_test_op();
+        apply_to_workbook(&mut wb, &op).unwrap();
+        let styled = wb.clone();
+
+        let inverted = invert_sheetop(&op, &wb.sheets[0]);
+        assert_eq!(inverted, SheetOp::RemoveTable { id: "table1".to_string() });
+        apply_to_workbook(&mut wb, &inverted).unwrap();
+        assert!(
+            wb.sheets[0].tables.is_empty(),
+            "the object is gone after the inverse"
+        );
+        assert_eq!(
+            wb.sheets[0].get_cell(0, 0).unwrap().style.background_color,
+            None,
+            "the painted header fill is un-painted too"
+        );
+        assert_eq!(wb.sheets[0].get_cell(0, 0).unwrap().style.bold, None);
+        // the DATA is untouched by the whole insert → invert cycle
+        assert_eq!(wb.sheets[0].get_cell(1, 1).unwrap().value, CellValue::Num(4.0));
+
+        // re-applying the original op restores exactly the styled state (the
+        // sheets, cell for cell and style for style — only the revision differs,
+        // three engine writes = three revision ticks, the engine's own contract)
+        apply_to_workbook(&mut wb, &op).unwrap();
+        assert_eq!(wb.sheets, styled.sheets, "insert → invert → insert is the identity");
+        assert_eq!(wb.revision, 3);
+    }
+
+    #[test]
+    fn test_set_table_reauthores_the_same_range_and_refuses_name_clashes() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(table_test_sheet());
+        apply_to_workbook(&mut wb, &table_test_op()).unwrap();
+
+        // same range, different id/name/header-less: a re-author, not a duplicate
+        let reauthored = SheetOp::SetTable {
+            table: crate::table::WorksheetTable::new(
+                "table9",
+                "Table9",
+                Range2d::new(0, 0, 2, 1),
+                false,
+            ),
+        };
+        apply_to_workbook(&mut wb, &reauthored).unwrap();
+        assert_eq!(wb.sheets[0].tables.len(), 1, "re-author replaces");
+        assert_eq!(wb.sheets[0].tables[0].name, "Table9");
+        assert_eq!(
+            wb.sheets[0].get_cell(0, 0).unwrap().style.background_color,
+            None,
+            "the replaced table's header paint is gone with it"
+        );
+
+        // a name that already belongs to ANOTHER range is refused
+        let clash = SheetOp::SetTable {
+            table: crate::table::WorksheetTable::new(
+                "table10",
+                "Table9",
+                Range2d::new(5, 5, 6, 6),
+                true,
+            ),
+        };
+        let err = apply_to_workbook(&mut wb, &clash).unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+    }
+
+    #[test]
+    fn test_set_table_refuses_an_inverted_range() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(table_test_sheet());
+        let op = SheetOp::SetTable {
+            table: crate::table::WorksheetTable::new(
+                "t",
+                "T",
+                Range2d::new(3, 0, 1, 1),
+                true,
+            ),
+        };
+        let err = apply_to_workbook(&mut wb, &op).unwrap_err();
+        assert!(err.to_string().contains("invalid range"), "{err}");
+        assert!(wb.sheets[0].tables.is_empty(), "nothing was recorded");
+    }
+
+    #[test]
+    fn test_table_survives_the_workbook_serialize_load_round_trip() {
+        // The workbook's own format is its serde form (the model derives
+        // Serialize/Deserialize — the cell map's tuple keys are JSON-map-hostile,
+        // so the round-trip sheet holds the table object, not a cell grid; the
+        // painted CellStyle round-trip is its own model test).
+        let mut wb = Workbook::new();
+        wb.add_sheet(Sheet::new("Sheet1"));
+        apply_to_workbook(&mut wb, &table_test_op()).unwrap();
+
+        let json = serde_json::to_string(&wb).unwrap();
+        assert!(json.contains("table1"), "the table is IN the bytes");
+        let back: Workbook = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, wb, "the table object round-trips byte-stable");
+        let t = &back.sheets[0].tables[0];
+        assert_eq!(t.id, "table1");
+        assert_eq!(t.name, "Table1");
+        assert_eq!(t.range, Range2d::new(0, 0, 2, 1));
+        assert!(t.header);
+
+        // a tableless sheet keeps its bytes (the skip_serializing_if contract)
+        let plain = Workbook::new();
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("tables"), "no tables → no table bytes");
+        let plain_back: Workbook = serde_json::from_str(&plain_json).unwrap();
+        assert!(plain_back.sheets.iter().all(|s| s.tables.is_empty()));
+        assert_eq!(plain_json, serde_json::to_string(&plain_back).unwrap());
+    }
+
+    #[test]
+    fn test_remove_table_refuses_an_unknown_id() {
+        let mut wb = Workbook::new();
+        wb.add_sheet(table_test_sheet());
+        let op = SheetOp::RemoveTable { id: "nope".into() };
+        let err = apply_to_workbook(&mut wb, &op).unwrap_err();
+        assert!(err.to_string().contains("no table with id nope"), "{err}");
     }
 }

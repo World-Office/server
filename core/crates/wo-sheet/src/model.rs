@@ -598,6 +598,14 @@ pub struct Sheet {
     /// serializes to nothing at all, so documents that predate rules keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validations: Vec<crate::validation::DataValidation>,
+    /// Worksheet tables (Insert ▸ Table): named ranges with a header row and
+    /// banded body styling. Empty = none, and serializes to nothing at all, so
+    /// documents that predate tables keep their bytes. The object round-trips
+    /// through the workbook's own serde; its LOOK is painted into the covered
+    /// cells' [`CellStyle`] (see [`crate::table`]), which is what every export
+    /// format carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<crate::table::WorksheetTable>,
 }
 
 impl Default for Sheet {
@@ -615,6 +623,7 @@ impl Default for Sheet {
             print: None,
             autofilter: None,
             validations: Vec::new(),
+            tables: Vec::new(),
         }
     }
 }
@@ -636,6 +645,7 @@ impl Sheet {
             print: None,
             autofilter: None,
             validations: Vec::new(),
+            tables: Vec::new(),
         }
     }
 
@@ -1020,6 +1030,12 @@ pub enum SheetOp {
     },
     /// Remove every validation rule that overlaps a range (Data → Validation clear).
     ClearValidations { range: Range2d },
+    /// Create/replace a worksheet table (Insert ▸ Table): records the named-range
+    /// object AND paints its header/band styling into the covered cells. A table
+    /// with the same id — or over the same range — replaces the old one.
+    SetTable { table: crate::table::WorksheetTable },
+    /// Remove a worksheet table by id (and un-paint the styling it imposed).
+    RemoveTable { id: String },
 }
 
 /// The main workbook structure.
@@ -2739,6 +2755,7 @@ mod tests {
             protection: SheetProtection::enabled(),
             print: None,
             validations: Vec::new(),
+            tables: Vec::new(),
         };
         workbook.add_sheet(sheet_with_protection);
         workbook.edit_ranges = vec![EditRange::new("Range", Range2d::new(0, 0, 5, 5))];
