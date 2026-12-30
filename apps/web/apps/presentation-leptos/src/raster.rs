@@ -406,7 +406,23 @@ pub fn page_rgba(pres: &PptxPresentation, slide: usize, w: u32, h: u32) -> Resul
                     .unwrap_or((255, 255, 255));
                 draw_box(buf.as_mut_slice(), w, h, &r, fill, ink);
             }
-            SlideShape::Picture(_) => draw_picture(buf.as_mut_slice(), w, h, &r),
+            SlideShape::Picture(p) => match crate::icons::from_picture_name(&p.name) {
+                // A built-in icon paints its own geometry — the catalog's normalized
+                // paths over the shape's pixel box (the picture bytes themselves stay
+                // undecoded, like every picture: the bundle ships no image decoder).
+                Some(icon) => crate::icons::paint_rgba(
+                    buf.as_mut_slice(),
+                    w,
+                    h,
+                    icon,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    crate::icons::INK,
+                ),
+                None => draw_picture(buf.as_mut_slice(), w, h, &r),
+            },
             SlideShape::Table(t) => {
                 draw_table(buf.as_mut_slice(), w, h, &r, &t.columns, &t.rows, ink)
             }

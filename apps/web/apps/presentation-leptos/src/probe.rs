@@ -127,6 +127,27 @@ fn shape_json(shape: &SlideShape) -> Value {
                 json!(tb.text_body.paragraphs.iter().map(para_props).collect::<Vec<_>>()),
             );
         }
+        SlideShape::Picture(p) => {
+            obj.insert("name".into(), json!(p.name));
+            // A built-in icon names itself + its geometry provenance (the catalog's
+            // preset, its command count, and whether it really carries a PNG).
+            if let Some(icon) = crate::icons::from_picture_name(&p.name) {
+                obj.insert("icon".into(), json!(icon.name));
+                obj.insert("prst".into(), icon.prst.map(|p| json!(p)).unwrap_or(Value::Null));
+                obj.insert("icon_commands".into(), json!(crate::icons::command_count(icon)));
+                let png_magic = p.image_data.starts_with(&[0x89, b'P', b'N', b'G']);
+                obj.insert("png".into(), json!(png_magic));
+                let dims = if p.image_data.len() >= 24 {
+                    (
+                        u32::from_be_bytes(p.image_data[16..20].try_into().unwrap_or([0; 4])),
+                        u32::from_be_bytes(p.image_data[20..24].try_into().unwrap_or([0; 4])),
+                    )
+                } else {
+                    (0, 0)
+                };
+                obj.insert("png_px".into(), json!([dims.0, dims.1]));
+            }
+        }
         SlideShape::Placeholder(ph) => {
             obj.insert("placeholder_type".into(), json!(ph.placeholder_type));
             if let Some(b) = ph.text_body.as_ref() {
@@ -142,7 +163,7 @@ fn shape_json(shape: &SlideShape) -> Value {
                 );
             }
         }
-        SlideShape::Picture(_) | SlideShape::Table(_) | SlideShape::SmartArt(_) => {}
+        SlideShape::Table(_) | SlideShape::SmartArt(_) => {}
         SlideShape::Connector(c) => {
             obj.insert("connector_type".into(), json!(c.connector_type.to_string()));
             obj.insert("line_width_emu".into(), json!(c.line_width));
@@ -408,6 +429,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "painter" => {
             serde_json::to_string(&painter_json(ctx)).unwrap_or_else(|e| err(&e.to_string()))
         }
+        "icons" => serde_json::to_string(&icons_json()).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
 }
@@ -436,6 +458,20 @@ fn painter_json(ctx: &AppCtx) -> Value {
             })),
         }),
     }
+}
+
+/// `woProbe("icons")` — the built-in icon catalog: its size (the `>= 12` floor), the
+/// palette names in order (the default is the first), and each icon's DrawingML preset
+/// provenance. Code-native data — the probe reads the catalog the insert op serves.
+fn icons_json() -> Value {
+    json!({
+        "count": crate::icons::count(),
+        "default": crate::icons::default_icon().name,
+        "names": crate::icons::catalog().iter().map(|i| i.name).collect::<Vec<_>>(),
+        "presets": crate::icons::catalog().iter()
+            .map(|i| (i.name.to_string(), i.prst.map(|p| json!(p)).unwrap_or(Value::Null)))
+            .collect::<serde_json::Map<String, Value>>(),
+    })
 }
 
 /// `woProbe("shape:7")` — one shape's full record (with the slide it sits on), or
@@ -552,7 +588,8 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 "shape" => "insertShape",
                 "connector" => "insertConnectorStraight",
                 "chart" => "insertChart",
-                other => return format!("setup — unknown insert kind {other:?} (textbox/shape/connector/chart)"),
+                "icon" => "insertIcon",
+                other => return format!("setup — unknown insert kind {other:?} (textbox/shape/connector/chart/icon)"),
             };
             run_setup_command(cmd, ctx)
         }
@@ -830,5 +867,41 @@ mod tests {
 
         exec_ok("copy", &ctx);
         assert_eq!(read("render", &ctx)["clipboard"], 1, "the copy lands on the shape clipboard");
+    }
+
+    #[test]
+    fn the_icons_probe_exposes_the_catalog_and_the_icon_shape() {
+        let ctx = ctx();
+        let cat = read("icons", &ctx);
+        assert!(
+            cat["count"].as_u64().expect("count") >= 12,
+            "the built-in catalog exposes >= 12 named icons ({})",
+            cat["count"]
+        );
+        assert_eq!(cat["default"], "star", "no icon chosen means the first one");
+        assert_eq!(cat["names"][0], "star", "the palette order starts at star");
+
+        exec_ok("insertIcon", &ctx);
+        let sh = read("slide", &ctx)["shapes_detail"][0].clone();
+        assert_eq!(sh["kind"], "picture", "an icon rides the picture carrier");
+        assert_eq!(sh["name"], "Icon: star", "the marker name rides the shape");
+        assert_eq!(sh["icon"], "star", "the shape names its icon");
+        assert_eq!(sh["prst"], "star5", "the shape carries the icon's preset provenance");
+        assert!(
+            sh["icon_commands"].as_u64().expect("commands") >= 20,
+            "the shape evidences the icon's real geometry ({})",
+            sh["icon_commands"]
+        );
+        assert_eq!(sh["png"], true, "the icon geometry rides a real PNG");
+        assert_eq!(
+            sh["png_px"],
+            json!([crate::icons::PNG_PX, crate::icons::PNG_PX]),
+            "the PNG dims ride the IHDR readback"
+        );
+        // An ordinary picture stays plain (no icon fields).
+        exec_ok("insertPicture", &ctx);
+        let pic = read("slide", &ctx)["shapes_detail"][1].clone();
+        assert_eq!(pic["name"], "Picture");
+        assert!(pic.get("icon").is_none(), "ordinary pictures carry no icon marker");
     }
 }

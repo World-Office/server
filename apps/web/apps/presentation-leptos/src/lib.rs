@@ -11,6 +11,7 @@
 //!   meanings ([`ops`]), and the wasm wiring below (boot, file verbs, click-to-select,
 //!   the slide list, the slide-text editor).
 
+mod icons;
 mod ops;
 mod probe;
 mod raster;
