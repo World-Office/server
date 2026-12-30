@@ -856,9 +856,11 @@ pub const SHAPES_OWNED: &[&str] = &[
     "copy",
     "paste",
     "formatPainter",
-    // the external-service planes: owned so the bar's dispatches are covered — and every
-    // one answers the HONEST refusal naming the boundary, never a fake success.
+    // The icon catalog: insertIcon serves the BUILT-IN geometric catalog (src/icons.rs —
+    // code-native path data, no external service, no asset pack).
     "insertIcon",
+    // the remaining external-service planes: owned so the bar's dispatches are covered —
+    // and every one answers the HONEST refusal naming the boundary, never a fake success.
     "insert3dModel",
     "insertOnlinePicture",
     "insertPhotoAlbum",
@@ -899,7 +901,26 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "copy" => Some(clipboard_copy(ctx)),
         "paste" => Some(clipboard_paste(ctx)),
         "formatPainter" => Some(format_painter(ctx)),
-        "insertIcon" => Some(Err("insertIcon — the icon library is an external service plane (a stocked icon catalog); this editor has no local catalog to serve it from".into())),
+        "insertIcon" => match cmd.get("icon").map(|v| v.trim().to_lowercase().replace('_', "-")) {
+            // An explicit unknown name refuses honestly, naming the catalog it has.
+            Some(want) if crate::icons::find(&want).is_none() => Some(Err(format!(
+                "insertIcon — no icon named \"{want}\" in the built-in catalog ({} icons: {})",
+                crate::icons::count(),
+                crate::icons::catalog()
+                    .iter()
+                    .map(|i| i.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            // No icon chosen means the FIRST catalog icon — the honest, documented default.
+            want => Some(ctx.mutate(|d| {
+                insert_shape(
+                    d,
+                    ctx,
+                    ShapeInsert::Icon(want.and_then(|w| crate::icons::position(&w)).unwrap_or(0)),
+                )
+            })),
+        },
         "insert3dModel" => Some(Err("insert3dModel — 3D models are an external service plane (a stocked model catalog + a 3D raster path); neither is wired in this editor".into())),
         "insertOnlinePicture" => Some(Err("insertOnlinePicture — online pictures are an external service plane (a stock-image search over the network); no service is wired in this editor".into())),
         "insertPhotoAlbum" => Some(Err("insertPhotoAlbum — a photo album composes pictures from the local disk or a stock service; neither plane is wired in this editor".into())),
@@ -919,7 +940,8 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
 
 /// What the insert buttons build — the presentation ribbon spec's insert groups
 /// (insert-text-box / insert-shapes / the connectors / insert-chart / insert-table /
-/// insert-picture / the text family) plus the honest-refusal planes above.
+/// insert-picture / the text family), the built-in icon catalog, plus the honest-refusal
+/// planes above.
 enum ShapeInsert {
     TextBox,
     Rect,
@@ -933,6 +955,9 @@ enum ShapeInsert {
     DateTime,
     SlideNumber,
     Symbol,
+    /// A built-in icon (the [`crate::icons`] catalog position — an icon inserts as the
+    /// model's picture shape carrying the icon's rasterized geometry + marker name).
+    Icon(usize),
 }
 
 fn insert_shape(
@@ -1110,8 +1135,35 @@ fn insert_shape(
                 effect: None,
             })
         }
+        ShapeInsert::Icon(ix) => {
+            // A built-in icon as the model's real picture shape (the carrier inserted
+            // icons use in PowerPoint itself): named `Icon: <name>` — the marker the
+            // canvas raster and the probe read back — and carrying the icon's geometry
+            // rasterized to a PNG by the catalog's own painter (code-native, no asset).
+            let what_icon = &crate::icons::catalog()[ix];
+            let (cx, cy) =
+                insert_footprint(doc, slide, crate::icons::ICON_W_IN, crate::icons::ICON_H_IN);
+            SlideShape::Picture(PictureShape {
+                id: id.clone(),
+                bounds: in_box(
+                    cx - crate::icons::ICON_W_IN / 2.0,
+                    cy - crate::icons::ICON_H_IN / 2.0,
+                    crate::icons::ICON_W_IN,
+                    crate::icons::ICON_H_IN,
+                ),
+                name: crate::icons::picture_name(what_icon),
+                image_extension: "png".into(),
+                image_data: crate::icons::icon_png(what_icon, crate::icons::PNG_PX),
+                effect: None,
+            })
+        }
     };
-    let what = describe_shape(&shape);
+    // The status noun: an icon names itself ("star icon"), the other shapes use the
+    // variant's name (a picture carrier, a text box, …).
+    let what: String = match &kind {
+        ShapeInsert::Icon(ix) => format!("{} icon", crate::icons::catalog()[*ix].name),
+        _ => describe_shape(&shape).to_string(),
+    };
     let (x_in, y_in) = {
         let b = shape.bounds();
         (b.x as f64 / raster::EMU_IN, b.y as f64 / raster::EMU_IN)
@@ -3963,6 +4015,75 @@ mod tests {
             solid(fill_of(&doc.slides[0].shapes[1])).is_none(),
             "the subtitle carries no fill and must not inherit one"
         );
+    }
+
+    // ── the built-in icon catalog (Insert > Icons) ──
+
+    #[test]
+    fn insert_icon_serves_the_built_in_catalog_one_undo_entry() {
+        let ctx = ctx();
+        let detail = ok("insertIcon", &ctx); // no icon chosen — the FIRST catalog icon
+        assert!(detail.starts_with("star icon (#"), "the honest default is star: {detail}");
+        let (name, bytes) = ctx.doc.with_untracked(|d| match &d.slides[0].shapes[0] {
+            SlideShape::Picture(p) => (p.name.clone(), p.image_data.clone()),
+            other => panic!("an icon inserts as the model's picture carrier, got {other:?}"),
+        });
+        assert_eq!(name, "Icon: star", "the shape carries the icon's marker name");
+        assert!(
+            bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            "the bytes are a real PNG (code-native, no asset)"
+        );
+        assert_eq!(
+            ctx.selection.get_untracked(),
+            vec!["2".to_string()],
+            "the insert selects the icon shape"
+        );
+        assert_eq!(
+            ctx.undo.lock().expect("undo lock").len(),
+            1,
+            "exactly one undo entry for the insert"
+        );
+        ok("undo", &ctx);
+        assert_eq!(shapes(&ctx), 0, "one undo removes the inserted icon again");
+    }
+
+    #[test]
+    fn insert_icon_by_name_honors_the_choice_and_refuses_unknown_names() {
+        let ctx = ctx();
+        let detail = ok_arg("insertIcon", "icon", "moon", &ctx);
+        assert!(detail.starts_with("moon icon (#"), "the chosen icon lands: {detail}");
+        let name = ctx.doc.with_untracked(|d| match &d.slides[0].shapes[0] {
+            SlideShape::Picture(p) => p.name.clone(),
+            _ => String::new(),
+        });
+        assert_eq!(name, "Icon: moon", "the shape carries the chosen icon");
+        // An explicit UNKNOWN name refuses honestly, naming the catalog it serves.
+        let bus = build_bus().expect("bus builds");
+        let reason = match bus.exec(&Command::new("insertIcon").arg("icon", "rocket"), &ctx) {
+            Some(Err(reason)) => reason,
+            _ => panic!("an unknown icon name must refuse, never fake success"),
+        };
+        assert!(reason.contains("no icon named \"rocket\""), "{reason}");
+        assert!(reason.contains("star"), "the refusal names the catalog ({reason})");
+        assert_eq!(shapes(&ctx), 1, "the refusal touched nothing");
+    }
+
+    #[test]
+    fn the_canvas_paints_the_icon_geometry_not_the_placeholder_box() {
+        let ctx = ctx();
+        ok("insertIcon", &ctx);
+        let px = ctx
+            .doc
+            .with_untracked(|d| raster::page_rgba(d, 0, 320, 180).expect("the slide raster"));
+        let dark = px.chunks(4).filter(|p| p[0] < 100 && p[1] < 100 && p[2] < 100).count();
+        assert!(dark > 200, "the icon painted real dark ink ({dark} px)");
+        // The placeholder box's face color (226,230,236) must NOT appear — an icon is
+        // its geometry, never the framed no-decoder box.
+        let placeholder = px
+            .chunks(4)
+            .filter(|p| p[0] == 226 && p[1] == 230 && p[2] == 236)
+            .count();
+        assert_eq!(placeholder, 0, "the no-decoder box never shows for an icon");
     }
 
     // ── the format painter: the two-click paint mode ──
