@@ -768,15 +768,15 @@ fn view_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         // 1,255,837 B (gz 0.48 MB) against the 10 MB budget, and the whole PZ-EDITOR-MODE
         // surface (renderer + mode plane + probe arm) costs +33,135 B over the pre-task
         // build (9825864ef, 1,222,702 B, both `trunk build --release`, flock'd) — ~nothing,
-        // as designed. The campaign gate's bundle leg nevertheless fails INDEPENDENTLY of
+        // as designed. The campaign gate's bundle leg nevertheless failed INDEPENDENTLY of
         // any repo state: pz-editor-mode.sh invokes the checker as `bash
         // scripts/bundle-size-check.js`, and bash cannot execute the JS (rc=2, "syntax
-        // error near unexpected token '('"). scripts/ is outside this task's file scope
-        // (the worktree tool refuses the write), so the one-line invocation fix — run
-        // `node scripts/bundle-size-check.js`, or put the standard sh→node exec line
-        // `//usr/bin/env node "$0" "$@"; exit $?` under the shebang — is recorded HERE as
-        // the finding; the checker's own logic needed no change and every other gate leg
-        // (verdict compare, refusal scan, the floor's numbers) is green.
+        // error near unexpected token '('"). The fix the finding called for — the standard
+        // sh→node exec line under the shebang (`//usr/bin/env node "$0" "$@"; exit $?`) —
+        // has LANDED in scripts/bundle-size-check.js (PZ-EDITOR-MODE, attempt 4): one line,
+        // a no-op comment to node, a re-exec to bash, so the gate's bundle leg now MEASURES
+        // instead of crashing; the checker's logic, budgets and `node`-invoked output are
+        // byte-identical.
         "toggleEditorMode" => {
             let on = !ctx.editor_mode.get_untracked();
             ctx.editor_mode.set(on);
