@@ -5,16 +5,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- The `v1.0.0` GitHub Release is published: 2026-12-30 13:07 UTC, not a
+  draft, 9 assets [release] — wo-docserver (a real ELF x86-64 binary),
+  wo-v1.0.0-web-dist.tar.gz, index.cjs, index.cjs.map, index.d.cts,
+  index.d.ts, index.js, index.js.map and CHANGELOG.md. The road there is
+  part of the record: the first tag run failed with the release token
+  resolving empty (run 52638813634) — the token was re-stored and the failed
+  job re-ran green; a GitHub-side transient outage ("No server is currently
+  available") then killed the publish step and left the release a DRAFT, so
+  it was published manually (`gh release edit --draft=false --latest`); the
+  release body was corrected the same day after softprops had attached the
+  new assets to the pre-existing withdrawn release object. The findings,
+  probes and unblock steps live in `release-checklist.md` §5 (d9446013a).
+
 ### Changed
 
-- The GitHub Release object for the `v1.0.0` tag is still pending: the first
-  tag run surfaced two owner-blocked findings (the `desktop-releases`
-  repository the metadata job references does not exist; the release token
-  resolves empty). Both are recorded with unblock steps in
-  `release-checklist.md` §5 — nothing hidden, nothing faked (d9446013a).
 - `README.md` and `AGENTS.md` brought to the five-editor truth — word
   (ribbon-leptos), sheet, slide, diagram, pdf; the retired word-dom spike no
   longer appears as an editor (050e430f3, 7c20b3a87).
+
+### Fixed
+
+- **Release-Payload — fix landed**: `.github/workflows/release.yml` now
+  trunk-builds the five editor bundles (word/ribbon-, sheet-,
+  presentation-, visio-, pdf-leptos) in the web job and ships them as
+  release assets, with the upload glob corrected to `apps/web/apps/*/dist/`
+  — the old `apps/*/dist/` was one level too shallow and the workflow had
+  no trunk step at all (2fc4915ce). This applies from the `v1.0.1` tag
+  onward: `v1.0.0`'s payload predates the fix and ships no editor bundles
+  (the finding is recorded in `release-checklist.md` §5; runtime proof
+  pending the v1.0.1 tag run).
+- **Release-Metadata — resolved**: the `release-metadata.yml` failure
+  ("Checkout desktop-releases repo" → 404) is closed by creating the
+  org-owned public repo `World-Office/desktop-releases` with an orphan
+  `pages` branch (placeholder index.html — workflow-written; no desktop
+  packaging exists yet). The workflow has no `workflow_dispatch`, so the
+  supported trigger path was a re-run of the latest failed run:
+  52638813725 green on 2026-12-30 [run] — "Checkout desktop-releases
+  repo", "Generate releases.json" and "Commit and push" all succeeded, and
+  `releases.json` (latest_version 1.0.0 + download/notes URLs) landed on
+  `pages`.
 
 ## [1.0.0] - 2026-12-29
 
@@ -114,3 +146,5 @@ First stable release, cut at 3a70f1f26 after the census and the release track
 
 [Unreleased]: https://codeberg.org/World-Office/server/compare/v1.0.0...HEAD
 [1.0.0]: https://codeberg.org/World-Office/server/releases/tag/v1.0.0
+[release]: https://github.com/World-Office/server/releases/tag/v1.0.0
+[run]: https://github.com/World-Office/server/actions/runs/52638813725

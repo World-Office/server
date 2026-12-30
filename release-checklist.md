@@ -236,3 +236,11 @@ the release owner. Any red item stops the release — no partial cuts.
   artifact glob to `apps/web/apps/*/dist/`. (Also observed: the
   softprops metadata-update steps log non-fatal "Not Found" warnings on
   draft assets — cosmetic, do not fail the job for them.)
+  LANDED 2026-12-30 (fix landed — release.yml trunk step + glob correction,
+  commit 2fc4915ce): the web job installs trunk, runs
+  `scripts/build-editor-wasm.sh` for all five editors (no `|| true` — a
+  failed editor build fails the job) and the upload glob now carries
+  `apps/web/apps/*/dist/`, so the next tag's release payload ships the
+  editor bundles. Runtime proof pending the v1.0.1 tag run — the honest
+  state is landed-pending-verification: v1.0.0's payload predates the fix
+  and is not retrofitted.
