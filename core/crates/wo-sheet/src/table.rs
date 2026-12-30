@@ -48,7 +48,12 @@ pub struct WorksheetTable {
 
 impl WorksheetTable {
     /// Create a table over a range.
-    pub fn new(id: impl Into<String>, name: impl Into<String>, range: Range2d, header: bool) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        range: Range2d,
+        header: bool,
+    ) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -217,7 +222,12 @@ mod tests {
         assert_eq!(table.body_start(), 0, "the body starts at the range top");
         apply_table_style(&mut sheet, &table);
         assert_eq!(
-            sheet.get_cell(1, 0).unwrap().style.background_color.as_deref(),
+            sheet
+                .get_cell(1, 0)
+                .unwrap()
+                .style
+                .background_color
+                .as_deref(),
             Some(BAND_FILL),
             "the second body row is banded"
         );
@@ -231,7 +241,12 @@ mod tests {
         apply_table_style(&mut sheet, &table);
         assert_eq!(sheet.cells.len(), 1, "no phantom cells invented");
         assert_eq!(
-            sheet.get_cell(0, 0).unwrap().style.background_color.as_deref(),
+            sheet
+                .get_cell(0, 0)
+                .unwrap()
+                .style
+                .background_color
+                .as_deref(),
             Some(HEADER_FILL)
         );
     }
@@ -261,7 +276,10 @@ mod tests {
         let one = WorksheetTable::new("table1", "Table1", Range2d::new(0, 0, 1, 1), true);
         let two = WorksheetTable::new("table2", "Table2", Range2d::new(5, 0, 6, 1), true);
         assert_eq!(WorksheetTable::next_name(&[]), "Table1");
-        assert_eq!(WorksheetTable::next_name(&[one.clone(), two.clone()]), "Table3");
+        assert_eq!(
+            WorksheetTable::next_name(&[one.clone(), two.clone()]),
+            "Table3"
+        );
         assert_eq!(WorksheetTable::next_id(&[one.clone(), two]), "table3");
         // a hole in the numbering is skipped, never reused
         let three = WorksheetTable::new("table3", "Table3", Range2d::new(9, 0, 9, 0), false);

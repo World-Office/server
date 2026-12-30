@@ -3236,15 +3236,29 @@ mod tests {
         // the look is in the CELLS (what every export format carries)
         let header = &wb.sheets[0].get_cell(0, 0).unwrap().style;
         assert_eq!(header.bold, Some(true));
-        assert_eq!(header.background_color.as_deref(), Some(crate::table::HEADER_FILL));
+        assert_eq!(
+            header.background_color.as_deref(),
+            Some(crate::table::HEADER_FILL)
+        );
         // body banding: row 2 banded, row 1 plain
         assert_eq!(
-            wb.sheets[0].get_cell(2, 1).unwrap().style.background_color.as_deref(),
+            wb.sheets[0]
+                .get_cell(2, 1)
+                .unwrap()
+                .style
+                .background_color
+                .as_deref(),
             Some(crate::table::BAND_FILL)
         );
-        assert_eq!(wb.sheets[0].get_cell(1, 0).unwrap().style.background_color, None);
+        assert_eq!(
+            wb.sheets[0].get_cell(1, 0).unwrap().style.background_color,
+            None
+        );
         // the data is untouched by the styling pass
-        assert_eq!(wb.sheets[0].get_cell(1, 1).unwrap().value, CellValue::Num(4.0));
+        assert_eq!(
+            wb.sheets[0].get_cell(1, 1).unwrap().value,
+            CellValue::Num(4.0)
+        );
     }
 
     #[test]
@@ -3256,7 +3270,12 @@ mod tests {
         let styled = wb.clone();
 
         let inverted = invert_sheetop(&op, &wb.sheets[0]);
-        assert_eq!(inverted, SheetOp::RemoveTable { id: "table1".to_string() });
+        assert_eq!(
+            inverted,
+            SheetOp::RemoveTable {
+                id: "table1".to_string()
+            }
+        );
         apply_to_workbook(&mut wb, &inverted).unwrap();
         assert!(
             wb.sheets[0].tables.is_empty(),
@@ -3269,13 +3288,19 @@ mod tests {
         );
         assert_eq!(wb.sheets[0].get_cell(0, 0).unwrap().style.bold, None);
         // the DATA is untouched by the whole insert → invert cycle
-        assert_eq!(wb.sheets[0].get_cell(1, 1).unwrap().value, CellValue::Num(4.0));
+        assert_eq!(
+            wb.sheets[0].get_cell(1, 1).unwrap().value,
+            CellValue::Num(4.0)
+        );
 
         // re-applying the original op restores exactly the styled state (the
         // sheets, cell for cell and style for style — only the revision differs,
         // three engine writes = three revision ticks, the engine's own contract)
         apply_to_workbook(&mut wb, &op).unwrap();
-        assert_eq!(wb.sheets, styled.sheets, "insert → invert → insert is the identity");
+        assert_eq!(
+            wb.sheets, styled.sheets,
+            "insert → invert → insert is the identity"
+        );
         assert_eq!(wb.revision, 3);
     }
 
@@ -3321,12 +3346,7 @@ mod tests {
         let mut wb = Workbook::new();
         wb.add_sheet(table_test_sheet());
         let op = SheetOp::SetTable {
-            table: crate::table::WorksheetTable::new(
-                "t",
-                "T",
-                Range2d::new(3, 0, 1, 1),
-                true,
-            ),
+            table: crate::table::WorksheetTable::new("t", "T", Range2d::new(3, 0, 1, 1), true),
         };
         let err = apply_to_workbook(&mut wb, &op).unwrap_err();
         assert!(err.to_string().contains("invalid range"), "{err}");
