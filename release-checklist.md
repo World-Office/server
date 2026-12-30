@@ -195,3 +195,26 @@ the release owner. Any red item stops the release — no partial cuts.
   blocked. Fix: the owner re-stores the secret with a PAT holding
   `contents: write` on this repo, then re-runs the failed jobs of
   run 52638813634 — no re-tag needed.
+  RESOLVED 2026-12-30: the secret was re-stored (the org-admin gh CLI token,
+  `repo` scope covers contents:write); the failed job re-ran GREEN; the
+  release object was created with all 9 assets; a GitHub-side transient
+  outage ("No server is currently available") killed the publish step and
+  left the release a DRAFT — published manually (gh release edit
+  --draft=false --latest). Live at
+  https://github.com/World-Office/server/releases/tag/v1.0.0 (assets
+  spot-checked: wo-docserver is a real ELF x86-64 binary; tarball intact).
+- FINDING Release-Payload (NEW, 2026-12-30, OPEN — recorded not hidden):
+  the release's web payload has NEVER included the editor bundles. The
+  `web-build` artifact globs `apps/*/dist/` (one level too shallow — the
+  editors are at `apps/web/apps/*-leptos/dist/`), and release.yml has NO
+  trunk step at all, so CI cannot build editor wasm regardless of the glob
+  (the editors are NOT pnpm packages — no package.json; they build via
+  scripts/build-editor-wasm.sh + trunk). The published v1.0.0 ships:
+  wo-docserver ELF + packages/wopi-client/dist + CHANGELOG only. The
+  editors ship live via the deploy pipeline (editor-ui trees,
+  editor.cloud.graphwiz.ai — byte-verified at 83523849e), not via Releases.
+  Fix for v1.0.1: add trunk install + per-editor
+  scripts/build-editor-wasm.sh steps to the web job, and correct the
+  artifact glob to `apps/web/apps/*/dist/`. (Also observed: the
+  softprops metadata-update steps log non-fatal "Not Found" warnings on
+  draft assets — cosmetic, do not fail the job for them.)
