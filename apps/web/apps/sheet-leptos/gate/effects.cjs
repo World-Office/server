@@ -759,13 +759,53 @@ const CONTROLS = [
     },
   },
 
+  // ── Insert ▸ Table: WIRED since PZ-SHEET-TABLE. The probe seeds a small range
+  //    (L.setup — the app's own op path), clicks cmd-insert-table, and asserts the
+  //    REAL effect off the engine: the worksheet-table OBJECT exists
+  //    (woProbe("sheet").tables — id/name/range/header) AND the range reports the
+  //    table styling off the CELLS (the bold accent header row, the alternating
+  //    body band), with the data untouched and exactly one undo entry. ──
+  {
+    meta: { key: 'Insert:cmd-insert-table', verdict: 'proved',
+      effect: 'A1:B3 = Item/Qty, Pads 4, Keys 2 — one click — woProbe("sheet").tables holds exactly one worksheet table (Table1, id table1, range A1:B3, header row) and the covered cells report the table styling off the engine: A1/B1 bold on the #4472c4 header fill with #ffffff ink, the first body row plain, the second body row carrying the #eef3fb band; the data under the styling is untouched and the click is exactly one undo entry (the byte-snapshot undo path)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'set A1 Item', 'set B1 Qty', 'set A2 Pads', 'set B2 4', 'set A3 Keys', 'set B3 2', 'range A1:B3');
+      await L.tab(page, 'Insert');
+      const before = await L.probe(page, 'sheet');
+      L.assert((before.tables || []).length === 0, 'the sheet starts tableless');
+      const depth = (await L.probe(page, 'render')).undo_depth;
+      await L.click(page, 'cmd-insert-table');
+      const s = await L.probe(page, 'sheet');
+      const tables = s.tables || [];
+      L.assert(tables.length === 1, `the engine holds exactly one worksheet table (${tables.length})`);
+      L.assert(tables[0] && tables[0].name === 'Table1' && tables[0].id === 'table1', `the table is Table1 (id table1) — got ${tables[0] && tables[0].name}/${tables[0] && tables[0].id}`);
+      L.assert(tables[0].range === 'A1:B3', `the extent is the selection A1:B3 (${tables[0].range})`);
+      L.assert(tables[0].header === true, 'the table records a header row');
+      const head = await L.cell(page, 'A1');
+      L.assert(head.style && head.style.bold === true, `the header cell is bold in the engine (${head.style && head.style.bold})`);
+      L.assert((head.style.background_color || '').toLowerCase() === '#4472c4', `the header row carries the accent fill (${head.style && head.style.background_color})`);
+      L.assert((head.style.color || '').toLowerCase() === '#ffffff', `the header ink is white (${head.style && head.style.color})`);
+      const plain = await L.cell(page, 'A2');
+      L.assert(!plain.style.background_color, `the first body row is plain (the band alternates) (${plain.style && plain.style.background_color})`);
+      const band = await L.cell(page, 'B3');
+      L.assert((band.style.background_color || '').toLowerCase() === '#eef3fb', `the second body row carries the band fill (${band.style && band.style.background_color})`);
+      L.assert(band.raw === '2', `the data under the styling is untouched (${band.raw})`);
+      const after = await L.probe(page, 'render');
+      L.assert(after.undo_depth === depth + 1, `the click is exactly one undo entry (${depth} -> ${after.undo_depth})`);
+      console.log('  note: the table NAME is model state (the workbook\'s own serde round-trips it); the xlsx/ods export carries the painted styling — a table degrades to styling + data, never a broken file');
+    },
+  },
+
   // ── the insert planes + formula auditing: HONEST GAPS. The controls render at their
   //    spec tabs per the ribbon contract; the app's bus owns the commands and refuses
   //    them by name ("not wired yet — <plane> is an unwired plane in this app"). The
   //    probe drives the REAL control over a real data block, asserts the refusal names
-  //    the plane, and asserts the engine is untouched (revision unchanged). ──
+  //    the plane, and asserts the engine is untouched (revision unchanged).
+  //    Insert ▸ Table LEFT this cohort in PZ-SHEET-TABLE: it is wired (the probe above
+  //    proves the real effect) — this list is the planes that are still honestly
+  //    unwired, and the refusal string for the table plane is gone from ops.rs. ──
   ...[
-    ['Insert:cmd-insert-table', 'cmd-insert-table', 'Insert', 'the worksheet-table object layer (the wo-sheet model has no table object yet)'],
     ['Insert:cmd-insert-picture', 'cmd-insert-picture', 'Insert', 'the picture object layer (no image drawing part in this app\'s save leg)'],
     ['Insert:cmd-online-pictures', 'cmd-online-pictures', 'Insert', 'the online-pictures service (a stock-image provider this local boot has none of)'],
     ['Insert:cmd-insert-shape', 'cmd-insert-shape', 'Insert', 'the shape object layer (no vector shapes over the grid yet)'],
@@ -847,7 +887,9 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is ' +
       'host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the ' +
       'sheet\'s chart-object layer (draw order = list order, read back through woProbe("charts")); ' +
-      'save/pdf need the docserver; the ten insert-plane/trace-arrow commands are UNWIRED — the ' +
+      'save/pdf need the docserver; Insert ▸ Table is REAL since PZ-SHEET-TABLE — the probe proves ' +
+      'the worksheet-table object (woProbe("sheet").tables) AND its painted header/band styling off ' +
+      'the engine cells; the nine remaining insert-plane/trace-arrow commands are UNWIRED — the ' +
       'bus refuses them by name and the probes assert that refusal over a real data block with ' +
       'the revision unchanged; Home:cmd-clear-format is the control the pinned-spec reshape ' +
       'RETIRED — its honest record is the asserted absence in woProbe("bar") and BAR_SPEC). ' +

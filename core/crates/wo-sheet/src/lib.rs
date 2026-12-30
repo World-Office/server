@@ -10,6 +10,7 @@ pub mod formula_eval;
 pub mod model;
 pub mod ops;
 pub mod pivot;
+pub mod table;
 pub mod validation;
 
 pub use pivot::{
@@ -29,6 +30,7 @@ pub use ops::{
     apply_to_sheet_protected_for_user, apply_to_workbook, apply_to_workbook_protected,
     apply_to_workbook_protected_for_user, invert_sheetop,
 };
+pub use table::{WorksheetTable, apply_table_style, clear_table_style};
 pub use validation::{
     DataValidation, ValidationErrorStyle, ValidationOperator, ValidationResult, ValidationType,
     is_valid, rules_for_cell, validate_cell,

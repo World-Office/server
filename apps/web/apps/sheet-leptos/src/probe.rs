@@ -5,7 +5,8 @@
 //!
 //! * `window.woProbe(what)` — a READ-ONLY view over the wo-sheet engine's real state:
 //!   the workbook's cells (raw, evaluated value, formula, style), merges, column widths,
-//!   row heights, autofilter, validations, print setup, the selection/range, the active
+//!   row heights, autofilter, validations, worksheet tables (the Insert ▸ Table object
+//!   layer), print setup, the selection/range, the active
 //!   sheet, the app's layout/render state, and the session charts (their `ChartKind`
 //!   read back through wo-chart's serde). Every arm returns JSON (`{"error":…}` on
 //!   a bad arm name). A probe MUST NOT be able to mutate the document — that is what
@@ -134,6 +135,21 @@ fn sheet_structure(sheet: &wo_sheet::model::Sheet, index: usize, active: usize) 
             })
         })
         .collect();
+    // The worksheet tables (Insert ▸ Table): the object layer's named ranges —
+    // id/name/extent/header flag plus the LOOK the object painted into the
+    // range's cells (which is what the export formats carry).
+    let tables: Vec<Value> = sheet
+        .tables
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "range": range_label(&t.range),
+                "header": t.header,
+            })
+        })
+        .collect();
     json!({
         "index": index,
         "active": index == active,
@@ -149,6 +165,7 @@ fn sheet_structure(sheet: &wo_sheet::model::Sheet, index: usize, active: usize) 
             "criteria": f.filters.len(),
         })),
         "validations": validations,
+        "tables": tables,
         "protection": { "enabled": sheet.protection.enabled },
         "print": sheet.print.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
         "used": {

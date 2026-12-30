@@ -1868,4 +1868,102 @@ mod tests {
 
         Ok(())
     }
+
+    // PZ-SHEET-TABLE: a workbook holding worksheet tables degrades gracefully in
+    // the ODS export — the table is styling + range metadata, so the painted
+    // look travels and the data survives; the identity (id/name) has no ODS
+    // carrier and is honestly absent on read-back. Never a broken file.
+    #[test]
+    fn test_export_worksheet_table_degrades_to_styling_and_data() -> Result<()> {
+        use crate::model::{Cell, Sheet, SheetOp};
+        use crate::ops::apply_to_workbook;
+        use crate::table::{BAND_FILL, HEADER_FILL};
+        use std::io::Read;
+
+        let mut wb = Workbook::new();
+        let mut sheet = Sheet::new("Tabled");
+        sheet.set_cell(0, 0, Cell::with_text("Item"));
+        sheet.set_cell(0, 1, Cell::with_text("Qty"));
+        sheet.set_cell(1, 0, Cell::with_text("Pads"));
+        sheet.set_cell(1, 1, Cell::with_num(4.0));
+        sheet.set_cell(2, 0, Cell::with_text("Keys"));
+        sheet.set_cell(2, 1, Cell::with_num(2.0));
+        wb.add_sheet(sheet);
+        apply_to_workbook(
+            &mut wb,
+            &SheetOp::SetTable {
+                table: crate::table::WorksheetTable::new(
+                    "table1",
+                    "Table1",
+                    crate::model::Range2d::new(0, 0, 2, 1),
+                    true,
+                ),
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("SetTable failed: {e}"))?;
+
+        // the export SUCCEEDS and is a real zip — never a broken file
+        let bytes = export_ods(&wb)?;
+        assert!(
+            bytes.len() > 4 && &bytes[..2] == b"PK",
+            "a valid zip container"
+        );
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes))?;
+        let mut content = String::new();
+        archive
+            .by_name("content.xml")?
+            .read_to_string(&mut content)?;
+
+        // the LOOK travels: the header fill + white ink + bold, and the band fill
+        assert!(
+            content.to_lowercase().contains(&HEADER_FILL.to_lowercase()),
+            "the table header fill {HEADER_FILL} must be in content.xml"
+        );
+        assert!(
+            content.to_lowercase().contains(&BAND_FILL.to_lowercase()),
+            "the table band fill {BAND_FILL} must be in content.xml"
+        );
+        assert!(
+            content.contains("fo:font-weight=\"bold\""),
+            "the header row's bold must be in content.xml"
+        );
+
+        // read-back: the DATA and the painted STYLE survive; the wo-sheet table
+        // object has no ODS carrier, so the identity honestly degrades away
+        let imported = from_ods(&bytes)?;
+        assert!(
+            imported.sheets[0].tables.is_empty(),
+            "ODS carries no worksheet-table identity — the honest degradation"
+        );
+        let s = &imported.sheets[0];
+        assert_eq!(
+            s.cells.get(&(0, 0)).expect("A1").raw,
+            "Item",
+            "the data survives"
+        );
+        assert_eq!(
+            s.cells.get(&(2, 1)).expect("B3").value,
+            wo_formula::ast::CellValue::Num(2.0),
+            "the numbers survive"
+        );
+        let header = &s.cells.get(&(0, 0)).expect("A1").style;
+        assert_eq!(header.bold, Some(true), "the header bold survives");
+        assert_eq!(
+            header.background_color.as_deref().map(str::to_lowercase),
+            Some(HEADER_FILL.to_lowercase()),
+            "the header fill survives"
+        );
+        assert_eq!(
+            s.cells
+                .get(&(2, 1))
+                .expect("B3")
+                .style
+                .background_color
+                .as_deref()
+                .map(str::to_lowercase),
+            Some(BAND_FILL.to_lowercase()),
+            "the band fill survives"
+        );
+        Ok(())
+    }
 }
