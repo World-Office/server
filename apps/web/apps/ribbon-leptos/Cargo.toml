@@ -3,6 +3,8 @@ name = "wo-ribbon-leptos"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
 description = "World-Office ribbon UI in Rust compiled to wasm (Leptos 0.8 + trunk), linked directly against the engine. See ADR-F1."
 
 # Standalone crate inside the server/ workspace tree (same trick as desktop/tauri-poc/src-tauri).

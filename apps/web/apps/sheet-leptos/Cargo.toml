@@ -3,6 +3,8 @@ name = "wo-sheet-leptos"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
 description = "World-Office spreadsheet (xlsx) editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the wo-sheet engine, the visio-leptos pattern."
 
 # Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos,

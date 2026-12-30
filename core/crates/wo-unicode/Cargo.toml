@@ -3,6 +3,8 @@ name = "wo-unicode"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "Pure Rust text encoding conversion (encoding_rs) for the World-Office document engine."
 
 [dependencies]
 thiserror = { workspace = true }

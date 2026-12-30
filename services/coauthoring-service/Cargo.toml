@@ -3,6 +3,8 @@ name = "coauthoring-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Real-time collaborative editing microservice (WebSocket sessions, operation merge) for the World-Office backend."
 
 [lib]
 path = "src/lib.rs"

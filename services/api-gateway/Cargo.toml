@@ -3,6 +3,8 @@ name = "api-gateway"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Reverse proxy gateway with JWT validation, CORS, and rate limiting for the World-Office document services."
 
 [[bin]]
 name = "api-gateway"

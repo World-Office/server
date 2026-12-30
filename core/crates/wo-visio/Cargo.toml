@@ -2,6 +2,12 @@
 name = "wo-visio"
 version = "0.1.0"
 edition = "2024"
+# Direct values, NOT workspace inherits: trunk apps (apps/web/apps/visio-leptos) path-dep
+# this crate and the workspace walk-up stops at core/Cargo.toml, which has no
+# [workspace.package] to inherit from (same pattern as wo-chart).
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "Visio (VSDX) diagram parsing and serialization for the World-Office document engine."
 
 [dependencies]
 zip = { workspace = true }
