@@ -870,9 +870,30 @@ const CONTROLS_NEW = [
       L.assert(r.font_pt === 28 && r.color === '#1f1f1f', `at 28 pt in #1f1f1f (${r.font_pt}, ${r.color})`);
     },
   },
-  refused('Insert:cmd-insert-icons', 'cmd-insert-icons', 'Insert', 'insertIcon',
-    'the icon library is an external service plane',
-    'GAP: insert-icons — the icon library is a stocked external-service catalog this editor has no local copy of (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
+  {
+    meta: { key: 'Insert:cmd-insert-icons', verdict: 'proved', effect: 'blank deck — one Icons click — the built-in catalog serves the insert: the engine holds a picture shape carrying the default icon\'s geometry (name "Icon: star", prst star5, a real code-native PNG, its catalog paths riding the shape) and it is selected with one undo entry; the catalog exposes >= 12 named icons' },
+    probe: async (page) => {
+      await L.reset(page);
+      // The catalog is the ground truth: >= 12 named icons, star first (the honest
+      // default when no icon is chosen).
+      const cat = await L.probe(page, 'icons');
+      L.assert(cat.count >= 12, `the built-in catalog exposes >= 12 named icons (${cat.count})`);
+      L.assert(cat.default === 'star' && cat.names[0] === 'star', 'no choice means the first catalog icon (star)');
+      await L.tab(page, 'Insert');
+      const st = await L.click(page, 'cmd-insert-icons');
+      L.assert((st || '').startsWith('insertIcon ok — star icon ('), `the click serves the catalog's default (${String(st).slice(0, 60)})`);
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh && sh.kind === 'picture', `a shape landed (${sh && sh.kind})`);
+      L.assert(sh.name === 'Icon: star', `the shape carries the icon's marker name (${sh.name})`);
+      L.assert(sh.icon === 'star', `the shape names its icon (${sh.icon})`);
+      L.assert(sh.prst === 'star5', `the shape carries the icon's preset geometry (${sh.prst})`);
+      L.assert(sh.icon_commands >= 20, `the icon's real path data rides the engine (${sh.icon_commands} commands)`);
+      L.assert(sh.png === true && sh.png_px[0] === 128 && sh.png_px[1] === 128,
+        `the icon geometry is in the shape as a real PNG (${sh.png_px && sh.png_px.join('x')})`);
+      L.assert((await L.selection(page)).count === 1, 'the insert selects the icon shape');
+      L.assert((await L.render(page)).undo_depth === 1, 'one undo entry for the insert');
+    },
+  },
   refused('Insert:cmd-insert-3d', 'cmd-insert-3d', 'Insert', 'insert3dModel',
     '3D models are an external service plane',
     'GAP: insert-3d — 3D models need a stocked model catalog + a 3D raster path, neither wired (the named refusal) — the probe asserts the honest refusal and an untouched empty slide'),
