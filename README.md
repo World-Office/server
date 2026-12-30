@@ -373,8 +373,8 @@ See [ROADMAP.md](ROADMAP.md). Current focus areas:
 
 - [AGENTS.md](AGENTS.md) - Development workflow for contributing agents
 - [DEPLOYMENT.md](DEPLOYMENT.md) - Production deployment guide
-- [COLLABORATION_ANALYSIS.md](COLLABORATION_ANALYSIS.md) - Team collaboration patterns
-- [ARTISTIC_PROPORTIONS.md](ARTISTIC_PROPORTIONS.md) - Design principles
+- [KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) - Known issues and their status
+- [docs/archive/](docs/archive/) - Historical analyses (collaboration patterns, design principles, earlier-era reports)
 - [docs/](docs/) - In-depth technical documentation
 - [core/crates/wo-wopi/](core/crates/wo-wopi/) - WOPI protocol crate
 
