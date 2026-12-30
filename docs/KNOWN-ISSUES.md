@@ -405,3 +405,66 @@ are gone as well).
 | `slide` editor parity (sweep, not a CI gate) | #9 presentation `formatPainter` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a modal source-then-target command lane |
 | `slide` editor parity (sweep, not a CI gate) | #10 presentation `insertIcons` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a vendored/licensed icon catalog |
 | `diagram` editor parity (sweep, not a CI gate) | #11 visio `toggleEditorMode` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a flowchart code-editor surface |
+
+---
+
+## Professionalization audit — 2026-12-29
+
+Terminal sweep of the `wo-professionalize` campaign (PRO-README, PRO-AGENTS,
+PRO-CHANGELOG, PRO-CARGO, PRO-ISSUES), run in one pass over the whole repo at
+HEAD `83049ee3346200f3befacec5f699a19c3394324a` (branch `tf/PRO-AUDIT`; this
+verdict section lands as the next commit on that branch and merges to main).
+The `cargo` legs cover the **server workspace** (root `Cargo.toml`); the five
+editor apps are standalone workspaces (`core/crates/wo-editor-shell` and the
+`apps/web/apps/*` crates are `exclude`d by name), which is exactly what keeps
+`cargo build --workspace` resolvable — see finding N3 for the boundary.
+
+**Sweep results:**
+
+1. `cargo fmt --all -- --check` — **clean** (exit 0, zero diffs).
+2. `cargo clippy --workspace --all-targets` — **0 errors, 0 lint warnings**
+   (`grep -c '^error'` = 0; the only `warning:`-prefixed stderr lines are
+   finding N1, which are not lints).
+3. `cargo build --workspace` — **exit 0; 0 manifest warnings** (zero
+   `unused dependency` and zero `manifest.*generated` lines — PRO-CARGO's
+   "workspace-inherited metadata everywhere" claim holds).
+4. Docs floors — **hold**: `README.md` has **0** `word-dom` matches;
+   `AGENTS.md` has exactly **1** match, the single retirement note
+   ("RETIRED 2026-12-29 (owner directive)"); `CHANGELOG.md` carries
+   Keep-a-Changelog headings only at top level (`# Changelog`,
+   `## [Unreleased]`, `## [1.0.0] - 2026-12-29`, plus `###` type sections —
+   no stray top-level headings).
+
+**Named findings** (recorded per the no-skip rule; all outside this task's
+edit scope — README.md, AGENTS.md, CHANGELOG.md, docs/KNOWN-ISSUES.md — so
+they are recorded here, not silently left):
+
+- **N1 — `wo-pdf-render` build-script stderr lines.** The only
+  `warning:`-prefixed lines in the clippy/build logs come from that crate's
+  vendored-pdfium bootstrap script ("downloading pdfium-linux-x64.tgz
+  (chromium/7881)…", "cached libpdfium.so at …"; the later build logged
+  "cache hit — libpdfium.so for linux/x86_64"). These are cargo build-script
+  progress messages, not rustc/clippy lints, and are expected where the
+  vendored pdfium is fetched once into the offline cache. Not a gate risk;
+  left as-is.
+- **N2 — duplicate entries in root `Cargo.toml` `workspace.members`.** Five
+  members are listed twice (`wo-wopi`, `wo-webdav`, `wo-docserver`,
+  `wo-x2t-wasm`, `wo-renderer-wasm`). Cargo resolves the workspace fine and
+  silently dedupes — no warning is emitted (which is why the leg-3 check
+  stays at zero) — so this is cosmetic manifest debt, not breakage. Fixing it
+  means editing root `Cargo.toml`, outside this task's file scope; recorded
+  for a future manifest-hygiene change.
+- **N3 — sweep boundary: the standalone editor workspaces are not swept by
+  the repo-root `--workspace` legs.** `cargo fmt/clippy/build --workspace`
+  from the repo root covers the 42 server-workspace members only; the five
+  editor apps (ribbon-leptos, sheet-leptos, presentation-leptos, visio-leptos,
+  pdf-leptos) build in their own workspaces against the excluded
+  `wo-editor-shell` substrate. The ribbon-leptos lib's pre-existing clippy
+  warnings (~18, per the campaign's own task records) are therefore
+  **inherited, not re-measured**, by this sweep; sweeping the editor
+  workspaces is a separate, wasm-target job that stays outside this audit.
+
+**Verdict:** all four sweep gates green in one committed run; the five
+campaign tasks' claims hold together as stated, and the open items above are
+named rather than skipped. The four parity gaps (#8–#11) remain OPEN by
+owner decision and are unchanged by this audit.
