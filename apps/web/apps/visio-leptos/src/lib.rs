@@ -284,7 +284,24 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     let tabs = ops::bar_tabs();
     // Boot invariant, asserted at startup in tests: the bar and the bus agree exactly.
 
-    let ctx_mm = ctx.clone();
+    // The editor-mode plane (PZ-EDITOR-MODE): canvas ⇄ generated outline. The canvas and
+    // the minimap are the canvas mode's surface; the outline textarea is outline mode's.
+    // Show REMOUNTS the chosen branch on every flip, so each flip re-reads the live doc.
+    let ctx_surface = ctx.clone();
+    let ctx_canvas = ctx.clone();
+    let ctx_mm_canvas = ctx.clone();
+    // The outline branch is its own Show children closure — it needs its own binding
+    // (the fallback closure above captures ctx_canvas by move).
+    let ctx_outline = ctx.clone();
+    let canvas_pixels = pixels.clone();
+    let mm_pixels = pixels.clone();
+    let status_canvas = status;
+    // RwSignal<bool> is Copy, so these getters capture only Copy state and stay `Fn`
+    // (the nested Show moves them around).
+    let editor_mode = ctx_surface.editor_mode;
+    let minimap_on = ctx_mm_canvas.minimap;
+    let show_outline = move || editor_mode.get();
+    let show_minimap = move || minimap_on.get();
     let tb_on = ctx.toolbar;
     let sb_on = ctx.statusbar;
     view! {
@@ -295,14 +312,26 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
         >
             <CommandBar tabs=tabs on_command=on_command />
             <div class="workspace">
-                <CanvasPageView
-                    pages=ctx.pages
-                    pixels=pixels.clone()
-                    on_click=on_click
-                    status=status
-                />
-                <Show when=move || ctx_mm.minimap.get() fallback=|| ()>
-                    <Minimap ctx=ctx.clone() pixels=pixels.clone() />
+                <Show when=show_outline fallback=move || {
+                    // Per-call locals: a nested view closure is built by MOVING its
+                    // captures, so this fallback can only stay `Fn` (Show re-invokes it
+                    // on every flip) if it hands the inner branch fresh clones instead
+                    // of its own captured bindings.
+                    let ctx_mm_call = ctx_mm_canvas.clone();
+                    let mm_pixels_call = mm_pixels.clone();
+                    view! {
+                        <CanvasPageView
+                            pages=ctx_canvas.pages
+                            pixels=canvas_pixels.clone()
+                            on_click=on_click
+                            status=status_canvas
+                        />
+                        <Show when=show_minimap fallback=|| ()>
+                            <Minimap ctx=ctx_mm_call.clone() pixels=mm_pixels_call.clone() />
+                        </Show>
+                    }
+                }>
+                    <OutlineView ctx=ctx_outline.clone() />
                 </Show>
             </div>
             <wo_editor_shell::app_frame::StatusBar status=status />
@@ -377,6 +406,27 @@ fn Minimap(ctx: Arc<AppCtx>, pixels: PagePixels) -> impl IntoView {
         <div class="minimap">
             <canvas node_ref=canvas_ref width=mw height=mh></canvas>
         </div>
+    }
+}
+
+/// The generated OUTLINE surface (PZ-EDITOR-MODE): a read-only mono textarea holding
+/// [`ops::outline_text`] over the LIVE document. The memo tracks the doc signal, so an
+/// edit made while the outline is up re-renders it in place; every flip INTO the mode
+/// remounts this component, which re-reads the doc — a stale outline is a defect.
+#[component]
+fn OutlineView(ctx: Arc<AppCtx>) -> impl IntoView {
+    let text = Memo::new(move |_| {
+        ctx.doc.track();
+        ctx.doc.with_untracked(|d| ops::outline_text(d))
+    });
+    view! {
+        <textarea
+            class="outline-view"
+            readonly
+            spellcheck=false
+            aria-label="Diagram outline (editor mode)"
+            prop:value=move || text.get()
+        ></textarea>
     }
 }
 
