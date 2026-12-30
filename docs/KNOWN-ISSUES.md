@@ -21,9 +21,11 @@ artifacts keep theirs). Two structural facts changed the ground truth since
 the 2026-11-08 sweep: the React editors were removed 2026-11-27 (ADR-F1 —
 which closed entry 7's docker `build-frontend` half), and the editor set is
 FIVE (word = ribbon-leptos, sheet, slide, diagram, pdf). Four long-standing
-parity gaps remain OPEN by owner decision and are now tracked here as
-entries 8–11; each names its blocker and the honest-refusal workaround in
-effect.
+parity gaps were tracked here as entries 8–11 — all four **CLOSED 2026-12-30**
+with real implementations (PZ-SHEET-TABLE, PZ-PAINTER, PZ-ICON-CATALOG,
+PZ-EDITOR-MODE; no stubs): the parity sweep now reads `TOTAL gaps=0` across
+all five editors (fresh measurement, five PARITY lines quoted verbatim in the
+Parity-zero audit at the bottom of this file).
 
 The general policy for workflow gates: jobs that fail only because of an
 issue listed here carry `continue-on-error: true` plus a `KNOWN-ISSUES`
@@ -266,129 +268,155 @@ org-package denial quoted in its header comment.
 
 ---
 
-## Open parity gaps (entries 8–11) — the four named gaps, OPEN by owner decision
+## Parity gaps (entries 8–11) — all four CLOSED 2026-12-30 (the sweep reads TOTAL gaps=0)
 
-The parity sweep (`tests/parity/parity-report.sh`, five editors) ends at
-`TOTAL gaps=4` — exactly the four entries below: `insertTable` (sheet),
-`formatPainter` + `insertIcons` (presentation), `toggleEditorMode` (visio).
-Each needs a PRODUCT decision (build the object model? add a modal command
-lane? ship a licensed catalog? port a code-editor surface?), not a coding
-task, so they were deferred to the owner (2026-12-24 completion roadmap,
-residual track) rather than quietly stubbed. The workaround contract is the
-same for all four: the control renders at its spec tab per the ribbon
-contract, the click answers with a refusal that NAMES the missing plane, and
-the document/engine is left untouched (probe-asserted) — a silent stub would
-be a defect, never a pass.
+The parity sweep (`tests/parity/parity-report.sh`, five editors) reads
+`TOTAL gaps=0` — the four entries below all closed on 2026-12-30, each with a
+real implementation, never a stub: `insertTable` (sheet, PZ-SHEET-TABLE),
+`formatPainter` + `insertIcons` (presentation, PZ-PAINTER + PZ-ICON-CATALOG),
+`toggleEditorMode` (visio, PZ-EDITOR-MODE). Each section keeps the history it
+recorded while it was open — blocker, honest-refusal workaround, as-of
+stamps — and adds the closure line naming the closing commit and how it
+closed. The zero is a fresh measurement, not a claim: the five PARITY lines
+are quoted verbatim in the Parity-zero audit at the bottom of this file.
 
 ---
 
-## 8. sheet `insertTable` — no worksheet-table object layer (OPEN — parity gap)
+## 8. sheet `insertTable` — the worksheet-table object layer (CLOSED 2026-12-30 — the real layer landed: WorksheetTable model + SetTable/RemoveTable verbs, insertTable builds a styled table)
 
 **Affected:** the sheet editor (`sheet-leptos`), Insert tab → Tables →
-`cmd-insert-table` / `insertTable`. Counted in the sweep's `TOTAL gaps=4`
+`cmd-insert-table` / `insertTable`. Was counted in the sweep's `TOTAL gaps=4`
 (`apps/web/apps/sheet-leptos/gate/effect-results.json`,
-`Insert:cmd-insert-table` → verdict `gap`).
+`Insert:cmd-insert-table` → verdict `gap`); the same probe now records
+verdict `proved` and the sweep answers `ok`.
 
-**Blocker:** the `wo-sheet` model has no table object yet, so the command has
-nothing to write. `apps/web/apps/sheet-leptos/src/ops.rs` (`INSERT_OWNED` +
-`insert_exec`) answers the honest refusal: "not wired yet — the
-worksheet-table object layer (the wo-sheet model has no table object yet) is
-an unwired plane in this app".
+**CLOSED 2026-12-30** by `daed3a55c` — "af: PZ-SHEET-TABLE — sheet insertTable
+— the worksheet-table object layer, wired end-to-end" (implementation commit
+`5ed6ae77a`, "wo-sheet worksheet-table object layer — WorksheetTable model +
+SetTable/RemoveTable engine verbs"): the `wo-sheet` model gained the
+worksheet-table object layer, `insert_exec` builds a REAL table over the
+armed range — a `WorksheetTable` object in the engine plus painted header +
+banded-body styling on the cells — and a tabled workbook exports ODS cleanly,
+style + data intact (the table name cannot survive xlsx/ods, declared in the
+degradation contract, `c024ae3b0`). The probe proves the object
+(`woProbe("sheet").tables`) AND the styling off the engine cells; the sweep
+answers `insertTable ok — Table1 inserted over A2 — header row + banded body
+styling on 1 cell(s) (1×1)`. No refusal is left to assert.
 
-**Workaround in effect:** the honest refusal — the button renders at its spec
-tab, the probe drives it with a real data block armed and asserts the
-refusal names the unwired plane with the engine untouched (revision
-unchanged). Table-like needs are served by cell-range formatting and the
-wired chart/sparkline inserts.
+**While it was open (history):** the blocker was that the `wo-sheet` model
+had no table object, so the command had nothing to write;
+`apps/web/apps/sheet-leptos/src/ops.rs` (`INSERT_OWNED` + `insert_exec`)
+answered the honest refusal ("not wired yet — the worksheet-table object
+layer … is an unwired plane in this app") and the probe asserted the refusal
+with the revision unchanged.
 
-as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the refusal is still
-wired in `src/ops.rs` (`insertTable` → "the worksheet-table object layer"),
-the bar row still exists (`BarSpecRow … id: "insert-table"`), and the gate
-still records the `gap` verdict.
+as-of 2026-12-29 @ 3a70f1f26 — the then-open state was re-verified at that
+HEAD (refusal wired, `BarSpecRow … id: "insert-table"`, gate verdict `gap`);
+superseded by the closure above.
 
 ---
 
-## 9. presentation `formatPainter` — no source-then-target paint mode (OPEN — parity gap)
+## 9. presentation `formatPainter` — the source-then-target paint mode (CLOSED 2026-12-30 — the two-click modal paint lane landed over the one-shot dispatch, PZ-PAINTER)
 
 **Affected:** the slide editor (`presentation-leptos`), Home tab →
-`cmd-format-painter`. Counted in the sweep's `TOTAL gaps=4`
+`cmd-format-painter`. Was counted in the sweep's `TOTAL gaps=4`
 (`apps/web/apps/presentation-leptos/gate/effect-results.json`,
-`Home:cmd-format-painter` → verdict `gap`).
+`Home:cmd-format-painter` → verdict `gap`); the same probe now records
+verdict `proved`.
 
-**Blocker:** a format paint needs a source-then-target two-click mode, and
-the one-shot bar dispatch has no lane for a modal command.
-`apps/web/apps/presentation-leptos/src/ops.rs` answers
-`FORMAT_PAINTER_REFUSAL`: "formatPainter — a paint needs a source, then a
-target click — the one-shot bar dispatch has no lane for a two-click mode".
+**CLOSED 2026-12-30** by `2c3233624` — "af: PZ-PAINTER — presentation
+formatPainter — the two-click paint mode over the one-shot dispatch"
+(implementation commit `6ec2342f1`): the modal lane exists — clicking the
+painter arms a source-capture mode (the body really carries the
+`format-painter` class and the button paints its armed highlight), the next
+canvas click paints the captured bundle onto the target via the
+`wo-slide` style-apply op (`ApplyStyle` paints the captured style bundle,
+`SetStyle` carries the exact un-paint), and a second painter click (or
+Escape) disarms without painting. `gate/effects.cjs` proves the whole
+two-click contract off the engine — verdict `proved`.
 
-**Workaround in effect:** the honest refusal — `gate/effects.cjs` asserts the
-refusal text and an untouched deck (probe set-up inserts a textbox first).
-Users copy formatting manually (duplicate the source shape and restyle the
-copy, or undo/redo around a restyle).
+**While it was open (history):** the blocker was that a format paint needs a
+source-then-target two-click mode and the one-shot bar dispatch had no lane
+for a modal command; `src/ops.rs` answered `FORMAT_PAINTER_REFUSAL` and the
+probe asserted the refusal over an untouched deck.
 
-as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: `FORMAT_PAINTER_REFUSAL`
-is still wired (`src/ops.rs`, `"formatPainter" => Some(Err(…))`) and the
-gate still records the `gap` verdict.
+as-of 2026-12-29 @ 3a70f1f26 — the then-open state was re-verified at that
+HEAD (`FORMAT_PAINTER_REFUSAL` wired, gate verdict `gap`); superseded by the
+closure above.
 
 ---
 
-## 10. presentation `insertIcons` — no local icon catalog (OPEN — parity gap)
+## 10. presentation `insertIcons` — the built-in icon catalog (CLOSED 2026-12-30 — a code-native built-in catalog landed: 16 geometric icons drawn by the app itself, PZ-ICON-CATALOG)
 
 **Affected:** the slide editor (`presentation-leptos`), Insert tab →
-Illustrations → `cmd-insert-icons` / `insertIcon`. Counted in the sweep's
+Illustrations → `cmd-insert-icons` / `insertIcon`. Was counted in the sweep's
 `TOTAL gaps=4` (`effect-results.json`, `Insert:cmd-insert-icons` → verdict
-`gap`).
+`gap`); the same probe now records verdict `proved`.
 
-**Blocker:** the icon library is a stocked external-service catalog; this
-editor has no local copy of one, so there is nothing to insert.
-`apps/web/apps/presentation-leptos/src/ops.rs` answers the honest refusal:
-"insertIcon — the icon library is an external service plane (a stocked icon
-catalog); this editor has no local catalog to serve it from". Shipping one
-means vendoring/licensing an icon set — a product decision.
+**CLOSED 2026-12-30** by `9825864ef` — "af: PZ-ICON-CATALOG — presentation
+insertIcons — a built-in geometric icon catalog (code-native, no assets)"
+(implementation commit `8988b0c31`, "the built-in icon catalog — insertIcon
+serves 16 code-native geometric icons"): the editor ships its OWN built-in
+catalog — 16 named geometric icons whose geometry is generated in code (real
+code-native PNGs; no vendored, licensed or downloaded icon set, so no new
+dependency and no bundle-floor movement) — and `insertIcon` inserts the
+chosen icon as a real picture shape on the slide. The probe proves the
+engine picture (name "Icon: star", prst star5, catalog paths riding the
+shape, one undo entry, ≥ 12 named icons in the catalog) — verdict `proved`;
+the sweep answers `insertIcon ok — star icon (#9) on slide 1 … selected`.
 
-**Workaround in effect:** the honest refusal, asserted by `gate/effects.cjs`
-(the probe checks the refusal and an untouched empty slide). Local pictures
-and shapes remain insertable for illustration needs.
+**While it was open (history):** the blocker was that the icon library was
+treated as a stocked external-service catalog this editor had no local copy
+of; `src/ops.rs` answered the honest refusal ("the icon library is an
+external service plane … no local catalog to serve it from") and the probe
+asserted the refusal over an untouched empty slide.
 
-as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the refusal is still
-wired (`src/ops.rs`, `"insertIcon" => Some(Err(…))`; bar row `id:
-"insert-icons"`), and the gate still records the `gap` verdict.
+as-of 2026-12-29 @ 3a70f1f26 — the then-open state was re-verified at that
+HEAD (`"insertIcon" => Some(Err(…))`, bar row `id: "insert-icons"`, gate
+verdict `gap`); superseded by the closure above.
 
 ---
 
-## 11. visio `toggleEditorMode` — no flowchart code-editor surface (OPEN — parity gap)
+## 11. visio `toggleEditorMode` — the outline code-editor surface (CLOSED 2026-12-30 — a real canvas ⇄ outline surface landed: a code-native textarea editor rendered from the live document, PZ-EDITOR-MODE)
 
 **Affected:** the diagram editor (`visio-leptos`), the React app's
 editor-mode toggle (it revealed a Monaco-based code editor over the
-flowchart). Counted in the sweep's `TOTAL gaps=4`
+flowchart). Was counted in the sweep's `TOTAL gaps=4`
 (`apps/web/apps/visio-leptos/gate/effect-results.json`,
-`View:cmd-toggle-editor-mode` → verdict `gap`).
+`View:cmd-toggle-editor-mode` → verdict `gap`); the same probe now records
+verdict `proved`.
 
-**Blocker:** this port has no flowchart code-editor surface to toggle — the
-canvas diagram editor is the only mode here, and no mode plane exists to
-flip. The control is deliberately not on the ribbon bar (`visio-leptos/README.md`:
-a control for a nonexistent mode was dropped, not kept as a permanent
-button), but the command stays dispatchable and refuses honestly. Closing
-the gap means porting (or binding) a code-editor surface over the diagram
-model — a product decision (the port has no flowchart engine behind it).
+**CLOSED 2026-12-30** by `99849a431` — "af: PZ-EDITOR-MODE — visio
+toggleEditorMode — a real canvas ⇄ outline code surface (textarea, no
+Monaco)" (implementation commit `d182f678f`): the mode plane exists —
+clicking the toggle really swaps the canvas for an outline view: a plain
+textarea (deliberately NOT Monaco — no vendored editor asset, no new
+dependency) re-rendered from the LIVE document on each flip, listing the
+page's shapes as editable outline nodes; toggling again restores the canvas.
+The probe proves the flip both ways off the engine and the DOM (`woProbe`
+editor state + the textarea really replacing and restoring the canvas) —
+verdict `proved`; the sweep answers `toggleEditorMode ok — editor mode —
+outline view (4 node(s), 0 edge(s) rendered from the live document …)`. The
+control is back on the bar where the spec puts it.
 
-**Workaround in effect:** the honest refusal — the click answers
-"toggleEditorMode — editor mode — this port has no flowchart code-editor
-surface to toggle (the React app's editor mode reveals a Monaco-based code
-editor over the flowchart; the canvas diagram editor is the only mode here)",
-and the engine is untouched; `gate/effects.cjs` asserts exactly that string.
+**While it was open (history):** the blocker was that this port had no
+flowchart code-editor surface to toggle — the canvas diagram editor was the
+only mode, the control was deliberately off the bar
+(`visio-leptos/README.md`: a control for a nonexistent mode was dropped), and
+the command refused honestly naming the missing plane.
 
-as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the command is still in
-`src/ops.rs` and the gate still records the `gap` verdict; the README still
-documents the dropped control.
+as-of 2026-12-29 @ 3a70f1f26 — the then-open state was re-verified at that
+HEAD (command in `src/ops.rs`, gate verdict `gap`, README documenting the
+dropped control); superseded by the closure above.
 
 ---
 
 ## How to clear these (cheat sheet)
 
-Sweep state 2026-11-08 (L2O-05), re-swept 2026-12-29 @ `3a70f1f26`: the
-seven CI rows below stay resolved or historical; the four parity rows at the
-bottom are OPEN (they are the sweep's `TOTAL gaps=4`). No
+Sweep state 2026-11-08 (L2O-05), re-swept 2026-12-29 @ `3a70f1f26`, re-swept
+2026-12-30 (parity-zero, see the audit at the bottom): the seven CI rows below
+stay resolved or historical; the four parity rows at the bottom are all
+CLOSED 2026-12-30 (the sweep reads `TOTAL gaps=0`). No
 `continue-on-error` remains anywhere in `ci.yml` (the two `wasm.yml` flags
 are gone as well).
 
@@ -401,10 +429,10 @@ are gone as well).
 | `test-rust-unit` (ci.yml) | #5 wo-ooxml underline roundtrip | ✅ resolved (test passes un-ignored) | `wo-ooxml` underline emission |
 | `lint-ts` (ci.yml) | #6 wopi-client Biome | ✅ resolved 2026-10-05, re-verified 2026-11-08 | `biome check --write` across six workspaces |
 | `build-frontend`/`build-services` (docker.yml) | #7 wasm-pack + GHCR permission | ✅ resolved 2026-10-13; build-frontend half CLOSED 2026-12-29 (job gone, ADR-F1) | `docker.yml`: wasm-pack install + `packages: write`; frontend docker build removed with the React editors |
-| `sheet` editor parity (sweep, not a CI gate) | #8 sheet `insertTable` | **OPEN** — parity gap, honest refusal | owner-blocked: needs the `wo-sheet` worksheet-table object layer |
-| `slide` editor parity (sweep, not a CI gate) | #9 presentation `formatPainter` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a modal source-then-target command lane |
-| `slide` editor parity (sweep, not a CI gate) | #10 presentation `insertIcons` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a vendored/licensed icon catalog |
-| `diagram` editor parity (sweep, not a CI gate) | #11 visio `toggleEditorMode` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a flowchart code-editor surface |
+| `sheet` editor parity (sweep, not a CI gate) | #8 sheet `insertTable` | ✅ CLOSED 2026-12-30 — real worksheet-table object layer | `daed3a55c` (PZ-SHEET-TABLE): `WorksheetTable` + `SetTable`/`RemoveTable`, styled insert proved off the engine |
+| `slide` editor parity (sweep, not a CI gate) | #9 presentation `formatPainter` | ✅ CLOSED 2026-12-30 — real two-click modal paint lane | `2c3233624` (PZ-PAINTER): source arm → target paint via `ApplyStyle`/`SetStyle` |
+| `slide` editor parity (sweep, not a CI gate) | #10 presentation `insertIcons` | ✅ CLOSED 2026-12-30 — built-in code-native icon catalog | `9825864ef` (PZ-ICON-CATALOG): 16 generated geometric icons, no vendored/licensed assets |
+| `diagram` editor parity (sweep, not a CI gate) | #11 visio `toggleEditorMode` | ✅ CLOSED 2026-12-30 — real canvas ⇄ outline surface | `99849a431` (PZ-EDITOR-MODE): code-native textarea outline over the live document, no Monaco |
 
 ---
 
@@ -468,3 +496,74 @@ they are recorded here, not silently left):
 campaign tasks' claims hold together as stated, and the open items above are
 named rather than skipped. The four parity gaps (#8–#11) remain OPEN by
 owner decision and are unchanged by this audit.
+
+---
+
+## Parity-zero audit — 2026-12-30
+
+Terminal measurement of the wo-parity-zero campaign, run at HEAD
+`be9f6272cdb4f81e3df2bd0df56cef99c6833bec` (branch `tf/PZ-SWEEP-ZERO`;
+this verdict section lands as the next commit on that branch and merges to
+main) with `tests/parity/parity-report.sh` — build all five editors, serve
+them statically, run each app's sweep, print the uniform PARITY lines. The
+five lines verbatim from that run:
+
+```
+PARITY ribbon-leptos controls=207 ok=161 err=0 dead=0 nodispatch=0 gaps=0
+PARITY sheet-leptos controls=99 ok=68 err=0 dead=0 nodispatch=0 gaps=0
+PARITY presentation-leptos controls=128 ok=66 err=0 dead=0 nodispatch=0 gaps=0
+PARITY visio-leptos controls=29 ok=19 err=0 dead=0 nodispatch=1 gaps=0
+PARITY pdf-leptos controls=40 ok=18 err=0 dead=0 nodispatch=14 gaps=0
+TOTAL gaps=0 across 5 editors (0 = full parity)
+parity-report: FULL PARITY — all 5 editors report zero gaps
+```
+
+**Verdict: TOTAL gaps=0.** Entries 8–11 above are CLOSED with real
+implementations (each closed by its own merged task: `daed3a55c` sheet
+worksheet-table layer, `2c3233624` presentation two-click format painter,
+`9825864ef` presentation built-in icon catalog, `99849a431` visio canvas ⇄
+outline editor surface); the four controls the sweep used to refuse now
+answer `ok` with real, probe-asserted effects, and no other control regressed.
+
+**Effect-cohort baselines re-baked the same day** (`gate/effect-results.json`,
+the committed files are the baseline): sheet 100 controls → 90 proved / 10
+honest refusals; presentation 128 → 106 proved / 22 honest refusals (this
+bake drove the LIVE docserver at `http://192.168.42.42:8082`, so the
+docserver-backed save/export-html/export-odp controls are proved through
+their real conversion round-trips — strictly better than the previous static
+bake); visio 35 → 32 proved / 3 honest refusals. Sheet and visio regenerate
+byte-identical to the previously committed baselines; all four former gap
+controls read verdict `proved`.
+
+**Measurement honesty (rc notes distinguished from gaps):** three of the five
+sweeps exit rc=1 on probe/consistency grounds — none of them a parity gap,
+every editor still produced its PARITY line and every line reads gaps=0:
+
+- `ribbon-leptos` rc=1 — its own sweep compares measured counts against
+  `gate/register.json` `counts`, which is stale (register says 206 controls /
+  err=1 / ok=159, the app measures 207 / 0 / 161) and still lists
+  `File:file-export` as HONEST while it now answers ok. Register
+  maintenance in `apps/web/apps/ribbon-leptos/gate/` is outside this task's
+  file scope — recorded, not silently left.
+- `visio-leptos` rc=1 — the shared sweep clicks `View:cmd-show-toolbar`,
+  whose REAL effect hides the command bar, so the two same-tab controls after
+  it (`cmd-show-statusbar`, `cmd-show-left-panel`) cannot be clicked and
+  record SWEEP-ERR. A sweep-order fragility (fix belongs in
+  `apps/web/apps/parity-common/sweep.cjs`, chrome restore between controls —
+  outside this task's file scope); the effect cohort proves both controls'
+  real effects (`gate/effects.cjs`, verdict `proved` / honest refusal as
+  designed).
+- `pdf-leptos` rc=1 — same class: `Home:cmd-toggle-edit-mode` swaps the bar
+  (its real effect), so the Home controls collected before the flip time out
+  on click. `apps/web/apps/pdf-leptos/gate/` is outside this task's file
+  scope — recorded.
+
+**What still is NOT proven by this zero** (named, not hidden): the
+docserver round-trip class is proven separately (the effect cohorts'
+WO_DOCSERVER_URL legs and word's docroundtrip gate drive the live server;
+the static parity sweep classifies docserver-dependent commands as `other`,
+never as debt); the honest-refusal verdicts that remain in the effect
+baselines (external-service planes, the docserver's own UnsupportedFormat
+svg/png answers, the retired sheet control) stay refused by design — the
+zero counts sweep-classified parity debt only, exactly as the PARITY line
+defines it.

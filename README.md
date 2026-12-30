@@ -244,10 +244,13 @@ downloads** (the engine's own serializers — no conversion service involved)
 and honestly refuses pdf/html/epub/xps/txt when no docserver session is
 there to run the conversion. A guided tour walks the comparison at
 [`world-office.graphwiz.ai/demo/tour/`](https://world-office.graphwiz.ai/demo/tour/).
-The page names what the demo does NOT prove: the 4 named parity gaps (sheet
-insertTable, presentation formatPainter + insertIcons, visio toggleEditorMode)
-and the ODT deferrals (formulas and embedded charts are not yet rendered) —
-gaps named, never presented as live.
+The page names what the demo does NOT prove: the parity sweep reads
+`TOTAL gaps=0` across all five editors (2026-12-30), so no named parity gap
+remains anywhere in the fleet — what the demo still does not prove is the
+live docserver round-trip (save/export conversions run through a separate
+docserver session and are proven by the docserver gates, not in this static
+comparison) and the ODT deferrals (formulas and embedded charts are not yet
+rendered) — limits named, never presented as live.
 
 ### Build & publish images
 
