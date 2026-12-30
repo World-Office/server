@@ -7,9 +7,23 @@ are owned by other work items). Each entry lists the **blocker** and the
 
 Status snapshot: swept 2026-11-08 (L2O-05) over the 2026-09-14 baseline
 (main @ `7a777d89`, where `ci.yml`, `wasm.yml` and `docker.yml` were red).
-Every entry below is now verified **resolved** or **historical**; no job or
-step in `ci.yml` carries `continue-on-error` anymore. `deploy.yml` was green
-throughout and is unaffected.
+At that sweep every CI entry was verified **resolved** or **historical**; no
+job or step in `ci.yml` carries `continue-on-error` anymore (re-checked
+2026-12-29: still zero `continue-on-error` across every workflow in
+`.github/workflows/`). `deploy.yml` was green throughout and is unaffected.
+
+**Re-verified 2026-12-29 at HEAD `3a70f1f26`** (the v1.0.0 tag cut): every
+entry below was re-checked against the code it names at that commit. Entries
+that still hold carry an `as-of 2026-12-29 @ 3a70f1f26` stamp line; entries
+whose premise is gone are CLOSED 2026-12-29 with the reason stated on the
+closure line, and stay in this file for history (exactly like the census
+artifacts keep theirs). Two structural facts changed the ground truth since
+the 2026-11-08 sweep: the React editors were removed 2026-11-27 (ADR-F1 —
+which closed entry 7's docker `build-frontend` half), and the editor set is
+FIVE (word = ribbon-leptos, sheet, slide, diagram, pdf). Four long-standing
+parity gaps remain OPEN by owner decision and are now tracked here as
+entries 8–11; each names its blocker and the honest-refusal workaround in
+effect.
 
 The general policy for workflow gates: jobs that fail only because of an
 issue listed here carry `continue-on-error: true` plus a `KNOWN-ISSUES`
@@ -56,6 +70,14 @@ The step now runs `wasm-pack test --node` with
 `working-directory: core/crates/wo-x2t-wasm` (verified exit 0) and is
 required again, so the job cannot silently regress.
 
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: root `Cargo.toml` still
+pins `uuid = { version = "1", features = ["v4", "js"] }`;
+`.cargo/config.toml` still selects the getrandom `wasm_js` backend for
+`wasm32-unknown-unknown`; `core/Cargo.toml` still carries
+`["v4", "serde", "js"]`; `wasm.yml` still runs the test step with
+`working-directory: core/crates/wo-x2t-wasm`; and no workflow in
+`.github/workflows/` carries `continue-on-error` anymore.
+
 ---
 
 ## 2. pdfium guard in wo-pdf-render tests (HISTORICAL — resolved 2026-11-08 in L2O-04)
@@ -91,6 +113,14 @@ The previously `#[ignore]`d renderer/acroform tests were un-ignored behind
 the same guard. `coverage-rust` had its `continue-on-error` removed and is
 required again.
 
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: `PdfiumBackend` still
+binds the build-time `WO_PDF_RENDER_LIB_PATH` vendored library path with the
+platform loader as fallback
+(`core/crates/wo-pdf-render/src/renderer.rs`), and the shared
+`crate::test_backend_or_skip()` guard still serializes/skips pdfium-backed
+tests (`core/crates/wo-pdf-render/src/lib.rs`). `coverage-rust` is still a
+required `ci.yml` job.
+
 ---
 
 ## 3. ocis SSE TypeError in the collaboration stream (HISTORICAL — python docserver removed 2026-10-14; verified gone 2026-11-08)
@@ -116,6 +146,12 @@ stream now lives in the Rust docserver
 (sync endpoints `/api/documents/{id}/collab/text`, `sync`, `resync`) is
 still the convergence path. Any proxy-framing defect against the Rust
 endpoint would be a **new** issue, not this one; kept for history only.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: `opencloud-docserver`
+is still absent from the tree and the Rust docserver still owns the stream
+(`core/crates/wo-docserver/src/api_ext.rs::collab_stream`, routed at
+`/api/documents/{id}/collab/stream` in `src/lib.rs`). Stays historical —
+the sync-endpoint workaround remains the convergence path.
 
 ---
 
@@ -143,6 +179,12 @@ formats them with the 2021 *style* edition. Running
 (import ordering, `assert!` wrapping) — that is style-edition drift, not gate
 debt; it only goes away if those crates migrate to edition 2024.
 
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: `cargo fmt --all --
+--check` exits 0 from the repo root, `lint-rust` is still a required
+`ci.yml` job with no `continue-on-error`, and the edition-2021 style-drift
+note above still applies (clippy itself was not re-run in this offline pass;
+the last recorded full-green run is CI 52382879184, all nine `ci.yml` jobs).
+
 ---
 
 ## 5. wo-ooxml: test_roundtrip_with_formatting fails on missing underline XML ✅ resolved (verified 2026-11-08)
@@ -166,6 +208,12 @@ The round-trip test created a docx with underlined text and expected the
 entry was ever needed on the current tree: the test is not ignored and
 `test-rust-unit` carries no `continue-on-error`.
 
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD:
+`cargo test -p wo-ooxml --lib roundtrip` → 23 passed / 0 failed / 0 ignored
+(the filter has grown from 11 to 23 tests since 2026-11-08;
+`test_roundtrip_with_formatting` among them, still un-ignored),
+and `test-rust-unit` still carries no `continue-on-error`.
+
 ---
 
 ## 6. Biome format debt — packages/wopi-client  ✅ resolved 2026-10-05, re-verified 2026-11-08
@@ -179,9 +227,16 @@ in `packages/wopi-client`.
 `lint-ts` no longer sets `continue-on-error`. Re-verified during the
 2026-11-08 sweep: fresh `pnpm install --frozen-lockfile` +
 `pnpm lint` → turbo **27/27 successful, exit 0**, zero Biome diffs.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the six workspaces
+named above are still in the tree, `lint-ts` is still a required `ci.yml`
+job with no `continue-on-error`, and the Biome config is unchanged in
+substance. (The fresh-install `pnpm lint` re-run was not repeated in this
+offline pass; the last recorded full-green run is CI 52382879184, all nine
+`ci.yml` jobs including `lint-ts`.)
 ---
 
-## 7. docker.yml: wasm-pack missing + GHCR org-package permission ✅ resolved (fixes landed 2026-10-13; verified 2026-11-08)
+## 7. docker.yml: wasm-pack missing + GHCR org-package permission ✅ resolved (fixes landed 2026-10-13; verified 2026-11-08; build-frontend half CLOSED 2026-12-29 — premise gone)
 
 **Was affected:** `.github/workflows/docker.yml` — `build-frontend` red with
 `sh: 1: wasm-pack: not found` (the job never installed wasm-pack, unlike
@@ -197,13 +252,145 @@ package` (`secrets.GITHUB_TOKEN` lacked `write:packages` for the
 `GITHUB_TOKEN` login can create org packages. Deployment continues to be
 served by `deploy.yml` (green).
 
+CLOSED 2026-12-29 (the `build-frontend` half) — premise gone: the React
+editors were removed 2026-11-27 (ADR-F1) and `docker.yml` no longer builds a
+frontend image at all — it now builds the six service images only
+(`build-services` matrix), and the docserver image is built on legion by
+`build-docserver-image.yml` from the live editor-ui mount. There is no
+frontend docker build left to miss a `wasm-pack` install. The GHCR half of
+the fix is alive at HEAD and keeps its as-of stamp below.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD (GHCR half): `docker.yml`
+still sets `permissions: { contents: read, packages: write }` with the
+org-package denial quoted in its header comment.
+
+---
+
+## Open parity gaps (entries 8–11) — the four named gaps, OPEN by owner decision
+
+The parity sweep (`tests/parity/parity-report.sh`, five editors) ends at
+`TOTAL gaps=4` — exactly the four entries below: `insertTable` (sheet),
+`formatPainter` + `insertIcons` (presentation), `toggleEditorMode` (visio).
+Each needs a PRODUCT decision (build the object model? add a modal command
+lane? ship a licensed catalog? port a code-editor surface?), not a coding
+task, so they were deferred to the owner (2026-12-24 completion roadmap,
+residual track) rather than quietly stubbed. The workaround contract is the
+same for all four: the control renders at its spec tab per the ribbon
+contract, the click answers with a refusal that NAMES the missing plane, and
+the document/engine is left untouched (probe-asserted) — a silent stub would
+be a defect, never a pass.
+
+---
+
+## 8. sheet `insertTable` — no worksheet-table object layer (OPEN — parity gap)
+
+**Affected:** the sheet editor (`sheet-leptos`), Insert tab → Tables →
+`cmd-insert-table` / `insertTable`. Counted in the sweep's `TOTAL gaps=4`
+(`apps/web/apps/sheet-leptos/gate/effect-results.json`,
+`Insert:cmd-insert-table` → verdict `gap`).
+
+**Blocker:** the `wo-sheet` model has no table object yet, so the command has
+nothing to write. `apps/web/apps/sheet-leptos/src/ops.rs` (`INSERT_OWNED` +
+`insert_exec`) answers the honest refusal: "not wired yet — the
+worksheet-table object layer (the wo-sheet model has no table object yet) is
+an unwired plane in this app".
+
+**Workaround in effect:** the honest refusal — the button renders at its spec
+tab, the probe drives it with a real data block armed and asserts the
+refusal names the unwired plane with the engine untouched (revision
+unchanged). Table-like needs are served by cell-range formatting and the
+wired chart/sparkline inserts.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the refusal is still
+wired in `src/ops.rs` (`insertTable` → "the worksheet-table object layer"),
+the bar row still exists (`BarSpecRow … id: "insert-table"`), and the gate
+still records the `gap` verdict.
+
+---
+
+## 9. presentation `formatPainter` — no source-then-target paint mode (OPEN — parity gap)
+
+**Affected:** the slide editor (`presentation-leptos`), Home tab →
+`cmd-format-painter`. Counted in the sweep's `TOTAL gaps=4`
+(`apps/web/apps/presentation-leptos/gate/effect-results.json`,
+`Home:cmd-format-painter` → verdict `gap`).
+
+**Blocker:** a format paint needs a source-then-target two-click mode, and
+the one-shot bar dispatch has no lane for a modal command.
+`apps/web/apps/presentation-leptos/src/ops.rs` answers
+`FORMAT_PAINTER_REFUSAL`: "formatPainter — a paint needs a source, then a
+target click — the one-shot bar dispatch has no lane for a two-click mode".
+
+**Workaround in effect:** the honest refusal — `gate/effects.cjs` asserts the
+refusal text and an untouched deck (probe set-up inserts a textbox first).
+Users copy formatting manually (duplicate the source shape and restyle the
+copy, or undo/redo around a restyle).
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: `FORMAT_PAINTER_REFUSAL`
+is still wired (`src/ops.rs`, `"formatPainter" => Some(Err(…))`) and the
+gate still records the `gap` verdict.
+
+---
+
+## 10. presentation `insertIcons` — no local icon catalog (OPEN — parity gap)
+
+**Affected:** the slide editor (`presentation-leptos`), Insert tab →
+Illustrations → `cmd-insert-icons` / `insertIcon`. Counted in the sweep's
+`TOTAL gaps=4` (`effect-results.json`, `Insert:cmd-insert-icons` → verdict
+`gap`).
+
+**Blocker:** the icon library is a stocked external-service catalog; this
+editor has no local copy of one, so there is nothing to insert.
+`apps/web/apps/presentation-leptos/src/ops.rs` answers the honest refusal:
+"insertIcon — the icon library is an external service plane (a stocked icon
+catalog); this editor has no local catalog to serve it from". Shipping one
+means vendoring/licensing an icon set — a product decision.
+
+**Workaround in effect:** the honest refusal, asserted by `gate/effects.cjs`
+(the probe checks the refusal and an untouched empty slide). Local pictures
+and shapes remain insertable for illustration needs.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the refusal is still
+wired (`src/ops.rs`, `"insertIcon" => Some(Err(…))`; bar row `id:
+"insert-icons"`), and the gate still records the `gap` verdict.
+
+---
+
+## 11. visio `toggleEditorMode` — no flowchart code-editor surface (OPEN — parity gap)
+
+**Affected:** the diagram editor (`visio-leptos`), the React app's
+editor-mode toggle (it revealed a Monaco-based code editor over the
+flowchart). Counted in the sweep's `TOTAL gaps=4`
+(`apps/web/apps/visio-leptos/gate/effect-results.json`,
+`View:cmd-toggle-editor-mode` → verdict `gap`).
+
+**Blocker:** this port has no flowchart code-editor surface to toggle — the
+canvas diagram editor is the only mode here, and no mode plane exists to
+flip. The control is deliberately not on the ribbon bar (`visio-leptos/README.md`:
+a control for a nonexistent mode was dropped, not kept as a permanent
+button), but the command stays dispatchable and refuses honestly. Closing
+the gap means porting (or binding) a code-editor surface over the diagram
+model — a product decision (the port has no flowchart engine behind it).
+
+**Workaround in effect:** the honest refusal — the click answers
+"toggleEditorMode — editor mode — this port has no flowchart code-editor
+surface to toggle (the React app's editor mode reveals a Monaco-based code
+editor over the flowchart; the canvas diagram editor is the only mode here)",
+and the engine is untouched; `gate/effects.cjs` asserts exactly that string.
+
+as-of 2026-12-29 @ 3a70f1f26 — re-verified at HEAD: the command is still in
+`src/ops.rs` and the gate still records the `gap` verdict; the README still
+documents the dropped control.
+
 ---
 
 ## How to clear these (cheat sheet)
 
-Sweep state 2026-11-08 (L2O-05): every row below is resolved or historical;
-no `continue-on-error` remains anywhere in `ci.yml` (the two `wasm.yml`
-flags are gone as well).
+Sweep state 2026-11-08 (L2O-05), re-swept 2026-12-29 @ `3a70f1f26`: the
+seven CI rows below stay resolved or historical; the four parity rows at the
+bottom are OPEN (they are the sweep's `TOTAL gaps=4`). No
+`continue-on-error` remains anywhere in `ci.yml` (the two `wasm.yml` flags
+are gone as well).
 
 | Job (workflow) | Issue | Status | Fix landed in |
 |---|---|---|---|
@@ -213,4 +400,8 @@ flags are gone as well).
 | `lint-rust` (ci.yml) | #4 fmt/clippy debt | ✅ resolved 2026-11-08 | source fmt/clippy fixes (owning changes) |
 | `test-rust-unit` (ci.yml) | #5 wo-ooxml underline roundtrip | ✅ resolved (test passes un-ignored) | `wo-ooxml` underline emission |
 | `lint-ts` (ci.yml) | #6 wopi-client Biome | ✅ resolved 2026-10-05, re-verified 2026-11-08 | `biome check --write` across six workspaces |
-| `build-frontend`/`build-services` (docker.yml) | #7 wasm-pack + GHCR permission | ✅ resolved 2026-10-13 | `docker.yml`: wasm-pack install + `packages: write` |
+| `build-frontend`/`build-services` (docker.yml) | #7 wasm-pack + GHCR permission | ✅ resolved 2026-10-13; build-frontend half CLOSED 2026-12-29 (job gone, ADR-F1) | `docker.yml`: wasm-pack install + `packages: write`; frontend docker build removed with the React editors |
+| `sheet` editor parity (sweep, not a CI gate) | #8 sheet `insertTable` | **OPEN** — parity gap, honest refusal | owner-blocked: needs the `wo-sheet` worksheet-table object layer |
+| `slide` editor parity (sweep, not a CI gate) | #9 presentation `formatPainter` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a modal source-then-target command lane |
+| `slide` editor parity (sweep, not a CI gate) | #10 presentation `insertIcons` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a vendored/licensed icon catalog |
+| `diagram` editor parity (sweep, not a CI gate) | #11 visio `toggleEditorMode` | **OPEN** — parity gap, honest refusal | owner-blocked: needs a flowchart code-editor surface |
