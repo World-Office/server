@@ -208,7 +208,13 @@ impl AppCtx {
             }
         }
         self.redo.lock().expect("redo lock").clear();
-        let detail = self.doc.update(|d| f(d));
+        // `try_update` (not `update`): the tracked write that still RETURNS the closure's
+        // value — Leptos 0.8's `update` returns `()` (the trait changed from the
+        // `update_untracked`-returns-value idiom this path used before).
+        let detail = self
+            .doc
+            .try_update(|d| f(d))
+            .expect("the doc signal lives for the app's lifetime");
         match &detail {
             Ok(_) => {
                 self.set_sizes();
