@@ -3,6 +3,8 @@ name = "wo-wopi"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "MS-WOPI protocol server implementation for World-Office document integration."
 
 [dependencies]
 axum = { workspace = true }

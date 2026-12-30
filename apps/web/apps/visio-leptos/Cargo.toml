@@ -3,6 +3,8 @@ name = "wo-visio-leptos"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
 description = "World-Office diagram (Visio) editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the wo-visio engine. The reference port the pdf/slide/sheet apps copy."
 
 # Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos

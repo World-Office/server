@@ -3,6 +3,8 @@ name = "wo-epub"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "EPUB 2/3 parsing for the World-Office document engine."
 
 [dependencies]
 anyhow = { workspace = true }

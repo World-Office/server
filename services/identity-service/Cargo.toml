@@ -3,6 +3,8 @@ name = "identity-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Identity and authentication (JWT) microservice for the World-Office backend."
 
 [[bin]]
 name = "identity-service"

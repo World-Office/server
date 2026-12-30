@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "RFC 4918 WebDAV server implementation for World-Office document access."
 
 [dependencies]
 axum = { workspace = true }

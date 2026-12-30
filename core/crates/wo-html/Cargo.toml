@@ -3,6 +3,8 @@ name = "wo-html"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "HTML import and export for the World-Office document engine."
 
 [dependencies]
 thiserror = { workspace = true }

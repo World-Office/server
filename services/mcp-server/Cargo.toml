@@ -3,6 +3,8 @@ name = "mcp-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Model Context Protocol (MCP) server exposing World-Office documents and tools to AI clients."
 
 [dependencies]
 anyhow = "1.0"

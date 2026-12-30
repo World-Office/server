@@ -5,6 +5,7 @@ edition = "2021"
 authors = ["World-Office Team"]
 description = "Document mutation operations for OOXML (DOCX)"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
 
 [dependencies]
 wo-ooxml = { path = "../wo-ooxml" }

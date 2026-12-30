@@ -3,6 +3,8 @@ name = "wo-msbinary"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "Legacy Microsoft binary format (MSOLE compound file) parsing for the World-Office document engine."
 
 [dependencies]
 thiserror = { workspace = true }
