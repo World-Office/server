@@ -105,7 +105,7 @@ tests/                29 self-tests (manifest, status, worktree, verify, dispatc
 ## Regenerating the manifest
 
 `tasks.json` is **generated**, not hand-maintained. After editing
-`plan/2026-07-25-engine-rebuild-execution-plan.md`:
+`docs/archive/plan/2026-07-25-engine-rebuild-execution-plan.md`:
 
 ```sh
 python3 scripts/generate-tasks.py --check    # validate (exit 1 if scopes missing)

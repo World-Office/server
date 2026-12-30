@@ -5,7 +5,7 @@ You have been assigned **exactly one task**. Do it well, verify it, commit it.
 
 ## Context documents (READ FIRST)
 
-1. **Contract:** `{{PLAN_SECTION}}` of `plan/2026-07-25-engine-rebuild-execution-plan.md`
+1. **Contract:** `{{PLAN_SECTION}}` of `docs/archive/plan/2026-07-25-engine-rebuild-execution-plan.md`
    — read this section fully; it defines the exact types, signatures, and invariants.
 2. **OpenSpec change:** `openspec/changes/rebuild-doc-mutation-engine/` (if your task is
    engine `DM` or `foundation`) — read `design.md` and the relevant `specs/*/spec.md`.

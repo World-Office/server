@@ -168,3 +168,6 @@ coauthoring_sessions.db
 
 # coverage report outputs (regenerable: jest --coverage)
 lcov-*.info
+
+# scratch pid files (regenerated at runtime)
+pid
