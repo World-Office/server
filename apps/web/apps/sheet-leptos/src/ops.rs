@@ -2237,13 +2237,14 @@ fn data_validation(ctx: &AppCtx, value: Option<&str>) -> Result<String, String> 
     ))
 }
 
-// ── module: insert (the spec's unwired object planes — honest refusals) ─────────────────────
+// ── module: insert (the spec's insert-tab object planes) ────────────────────────────────────
 
-/// The spreadsheet spec's insert-tab commands with no wired object layer yet
-/// (spreadsheet-ribbon.ts images/shapes/links/text/tables-icons groups). Each
-/// answers an HONEST refusal naming its unwired plane — a silent stub is a
-/// defect, never a pass. The wired inserts (pivot, charts, sparklines) stay in
-/// the data/charts/edit modules.
+/// The spreadsheet spec's insert-tab commands (spreadsheet-ribbon.ts
+/// images/shapes/links/text/tables-icons groups). `insertTable` is WIRED since
+/// PZ-SHEET-TABLE — a real `wo_sheet::table::WorksheetTable` over the selection
+/// ([`insert_table`]); the rest answer an HONEST refusal naming their unwired
+/// plane — a silent stub is a defect, never a pass. The wired inserts (pivot,
+/// charts, sparklines) stay in the data/charts/edit modules.
 pub const INSERT_OWNED: &[&str] = &[
     "insertTable",
     "insertPicture",
@@ -2255,9 +2256,60 @@ pub const INSERT_OWNED: &[&str] = &[
     "insertIcons",
 ];
 
+/// Insert ▸ Table: the selection — empty or filled — becomes a real
+/// [`wo_sheet::table::WorksheetTable`]: the object lands in the ACTIVE sheet's
+/// model (`Sheet::tables`, the next free TableN name) through ONE
+/// [`SheetOp::SetTable`] (one undo entry via the byte-snapshot mutate path),
+/// and the op paints the header row + banded body styling into the covered
+/// cells' [`CellStyle`] — the look every export format carries. Re-clicking
+/// over the same range re-authors the table (one entry, never a duplicate).
+fn insert_table(ctx: &AppCtx) -> Result<String, String> {
+    let (r1, c1, r2, c2) = ctx.target();
+    let label = ctx.target_label();
+    let (table, cells) = ctx.doc.with_untracked(|d| {
+        let Some(sheet) = d.sheets.get(d.active_sheet) else {
+            return (None, 0usize);
+        };
+        // the same range under a new click re-authors: the new table keeps the
+        // replaced one's identity slot (id + name), so the name box is stable
+        let (id, name) = match sheet
+            .tables
+            .iter()
+            .find(|t| t.range == Range2d::new(r1, c1, r2, c2))
+        {
+            Some(prev) => (prev.id.clone(), prev.name.clone()),
+            None => (
+                wo_sheet::table::WorksheetTable::next_id(&sheet.tables),
+                wo_sheet::table::WorksheetTable::next_name(&sheet.tables),
+            ),
+        };
+        let table = wo_sheet::table::WorksheetTable::new(id, name, Range2d::new(r1, c1, r2, c2), true);
+        let cells = (r1..=r2)
+            .flat_map(|r| (c1..=c2).map(move |c| (r, c)))
+            .filter(|(r, c)| sheet.cells.contains_key(&(*r, *c)))
+            .count();
+        (Some(table), cells)
+    });
+    let Some(table) = table else {
+        return Err("the active sheet does not exist".to_string());
+    };
+    let name = table.name.clone();
+    let (rows, cols) = (
+        r2 - r1 + 1,
+        c2 - c1 + 1,
+    );
+    ctx.apply_op(&SheetOp::SetTable { table })?;
+    Ok(format!(
+        "{name} inserted over {label} — header row + banded body styling on {cells} cell(s) ({rows}×{cols}); the table is styling + range metadata, so the xlsx/ods export carries the styling even where the table name cannot"
+    ))
+}
+
 fn insert_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
+    // the ONE wired insert-tab object: the worksheet table
+    if cmd.name.as_str() == "insertTable" {
+        return Some(insert_table(ctx));
+    }
     let plane = match cmd.name.as_str() {
-        "insertTable" => "the worksheet-table object layer (the wo-sheet model has no table object yet)",
         "insertPicture" => "the picture object layer (no image drawing part in this app's save leg)",
         "onlinePictures" => "the online-pictures service (a stock-image provider this local boot has none of)",
         "insertShape" => "the shape object layer (no vector shapes over the grid yet)",
@@ -2820,6 +2872,101 @@ mod tests {
     /// A snapshot of the live document (the raster tests paint a stable copy).
     fn wb_of(ctx: &AppCtx) -> Workbook {
         ctx.doc.get_untracked()
+    }
+
+    // ── Insert ▸ Table (PZ-SHEET-TABLE): the selection becomes a worksheet table ──
+
+    fn seed_table_range(ctx: &AppCtx) {
+        set_raw(ctx, 0, 0, "Item");
+        set_raw(ctx, 0, 1, "Qty");
+        set_raw(ctx, 1, 0, "Pads");
+        set_raw(ctx, 1, 1, "4");
+        set_raw(ctx, 2, 0, "Keys");
+        set_raw(ctx, 2, 1, "2");
+        ctx.range.set(Some((0, 0, 2, 1)));
+    }
+
+    #[test]
+    fn insert_table_makes_a_real_table_object_and_paints_the_range() {
+        let ctx = ctx();
+        seed_table_range(&ctx);
+        let detail = ok("insertTable", &ctx);
+        assert!(detail.contains("Table1"), "the detail names the table: {detail}");
+        let wb = ctx.doc.get_untracked();
+        let tables = &sheet(&wb).tables;
+        assert_eq!(tables.len(), 1, "the object is in the model");
+        assert_eq!(tables[0].name, "Table1");
+        assert_eq!(tables[0].id, "table1");
+        assert_eq!(tables[0].range, Range2d::new(0, 0, 2, 1));
+        assert!(tables[0].header, "a fresh table has a header row");
+        // the look is painted into the CELLS (what every export format carries)
+        let header = &sheet(&wb).get_cell(0, 0).unwrap().style;
+        assert_eq!(header.bold, Some(true));
+        assert_eq!(header.background_color.as_deref(), Some(wo_sheet::table::HEADER_FILL));
+        assert_eq!(
+            sheet(&wb).get_cell(2, 1).unwrap().style.background_color.as_deref(),
+            Some(wo_sheet::table::BAND_FILL),
+            "the third row is banded"
+        );
+        assert_eq!(
+            sheet(&wb).get_cell(1, 0).unwrap().style.background_color,
+            None,
+            "the first body row is plain"
+        );
+    }
+
+    #[test]
+    fn insert_table_is_one_undo_entry_and_undo_removes_the_table_and_the_paint() {
+        let ctx = ctx();
+        seed_table_range(&ctx);
+        let before = ctx.undo.lock().expect("undo lock").len();
+        ok("insertTable", &ctx);
+        assert_eq!(
+            ctx.undo.lock().expect("undo lock").len(),
+            before + 1,
+            "one insert = exactly one undo entry on top of the seeds"
+        );
+        ok("undo", &ctx);
+        let wb = ctx.doc.get_untracked();
+        assert!(sheet(&wb).tables.is_empty(), "undo removes the object");
+        assert_eq!(
+            sheet(&wb).get_cell(0, 0).unwrap().style.background_color,
+            None,
+            "undo un-paints the header too"
+        );
+        assert_eq!(
+            sheet(&wb).get_cell(0, 0).unwrap().raw,
+            "Item",
+            "the DATA survives the whole cycle"
+        );
+    }
+
+    #[test]
+    fn insert_table_over_an_empty_selection_still_inserts_the_object() {
+        let ctx = ctx();
+        ctx.range.set(Some((5, 3, 7, 4)));
+        let detail = ok("insertTable", &ctx);
+        assert!(detail.contains("0 cell(s)"), "no cells to paint: {detail}");
+        let wb = ctx.doc.get_untracked();
+        assert_eq!(sheet(&wb).tables.len(), 1, "the object exists regardless");
+        assert_eq!(sheet(&wb).tables[0].range, Range2d::new(5, 3, 7, 4));
+    }
+
+    #[test]
+    fn insert_table_re_clicking_the_same_range_re_authors_never_duplicates() {
+        let ctx = ctx();
+        seed_table_range(&ctx);
+        ok("insertTable", &ctx);
+        ok("insertTable", &ctx);
+        let wb = ctx.doc.get_untracked();
+        assert_eq!(sheet(&wb).tables.len(), 1, "same range = re-author");
+        assert_eq!(sheet(&wb).tables[0].name, "Table1", "the name is stable");
+        // a second, DIFFERENT range gets the next free name
+        ctx.range.set(Some((5, 0, 6, 0)));
+        ok("insertTable", &ctx);
+        let wb = ctx.doc.get_untracked();
+        assert_eq!(sheet(&wb).tables.len(), 2);
+        assert_eq!(sheet(&wb).tables[1].name, "Table2");
     }
 
     #[test]
