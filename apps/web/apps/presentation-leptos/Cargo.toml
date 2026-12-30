@@ -34,6 +34,8 @@ web-sys = { version = "0.3", features = [
   "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
   # slide-text editor panel (SlideTextEditor parity): the textarea + button the panel binds
   "HtmlTextAreaElement", "HtmlInputElement", "HtmlButtonElement", "Event",
+  # the format painter: the armed body class (classList) + the Esc disarm lane
+  "DomTokenList", "KeyboardEvent",
 ] }
 
 # The generic editor substrate: docclient (the ONE /api/documents client), conversion

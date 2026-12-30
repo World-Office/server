@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::Closure;
 use wo_editor_shell::app_frame::{bar_commands, boot_document, CommandBar};
 use wo_editor_shell::canvas::{paint, CanvasPageView, PagePixels};
 use wo_editor_shell::command_bus::Command;
@@ -158,6 +159,27 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     let on_click = Callback::new(move |(page, x, y): (usize, f32, f32)| {
         // Slides ARE pages: clicking a slide navigates to it (the React current-slide model).
         ctx_click.current.set(page);
+        // The format painter's SECOND click: while armed, a canvas click is the paint, not
+        // a selection — another shape takes the captured style (and the selection), an
+        // empty spot disarms without touching the doc, the source itself keeps the mode.
+        if let Some(capture) = ops::painter_armed(&ctx_click) {
+            match ctx_click.hit_test(page, x, y) {
+                Some((_, id)) if id == capture.source => {
+                    ctx_click.status.set(format!(
+                        "format painter still armed — shape {} is the source; click another shape to paint",
+                        capture.source
+                    ));
+                }
+                Some((_, id)) => match ops::painter_paint(&ctx_click, page, &id) {
+                    Ok(detail) => ctx_click.status.set(detail),
+                    Err(reason) => ctx_click.status.set(format!(
+                        "format painter — {reason} (the painter stays armed)"
+                    )),
+                },
+                None => ops::painter_disarm(&ctx_click, "empty canvas — the deck is untouched"),
+            }
+            return;
+        }
         match ctx_click.hit_test(page, x, y) {
             Some((idx, id)) => {
                 let label = ctx_click.doc.with_untracked(|d| {
@@ -205,6 +227,23 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
 
     // Boot invariant, asserted in tests: the bar and the bus agree exactly.
     debug_assert!(bus.audit(&bar_commands(&ops::bar_tabs())).is_clean());
+
+    // The format painter's Escape lane: one keydown listener, registered ONCE at view
+    // build (the app lives for the page's life, so the closure is leaked on purpose).
+    // Esc while armed disarms without touching the document.
+    let ctx_esc = ctx.clone();
+    let esc = Closure::wrap(Box::new(move |e: web_sys::KeyboardEvent| {
+        if e.key() == "Escape" && ops::painter_armed(&ctx_esc).is_some() {
+            ops::painter_disarm(&ctx_esc, "Esc");
+        }
+    }) as Box<dyn FnMut(_)>);
+    if let Some(window) = web_sys::window() {
+        window
+            .add_event_listener_with_callback("keydown", esc.as_ref().unchecked_ref())
+            .expect("keydown listener registers");
+    }
+    esc.forget();
+
     let bus_file = bus;
     let ctx_file = ctx.clone();
     let on_command = Callback::new(move |raw: String| {

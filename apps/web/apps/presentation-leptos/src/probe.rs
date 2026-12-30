@@ -405,7 +405,36 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "painter" => {
+            serde_json::to_string(&painter_json(ctx)).unwrap_or_else(|e| err(&e.to_string()))
+        }
         other => err(&format!("unknown probe {other}")),
+    }
+}
+
+/// `woProbe("painter")` — the format painter's armed truth: disarmed, or armed with the
+/// source id and the captured bundle (fill / stroke / the captured run ink).
+fn painter_json(ctx: &AppCtx) -> Value {
+    match crate::ops::painter_armed(ctx) {
+        None => json!({ "armed": false }),
+        Some(c) => json!({
+            "armed": true,
+            "source": c.source,
+            "fill": fill_name(&c.fill),
+            "line_width_emu": c.line_width,
+            "start_arrow": c.start_arrow,
+            "end_arrow": c.end_arrow,
+            "run": c.run.as_ref().map(|r| json!({
+                "bold": r.bold,
+                "italic": r.italic,
+                "underline": r.underline.is_some(),
+                "strikethrough": r.strikethrough,
+                "font": r.font,
+                "font_pt": r.font_size.map(|s| f64::from(s) / 100.0),
+                "color": r.color.as_ref().map(|h| format!("#{h}")),
+                "highlight": r.highlight.as_ref().map(|h| format!("#{h}")),
+            })),
+        }),
     }
 }
 
