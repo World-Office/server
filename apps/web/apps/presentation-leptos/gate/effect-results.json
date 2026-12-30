@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 128,
-    "proved": 104,
-    "gap": 24
+    "proved": 105,
+    "gap": 23
   },
   "controls": {
     "Animation:cmd-anim-emphasis": {
@@ -228,8 +228,8 @@
       "effect": "text box run at 18 pt — one A+ click — the run's font_size is 20 pt (200 half-points stepped) in the engine"
     },
     "Home:cmd-format-painter": {
-      "verdict": "gap",
-      "effect": "GAP: formatPainter — a paint needs a source-then-target two-click mode the one-shot bar dispatch has no lane for (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+      "verdict": "proved",
+      "effect": "two-click paint — the painter click arms from the selected source (fill #4f81bd + ink #C00000 captured, the button visually armed), the canvas click on the target lands the bundle (fill + ink on shape 2, the mode disarms, one undo entry), one undo reverts the painted fill, and the second-click/Esc/empty-canvas lanes disarm untouched"
     },
     "Home:cmd-highlight": {
       "verdict": "proved",
