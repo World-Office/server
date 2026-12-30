@@ -9,8 +9,9 @@
 //!   with shape/connector counts, stencil masters, theme colors), the current page with
 //!   its full shape bodies (id, name, position/size in inches, text, fill, stroke), one
 //!   shape, the selection, the connector graph (from/to/arrow), the app's layout (zoom,
-//!   snap, minimap, theme, canvas pixels) and render state (undo/redo depths, clipboard,
-//!   session, status). Every arm returns JSON (`{"error":…}` on a bad arm name). A probe
+//!   snap, minimap, theme, canvas pixels), the editor-mode plane (`mode` + the generated
+//!   outline text) and render state (undo/redo depths, clipboard, session, status). Every
+//!   arm returns JSON (`{"error":…}` on a bad arm name). A probe
 //!   MUST NOT be able to mutate the document — that is what makes its reads trustworthy.
 //! * `window.woSetup(request)` — the gate's SETUP hook: it opens diagrams / selects
 //!   shapes / inserts shapes / nudges THROUGH the app's own paths (the bus for document
@@ -292,6 +293,31 @@ fn render_json(ctx: &AppCtx) -> Value {
     })
 }
 
+/// The editor-mode plane (PZ-EDITOR-MODE): which surface the workspace shows (canvas or
+/// the generated outline) plus the outline text itself, so a probe can compare the
+/// textarea's live value against the renderer's own output instead of re-deriving the
+/// format in JS. Read-only like every arm.
+fn editor_json(ctx: &AppCtx) -> Value {
+    let (mode, text, nodes, edges) = ctx.doc.with_untracked(|d| {
+        (
+            if ctx.editor_mode.get_untracked() {
+                "outline"
+            } else {
+                "canvas"
+            },
+            crate::ops::outline_text(d),
+            d.pages.iter().map(|p| p.shapes.len()).sum::<usize>(),
+            d.pages.iter().map(|p| p.connectors.len()).sum::<usize>(),
+        )
+    });
+    json!({
+        "mode": mode,
+        "outline_text": text,
+        "nodes": nodes,
+        "edges": edges,
+    })
+}
+
 /// `woProbe(what)` — the arms. Unknown arms answer `{"error": …}`, never a guess.
 pub fn probe(what: &str, ctx: &AppCtx) -> String {
     let arm = what.trim();
@@ -316,6 +342,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         }
         "layout" => serde_json::to_string(&layout_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "bar" => serde_json::to_string(&bar_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "editor" => serde_json::to_string(&editor_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "render" => serde_json::to_string(&render_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
@@ -335,6 +362,9 @@ fn err(message: &str) -> String {
 ///   fixture           reopen the committed sample diagram (1 page / 4 shapes / 3 connectors)
 ///   select <ids|all|none>   select shapes by id (comma/space separated), or all/none
 ///   insert <kind>     rectangle|process|decision|ellipse — a real insert on page 1
+///   connect <id> <id> select the two ids the way a canvas click would, then run the REAL
+///                     connectShapes (its own preconditions intact) — the glue the edge
+///                     probes need, without bypassing the bus
 ///   move <k=v>…       a real moveShape nudge (dx/dy in inches) — the snap probe's seed
 pub fn setup(request: &str, ctx: &AppCtx) -> String {
     let mut parts = request.split_whitespace();
@@ -357,6 +387,7 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 ctx.toolbar.set(true);
                 ctx.statusbar.set(true);
                 ctx.word_wrap.set(true);
+                ctx.editor_mode.set(false);
                 let _ = crate::ops::apply_dark_class(false);
                 ctx.session.clear();
                 format!("setup ok — blank diagram reopened ({detail})")
@@ -372,11 +403,19 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 ctx.toolbar.set(true);
                 ctx.statusbar.set(true);
                 ctx.word_wrap.set(true);
+                ctx.editor_mode.set(false);
                 let _ = crate::ops::apply_dark_class(false);
                 format!("setup ok — sample diagram reopened ({detail})")
             }
         },
         "select" => select_setup(&rest, ctx),
+        "connect" => {
+            let out = select_setup(&rest, ctx);
+            if !out.starts_with("setup ok") {
+                return out;
+            }
+            run_setup_command("connectShapes", ctx)
+        }
         "insert" => {
             let cmd = match rest.trim() {
                 "rectangle" => "insertRectangle",
@@ -398,7 +437,7 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
             }
             run_setup_command_cmd(&cmd, ctx)
         }
-        other => format!("setup — unknown verb {other:?} (reset/fixture/select/insert/move)"),
+        other => format!("setup — unknown verb {other:?} (reset/fixture/select/insert/connect/move)"),
     }
 }
 
@@ -598,7 +637,7 @@ mod tests {
         let c = ctx();
         ok_setup("fixture", &c);
         let before = read("doc", &c).to_string();
-        for arm in ["doc", "page", "page:1", "selection", "connectors", "layout", "render"] {
+        for arm in ["doc", "page", "page:1", "selection", "connectors", "layout", "editor", "render"] {
             let _ = probe(arm, &c);
         }
         let _ = probe("shape:2", &c);
@@ -653,6 +692,42 @@ mod tests {
         let c = ctx();
         assert!(setup("explode", &c).contains("unknown verb"));
         assert!(setup("insert rocket", &c).contains("unknown insert kind"));
+    }
+
+    /// PZ-EDITOR-MODE: the connect setup verb glues through the REAL bus (its own
+    /// "exactly 2 shapes" precondition intact) and the editor arm reports the surface
+    /// mode plus the generated outline over the seeded 2-node/1-edge diagram.
+    #[test]
+    fn setup_connect_and_the_editor_arm_report_the_seeded_diagram() {
+        let c = ctx();
+        ok_setup("reset", &c);
+        ok_setup("insert rectangle", &c);
+        ok_setup("insert process", &c);
+        ok_setup("connect 1 2", &c);
+        let d = read("doc", &c);
+        assert_eq!(d["shapes"], 2, "two nodes seeded");
+        assert_eq!(d["connectors"], 1, "the glue landed through the bus");
+        // Exactly-2 precondition stays honest through the setup path too.
+        let refused = setup("connect 2", &c);
+        assert!(refused.contains("setup — connectShapes refused"), "{refused}");
+        let e = read("editor", &c);
+        assert_eq!(e["mode"], "canvas", "boot lands on the canvas");
+        assert_eq!(e["nodes"], 2);
+        assert_eq!(e["edges"], 1);
+        let text = e["outline_text"].as_str().expect("outline_text");
+        assert!(text.contains("Rectangle.1 [rect]") && text.contains("Process.1 [rect]"), "{text}");
+        // The edge line is `from -> to` (the connector's name/id precedes the colon; after
+        // a refused-mutation rollback the serializer's "Connector" default can be the name,
+        // so the probe pins the glued PAIR, not the label).
+        assert!(text.contains(": 1 -> 2\n"), "{text}");
+        // Flip through the real bus command and the arm follows.
+        assert!(setup("select none", &c).starts_with("setup ok"));
+        let bus = crate::ops::build_bus().expect("bus");
+        let flipped = bus
+            .exec(&Command::new("toggleEditorMode"), &c)
+            .expect("owned");
+        assert!(flipped.is_ok(), "{flipped:?}");
+        assert_eq!(read("editor", &c)["mode"], "outline", "the flip moved the surface");
     }
 
     #[test]

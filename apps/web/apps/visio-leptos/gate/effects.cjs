@@ -14,9 +14,10 @@
 // not), the two Edit hosts E-FORMAT-HONESTY turned from declared gaps into proved
 // controls (find, formatDocument), and the 5 X10-RIBBON spec controls (the two chrome
 // Show toggles PROVED against the real DOM, the word-wrap store flip PROVED off the
-// probe's bar chrome, and the two unshipped-surface commands as honest GAPS). The full
-// run writes gate/effect-results.json — sorted keys, static strings, no timestamps —
-// the file the multi-editor-truth ledger consumes.
+// probe's bar chrome, and editor-mode PROVED since PZ-EDITOR-MODE — the generated
+// outline surface, canvas ⇄ outline — leaving the unshipped left-panel surface as the
+// one chrome gap). The full run writes gate/effect-results.json — sorted keys, static
+// strings, no timestamps — the file the multi-editor-truth ledger consumes.
 //
 //   usage:  node gate/effects.cjs <served-url> [Home:cmd-add-slide ...]  (filter = skip the results write)
 
@@ -293,23 +294,86 @@ const CONTROLS = [
   },
 },
 {
-  meta: { key: 'View:cmd-toggle-editor-mode', verdict: 'gap',
-    effect: 'GAP (the honest refusal): this port has no flowchart code-editor surface to toggle — the click answers "toggleEditorMode — editor mode — this port has no flowchart code-editor surface to toggle (the React app\'s editor mode reveals a Monaco-based code editor over the flowchart; the canvas diagram editor is the only mode here)", and the engine is untouched (no mode plane exists to flip)' },
+  meta: { key: 'View:cmd-toggle-editor-mode', verdict: 'proved',
+    effect: 'one click — the canvas swaps for the generated OUTLINE surface: a read-only mono textarea (PZ-EDITOR-MODE\'s dependency-free v1 of the React app\'s editor-mode code surface — no Monaco, no new dependency) whose text is re-rendered from the LIVE document, one line per node (id/name + silhouette kind) and one per edge (from -> to): the seeded 2 nodes + 1 glued edge all appear by name, an edit made while the outline is up lands in it in place (never a stale snapshot), the second click restores the canvas, and the flips themselves move no document byte, push no undo entry and move no zoom (the probe\'s one undo entry is its own mid-edit insert)' },
   probe: async (page) => {
     await L.reset(page);
+    // Seed a SMALL diagram through the app's own paths: 2 nodes + 1 glued edge.
+    await L.setup(page, 'insert rectangle', 'insert process', 'connect 1 2');
     await L.tab(page, 'View');
+    const canvasShown = () => page.evaluate(() => {
+      const c = document.querySelector('.workspace .page canvas');
+      return !!c && getComputedStyle(c).display !== 'none';
+    });
+    L.assert(await canvasShown(), 'the canvas starts visible (canvas mode)');
     const before = await L.doc(page);
+    L.assert(before.shapes === 2 && before.connectors === 1 && before.page_count === 1,
+      `the seed is live (2 nodes + 1 edge, got ${before.shapes}/${before.connectors})`);
+    const names = await page.evaluate(
+      () => JSON.parse(window.woProbe('page')).shapes_detail.map((s) => s.name),
+    );
+    const depth0 = (await L.render(page)).undo_depth;
     const zoom0 = (await L.layout(page)).zoom;
+    let depthMid = depth0;
+
+    // FLIP IN — the outline surface replaces the canvas.
     const st = await L.click(page, 'cmd-toggle-editor-mode');
-    L.assert((st || '').startsWith('toggleEditorMode — editor mode — this port has no flowchart code-editor surface to toggle'),
-      `the honest refusal names the unshipped plane (${String(st).slice(0, 100)})`);
-    L.assert((st || '').includes('the canvas diagram editor is the only mode here'),
-      'the refusal names what IS here (the canvas editor is the only mode)');
+    L.assert((st || '').startsWith('toggleEditorMode ok'),
+      `the click answers ok (${String(st).slice(0, 70)})`);
+    L.assert((st || '').includes('outline view'), 'the ack names the outline surface');
+    await page.waitForSelector('.workspace textarea.outline-view', { timeout: 5000 });
+    const surface = () => page.evaluate(() => {
+      const t = document.querySelector('.workspace textarea.outline-view');
+      return t
+        ? { visible: getComputedStyle(t).display !== 'none' && t.offsetParent !== null,
+            readonly: t.readOnly, value: t.value }
+        : null;
+    });
+    const s1 = await surface();
+    L.assert(s1 && s1.visible, 'the outline surface is visible (textarea in the workspace)');
+    L.assert(s1.readonly, 'the outline textarea is read-only (a generated view, not a hand editor)');
+    L.assert(await page.evaluate(() => !document.querySelector('.workspace .page')),
+      'the canvas is gone while the outline is up (a real surface flip)');
+    for (const n of names) {
+      L.assert(s1.value.includes(n), `the outline names the seeded node (${n})`);
+    }
+    const edges = (await L.connectors(page)).edges;
+    L.assert(edges.length === 1, 'the seed carries one edge');
+    L.assert(s1.value.includes(`${edges[0].from} -> ${edges[0].to}`),
+      `the outline carries the edge (${edges[0].from} -> ${edges[0].to})`);
+    const em = await L.probe(page, 'editor');
+    L.assert(em.mode === 'outline' && em.outline_text === s1.value,
+      'the engine-side editor arm agrees with the textarea (mode + text)');
+    // LIVE proof: an edit while the outline is up re-renders it — never a stale snapshot.
+    // (The edit DOES push an undo entry — it is the app's own insert path — so the
+    // no-undo baseline for the flip-out is re-read here; the flips must add none.)
+    await L.setup(page, 'insert decision');
+    depthMid = (await L.render(page)).undo_depth;
+    const s2 = await surface();
+    L.assert(s2 && s2.value.includes('Decision.1'),
+      'the outline re-rendered from the live doc (the new node appeared in place)');
+    L.assert((await L.probe(page, 'editor')).outline_text === s2.value,
+      'the editor arm tracks the same live text');
+    const mid = await L.doc(page);
+    L.assert(mid.shapes === 3 && mid.connectors === 1 && mid.page_count === 1,
+      'the doc is the seed + the edit (3 nodes, 1 edge) — the flip added nothing');
+
+    // FLIP OUT — the canvas comes back.
+    const st2 = await L.click(page, 'cmd-toggle-editor-mode');
+    L.assert((st2 || '').startsWith('toggleEditorMode ok') && (st2 || '').includes('canvas view'),
+      `the second click names the canvas (${String(st2).slice(0, 70)})`);
+    await page.waitForSelector('.workspace .page canvas', { timeout: 5000 });
+    L.assert(await canvasShown(), 'the canvas is back (canvas mode restored)');
+    L.assert(await page.evaluate(() => !document.querySelector('.outline-view')),
+      'the outline surface is gone');
+    L.assert((await L.probe(page, 'editor')).mode === 'canvas',
+      'the editor arm reports canvas again');
     const after = await L.doc(page);
-    L.assert(after.shapes === before.shapes && after.page_count === before.page_count,
-      'the engine is untouched by the refused command');
-    L.assert((await L.layout(page)).zoom === zoom0, 'no mode plane moved — the layout is untouched');
-    L.assert((await L.render(page)).undo_depth === 0, 'no undo entry — the refusal is not a mutation');
+    L.assert(after.shapes === mid.shapes && after.connectors === mid.connectors && after.page_count === 1,
+      'the doc is unchanged by the toggling itself');
+    L.assert((await L.render(page)).undo_depth === depthMid,
+      'no undo entry — the mode flips are not mutations (only the mid-edit was)');
+    L.assert((await L.layout(page)).zoom === zoom0, 'the layout (zoom) is untouched by the flips');
   },
 },
 {
@@ -384,11 +448,13 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'sets the state the control needs through window.woSetup (the app\'s own op paths), ' +
       'drives the control through the REAL bus (a click / selectOption), and reads the ' +
       'RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / ' +
-      'connectors / layout / render / bar). verdict "proved" = the effect was asserted in ' +
-      'the engine (for the chrome Show toggles: in the DOM as well — the command bar / ' +
-      'status line really hide and show); verdict "gap" = the control\'s effect does not ' +
-      'exist in this app — the unshipped flowchart code-editor surface (editor mode), the ' +
-      'absent left-panel surface, or the docserver\'s own UnsupportedFormat answer for the ' +
+      'connectors / layout / render / bar / editor). verdict "proved" = the effect was ' +
+      'asserted in the engine (for the chrome Show toggles: in the DOM as well — the ' +
+      'command bar / status line really hide and show; for editor mode: the generated ' +
+      'outline textarea really replaces and restores the canvas, re-rendered from the ' +
+      'live document on each flip); verdict "gap" = the control\'s effect does not ' +
+      'exist in this app — the absent left-panel surface, or the docserver\'s own ' +
+      'UnsupportedFormat answer for the ' +
       'svg/png export round-trips — and the probe asserts the honest refusal and an ' +
       'untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save ' +
       'control drives the LIVE docserver (proved through the real save/reload round-trip) ' +
