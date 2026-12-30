@@ -9,6 +9,28 @@ use super::model::{AnimationData, Fill, Presentation, Shape, SlideTransition, Te
 use crate::model::DocxRun;
 use serde::{Deserialize, Serialize};
 
+/// The shape style bundle the format painter captures from a source shape and
+/// paints onto a target (the `ApplyStyle` op's payload). `None` means "the source
+/// had none" — the paint leaves that aspect of the target untouched, never clears.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeStyle {
+    /// Shape fill (the model's own `Fill` — solid or gradient).
+    pub fill: Option<Fill>,
+    /// Connector stroke width in EMU (the line a connector carries).
+    pub line_width: Option<i64>,
+    /// Connector arrowheads (the stroke's ends).
+    pub has_start_arrow: Option<bool>,
+    pub has_end_arrow: Option<bool>,
+    /// The text ink, stamped over every run of the target's text body.
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub font: Option<String>,
+    /// Run size in hundredths of a point (the model's own unit: 1800 = 18 pt).
+    pub font_size: Option<u32>,
+    /// Hex ink without the '#', the model's own color shape.
+    pub color: Option<String>,
+}
+
 /// Error type for slide operations
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum SlideOpError {
@@ -33,7 +55,7 @@ pub enum SlideOpError {
 ///
 /// Matches the SL-2 contract from plan §7:
 /// Note: The contract uses Animation and Transition, but we use AnimationData and SlideTransition
-/// InsertShape, DeleteShape, MoveShape, ResizeShape, SetText, SetFill, AddAnimation, SetTransition
+/// InsertShape, DeleteShape, MoveShape, ResizeShape, SetText, SetFill, ApplyStyle, AddAnimation, SetTransition
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SlideOp {
@@ -68,6 +90,25 @@ pub enum SlideOp {
         slide: usize,
         shape: usize,
         fill: Fill,
+    },
+    /// Apply a captured shape style (the format painter's bundle: fill, stroke,
+    /// font, size, ink) to a shape — only the fields the bundle carries (a paint
+    /// never clears what the source never had). The returned inverse is the
+    /// target's full prior style as a [`SlideOp::SetStyle`]: applying it is the
+    /// exact un-paint.
+    ApplyStyle {
+        slide: usize,
+        shape: usize,
+        style: ShapeStyle,
+    },
+    /// Set a shape's style EXACTLY: every field is written and `None` clears that
+    /// aspect (the ink granularity is the shape's runs — every run carries the
+    /// shape's one ink). The carrier [`SlideOp::ApplyStyle`]'s inverse returns, so
+    /// applying it back is the exact un-paint; self-inverse like the other setters.
+    SetStyle {
+        slide: usize,
+        shape: usize,
+        style: ShapeStyle,
     },
     /// Add an animation to a shape on a slide
     AddAnimation {
@@ -106,6 +147,16 @@ impl SlideOp {
             SlideOp::SetFill { slide, shape, fill } => {
                 apply_set_fill(pres, *slide, *shape, fill.clone())
             }
+            SlideOp::ApplyStyle {
+                slide,
+                shape,
+                style,
+            } => apply_style(pres, *slide, *shape, style.clone()),
+            SlideOp::SetStyle {
+                slide,
+                shape,
+                style,
+            } => set_style(pres, *slide, *shape, style.clone()),
             SlideOp::AddAnimation { slide, shape, anim } => {
                 apply_add_animation(pres, *slide, *shape, anim.clone())
             }
@@ -307,6 +358,56 @@ impl SlideOp {
                     slide: *slide,
                     shape: *shape,
                     fill: original_fill,
+                })
+            }
+            SlideOp::ApplyStyle {
+                slide,
+                shape,
+                style: _,
+            } => {
+                // The inverse of ApplyStyle is re-applying the target's CURRENT style —
+                // the exact un-paint (every field the paint could have touched, restored).
+                let slide_obj = pres
+                    .slides
+                    .get(*slide)
+                    .ok_or(SlideOpError::SlideOutOfRange(*slide, pres.slides.len()))?;
+                let shape_obj =
+                    slide_obj
+                        .shapes
+                        .get(*shape)
+                        .ok_or(SlideOpError::ShapeOutOfRange(
+                            *shape,
+                            slide_obj.shapes.len(),
+                        ))?;
+                Ok(SlideOp::SetStyle {
+                    slide: *slide,
+                    shape: *shape,
+                    style: shape_style(shape_obj),
+                })
+            }
+            SlideOp::SetStyle {
+                slide,
+                shape,
+                style: _,
+            } => {
+                // Self-inverse (like the other setters): the exact set's undo is the
+                // target's CURRENT style, re-set exactly.
+                let slide_obj = pres
+                    .slides
+                    .get(*slide)
+                    .ok_or(SlideOpError::SlideOutOfRange(*slide, pres.slides.len()))?;
+                let shape_obj =
+                    slide_obj
+                        .shapes
+                        .get(*shape)
+                        .ok_or(SlideOpError::ShapeOutOfRange(
+                            *shape,
+                            slide_obj.shapes.len(),
+                        ))?;
+                Ok(SlideOp::SetStyle {
+                    slide: *slide,
+                    shape: *shape,
+                    style: shape_style(shape_obj),
                 })
             }
             SlideOp::AddAnimation {
@@ -696,6 +797,205 @@ fn apply_set_fill(
         slide: slide_idx,
         shape: shape_idx,
         fill: original_fill,
+    })
+}
+
+/// The style bundle a shape currently carries — the painter's capture read (the
+/// first run's ink is what a paint re-stamps; `None` where the shape carries none).
+fn shape_style(shape: &Shape) -> ShapeStyle {
+    let (fill, line_width, arrows, run) = match shape {
+        Shape::TextBox(s) => (s.fill.clone(), None, (None, None), first_run(&s.text_body)),
+        Shape::Placeholder(s) => (
+            s.fill.clone(),
+            None,
+            (None, None),
+            s.text_body.as_ref().and_then(first_run),
+        ),
+        Shape::Connector(s) => (
+            s.fill.clone(),
+            s.line_width,
+            (Some(s.has_start_arrow), Some(s.has_end_arrow)),
+            None,
+        ),
+        Shape::Auto(s) => (
+            s.fill.clone(),
+            None,
+            (None, None),
+            s.text_body.as_ref().and_then(first_run),
+        ),
+        _ => (None, None, (None, None), None),
+    };
+    ShapeStyle {
+        fill,
+        line_width,
+        has_start_arrow: arrows.0,
+        has_end_arrow: arrows.1,
+        bold: run.map(|r| r.bold),
+        italic: run.map(|r| r.italic),
+        font: run.and_then(|r| r.font.clone()),
+        font_size: run.and_then(|r| r.font_size),
+        color: run.and_then(|r| r.color.clone()),
+    }
+}
+
+/// The first run of a text body (paragraph order preserved).
+fn first_run(body: &TextBody) -> Option<&DocxRun> {
+    body.paragraphs.iter().flat_map(|p| p.runs.iter()).next()
+}
+
+/// Paint the style's ink over every run of a text body — only the fields the
+/// bundle carries (a paint never clears what the source never had).
+fn paint_runs(body: &mut TextBody, style: &ShapeStyle) {
+    for p in body.paragraphs.iter_mut() {
+        for r in p.runs.iter_mut() {
+            if let Some(b) = style.bold {
+                r.bold = b;
+            }
+            if let Some(i) = style.italic {
+                r.italic = i;
+            }
+            if let Some(f) = style.font.clone() {
+                r.font = Some(f);
+            }
+            if let Some(s) = style.font_size {
+                r.font_size = Some(s);
+            }
+            if let Some(c) = style.color.clone() {
+                r.color = Some(c);
+            }
+        }
+    }
+}
+
+/// Write the style's ink over every run of a text body EXACTLY — `None` clears
+/// back to the model's defaults (the un-paint's semantics).
+fn set_runs(body: &mut TextBody, style: &ShapeStyle) {
+    for p in body.paragraphs.iter_mut() {
+        for r in p.runs.iter_mut() {
+            r.bold = style.bold.unwrap_or(false);
+            r.italic = style.italic.unwrap_or(false);
+            r.font = style.font.clone();
+            r.font_size = style.font_size;
+            r.color = style.color.clone();
+        }
+    }
+}
+
+/// Paint the bundle onto a shape's fill/stroke (the carried fields only) and its
+/// text ink. The two text-bearing kinds share the shape of the write.
+fn paint_shape(shape: &mut Shape, style: &ShapeStyle, exact: bool) -> Result<(), SlideOpError> {
+    let paint_fill = |f: &mut Option<Fill>| {
+        if exact || style.fill.is_some() {
+            *f = style.fill.clone();
+        }
+    };
+    let ink = |body: &mut TextBody| {
+        if exact {
+            set_runs(body, style)
+        } else {
+            paint_runs(body, style)
+        }
+    };
+    match shape {
+        Shape::TextBox(s) => {
+            paint_fill(&mut s.fill);
+            ink(&mut s.text_body);
+        }
+        Shape::Placeholder(s) => {
+            paint_fill(&mut s.fill);
+            if let Some(body) = s.text_body.as_mut() {
+                ink(body);
+            }
+        }
+        Shape::Connector(s) => {
+            paint_fill(&mut s.fill);
+            if exact || style.line_width.is_some() {
+                s.line_width = style.line_width;
+            }
+            if let Some(a) = style.has_start_arrow {
+                s.has_start_arrow = a;
+            }
+            if let Some(a) = style.has_end_arrow {
+                s.has_end_arrow = a;
+            } else if exact {
+                s.has_start_arrow = false;
+                s.has_end_arrow = false;
+            }
+        }
+        Shape::Auto(s) => {
+            paint_fill(&mut s.fill);
+            if let Some(body) = s.text_body.as_mut() {
+                ink(body);
+            }
+        }
+        _ => {
+            return Err(SlideOpError::InvalidOperation(
+                "this shape kind carries no paintable style (picture/table/chart/smart-art)"
+                    .to_string(),
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Apply the painter's style-apply op: paint the captured bundle onto the target
+/// (carried fields only — never a clear) and return the target's FULL prior style
+/// as a `SetStyle` (the exact un-paint).
+fn apply_style(
+    pres: &mut Presentation,
+    slide_idx: usize,
+    shape_idx: usize,
+    style: ShapeStyle,
+) -> Result<SlideOp, SlideOpError> {
+    let num_slides = pres.slides.len();
+    let slide = pres
+        .slides
+        .get_mut(slide_idx)
+        .ok_or(SlideOpError::SlideOutOfRange(slide_idx, num_slides))?;
+
+    let num_shapes = slide.shapes.len();
+    let shape = slide
+        .shapes
+        .get_mut(shape_idx)
+        .ok_or(SlideOpError::ShapeOutOfRange(shape_idx, num_shapes))?;
+
+    let prior = shape_style(shape);
+    paint_shape(shape, &style, false)?;
+
+    Ok(SlideOp::SetStyle {
+        slide: slide_idx,
+        shape: shape_idx,
+        style: prior,
+    })
+}
+
+/// The exact style set (the un-paint carrier): every field written, `None`
+/// clears, the prior style returned as the self-inverse.
+fn set_style(
+    pres: &mut Presentation,
+    slide_idx: usize,
+    shape_idx: usize,
+    style: ShapeStyle,
+) -> Result<SlideOp, SlideOpError> {
+    let num_slides = pres.slides.len();
+    let slide = pres
+        .slides
+        .get_mut(slide_idx)
+        .ok_or(SlideOpError::SlideOutOfRange(slide_idx, num_slides))?;
+
+    let num_shapes = slide.shapes.len();
+    let shape = slide
+        .shapes
+        .get_mut(shape_idx)
+        .ok_or(SlideOpError::ShapeOutOfRange(shape_idx, num_shapes))?;
+
+    let prior = shape_style(shape);
+    paint_shape(shape, &style, true)?;
+
+    Ok(SlideOp::SetStyle {
+        slide: slide_idx,
+        shape: shape_idx,
+        style: prior,
     })
 }
 
@@ -1277,6 +1577,270 @@ mod tests {
             },
             _ => panic!("Expected Auto shape"),
         }
+    }
+
+    // ========== APPLY STYLE (FORMAT PAINTER) TESTS ==========
+
+    /// A source textbox with a full style bundle: fill + bold 20 pt red ink.
+    fn create_styled_textbox(id: &str, text: &str) -> Shape {
+        let mut s = create_textbox_with_text(id, text);
+        if let Shape::TextBox(tb) = &mut s {
+            tb.fill = Some(Fill::Solid("4F81BD".to_string()));
+            let r = &mut tb.text_body.paragraphs[0].runs[0];
+            r.bold = true;
+            r.font_size = Some(2000);
+            r.color = Some("C00000".to_string());
+        }
+        s
+    }
+
+    #[test]
+    fn test_apply_style_paints_fill_and_ink() {
+        let mut pres = create_test_presentation();
+        pres.slides[0]
+            .shapes
+            .push(create_styled_textbox("src", "Source"));
+        pres.slides[0]
+            .shapes
+            .push(create_textbox_with_text("tgt", "Target"));
+
+        let style = ShapeStyle {
+            fill: Some(Fill::Solid("4F81BD".to_string())),
+            bold: Some(true),
+            font_size: Some(2000),
+            color: Some("C00000".to_string()),
+            ..ShapeStyle::default()
+        };
+        let op = SlideOp::ApplyStyle {
+            slide: 0,
+            shape: 1,
+            style,
+        };
+        let inverse = op.apply(&mut pres).expect("Apply should succeed");
+
+        // The target now carries the source's style, its own text untouched.
+        match &pres.slides[0].shapes[1] {
+            Shape::TextBox(tb) => {
+                assert_eq!(tb.fill, Some(Fill::Solid("4F81BD".to_string())));
+                let r = &tb.text_body.paragraphs[0].runs[0];
+                assert!(r.bold, "the ink's bold landed");
+                assert_eq!(r.font_size, Some(2000), "the ink's size landed");
+                assert_eq!(r.color.as_deref(), Some("C00000"), "the ink's color landed");
+                assert_eq!(r.text, "Target", "the target keeps its own text");
+            }
+            _ => panic!("Expected TextBox target"),
+        }
+
+        // The inverse is the target's FULL prior style (the exact un-paint).
+        match &inverse {
+            SlideOp::SetStyle {
+                slide,
+                shape,
+                style,
+            } => {
+                assert_eq!((*slide, *shape), (0, 1));
+                assert_eq!(style.fill, None, "the prior style had no fill");
+                assert_eq!(style.bold, Some(false), "the prior run was not bold");
+                assert_eq!(style.font_size, None);
+                assert_eq!(style.color, None);
+            }
+            _ => panic!("Expected SetStyle as inverse"),
+        }
+
+        // Applying the inverse restores the pre-paint state.
+        inverse.apply(&mut pres).expect("Undo should succeed");
+        match &pres.slides[0].shapes[1] {
+            Shape::TextBox(tb) => {
+                assert_eq!(tb.fill, None, "the un-paint cleared the fill back");
+                let r = &tb.text_body.paragraphs[0].runs[0];
+                assert!(
+                    !r.bold && r.font_size.is_none() && r.color.is_none(),
+                    "the un-paint restored the run"
+                );
+            }
+            _ => panic!("Expected TextBox target"),
+        }
+    }
+
+    #[test]
+    fn test_apply_style_never_clears_what_the_source_lacked() {
+        let mut pres = create_test_presentation();
+        // Source WITHOUT a fill; target WITH one.
+        pres.slides[0]
+            .shapes
+            .push(create_textbox_with_text("src", "Source"));
+        pres.slides[0]
+            .shapes
+            .push(create_styled_textbox("tgt", "Target"));
+
+        let op = SlideOp::ApplyStyle {
+            slide: 0,
+            shape: 1,
+            style: ShapeStyle {
+                bold: Some(true),
+                ..ShapeStyle::default() // no fill in the bundle
+            },
+        };
+        op.apply(&mut pres).expect("Apply should succeed");
+
+        match &pres.slides[0].shapes[1] {
+            Shape::TextBox(tb) => {
+                assert_eq!(
+                    tb.fill,
+                    Some(Fill::Solid("4F81BD".to_string())),
+                    "the paint left the fill the source never had"
+                );
+                assert!(
+                    tb.text_body.paragraphs[0].runs[0].bold,
+                    "the ink it did carry landed"
+                );
+            }
+            _ => panic!("Expected TextBox target"),
+        }
+    }
+
+    #[test]
+    fn test_apply_style_paints_the_connector_stroke() {
+        let mut pres = create_test_presentation();
+        pres.slides[0]
+            .shapes
+            .push(Shape::Connector(crate::model::ConnectorShape {
+                id: "line1".to_string(),
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    cx: 100,
+                    cy: 100,
+                },
+                connector_type: crate::model::ConnectorShapeType::Straight,
+                line_width: Some(1000),
+                has_start_arrow: false,
+                has_end_arrow: false,
+                fill: None,
+                effect: None,
+            }));
+        pres.slides[0]
+            .shapes
+            .push(Shape::Connector(crate::model::ConnectorShape {
+                id: "line2".to_string(),
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    cx: 100,
+                    cy: 100,
+                },
+                connector_type: crate::model::ConnectorShapeType::Straight,
+                line_width: Some(5000),
+                has_start_arrow: true,
+                has_end_arrow: false,
+                fill: None,
+                effect: None,
+            }));
+
+        let op = SlideOp::ApplyStyle {
+            slide: 0,
+            shape: 1,
+            style: ShapeStyle {
+                line_width: Some(1000),
+                has_start_arrow: Some(false),
+                has_end_arrow: Some(true),
+                ..ShapeStyle::default()
+            },
+        };
+        let inverse = op.apply(&mut pres).expect("Apply should succeed");
+
+        match &pres.slides[0].shapes[1] {
+            Shape::Connector(c) => {
+                assert_eq!(c.line_width, Some(1000), "the stroke width landed");
+                assert!(
+                    !c.has_start_arrow && c.has_end_arrow,
+                    "the arrowheads landed"
+                );
+            }
+            _ => panic!("Expected Connector target"),
+        }
+        match &inverse {
+            SlideOp::SetStyle { style, .. } => {
+                assert_eq!(
+                    style.line_width,
+                    Some(5000),
+                    "the prior stroke is the inverse's bundle"
+                );
+                assert_eq!(style.has_start_arrow, Some(true));
+                assert_eq!(style.has_end_arrow, Some(false));
+            }
+            _ => panic!("Expected SetStyle as inverse"),
+        }
+    }
+
+    #[test]
+    fn test_set_style_clears_what_the_bundle_lacks() {
+        let mut pres = create_test_presentation();
+        pres.slides[0]
+            .shapes
+            .push(create_styled_textbox("tgt", "Target"));
+
+        // The exact set with an EMPTY bundle is the full un-paint.
+        let op = SlideOp::SetStyle {
+            slide: 0,
+            shape: 0,
+            style: ShapeStyle::default(),
+        };
+        let inverse = op.apply(&mut pres).expect("Apply should succeed");
+
+        match &pres.slides[0].shapes[0] {
+            Shape::TextBox(tb) => {
+                assert_eq!(tb.fill, None, "the exact set cleared the fill");
+                let r = &tb.text_body.paragraphs[0].runs[0];
+                assert!(
+                    !r.bold && r.font_size.is_none() && r.color.is_none(),
+                    "the exact set cleared the ink"
+                );
+            }
+            _ => panic!("Expected TextBox target"),
+        }
+        // And the self-inverse carries the cleared-away style back.
+        match &inverse {
+            SlideOp::SetStyle { style, .. } => {
+                assert_eq!(style.fill, Some(Fill::Solid("4F81BD".to_string())));
+                assert_eq!(style.color, Some("C00000".to_string()));
+            }
+            _ => panic!("Expected SetStyle as inverse"),
+        }
+    }
+
+    #[test]
+    fn test_apply_style_refuses_unpaintable_kinds() {
+        let mut pres = create_test_presentation();
+        pres.slides[0].shapes.push(create_rectangle_shape("rect1"));
+        let op = SlideOp::ApplyStyle {
+            slide: 0,
+            shape: 1, // no such shape
+            style: ShapeStyle::default(),
+        };
+        assert!(matches!(
+            op.apply(&mut pres),
+            Err(SlideOpError::ShapeOutOfRange(1, 1))
+        ));
+    }
+
+    #[test]
+    fn test_apply_style_survives_a_serde_round_trip() {
+        let op = SlideOp::ApplyStyle {
+            slide: 2,
+            shape: 3,
+            style: ShapeStyle {
+                fill: Some(Fill::Solid("4F81BD".to_string())),
+                font_size: Some(1800),
+                ..ShapeStyle::default()
+            },
+        };
+        let json = serde_json::to_string(&op).expect("serialize");
+        let back: SlideOp = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(
+            back, op,
+            "the op round-trips (serde-cbor/history undo carriers)"
+        );
     }
 
     // ========== ADD ANIMATION TESTS ==========

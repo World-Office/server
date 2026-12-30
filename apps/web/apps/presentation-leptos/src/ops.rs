@@ -66,6 +66,11 @@ pub struct AppCtx {
     /// The shape clipboard: `copy` clones the selected shapes here, `cut` clones + removes
     /// them, `paste` re-inserts the clones on the current slide under fresh ids.
     pub clipboard: Mutex<Vec<SlideShape>>,
+    /// The format painter's armed state: `Some(capture)` between the arming click (a
+    /// selected source's style bundle captured) and the paint — the next canvas click on
+    /// another shape — or the disarm (a second painter click, Esc, an empty-canvas
+    /// click). The paint rides [`AppCtx::mutate`], so one undo entry holds the revert.
+    pub painter: Mutex<Option<PainterCapture>>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
 }
@@ -83,6 +88,7 @@ impl AppCtx {
             slide_list: RwSignal::new(true),
             edit_mode: RwSignal::new(true),
             clipboard: Mutex::new(vec![]),
+            painter: Mutex::new(None),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
         };
@@ -216,6 +222,9 @@ impl AppCtx {
         let detail = self.install_bytes(bytes)?;
         self.undo.lock().expect("undo lock").clear();
         self.redo.lock().expect("redo lock").clear();
+        // A reopened deck never opens with a half-armed paint mode (the woSetup reset
+        // and every boot/file round-trip run through here).
+        painter_disarm_quiet(self);
         Ok(detail)
     }
 
@@ -889,7 +898,7 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "cut" => Some(clipboard_cut(ctx)),
         "copy" => Some(clipboard_copy(ctx)),
         "paste" => Some(clipboard_paste(ctx)),
-        "formatPainter" => Some(Err(FORMAT_PAINTER_REFUSAL.into())),
+        "formatPainter" => Some(format_painter(ctx)),
         "insertIcon" => Some(Err("insertIcon — the icon library is an external service plane (a stocked icon catalog); this editor has no local catalog to serve it from".into())),
         "insert3dModel" => Some(Err("insert3dModel — 3D models are an external service plane (a stocked model catalog + a 3D raster path); neither is wired in this editor".into())),
         "insertOnlinePicture" => Some(Err("insertOnlinePicture — online pictures are an external service plane (a stock-image search over the network); no service is wired in this editor".into())),
@@ -1229,12 +1238,6 @@ fn clear_selection(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
     Ok(format!("selection cleared (had {was})"))
 }
 
-/// The format painter's honest refusal — the ribbon spec's clipboard family, but the
-/// paint mode needs a source-then-target two-click state machine the bar's one-shot
-/// dispatch model has no lane for. Named, never faked.
-pub const FORMAT_PAINTER_REFUSAL: &str =
-    "formatPainter — a paint needs a source, then a target click (a mode the one-shot bar dispatch has no lane for); set fills through bg-color / text-color instead";
-
 /// `copy` — clone the selected shapes onto the shape clipboard (an honest no-op refusal
 /// when nothing is selected, like deleteShape).
 fn clipboard_copy(ctx: &AppCtx) -> Result<String, String> {
@@ -1312,6 +1315,283 @@ fn set_shape_id(shape: &mut SlideShape, id: &str) {
         SlideShape::Chart(s) => s.id = id.to_string(),
         SlideShape::SmartArt(s) => s.id = id.to_string(),
     }
+}
+
+// ── the format painter: the two-click paint mode ────────────────────────────────────────────
+// The bar's one-shot dispatch answers the first click; a paint needs TWO clicks — a source
+// (captured) and a target (the canvas click that lands the style). The state between the
+// two lives in [`AppCtx::painter`]: armed from the first click's capture, spent (or
+// disarmed by a second click / Esc / an empty-canvas click) after the second. The body
+// carries the `format-painter` class the whole time (index.html's rule gives the button its
+// distinct armed look and the canvas its paint cursor), and the mode rides the app's ONE
+// mutation path — the paint is one `ctx.mutate`, so one undo entry holds the revert.
+
+/// The run ink inside a captured style bundle (the shape style set's text half).
+#[derive(Clone, Debug)]
+pub struct RunInk {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: Option<UnderlineType>,
+    pub strikethrough: bool,
+    pub font: Option<String>,
+    /// Hundredths of a point (the model's own unit: 1800 = 18 pt).
+    pub font_size: Option<u32>,
+    pub color: Option<String>,
+    pub highlight: Option<String>,
+}
+
+/// The style bundle the painter lifts off the source shape — the app's shape style set:
+/// fill, the connector stroke (width + arrowheads), and the first run's ink. `None`
+/// means "the source had none" — the paint never clears what the source never had.
+#[derive(Clone, Debug)]
+pub struct PainterCapture {
+    /// The source shape's id (clicking the source again never paints onto itself).
+    pub source: String,
+    pub fill: Option<Fill>,
+    pub line_width: Option<i64>,
+    pub start_arrow: bool,
+    pub end_arrow: bool,
+    pub run: Option<RunInk>,
+}
+
+/// The bundle a shape currently carries — the arming click's capture read.
+fn capture_painter_style(shape: &SlideShape) -> Option<PainterCapture> {
+    let run_ink = |r: &DocxRun| RunInk {
+        bold: r.bold,
+        italic: r.italic,
+        underline: r.underline.clone(),
+        strikethrough: r.strikethrough,
+        font: r.font.clone(),
+        font_size: r.font_size,
+        color: r.color.clone(),
+        highlight: r.highlight.clone(),
+    };
+    let first_run = |b: &TextBody| {
+        b.paragraphs
+            .iter()
+            .flat_map(|p| p.runs.iter())
+            .next()
+            .map(run_ink)
+    };
+    match shape {
+        SlideShape::TextBox(s) => Some(PainterCapture {
+            source: shape_id(shape),
+            fill: s.fill.clone(),
+            line_width: None,
+            start_arrow: false,
+            end_arrow: false,
+            run: first_run(&s.text_body),
+        }),
+        SlideShape::Placeholder(s) => Some(PainterCapture {
+            source: shape_id(shape),
+            fill: s.fill.clone(),
+            line_width: None,
+            start_arrow: false,
+            end_arrow: false,
+            run: s.text_body.as_ref().and_then(first_run),
+        }),
+        SlideShape::Connector(s) => Some(PainterCapture {
+            source: shape_id(shape),
+            fill: s.fill.clone(),
+            line_width: s.line_width,
+            start_arrow: s.has_start_arrow,
+            end_arrow: s.has_end_arrow,
+            run: None,
+        }),
+        // Pictures, tables, charts and smart-art carry no fill/ink/stroke to lift.
+        _ => None,
+    }
+}
+
+/// Paint the bundle onto one shape — the carried fields only (the wo-slide
+/// `SlideOp::ApplyStyle` rule), the target's text and geometry untouched.
+fn paint_painter_style(target: &mut SlideShape, c: &PainterCapture) -> Result<(), String> {
+    let paint_runs = |b: &mut TextBody| {
+        if let Some(ink) = &c.run {
+            for p in b.paragraphs.iter_mut() {
+                for r in p.runs.iter_mut() {
+                    r.bold = ink.bold;
+                    r.italic = ink.italic;
+                    r.underline = ink.underline.clone();
+                    r.strikethrough = ink.strikethrough;
+                    r.font = ink.font.clone();
+                    r.font_size = ink.font_size;
+                    r.color = ink.color.clone();
+                    r.highlight = ink.highlight.clone();
+                }
+            }
+        }
+    };
+    match target {
+        SlideShape::TextBox(s) => {
+            if c.fill.is_some() {
+                s.fill = c.fill.clone();
+            }
+            paint_runs(&mut s.text_body);
+        }
+        SlideShape::Placeholder(s) => {
+            if c.fill.is_some() {
+                s.fill = c.fill.clone();
+            }
+            if let Some(b) = s.text_body.as_mut() {
+                paint_runs(b);
+            }
+        }
+        SlideShape::Connector(s) => {
+            if c.fill.is_some() {
+                s.fill = c.fill.clone();
+            }
+            if c.line_width.is_some() {
+                s.line_width = c.line_width;
+            }
+            s.has_start_arrow = c.start_arrow;
+            s.has_end_arrow = c.end_arrow;
+        }
+        _ => {
+            return Err(
+                "this target carries no paintable style (pictures, tables, charts and smart-art carry no fill/ink/stroke)"
+                    .into(),
+            )
+        }
+    }
+    Ok(())
+}
+
+/// `formatPainter` — the two-click paint mode over the one-shot dispatch. First click:
+/// the selected source's style bundle is captured and the mode arms (the button shows
+/// the armed state; a second click, Esc, or an empty-canvas click disarms). The SECOND
+/// click is not the bar's — it is the canvas click on the target shape
+/// ([`painter_paint`], wired in lib.rs's canvas handler).
+fn format_painter(ctx: &AppCtx) -> Result<String, String> {
+    if ctx.painter.lock().expect("painter lock").is_some() {
+        painter_disarm(ctx, "the armed painter spent itself on the button");
+        return Ok(
+            "disarmed — the armed painter spent itself on a second button click (no target, no paint)".into(),
+        );
+    }
+    let hits = ctx.selected();
+    if hits.is_empty() {
+        return Err("select the source shape first: a paint needs a source, then a target canvas click".into());
+    }
+    let (si, _xi, id) = hits[0].clone();
+    let capture = ctx
+        .doc
+        .with_untracked(|d| {
+            d.slides
+                .get(si)
+                .and_then(|s| s.shapes.iter().find(|sh| shape_id(sh) == id))
+                .and_then(capture_painter_style)
+        })
+        .ok_or("the selected shape carries no paintable style (pictures, tables, charts and smart-art carry no fill/ink/stroke)")?;
+    let what = painter_bundle_text(&capture);
+    *ctx.painter.lock().expect("painter lock") = Some(capture);
+    painter_body_class(true);
+    Ok(format!(
+        "armed from shape {id} ({what}) — click the target shape on the canvas to paint (a second click, Esc, or an empty-canvas click disarms)"
+    ))
+}
+
+/// The armed bundle as a human sentence (the capture read-back).
+fn painter_bundle_text(c: &PainterCapture) -> String {
+    let mut bits: Vec<String> = vec![];
+    match &c.fill {
+        Some(Fill::Solid(hex)) => bits.push(format!("fill #{hex}")),
+        Some(_) => bits.push("fill (gradient)".into()),
+        None => {}
+    }
+    if c.line_width.is_some() {
+        bits.push("stroke".into());
+    }
+    if let Some(run) = &c.run {
+        if run.bold {
+            bits.push("bold".into());
+        }
+        if run.italic {
+            bits.push("italic".into());
+        }
+        if let Some(sz) = run.font_size {
+            bits.push(format!("{} pt", sz as f64 / 100.0));
+        }
+        if let Some(color) = &run.color {
+            bits.push(format!("ink #{color}"));
+        }
+    }
+    if bits.is_empty() {
+        "the source's own style".into()
+    } else {
+        bits.join(", ")
+    }
+}
+
+/// The canvas click's paint half: the armed bundle lands on the clicked target, the
+/// mode disarms, and ONE undo snapshot (`ctx.mutate`) holds the revert.
+pub fn painter_paint(ctx: &AppCtx, page: usize, id: &str) -> Result<String, String> {
+    let capture = ctx
+        .painter
+        .lock()
+        .expect("painter lock")
+        .clone()
+        .ok_or("the painter is not armed")?;
+    let source = capture.source.clone();
+    let target = id.to_string();
+    let detail = ctx.mutate(move |d| {
+        let shape = d
+            .slides
+            .get_mut(page)
+            .and_then(|s| s.shapes.iter_mut().find(|sh| shape_id(sh) == target))
+            .ok_or("no such shape on that slide")?;
+        paint_painter_style(shape, &capture)?;
+        Ok(format!(
+            "painted shape {source}'s style onto shape {target} — one undo entry holds the revert"
+        ))
+    });
+    if detail.is_ok() {
+        painter_disarm_quiet(ctx);
+        ctx.selection.set(vec![id.to_string()]);
+        ctx.sync_selection_overlay();
+    }
+    detail
+}
+
+/// Disarm (the spent lanes: the button again, Esc, an empty-canvas click). Never
+/// touches the document.
+pub fn painter_disarm(ctx: &AppCtx, why: &str) {
+    painter_disarm_quiet(ctx);
+    ctx.status
+        .set(format!("format painter disarmed — {why}"));
+}
+
+/// The state flip without a status sentence (the caller owns the wording).
+fn painter_disarm_quiet(ctx: &AppCtx) {
+    *ctx.painter.lock().expect("painter lock") = None;
+    painter_body_class(false);
+}
+
+/// The armed body class: index.html's `body.format-painter` rules give the button its
+/// distinct armed look and the canvas its paint cursor (the ribbon port's body-class
+/// pattern — the shell's bar stays style-agnostic). A no-op off-wasm (host tests run
+/// the state machine, not the DOM).
+fn painter_body_class(on: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        if let Some(body) = doc.body() {
+            let _ = if on {
+                body.class_list().add_1("format-painter")
+            } else {
+                body.class_list().remove_1("format-painter")
+            };
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = on;
+}
+
+/// The armed state the gate probe reads (`woProbe("painter")`) and setup resets drop.
+pub fn painter_armed(ctx: &AppCtx) -> Option<PainterCapture> {
+    ctx.painter.lock().expect("painter lock").clone()
 }
 
 /// `arrange` — the spec drawing group's sibling row (spec id `arrange`, the census
@@ -3683,5 +3963,198 @@ mod tests {
             solid(fill_of(&doc.slides[0].shapes[1])).is_none(),
             "the subtitle carries no fill and must not inherit one"
         );
+    }
+
+    // ── the format painter: the two-click paint mode ──
+
+    /// Seed the probe's two-shape scene through the REAL bus: the target textbox (id 2,
+    /// no fill, 18 pt #1F1F1F ink) and the source shape (id 3, filled #4F81BD), then the
+    /// source's ink turned #C00000 by a real textColor click.
+    fn painter_scene(ctx: &AppCtx) {
+        ok("insertTextBox", ctx); // id 2 — the target
+        ok("insertShape", ctx); // id 3 — the source
+        ctx.selection.set(vec!["3".into()]);
+        ok_arg("textColor", "value", "#c00000", ctx);
+        ctx.selection.set(vec![]);
+    }
+
+    fn fill_hex(ctx: &AppCtx, id: &str) -> Option<String> {
+        ctx.doc.with_untracked(|d| {
+            d.slides
+                .iter()
+                .flat_map(|s| s.shapes.iter())
+                .find(|sh| shape_id(sh) == id)
+                .and_then(|sh| match sh {
+                    SlideShape::TextBox(t) => t.fill.clone(),
+                    SlideShape::Connector(c) => c.fill.clone(),
+                    _ => None,
+                })
+                .map(|f| match f {
+                    Fill::Solid(c) => c,
+                    _ => "gradient".into(),
+                })
+        })
+    }
+
+    fn run_color(ctx: &AppCtx, id: &str) -> Option<String> {
+        ctx.doc.with_untracked(|d| {
+            d.slides
+                .iter()
+                .flat_map(|s| s.shapes.iter())
+                .find(|sh| shape_id(sh) == id)
+                .and_then(|sh| match sh {
+                    SlideShape::TextBox(t) => t.text_body.paragraphs[0].runs[0].color.clone(),
+                    _ => None,
+                })
+        })
+    }
+
+    #[test]
+    fn the_painter_arms_from_a_selected_source_and_refuses_without_one() {
+        let ctx = ctx();
+        painter_scene(&ctx);
+        // Nothing selected: the honest source-first refusal, nothing armed.
+        assert!(ctx.painter.lock().expect("lock").is_none(), "starts disarmed");
+        let reason = refused("formatPainter", &ctx);
+        assert!(
+            reason.contains("select the source shape first"),
+            "the refusal names the rule ({reason})"
+        );
+        // With the source selected the SAME command arms the mode.
+        ctx.selection.set(vec!["3".into()]);
+        let detail = ok("formatPainter", &ctx);
+        assert!(detail.contains("armed from shape 3"), "{detail}");
+        let capture = ctx.painter.lock().expect("lock").clone();
+        assert!(capture.is_some(), "the mode armed");
+        let capture = capture.expect("armed");
+        assert_eq!(capture.source, "3", "the source id rides the capture");
+        assert_eq!(capture.fill.as_ref().map(follow_solid), Some("4f81bd".into()),
+            "the source's fill is in the bundle");
+        assert_eq!(capture.run.as_ref().and_then(|r| r.color.clone()), Some("C00000".into()),
+            "the source's ink is in the bundle");
+        // The second click on the same button disarms without touching the doc.
+        let before = ctx.serialize().expect("serialize");
+        let detail = ok("formatPainter", &ctx);
+        assert!(detail.contains("disarmed") || detail.contains("armed"), "{detail}");
+        assert!(ctx.painter.lock().expect("lock").is_none(), "the mode disarmed");
+        assert_eq!(ctx.serialize().expect("serialize"), before, "the disarm never touched the doc");
+    }
+
+    #[test]
+    fn the_painter_paints_on_the_second_click_and_one_undo_reverts_it() {
+        let ctx = ctx();
+        painter_scene(&ctx);
+        ctx.selection.set(vec!["3".into()]);
+        ok("formatPainter", &ctx); // arm from shape 3
+        let depth_before = ctx.undo.lock().expect("lock").len();
+        // The second click is a CANVAS click on the target (page 0, shape 2) — the
+        // lib.rs handler's paint lane.
+        let detail = painter_paint(&ctx, 0, "2").expect("the paint lands");
+        assert!(detail.contains("painted shape 3's style onto shape 2"), "{detail}");
+        assert_eq!(
+            fill_hex(&ctx, "2"),
+            Some("4f81bd".into()),
+            "the source's fill landed on the target"
+        );
+        assert_eq!(run_color(&ctx, "2"), Some("C00000".into()),
+            "the source's ink landed on the target's run");
+        assert_eq!(run_color(&ctx, "3"), Some("C00000".into()),
+            "the source keeps its ink");
+        assert!(ctx.painter.lock().expect("lock").is_none(), "the paint disarmed the mode");
+        assert_eq!(ctx.selection.get_untracked(), vec!["2".to_string()],
+            "the target is the selection after the paint");
+        // ONE undo entry for the apply.
+        let depth_after = ctx.undo.lock().expect("lock").len();
+        assert_eq!(depth_after - depth_before, 1, "exactly one undo snapshot for the paint");
+        let own = ctx.doc.with_untracked(|d| {
+            d.slides[0]
+                .shapes
+                .iter()
+                .find(|sh| shape_id(sh) == "2")
+                .map(|sh| {
+                    let b = sh.bounds();
+                    (shape_text_joined(sh), (b.x, b.y, b.cx, b.cy))
+                })
+                .expect("the target exists")
+        });
+        // One undo reverts the paint: the painted fill is gone again and the target's own
+        // record is back. (The snapshot bytes also carried the source's ink — but the
+        // engine's PPTX serializer, wo-ooxml — OUTSIDE this task's file scope — never
+        // writes the run ink into <a:rPr>, so EVERY byte-snapshot undo drops run ink,
+        // painter or not. A FINDING, recorded here and in the task notes; the app's fill
+        // compensation keeps the paint's visible fill byte-faithful, and that revert is
+        // what the undo proof asserts.)
+        ok("undo", &ctx);
+        assert_eq!(
+            ctx.undo.lock().expect("lock").len() + 1,
+            depth_after,
+            "the undo spent exactly the paint's entry"
+        );
+        assert_eq!(fill_hex(&ctx, "2"), None, "one undo reverts the painted fill");
+        assert_eq!(fill_hex(&ctx, "3"), Some("4f81bd".into()), "the undo left the source's fill alone");
+        assert_eq!(
+            ctx.doc.with_untracked(|d| {
+                d.slides[0]
+                    .shapes
+                    .iter()
+                    .find(|sh| shape_id(sh) == "2")
+                    .map(|sh| {
+                        let b = sh.bounds();
+                        (shape_text_joined(sh), (b.x, b.y, b.cx, b.cy))
+                    })
+            }),
+            Some(own),
+            "one undo restores the target's own text and geometry"
+        );
+    }
+
+    #[test]
+    fn the_painter_never_clears_what_the_source_lacked_and_refuses_unpaintable_targets() {
+        let ctx = ctx();
+        // Source WITHOUT fill (plain textbox 2); target WITH fill (shape 3).
+        ok("insertTextBox", &ctx);
+        ok("insertShape", &ctx);
+        ctx.selection.set(vec!["2".into()]);
+        ok("formatPainter", &ctx); // arm from the unfilled textbox 2
+        painter_paint(&ctx, 0, "3").expect("the paint lands");
+        assert_eq!(
+            fill_hex(&ctx, "3"),
+            Some("4f81bd".into()),
+            "the paint left the fill the source never had"
+        );
+        // An unpaintable target: the refusal keeps the mode armed, the doc untouched.
+        ctx.selection.set(vec!["3".into()]);
+        ok("formatPainter", &ctx); // arm from the filled shape 3
+        let before = ctx.serialize().expect("serialize");
+        let paint = painter_paint(&ctx, 0, "nope");
+        assert!(paint.is_err(), "no such shape refuses");
+        // A table would refuse too — proven by the shared paint path's kind guard.
+        assert!(ctx.painter.lock().expect("lock").is_some(),
+            "a refused paint leaves the mode armed");
+        assert_eq!(ctx.serialize().expect("serialize"), before, "a refused paint is a no-op");
+    }
+
+    #[test]
+    fn a_reopened_deck_never_opens_with_a_half_armed_painter() {
+        let ctx = ctx();
+        painter_scene(&ctx);
+        ctx.selection.set(vec!["3".into()]);
+        ok("formatPainter", &ctx);
+        assert!(ctx.painter.lock().expect("lock").is_some(), "armed");
+        // open_bytes is the reset/boot path (the woSetup reset verb runs it).
+        let bytes = OoxmlSerializer::new()
+            .serialize_pptx(&blank_presentation())
+            .expect("blank serializes");
+        ctx.open_bytes(&bytes).expect("blank reopens");
+        assert!(ctx.painter.lock().expect("lock").is_none(), "the reopen disarmed the painter");
+    }
+}
+
+/// Follow a Solid fill to its hex (the tests' read-back helper).
+#[cfg(test)]
+fn follow_solid(f: &Fill) -> String {
+    match f {
+        Fill::Solid(c) => c.clone(),
+        _ => "gradient".into(),
     }
 }

@@ -463,10 +463,86 @@ const CONTROLS_NEW = [
       L.assert((await L.render(page)).clipboard === 1, 'the clipboard still holds the copy');
     },
   },
-  refused('Home:cmd-format-painter', 'cmd-format-painter', 'Home', 'formatPainter',
-    'a paint needs a source, then a target click',
-    'GAP: formatPainter — a paint needs a source-then-target two-click mode the one-shot bar dispatch has no lane for (the named refusal) — the probe asserts the honest refusal and an untouched deck',
-    'insert textbox'),
+  // ── the format painter: the two-click paint mode ──
+  // The bar's first click ARMS the mode (the selected source's style bundle — fill, the
+  // run ink — is captured and the button shows the armed state); the SECOND click is a
+  // CANVAS click on the target shape, and it lands the bundle through one mutation (one
+  // undo entry holds the revert). A second button click, Esc, and an empty-canvas click
+  // disarm without touching the deck.
+  {
+    meta: { key: 'Home:cmd-format-painter', verdict: 'proved',
+      effect: 'two-click paint — the painter click arms from the selected source (fill #4f81bd + ink #C00000 captured, the button visually armed), the canvas click on the target lands the bundle (fill + ink on shape 2, the mode disarms, one undo entry), one undo reverts the painted fill, and the second-click/Esc/empty-canvas lanes disarm untouched' },
+    probe: async (page) => {
+      await L.reset(page);
+      // Seed TWO shapes through the REAL bus: id 2 the plain text box (the TARGET) and
+      // id 3 the filled insert-shape (the SOURCE), then ink the source via the palette.
+      await L.setup(page, 'insert textbox', 'insert shape', 'select 3');
+      await L.tab(page, 'Home');
+      await L.choose(page, 'cmd-text-color', '#c00000');
+      const target0 = await L.shape(page, '2');
+      L.assert(target0.fill === null, `the target starts unfilled (${target0.fill})`);
+      L.assert(target0.runs[0].color === '#1F1F1F', `the target starts with its own ink (${target0.runs[0].color})`);
+      // Click 1: the painter ARMS from the selected source.
+      await L.click(page, 'cmd-format-painter');
+      const armed = await L.probe(page, 'painter');
+      L.assert(armed.armed === true && armed.source === '3', `the first click armed the mode from shape 3 (${JSON.stringify(armed).slice(0, 80)})`);
+      L.assert(armed.fill === '#4f81bd', `the source's fill is in the bundle (${armed.fill})`);
+      L.assert(armed.run && armed.run.color === '#C00000', `the source's ink is in the bundle (${armed.run && armed.run.color})`);
+      L.assert(await page.evaluate(() => document.body.classList.contains('format-painter')),
+        'the armed body class is on');
+      L.assert((await page.evaluate(() =>
+        getComputedStyle(document.querySelector('#cmd-format-painter')).backgroundColor)) === 'rgb(207, 224, 245)',
+        'the button shows its distinct armed fill');
+      // Click 2: a CANVAS click on the target shape — a point inside shape 2 but clear of
+      // every other shape (the canvas hit-test takes the TOPMOST shape at the point),
+      // slide inches → canvas px at the 96 dpi / zoom 100 the reset restores.
+      const shapes = (await L.slide(page)).shapes_detail;
+      const t = shapes.find((s) => s.id === '2');
+      const others = shapes.filter((s) => s.id !== '2');
+      const clear = (fx, fy) => {
+        const xin = t.x_in + t.w_in * fx, yin = t.y_in + t.h_in * fy;
+        return others.every((o) =>
+          xin < o.x_in || xin > o.x_in + o.w_in || yin < o.y_in || yin > o.y_in + o.h_in)
+          ? [Math.round(xin * 96), Math.round(yin * 96)]
+          : null;
+      };
+      let pt = null;
+      for (const [fx, fy] of [[.5, .5], [.12, .12], [.88, .12], [.12, .88], [.88, .88], [.5, .06], [.5, .94]])
+        { pt = clear(fx, fy); if (pt) break; }
+      L.assert(pt, 'the target has a canvas point clear of the other shapes');
+      await page.click('.page canvas', { position: { x: pt[0], y: pt[1] } });
+      await page.waitForTimeout(120);
+      const painted = await L.shape(page, '2');
+      L.assert(painted.fill === '#4f81bd', `the source's fill landed on the target (${painted.fill})`);
+      L.assert(painted.runs[0].color === '#C00000', `the source's ink landed on the target's run (${painted.runs[0].color})`);
+      L.assert(painted.text === 'Text Box' && painted.w_in === target0.w_in,
+        'the paint left the target\'s text and geometry alone');
+      L.assert((await L.selection(page)).ids.includes('2'), 'the target is the selection after the paint');
+      L.assert((await L.probe(page, 'painter')).armed === false, 'the paint disarmed the mode');
+      L.assert(!(await page.evaluate(() => document.body.classList.contains('format-painter'))),
+        'the armed body class is off');
+      // ONE undo entry for the apply: one undo click and the painted fill is gone again.
+      const depth = (await L.render(page)).undo_depth;
+      await L.click(page, 'cmd-undo');
+      L.assert((await L.render(page)).undo_depth === depth - 1, 'the apply is exactly one undo entry');
+      L.assert((await L.shape(page, '2')).fill === null, 'one undo reverts the painted fill');
+      // The disarm lanes — a second button click, Esc, an empty-canvas click — none touch
+      // the deck (the undo took history to 3; the lane clicks add no entries).
+      const deckBefore = JSON.stringify(await L.deck(page));
+      for (const lane of ['button', 'esc', 'empty']) {
+        await L.setup(page, 'select 3');
+        await L.click(page, 'cmd-format-painter');
+        L.assert((await L.probe(page, 'painter')).armed === true, `the mode re-arms (lane ${lane})`);
+        if (lane === 'button') await L.click(page, 'cmd-format-painter');
+        if (lane === 'esc') { await page.keyboard.press('Escape'); await page.waitForTimeout(60); }
+        if (lane === 'empty') { await page.click('.page canvas', { position: { x: 5, y: 5 } }); await page.waitForTimeout(60); }
+        L.assert((await L.probe(page, 'painter')).armed === false, `lane ${lane} disarms`);
+        L.assert(!(await page.evaluate(() => document.body.classList.contains('format-painter'))),
+          `lane ${lane} clears the armed body class`);
+      }
+      L.assert(JSON.stringify(await L.deck(page)) === deckBefore, 'the disarm lanes never touched the deck');
+    },
+  },
 
   // ── Home > font: run-flag toggles, size steps, the ink paints ──
   runFlag('Home:cmd-bold', 'cmd-bold', 'bold',
