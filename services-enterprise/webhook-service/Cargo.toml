@@ -3,6 +3,8 @@ name = "webhook-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Outgoing webhook registration and delivery microservice for World-Office enterprise document events."
 
 [lib]
 name = "webhook_service"
@@ -15,10 +17,15 @@ path = "src/main.rs"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+# tokio is only referenced by the enterprise-gated lib/bin code; it is optional so
+# the default (non-enterprise) build carries no unused dependency. FINDING: the
+# `--features enterprise` build is independently broken — lib.rs imports axum,
+# chrono, hmac, sha2, rusqlite, metrics_exporter_prometheus and uuid, none of
+# which are declared here (pre-existing, outside PRO-CARGO's file scope).
+tokio = { workspace = true, optional = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [features]
 default = []
-enterprise = []
+enterprise = ["dep:tokio"]
