@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+//usr/bin/env node "$0" "$@"; exit $? # sh->node exec shim (PZ-EDITOR-MODE): the campaign
+// gate invokes this checker as `bash scripts/bundle-size-check.js`; under bash this line
+// re-execs node on this file and `exit $?` keeps node's status — under node it is a plain
+// `//` comment, so logic, budgets and output are byte-identical either way. Without it
+// the bash invocation died parsing the doc block below (rc=2) and the floor measured
+// nothing.
 /**
  * Bundle size checker for the World Office Leptos (trunk) editors.
  *
