@@ -24,15 +24,24 @@ jobs:
           name: rust-release
           path: target/release/
 
+  # RP-1 (Release-Payload): this single job builds the web payload AND ships the
+  # release. The former separate create-release job was folded in here so the
+  # payload steps (pnpm build + trunk editor builds + upload-artifact +
+  # softprops/action-gh-release) live in one place; the trade is that the web
+  # build now serializes after build-core instead of running in parallel
+  # (tag-only workflow, so the wall-clock cost is accepted).
   build-web:
-    name: Build Web Apps
+    name: Build Web Apps + Create Release
     runs-on: ubuntu-latest
+    needs: [build-core]
     steps:
       - uses: actions/checkout@v4
       # @world-office/wo-renderer-wasm builds with wasm-pack (cargo
-      # build --target wasm32) inside `pnpm build`.
+      # build --target wasm32) inside `pnpm build`. brotli is needed by
+      # scripts/build-editor-wasm.sh (it emits the .wasm.br bundle variant and
+      # refuses to run without the binary — same apt list wasm.yml uses).
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxml2-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxml2-dev brotli
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -50,25 +59,48 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # trunk is the editor build system (scripts/build-editor-wasm.sh refuses
+      # to run without it); not preinstalled on the runner. Mirrors the
+      # wasm-pack install above — `|| true` only softens the INSTALL (a missing
+      # trunk still fails the build step below, loud).
+      - name: Install trunk
+        run: cargo install trunk --locked || true
+      # RP-1 (Release-Payload): the five editor bundles are NOT pnpm packages
+      # (no package.json), so `pnpm build` never builds them and the release web
+      # payload silently shipped without them (release-checklist.md §5). Build
+      # each via the house trunk script into its default
+      # apps/web/apps/<editor>/dist. NO `|| true` here: a failed editor build
+      # must fail the job, not ship a release missing an editor. The wasm32
+      # target is provisioned by the dtolnay/rust-toolchain step above.
+      # Cost honesty: five trunk release builds add ~20-40 min to this job
+      # (Swatinem/rust-cache above is the only caching).
+      - name: Build editor bundles (trunk)
+        run: |
+          bash scripts/build-editor-wasm.sh ribbon-leptos
+          bash scripts/build-editor-wasm.sh sheet-leptos
+          bash scripts/build-editor-wasm.sh presentation-leptos
+          bash scripts/build-editor-wasm.sh visio-leptos
+          bash scripts/build-editor-wasm.sh pdf-leptos
+      # RP-1 (Release-Payload): the editors live one level deeper than
+      # apps/*/dist/ reaches (apps/web/apps/<editor>/dist), which is why the
+      # v1.0.0 release carried no editor bundles. apps/web/apps/*/dist/ is ADDED
+      # alongside the working globs — nothing removed.
       - uses: actions/upload-artifact@v4
         with:
           name: web-build
           path: |
             apps/*/dist/
+            apps/web/apps/*/dist/
             packages/*/dist/
 
-  create-release:
-    name: Create Release
-    runs-on: ubuntu-latest
-    needs: [build-core, build-web]
-    steps:
-      - uses: actions/checkout@v4
-
+      # --- release publication (verbatim from the former create-release job) ---
       - uses: actions/download-artifact@v4
         with:
           name: rust-release
           path: target/release/
 
+      # round-trip the just-uploaded web-build artifact into one staging dir the
+      # release step globs (same shape as before the job merge)
       - uses: actions/download-artifact@v4
         with:
           name: web-build
@@ -80,6 +112,10 @@ jobs:
           name: "Release ${{ github.ref_name }}"
           tag_name: ${{ github.ref_name }}
           token: ${{ secrets.GH_RELEASE_TOKEN }}
+          # No editor-specific entry needed here: files: web-dist/**/* ships
+          # EVERYTHING the web-build artifact carries — once the artifact
+          # contains apps/web/apps/*/dist/ (see build-web), the five editor
+          # bundles flow into the release assets through this existing glob.
           files: |
             target/release/wo-docserver
             web-dist/**/*
