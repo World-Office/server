@@ -203,6 +203,12 @@ the release owner. Any red item stops the release — no partial cuts.
   --draft=false --latest). Live at
   https://github.com/World-Office/server/releases/tag/v1.0.0 (assets
   spot-checked: wo-docserver is a real ELF x86-64 binary; tarball intact).
+  Release body CORRECTED same day: softprops had attached the new assets to
+  the pre-existing WITHDRAWN release object, keeping its 2026-12-28
+  withdrawal text — the body is now the honest [1.0.0] CHANGELOG section
+  (the withdrawn-tag note kept as history) + a provenance/payload section
+  (CI run, the asset list, the Release-Payload finding, the after-the-cut
+  parity-zero note). Verified: no stale 0-gap claim anywhere in the body.
 - FINDING Release-Payload (NEW, 2026-12-30, OPEN — recorded not hidden):
   the release's web payload has NEVER included the editor bundles. The
   `web-build` artifact globs `apps/*/dist/` (one level too shallow — the
