@@ -30,6 +30,13 @@ if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && ! ls "$HOME/.cache/ms-playwright" 2
   export PLAYWRIGHT_BROWSERS_PATH=/home/weiss/.cache/ms-playwright
 fi
 
+# Same guarded fallback for the playwright node_modules: E2E_NM wins if set; an
+# inherited NODE_PATH (the gates export one) wins next; else the shared install.
+if [ -z "${E2E_NM:-}" ]; then
+  if [ -n "${NODE_PATH:-}" ] && [ -d "$NODE_PATH" ]; then E2E_NM="$NODE_PATH"
+  else E2E_NM=/tmp/wo-pw/node_modules; fi
+fi
+
 ROOT="$(git rev-parse --show-toplevel)"
 
 STAGE="$(mktemp -d)"

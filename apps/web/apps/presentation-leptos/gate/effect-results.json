@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 128,
-    "proved": 103,
-    "gap": 25
+    "proved": 106,
+    "gap": 22
   },
   "controls": {
     "Animation:cmd-anim-emphasis": {
@@ -116,12 +116,12 @@
       "effect": "one cmd-theme-standard click — the engine deck carries the theme {name Office Standard, accent1 #4472C4} (the 12-color scheme's identity slot)"
     },
     "File:cmd-export-html": {
-      "verdict": "gap",
-      "effect": "GAP: html export needs the docserver conversion service (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+      "verdict": "proved",
+      "effect": "docserver-backed html export: the LIVE server's pptx→html conversion of the app's own serialized 3-slide deck downloads as presentation.html — real html (<!DOCTYPE html>) whose 3 .slide divs carry the deck's own texts (QUARTERLY REVIEW / Q1 Results / THANKS!), engine untouched"
     },
     "File:cmd-export-odp": {
-      "verdict": "gap",
-      "effect": "GAP: ODP export needs the docserver conversion chain pptx→wo-presentation→odp (no docserver on the static gate, and the engine has no ODP serializer of its own) — the probe asserts the honest refusal and an untouched 3-slide deck"
+      "verdict": "proved",
+      "effect": "docserver-backed ODP export: the LIVE server's chain pptx→wo-presentation→odp (the fleet's only ODF presentation serializer — the engine writes pptx only) converts the app's own serialized 3-slide deck and presentation.odp downloads — the probe proves the BYTES (PK zip, stored mimetype application/vnd.oasis.opendocument.presentation, inflated content.xml carrying 3 draw:pages + the deck's own texts QUARTERLY REVIEW / Q1 Results / THANKS!, status names the same byte count), engine untouched"
     },
     "File:cmd-export-pptx": {
       "verdict": "proved",
@@ -132,8 +132,8 @@
       "effect": "3-slide deck + a shape — one click — the engine holds a fresh blank one-slide deck (0 shapes), honestly reported as a LOCAL unsaved blank"
     },
     "File:cmd-save": {
-      "verdict": "gap",
-      "effect": "GAP: save needs the docserver (no docserver on the static gate) — the probe asserts the honest refusal and an untouched 3-slide deck"
+      "verdict": "proved",
+      "effect": "docserver-backed save: a live docserver document seeded with the fixture pptx is booted via ?doc_id=, the deck grows a 4th slide, one click — saveDocument PUTs the app's serialized pptx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED deck with 4 slides in the engine"
     },
     "Home:cmd-align-bottom": {
       "verdict": "gap",
