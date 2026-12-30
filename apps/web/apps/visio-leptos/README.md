@@ -59,7 +59,8 @@ WO_WRITE_FIXTURE=1 cargo test write_fixture                      # regenerate te
 **View** — `zoom` (combo, the React ribbon's zoom-level options) `zoomIn` `zoomOut`
 `fitToPageVisio` `fitToWidthVisio` `toggleMinimap` `toggleSnapToGrid` `toggleThemeVisio`
 (a real dark theme: a `dark-canvas` class on the body inverts the canvases, word's
-dark-document idiom).
+dark-document idiom) `toggleEditorMode` (canvas ⇄ the generated outline textarea —
+PZ-EDITOR-MODE).
 **Edit** — `replace` (the text-replace host: value-less it re-labels the current selection
 — or every shape, when nothing is selected — from the model's own names; `find=…&with=…`
 swaps text and counts occurrences) · `cut` `copy` `paste` `find` `formatDocument` — honest
@@ -70,10 +71,17 @@ wired here yet).
 
 - **cut / copy / paste / find / formatDocument** refuse with a reason — no clipboard host,
   no find host yet.
-- `toggleWordWrap` / `toggleEditorMode` are NOT in the bar: the React app's `wordWrap` is a
-  dead store-only toggle (never read, Monaco not mounted) and its editor mode only reveals
-  the flowchart editor surface this port does not ship — a control for a nonexistent mode
-  was dropped, not kept as a permanent refusal.
+- `toggleEditorMode` is a REAL surface flip now (PZ-EDITOR-MODE): canvas view ⇄ a
+  generated OUTLINE view — a read-only mono textarea re-rendered from the LIVE document
+  on every flip (one line per node: id/name + silhouette kind; one per edge: `from -> to`;
+  header carries the title and node/edge counts). The honest v1 of the React app's editor
+  mode (which revealed a Monaco code editor over the flowchart): NO Monaco — a code-editor
+  dependency would blow the bundle floor, so the surface is generated text. History: the
+  pre-X10 bar deliberately dropped the button ("a control for a nonexistent mode");
+  the X10-RIBBON pinned-spec bar renders the spec row again, and since PZ-EDITOR-MODE the
+  command has a real surface to flip.
+- `toggleWordWrap` flips the store flag only: the React app's `wordWrap` is a dead
+  store-only toggle (never read; Monaco not mounted in this port).
 - **Cross-page connectors**, custom-geometry arcs/NURBS/Béziers (only MoveTo/LineTo/Rectangle
   segments rasterize), sub-shapes, rotation and DPR scaling are not implemented; the README
   of the engine's model covers what `wo-visio` parses but this adapter does not draw.
@@ -85,6 +93,8 @@ wired here yet).
 
 ## Leptos 0.8 notes carried over from the shell/word app
 
-`RwSignal` + `with_untracked`/`update_untracked` for the doc (never `get()` on a whole
-document), one `Effect` per canvas tracking only `pages.rev`, `Arc<dyn Fn>` for `PagePixels`
+`RwSignal` + `with_untracked` for the doc reads (never `get()` on a whole document); the
+doc signal is WRITTEN tracked (`update`) since PZ-EDITOR-MODE so the outline view's Memo
+follows live edits in place, while the canvases stay on the cheap path — one `Effect` per
+canvas tracking only `pages.rev`; `Arc<dyn Fn>` for `PagePixels`
 (Send bound — hence `Mutex` undo stacks, not `RefCell`), components take owned data.

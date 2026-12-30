@@ -38,6 +38,11 @@
     /* The minimap: fixed thumbnail of page 1, painted through the same raster seam. */
     .minimap{position:absolute;right:12px;bottom:12px;z-index:50;border:1px solid #d0d0d0;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.2)}
     .minimap canvas{display:block}
+    /* The generated outline surface (ops::toggleEditorMode → lib.rs OutlineView): a
+       read-only mono textarea over the live document — PZ-EDITOR-MODE's dependency-free
+       v1 of the React app's editor-mode code surface (no Monaco, no new dependency). */
+    .outline-view{flex:1;min-width:0;resize:none;border:none;outline:none;padding:14px 18px;background:#fff;color:#222;font:12px/1.55 "Cascadia Mono",Consolas,"Courier New",monospace;white-space:pre;overflow:auto;user-select:text}
+    .dark-canvas .outline-view{background:#15151a;color:#d6d6d6}
     /* Interface theme (ops::toggleThemeVisio → body.dark-canvas): the paper the user sees
        inverts, the engine's canvas bitmaps are untouched (word's dark-document idiom). */
     body.dark-canvas{background:#1b1b1f}
