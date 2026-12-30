@@ -165,3 +165,6 @@ state-l2e/
 
 # coauthoring-service default sqlite state
 coauthoring_sessions.db
+
+# coverage report outputs (regenerable: jest --coverage)
+lcov-*.info
