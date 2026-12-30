@@ -61,7 +61,7 @@ can be deployed independently or as a unified stack.
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           Client Browsers                               │
-│  (editor UI: six Leptos/WASM editors)                                   │
+│  (editor UI: five Leptos/WASM editors)                                  │
 └──────────────────────────────────┬──────────────────────────────────────┘
                                        │
                                        ▼
@@ -115,7 +115,7 @@ Supported WOPI endpoints:
 
 ---
 
-## 📦 Rust Core (38 Crates)
+## 📦 Rust Core (37 Crates)
 
 The Rust core provides the foundation for all document operations.
 
@@ -169,9 +169,10 @@ The Rust core provides the foundation for all document operations.
 
 ## 🌐 Web Editors
 
-The React editors were removed 2026-11-27 (ADR-F1). The editor UI is the
-Leptos/WASM port: word (`ribbon-leptos`), sheet, slide, diagram, pdf, and
-word-dom live under `apps/web/apps/` and are staged by
+The React editors were removed 2026-11-27 (ADR-F1). The editor UI is
+**five editors**, the Leptos/WASM port: word (`ribbon-leptos`), sheet
+(`sheet-leptos`), slide (`presentation-leptos`), diagram (`visio-leptos`),
+and pdf (`pdf-leptos`) — all live under `apps/web/apps/` and are staged by
 `scripts/deploy-legion.sh`.
 
 **Framework-agnostic packages** (`packages/`):
@@ -215,8 +216,7 @@ cd server
 # Build and start all cloud services
 docker compose -f docker-compose.yml -f docker-compose.services.yml up -d
 
-# Access the admin panel at http://localhost:8086
-# Editors are available at http://localhost:8081/editor/{document-id}
+# Editors are available at http://localhost:8081/{word,sheet,slide,diagram,pdf}/
 ```
 
 ### World-Office + OpenCloud demo sandbox
@@ -227,8 +227,8 @@ editors) in `deploy/demo/` — documented in [`deploy/demo/README.md`](deploy/de
 ```bash
 # needs the published images first (see below), then:
 docker compose -f deploy/demo/docker-compose.yml up -d
-# → http://<HOST_IP>:9200  (OpenCloud, demo users)
-# → http://<HOST_IP>:8082/word  (World-Office word editor)
+# → https://<HOST_IP>:9200  (OpenCloud, demo users)
+# → https://<HOST_IP>:8082/word  (World-Office word editor)
 ```
 
 ### The public comparison demo (`world-office.graphwiz.ai/demo/`)
@@ -236,18 +236,18 @@ docker compose -f deploy/demo/docker-compose.yml up -d
 The rebuilt editor-comparison rig lives in its own repo
 ([tobias-weiss-ai-xr/wo-website](https://github.com/tobias-weiss-ai-xr/wo-website))
 and is served at [`world-office.graphwiz.ai/demo/`](https://world-office.graphwiz.ai/demo/):
-the OnlyOffice reference engine next to our own ribbon-leptos editor (207 controls,
-word-dom fallback, 35 controls), a guided tour, and a numbers panel whose every figure is
-copied from a committed census artifact with the artifact path quoted next to it
-(`wo-test-harness/census/ledger/...`). This README and the wo-website README tell the
-same truth, including what the demo does NOT prove: the 4 named parity gaps (sheet
-insertTable, presentation formatPainter + insertIcons, visio toggleEditorMode), the
-oosurface height finding, the ODT keep-rate 57/94, the L4 deferrals (11 math / 8 chart /
-4 tracked-changes / draw:frame), and the stale OO golden (`gate/oosurface/oo.json`,
-capturedAt 2026-11-27, Bericht.docx, de-DE at 827 px, WO side captured with
-`--tag demo827-de-DE`) — never presented as live, never compared against an unnamed
-OO version (the two host containers run `nc-ooh-onlyoffice-1` at digest `3ab6ebc7…` and
-`oo-rig-ds` at image ID `9f1f9ada…`).
+a side-by-side compare — the OnlyOffice reference engine on the left, our own
+ribbon-leptos Word editor on the right — that auto-opens on load over three
+predefined documents (`demo.docx`, `Bericht.docx`, `Notizen.docx`). The
+editor's Download As menu produces **ODT and DOCX as real client-side
+downloads** (the engine's own serializers — no conversion service involved)
+and honestly refuses pdf/html/epub/xps/txt when no docserver session is
+there to run the conversion. A guided tour walks the comparison at
+[`world-office.graphwiz.ai/demo/tour/`](https://world-office.graphwiz.ai/demo/tour/).
+The page names what the demo does NOT prove: the 4 named parity gaps (sheet
+insertTable, presentation formatPainter + insertIcons, visio toggleEditorMode)
+and the ODT deferrals (formulas and embedded charts are not yet rendered) —
+gaps named, never presented as live.
 
 ### Build & publish images
 
