@@ -3,6 +3,8 @@ name = "wo-presentation-leptos"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
 description = "World-Office presentation (PowerPoint) editor in Rust compiled to wasm (Leptos 0.8 + trunk) — a thin app on wo-editor-shell over the pptx engine, the second port after the visio reference."
 
 # Standalone crate inside the server/ workspace tree (same trick as apps/web/apps/ribbon-leptos,

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "PDF rendering engine for World-Office, backed by pdfium"
+repository = "https://codeberg.org/World-Office/server"
 
 [lib]
 crate-type = ["lib", "cdylib", "staticlib"]

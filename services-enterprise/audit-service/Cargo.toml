@@ -3,6 +3,8 @@ name = "audit-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Audit logging microservice for World-Office enterprise."
 
 [lib]
 name = "audit_service"

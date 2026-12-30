@@ -3,6 +3,8 @@ name = "conversion-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Document format conversion microservice for the World-Office backend."
 
 [lib]
 name = "conversion_service"

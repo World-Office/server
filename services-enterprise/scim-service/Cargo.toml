@@ -3,6 +3,8 @@ name = "scim-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "SCIM 2.0 user and group provisioning microservice for World-Office enterprise."
 
 [lib]
 name = "scim_service"

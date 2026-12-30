@@ -3,6 +3,8 @@ name = "wo-x2t"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+repository = "https://codeberg.org/World-Office/server"
+description = "Format conversion orchestrator routing requests between World-Office format modules."
 # The tests/*.rs integration suites are compiled INTO the lib test target
 # (see `#[path]` mods in src/lib.rs) instead of as separate test binaries:
 # `cargo test <filter>` then emits exactly one result line, which keeps the

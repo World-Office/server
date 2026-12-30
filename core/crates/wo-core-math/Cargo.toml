@@ -5,6 +5,7 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
 description = "The dependency-free scalar decision core of World-Office: co-edit revision bookkeeping and the zoom/fit rule, shared verbatim by the editor shell and the ribbon."
+repository = "https://codeberg.org/World-Office/server"
 
 [lib]
 
