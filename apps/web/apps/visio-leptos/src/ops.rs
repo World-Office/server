@@ -190,6 +190,11 @@ impl AppCtx {
 
     /// Snapshot the document for undo, clear redo, run `f` on the doc, repaint + sync the
     /// selection overlay. The ONE mutation path — commands never touch `ctx.doc` directly.
+    /// The doc write is TRACKED (`update`, not `update_untracked`) since PZ-EDITOR-MODE:
+    /// the outline view's Memo is the one tracked reader, so an edit made while the
+    /// outline is up re-renders it in place. The canvases deliberately key on
+    /// `pages.rev` only ([`AppCtx::set_sizes`] bumps it), so they keep the cheap repaint
+    /// path and never re-rasterize on a doc notification alone.
     fn mutate(
         &self,
         f: impl FnOnce(&mut VisioDocument) -> Result<String, String>,
@@ -203,7 +208,7 @@ impl AppCtx {
             }
         }
         self.redo.lock().expect("redo lock").clear();
-        let detail = self.doc.update_untracked(|d| f(d));
+        let detail = self.doc.update(|d| f(d));
         match &detail {
             Ok(_) => {
                 self.set_sizes();
@@ -215,7 +220,7 @@ impl AppCtx {
                 let prev = self.undo.lock().expect("undo lock").pop();
                 if let Some(bytes) = prev {
                     if let Ok(d) = wo_visio::VisioParser::new().parse(&bytes) {
-                        self.doc.update_untracked(|cur| *cur = d);
+                        self.doc.update(|cur| *cur = d);
                     }
                 }
             }
@@ -251,7 +256,7 @@ impl AppCtx {
             doc.pages.len(),
             doc.pages.iter().map(|p| p.shapes.len()).sum(),
         );
-        self.doc.update_untracked(|cur| *cur = doc);
+        self.doc.update(|cur| *cur = doc);
         self.selection.set(vec![]);
         self.pages.overlay.update(|o| *o = Default::default());
         self.set_sizes();
