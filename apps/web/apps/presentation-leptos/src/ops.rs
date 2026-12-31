@@ -24,9 +24,11 @@ use wo_ooxml::model::{
     AdvanceMode, AnimationData, Bounds, ChartShape, ConnectorShape, ConnectorShapeType, Fill,
     GradientStop, LineSpacingRule, PptxPresentation, PictureShape, Slide, SlideBackground,
     SlideBackgroundType, SlideShape, SlideSize, TableShape, TableCell, TableColumn,
-    TextAlignment, TextBody, TextBoxShape, Theme, TransitionEffect, TableRow, UnderlineType,
+    TextAlignment, TextBullet, TextBody, TextBoxShape, Theme, TransitionEffect, TableRow,
+    UnderlineType,
 };
-use wo_ooxml::model::{ColorScheme, DocxParagraph, DocxParagraphProperties, DocxRun, FontScheme};
+use wo_ooxml::model::{ColorScheme, DocxParagraph, DocxParagraphProperties, DocxRun, EffectList, FontScheme, GlowEffect};
+use wo_ooxml::model::{ReflectionDirection, ReflectionEffect, ShadowEffect};
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 
 use crate::raster;
@@ -82,6 +84,27 @@ pub struct AppCtx {
     /// the engine's rich slide writer ([`OoxmlSerializer::build_slide_xml_with_text_bodies`])
     /// so the align-top/middle/bottom plane survives save/reload for real.
     pub body_anchor: Mutex<HashMap<(u32, String), String>>,
+    /// The paragraphs' DrawingML bullets (`a:buChar` / `a:buAutoNum`) per
+    /// (slide id, shape id) — one `Option<TextBullet>` per paragraph of that shape's
+    /// body. The same rich-body plane as [`AppCtx::body_anchor`] (the flat `TextBody`
+    /// cannot carry a bullet), so the bullets/numbering commands write here, the
+    /// serialize path re-emits them through the engine's rich slide writer, and every
+    /// open re-reads them — the plane survives save/reload for real.
+    pub body_bullets: Mutex<HashMap<(u32, String), Vec<Option<TextBullet>>>>,
+    /// The find plane's cursor: the live term and its match stops across the deck (one
+    /// stop per occurrence, slide order), plus the position the next find advances to.
+    /// `find` builds/advances it and SELECTS the stop's shape; `replace` drops it (the
+    /// text under the cursor just changed).
+    pub find_cursor: Mutex<Option<FindCursor>>,
+}
+
+/// One find cursor: the term it was built for, the deck-wide match stops (slide index,
+/// shape index, shape id — document order), and the position (0-based) the next find
+/// advances to.
+pub struct FindCursor {
+    pub term: String,
+    pub stops: Vec<(usize, usize, String)>,
+    pub pos: usize,
 }
 
 impl AppCtx {
@@ -101,6 +124,8 @@ impl AppCtx {
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
             body_anchor: Mutex::new(HashMap::new()),
+            body_bullets: Mutex::new(HashMap::new()),
+            find_cursor: Mutex::new(None),
         };
         ctx.set_sizes();
         ctx
@@ -127,7 +152,8 @@ impl AppCtx {
                 .ok_or_else(|| "app context gone".to_string())?;
             ctx.doc.with_untracked(|d| {
                 let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
-                raster::page_rgba(d, page as usize, w, h, &anchors)
+                let bullets = ctx.body_bullets.lock().expect("body-bullets lock");
+                raster::page_rgba(d, page as usize, w, h, &anchors, &bullets)
             })
         })
     }
@@ -213,7 +239,7 @@ impl AppCtx {
                 if let Some(bytes) = prev {
                     if let Ok(d) = parse_pptx(&bytes) {
                         let slide_ids: Vec<u32> = d.slides.iter().map(|s| s.id).collect();
-                        self.refresh_body_anchors(&bytes, &slide_ids);
+                        self.refresh_rich_bodies(&bytes, &slide_ids);
                         self.doc.update_untracked(|cur| *cur = d);
                     }
                 }
@@ -223,19 +249,20 @@ impl AppCtx {
     }
 
     /// Serialize the current document (the save/export/undo byte format is PPTX, always).
-    /// Shapes carrying a `bodyPr` anchor serialize through the engine's rich slide writer
-    /// (the slide parts are rewritten inside the plain package); no anchors → the plain
-    /// bytes stand byte-for-byte.
+    /// Shapes carrying a `bodyPr` anchor or paragraph bullets serialize through the
+    /// engine's rich slide writer (the slide parts are rewritten inside the plain
+    /// package); neither plane touched → the plain bytes stand byte-for-byte.
     pub fn serialize(&self) -> Result<Vec<u8>, String> {
         self.doc.with_untracked(|d| {
             let flat = OoxmlSerializer::new()
                 .serialize_pptx(d)
                 .map_err(|e| format!("pptx serialize: {e}"))?;
             let anchors = self.body_anchor.lock().expect("body-anchor lock");
-            if anchors.is_empty() {
+            let bullets = self.body_bullets.lock().expect("body-bullets lock");
+            if anchors.is_empty() && bullets.is_empty() {
                 return Ok(flat);
             }
-            write_with_body_anchors(&flat, d, &anchors)
+            write_with_rich_bodies(&flat, d, &anchors, &bullets)
         })
     }
 
@@ -260,11 +287,12 @@ impl AppCtx {
             doc.slides.iter().map(|s| s.shapes.len()).sum(),
         );
         let widescreen = doc.slide_size.cx > 10_000_000;
-        // The rich body plane rides alongside: the anchor map is a pure function of the
-        // bytes, so EVERY install (boot, open, undo, redo) re-reads it from the same
-        // snapshot it installs — undo/redo restore exactly the state they walk through.
+        // The rich body plane rides alongside: the anchor + bullet maps are pure
+        // functions of the bytes, so EVERY install (boot, open, undo, redo) re-reads
+        // them from the same snapshot it installs — undo/redo restore exactly the
+        // state they walk through.
         let slide_ids: Vec<u32> = doc.slides.iter().map(|s| s.id).collect();
-        self.refresh_body_anchors(bytes, &slide_ids);
+        self.refresh_rich_bodies(bytes, &slide_ids);
         self.doc.update_untracked(|cur| *cur = doc);
         self.current.set(0);
         self.selection.set(vec![]);
@@ -277,23 +305,41 @@ impl AppCtx {
         ))
     }
 
-    /// Re-read the `a:bodyPr` anchor map from deck `bytes` (slide order matches the
-    /// parser's slide order: both walk `ppt/slides/slideN.xml` sorted by N). Every deck
-    /// the app opens — and every undo snapshot, which is serialize() output — passes
-    /// through here, so the map can never drift from the installed document.
-    fn refresh_body_anchors(&self, bytes: &[u8], slide_ids: &[u32]) {
-        let mut map = self.body_anchor.lock().expect("body-anchor lock");
-        map.clear();
+    /// Re-read the rich-body maps (the `a:bodyPr` anchors + the paragraph bullets) from
+    /// deck `bytes` (slide order matches the parser's slide order: both walk
+    /// `ppt/slides/slideN.xml` sorted by N). Every deck the app opens — and every undo
+    /// snapshot, which is serialize() output — passes through here, so the maps can
+    /// never drift from the installed document.
+    fn refresh_rich_bodies(&self, bytes: &[u8], slide_ids: &[u32]) {
+        {
+            let mut map = self.body_anchor.lock().expect("body-anchor lock");
+            map.clear();
+        }
+        {
+            let mut map = self.body_bullets.lock().expect("body-bullets lock");
+            map.clear();
+        }
         let Ok(per_slide) = OoxmlParser::new().parse_pptx_text_bodies(bytes) else {
             return; // a deck whose rich bodies do not parse paints/anchors nothing
         };
         for (i, bodies) in per_slide.iter().enumerate() {
             let Some(slide_id) = slide_ids.get(i) else { continue };
             for body in bodies {
-                let Some(anchor) = body.body_pr.as_ref().and_then(|bp| bp.anchor.clone()) else {
-                    continue;
-                };
-                map.insert((*slide_id, body.shape_id.clone()), anchor);
+                if let Some(anchor) = body.body_pr.as_ref().and_then(|bp| bp.anchor.clone()) {
+                    self.body_anchor
+                        .lock()
+                        .expect("body-anchor lock")
+                        .insert((*slide_id, body.shape_id.clone()), anchor);
+                }
+                if body.paragraphs.iter().any(|p| p.bullet.is_some()) {
+                    self.body_bullets
+                        .lock()
+                        .expect("body-bullets lock")
+                        .insert(
+                            (*slide_id, body.shape_id.clone()),
+                            body.paragraphs.iter().map(|p| p.bullet.clone()).collect(),
+                        );
+                }
             }
         }
     }
@@ -412,19 +458,23 @@ fn body_anchor_of(
     anchors.get(&(slide_id, id.clone())).cloned()
 }
 
-/// The rich slide text bodies for shapes that carry a `bodyPr` anchor: the CURRENT flat
-/// paragraphs lifted into the typed view (never a stale parsed body — text edits must
-/// survive) with the anchor attached. Shapes without an anchor stay on the flat path, so
-/// decks that never touch vertical alignment serialize exactly as before.
-fn anchored_bodies(
+/// The rich slide text bodies for shapes that carry a `bodyPr` anchor OR paragraph
+/// bullets: the CURRENT flat paragraphs lifted into the typed view (never a stale
+/// parsed body — text edits must survive) with the anchor attached and the bullets
+/// per paragraph. Shapes with neither stay on the flat path, so decks that never
+/// touch these planes serialize exactly as before.
+fn rich_bodies(
     slide: &Slide,
     anchors: &HashMap<(u32, String), String>,
+    bullets: &HashMap<(u32, String), Vec<Option<TextBullet>>>,
 ) -> Vec<wo_ooxml::model::SlideTextBody> {
     let mut bodies = Vec::new();
     for shape in &slide.shapes {
-        let Some(anchor) = body_anchor_of(anchors, slide.id, shape) else {
-            continue;
-        };
+        let anchor = body_anchor_of(anchors, slide.id, shape);
+        let shape_bullets = shape_bullets_of(bullets, slide.id, shape);
+        if anchor.is_none() && shape_bullets.is_none() {
+            continue; // neither rich plane touched → the flat path stands
+        }
         let text_body = match shape {
             SlideShape::TextBox(tb) => Some(&tb.text_body),
             SlideShape::Placeholder(p) => p.text_body.as_ref(),
@@ -433,18 +483,41 @@ fn anchored_bodies(
         let Some(text_body) = text_body else { continue };
         bodies.push(wo_ooxml::model::SlideTextBody {
             shape_id: shape_id(shape),
-            body_pr: Some(anchored_body_pr(&anchor)),
+            body_pr: anchor.map(|a| anchored_body_pr(&a)),
             paragraphs: text_body
                 .paragraphs
                 .iter()
-                .map(|p| wo_ooxml::model::SlideParagraph {
+                .enumerate()
+                .map(|(i, p)| wo_ooxml::model::SlideParagraph {
                     paragraph: p.clone(),
-                    bullet: None,
+                    bullet: shape_bullets
+                        .as_ref()
+                        .and_then(|bs| bs.get(i).cloned().flatten()),
                 })
                 .collect(),
         });
     }
     bodies
+}
+
+/// A shape's paragraphs' bullets from the map (`slide id, shape id` keyed): `Some` when
+/// at least one paragraph carries a bullet (a shape with no bullet rides the flat path).
+fn shape_bullets_of(
+    bullets: &HashMap<(u32, String), Vec<Option<TextBullet>>>,
+    slide_id: u32,
+    shape: &SlideShape,
+) -> Option<Vec<Option<TextBullet>>> {
+    let id = match shape {
+        SlideShape::TextBox(s) => Some(&s.id),
+        SlideShape::Placeholder(s) => Some(&s.id),
+        _ => None,
+    }?;
+    let vec = bullets.get(&(slide_id, id.clone()))?;
+    if vec.iter().any(Option::is_some) {
+        Some(vec.clone())
+    } else {
+        None
+    }
 }
 
 /// The `a:bodyPr` the anchor command writes: one attribute, the vertical anchor
@@ -456,13 +529,15 @@ fn anchored_body_pr(anchor: &str) -> wo_ooxml::model::SlideBodyProperties {
     }
 }
 
-/// Re-emit the slide parts that carry anchors through the engine's rich slide writer,
-/// repacking the plain package. Everything else (presentation.xml, theme, masters, rels)
-/// rides the plain bytes untouched — this is a slide-part swap, not a second writer.
-fn write_with_body_anchors(
+/// Re-emit the slide parts that carry anchors or bullets through the engine's rich slide
+/// writer, repacking the plain package. Everything else (presentation.xml, theme,
+/// masters, rels) rides the plain bytes untouched — this is a slide-part swap, not a
+/// second writer.
+fn write_with_rich_bodies(
     flat: &[u8],
     d: &PptxPresentation,
     anchors: &HashMap<(u32, String), String>,
+    bullets: &HashMap<(u32, String), Vec<Option<TextBullet>>>,
 ) -> Result<Vec<u8>, String> {
     let ser = OoxmlSerializer::new();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(flat))
@@ -490,7 +565,7 @@ fn write_with_body_anchors(
         if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
             if let Some(n) = rest.strip_suffix(".xml").and_then(|s| s.parse::<usize>().ok()) {
                 if let Some(slide) = d.slides.get(n.saturating_sub(1)) {
-                    let bodies = anchored_bodies(slide, anchors);
+                    let bodies = rich_bodies(slide, anchors, bullets);
                     if !bodies.is_empty() {
                         data = ser
                             .build_slide_xml_with_text_bodies(slide, &bodies)
@@ -1102,7 +1177,7 @@ fn shapes_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "insertEquation" => Some(Err("insertEquation — equations are OMML math runs, and the slide text model carries no math run in this editor's flat TextBody; the plane is unwired".into())),
         "insertVideo" => Some(Err("insertVideo — video needs a media file picker (or a stocked library) plus a media relationship part; neither plane is wired in this editor".into())),
         "insertAudio" => Some(Err("insertAudio — audio needs a media file picker (or a stocked library) plus a media relationship part; neither plane is wired in this editor".into())),
-        "quickStyles" => Some(Err("quickStyles — the quick-style gallery presets shape effect/outline sets the model carries no fields for (fill only); the gallery is unwired".into())),
+        "quickStyles" => Some(quick_style(ctx, cmd)),
         "moveShape" => Some(move_shape(cmd, ctx)),
         "deleteShape" => Some(delete_shape(cmd, ctx)),
         "selectAll" => Some(select_all(cmd, ctx)),
@@ -1848,6 +1923,130 @@ fn arrange_forward(ctx: &AppCtx) -> Result<String, String> {
     })
 }
 
+/// The quick-style gallery (the drawing group's `quickStyles` row): named presets over
+/// the `EffectList` the shape model already carries (`a:effectLst` shadow / glow /
+/// reflection — the fields the engine writes and re-reads, so a preset survives
+/// save/reload through the plain serialize path). The bar button carries no argument, so
+/// one click CYCLES the gallery: none → subtle (soft shadow) → glow (accent halo) →
+/// reflection (mirror fade) → none; a `value=` dispatch arg (the select-control shape)
+/// names an explicit preset instead.
+fn quick_style(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
+    const GALLERY: [&str; 4] = ["none", "subtle", "glow", "reflection"];
+    let hits = ctx.selected();
+    if hits.is_empty() {
+        return Err(format!(
+            "select at least 1 shape to style (0 selected)"
+        ));
+    }
+    // The explicit preset when the dispatch carries one; otherwise the gallery step AFTER
+    // the selected shapes' current style (shapes that disagree start the cycle at none).
+    let want = cmd.get("value").map(|v| v.trim().to_lowercase());
+    let current = ctx.doc.with_untracked(|d| {
+        let mut idx: Option<usize> = None;
+        for (_, _, id) in &hits {
+            let style = d.slides.iter().find_map(|s| {
+                s.shapes.iter().find(|sh| &shape_id(sh) == id).map(style_index_of)
+            });
+            match (idx, style) {
+                (None, s) => idx = s,
+                (Some(a), Some(b)) if a != b => idx = Some(0),
+                _ => {}
+            }
+        }
+        idx.unwrap_or(0)
+    });
+    let next = match want.as_deref() {
+        Some(name) => GALLERY
+            .iter()
+            .position(|g| *g == name)
+            .ok_or_else(|| {
+                format!(
+                    "no quick style named \"{name}\" in the gallery ({})",
+                    GALLERY.join(", ")
+                )
+            })?,
+        None => (current + 1) % GALLERY.len(),
+    };
+    let preset = GALLERY[next];
+    ctx.mutate(move |d| {
+        let mut touched = 0usize;
+        for (si, _, id) in &hits {
+            let Some(slide) = d.slides.get_mut(*si) else {
+                continue;
+            };
+            let Some(shape) = slide.shapes.iter_mut().find(|sh| &shape_id(sh) == id) else {
+                continue;
+            };
+            let effect = match shape {
+                SlideShape::TextBox(s) => Some(&mut s.effect),
+                SlideShape::Placeholder(s) => Some(&mut s.effect),
+                SlideShape::Picture(s) => Some(&mut s.effect),
+                SlideShape::Connector(s) => Some(&mut s.effect),
+                _ => None,
+            };
+            let Some(slot) = effect else { continue };
+            *slot = match preset {
+                "subtle" => Some(EffectList {
+                    shadow: Some(ShadowEffect {
+                        dx: 38100,
+                        dy: 25400,
+                        blur_radius: 50800,
+                        color: "7F7F7F".into(),
+                        opacity: 0.55,
+                    }),
+                    ..Default::default()
+                }),
+                "glow" => Some(EffectList {
+                    glow: Some(GlowEffect {
+                        radius: 63500,
+                        color: "2E75B6".into(),
+                        opacity: 0.6,
+                    }),
+                    ..Default::default()
+                }),
+                "reflection" => Some(EffectList {
+                    reflection: Some(ReflectionEffect {
+                        blur_radius: 25400,
+                        start_opacity: 0.4,
+                        end_pos: 0.35,
+                        direction: ReflectionDirection::Fade,
+                    }),
+                    ..Default::default()
+                }),
+                _ => None,
+            };
+            touched += 1;
+        }
+        if touched == 0 {
+            return Err(
+                "quick styles preset the shape effect set — the selection carries no stylable shape"
+                    .into(),
+            );
+        }
+        Ok(format!(
+            "quick style \"{preset}\" applied to {touched} shape(s) (a:effectLst preset {next} of the gallery)"
+        ))
+    })
+}
+
+/// A shape's gallery index from its live `EffectList` (the cycle's starting point).
+fn style_index_of(shape: &SlideShape) -> usize {
+    let effect = match shape {
+        SlideShape::TextBox(s) => &s.effect,
+        SlideShape::Placeholder(s) => &s.effect,
+        SlideShape::Picture(s) => &s.effect,
+        SlideShape::Connector(s) => &s.effect,
+        _ => return 0,
+    };
+    match effect.as_ref() {
+        None => 0,
+        Some(e) if e.reflection.is_some() => 3,
+        Some(e) if e.glow.is_some() => 2,
+        Some(e) if e.shadow.is_some() => 1,
+        _ => 0,
+    }
+}
+
 // ── module: design (the spec's Design tab: themes, background, slide size) ─────────────────
 
 pub const DESIGN_OWNED: &[&str] = &[
@@ -2344,12 +2543,12 @@ fn toggle_bool(
 // The slide text model is `TextBody { paragraphs: Vec<DocxParagraph> }` over
 // `DocxRun { bold, italic, underline, strikethrough, font_size, color, highlight, … }`
 // and `DocxParagraphProperties { alignment, indent_*, spacing_line, bidi, … }`. Every
-// control below maps onto one of those REAL fields and is wired — and the vertical-anchor
-// plane rides the app's own per-shape `a:bodyPr` anchor map ([`AppCtx::body_anchor`]:
-// the one rich body attribute the flat model cannot carry, round-tripped through the
-// engine's rich slide writer), while distribute is the shapes' own geometry (even gaps
-// on the selection bounding box). Bullets/numbering have no field to carry them and
-// answer the honest refusal instead.
+// control below maps onto one of those REAL fields and is wired — and the planes the
+// flat model cannot carry ride the app's own rich-body maps ([`AppCtx::body_anchor`]
+// for the `a:bodyPr` anchor, [`AppCtx::body_bullets`] for the paragraphs'
+// `a:buChar`/`a:buAutoNum` bullets): re-emitted through the engine's rich slide writer
+// on serialize, re-read on open — both survive save/reload for real. Distribute is the
+// shapes' own geometry (even gaps on the selection bounding box).
 
 pub const TEXT_OWNED: &[&str] = &[
     "bold",
@@ -2388,8 +2587,8 @@ fn text_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "decreaseFontSize" => Some(step_font_size(ctx, -200)),
         "textColor" => Some(set_run_color(ctx, cmd, RunColorSlot::Color)),
         "highlight" => Some(set_run_color(ctx, cmd, RunColorSlot::Highlight)),
-        "bulletList" => Some(Err(BULLET_REFUSAL.into())),
-        "orderedList" => Some(Err(BULLET_REFUSAL.into())),
+        "bulletList" => Some(set_bullets(ctx, false)),
+        "orderedList" => Some(set_bullets(ctx, true)),
         "alignLeft" => Some(set_alignment(ctx, TextAlignment::Left)),
         "alignCenter" => Some(set_alignment(ctx, TextAlignment::Center)),
         "alignRight" => Some(set_alignment(ctx, TextAlignment::Right)),
@@ -2408,7 +2607,118 @@ fn text_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     }
 }
 
-const BULLET_REFUSAL: &str = "bullets live in the typed slide text body (a:buChar / a:buAutoNum on SlideParagraph), which this editor's flat TextBody does not install — the bullet/numbering plane is unwired";
+/// The bullets/numbering write (bulletList/orderedList): a `a:buChar "•"` (bullets) or
+/// `a:buAutoNum arabicPeriod startAt 1` (numbering) on every paragraph of every selected
+/// text-bearing shape. The flat slide model carries no bullet field, so the bullet rides
+/// the app's per-shape bullet map — re-emitted through the engine's rich slide writer on
+/// serialize, re-read on open (see [`AppCtx::body_bullets`]) — and the canvas paints the
+/// bullet glyph in the paragraph's left gutter. The click TOGGLES: a shape whose
+/// paragraphs all carry the bullet this command writes drops back to bullet-less.
+fn set_bullets(ctx: &AppCtx, numbered: bool) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    ctx.mutate(move |d| {
+        let mut touched: Vec<String> = Vec::new();
+        let mut paragraphs = 0usize;
+        let mut cleared = 0usize;
+        for (si, xi, id) in &hits {
+            let Some(slide) = d.slides.get_mut(*si) else {
+                continue;
+            };
+            let Some(shape) = slide.shapes.get_mut(*xi) else {
+                continue;
+            };
+            if !matches!(shape, SlideShape::TextBox(_) | SlideShape::Placeholder(_)) {
+                continue;
+            }
+            let count = match shape {
+                SlideShape::TextBox(tb) => tb.text_body.paragraphs.len(),
+                SlideShape::Placeholder(p) => {
+                    p.text_body.as_ref().map(|b| b.paragraphs.len()).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            if count == 0 {
+                continue;
+            }
+            let shape_id = shape_id(shape);
+            // Toggle: every paragraph already carrying exactly this bullet → clear.
+            let bullet = if numbered {
+                TextBullet::AutoNum {
+                    auto_num_type: "arabicPeriod".into(),
+                    start_at: Some(1),
+                    font: None,
+                    color: None,
+                    scheme_color: None,
+                    size_pct: None,
+                }
+            } else {
+                TextBullet::Char {
+                    character: "•".into(),
+                    font: None,
+                    color: None,
+                    scheme_color: None,
+                    size_pct: None,
+                }
+            };
+            let already = count > 0
+                && ctx
+                    .body_bullets
+                    .lock()
+                    .expect("body-bullets lock")
+                    .get(&(slide.id, shape_id.clone()))
+                    .map(|bs| {
+                        bs.iter().take(count).all(|b| match b {
+                            Some(TextBullet::Char { character, .. }) if !numbered => {
+                                character == "•"
+                            }
+                            Some(TextBullet::AutoNum { auto_num_type, .. }) if numbered => {
+                                auto_num_type == "arabicPeriod"
+                            }
+                            _ => false,
+                        })
+                    })
+                    .unwrap_or(false);
+            if already {
+                ctx.body_bullets
+                    .lock()
+                    .expect("body-bullets lock")
+                    .remove(&(slide.id, shape_id.clone()));
+                cleared += 1;
+                touched.push(format!("#{id}"));
+                paragraphs += count;
+                continue;
+            }
+            ctx.body_bullets
+                .lock()
+                .expect("body-bullets lock")
+                .insert(
+                    (slide.id, shape_id.clone()),
+                    vec![Some(bullet); count],
+                );
+            touched.push(format!("#{id}"));
+            paragraphs += count;
+        }
+        if touched.is_empty() {
+            return Err("bullets need a text frame — the selection carries none".into());
+        }
+        let what = if numbered {
+            "buAutoNum arabicPeriod"
+        } else {
+            "buChar •"
+        };
+        let verb = if cleared == touched.len() {
+            "cleared"
+        } else {
+            "set"
+        };
+        Ok(format!(
+            "{what} {verb} on {paragraphs} paragraph(s) of {} text frame(s): {}",
+            touched.len(),
+            touched.join(", ")
+        ))
+    })
+}
 
 /// The vertical-anchor write (alignTop/Middle/Bottom): the text frame's `a:bodyPr`
 /// anchor ("t"/"ctr"/"b") on every selected text-bearing shape. The flat slide model
@@ -2789,42 +3099,68 @@ fn toggle_bidi(ctx: &AppCtx) -> Result<String, String> {
     })
 }
 
-/// `find` — count real matches across the deck's shape texts (a read, no mutation).
+/// `find` — the find plane's real cursor: build the deck-wide match stops (one per
+/// occurrence, slide order), SELECT the stop's shape (the visible hit — navigation +
+/// selection, the overlay markers included), and advance on repeat searches of the same
+/// term (find-next; a new term restarts the cursor at hit 1).
 fn find_text(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
     let needle = cmd
         .get("value")
         .ok_or("no value= — what should I find?")?
-        .to_lowercase();
-    if needle.is_empty() {
+        .to_string();
+    if needle.trim().is_empty() {
         return Err("an empty find term matches everything — give me a real word".into());
     }
-    let (shapes, slides, total) = ctx.doc.with_untracked(|d| {
-        let mut shapes = 0usize;
-        let mut slides_hit = std::collections::BTreeSet::new();
-        let mut total = 0usize;
+    let stops = ctx.doc.with_untracked(|d| {
+        let mut stops = Vec::new();
         for (si, s) in d.slides.iter().enumerate() {
-            for sh in &s.shapes {
-                let text = raster::shape_text(sh).join(" ").to_lowercase();
-                let hits = text.matches(&needle).count();
-                if hits > 0 {
-                    shapes += 1;
-                    slides_hit.insert(si);
-                    total += hits;
+            for (xi, sh) in s.shapes.iter().enumerate() {
+                let text = raster::shape_text(sh).join(" ");
+                let hits = count_casefold(&text, &needle);
+                for _ in 0..hits {
+                    stops.push((si, xi, shape_id(sh)));
                 }
             }
         }
-        (shapes, slides_hit.len(), total)
+        stops
     });
+    let total = stops.len();
     if total == 0 {
-        Ok(format!("no shape text on any slide contains \"{needle}\""))
-    } else {
-        Ok(format!(
-            "\"{needle}\" found {total} time(s) in {shapes} shape(s) across {slides} slide(s)"
-        ))
+        *ctx.find_cursor.lock().expect("find-cursor lock") = None;
+        ctx.selection.set(vec![]);
+        ctx.sync_selection_overlay();
+        return Ok(format!("no shape text on any slide contains \"{needle}\""));
     }
+    // Same term → advance the cursor (find-next, wrapping); a new term → restart at 1.
+    let pos = {
+        let mut cur = ctx.find_cursor.lock().expect("find-cursor lock");
+        match cur.as_ref() {
+            Some(c) if c.term == needle => (c.pos + 1) % total,
+            _ => 0,
+        }
+    };
+    let (si, _xi, id) = stops[pos].clone();
+    {
+        let mut cur = ctx.find_cursor.lock().expect("find-cursor lock");
+        *cur = Some(FindCursor {
+            term: needle.clone(),
+            stops: stops.clone(),
+            pos,
+        });
+    }
+    // The visible hit: the match's shape becomes the selection on its own slide.
+    ctx.current.set(si);
+    ctx.selection.set(vec![id.clone()]);
+    ctx.sync_selection_overlay();
+    Ok(format!(
+        "\"{needle}\" hit {} of {total} — shape #{id} on slide {} selected",
+        pos + 1,
+        si + 1
+    ))
 }
 
-/// `replace` — rewrite every matching run's text across the deck (a real mutate).
+/// `replace` — rewrite every matching run's text across the deck (a real mutate) and
+/// drop the find cursor: the text the cursor pointed at just changed.
 fn replace_text(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
     let needle = cmd
         .get("value")
@@ -2868,6 +3204,7 @@ fn replace_text(ctx: &AppCtx, cmd: &Command) -> Result<String, String> {
                 "no shape text contains \"{needle_c}\" — nothing replaced"
             ));
         }
+        *ctx.find_cursor.lock().expect("find-cursor lock") = None;
         Ok(format!(
             "replaced {hits} occurrence(s) of \"{needle_c}\" with \"{with}\" in {shapes} shape(s)",
         ))
@@ -4207,13 +4544,15 @@ mod tests {
         assert_eq!(doc.slides[1].shapes.len(), 4);
         // The raster really paints the palette's colors (a slide of nothing would be blank).
         let anchors = std::collections::HashMap::new();
-        let buf = raster::page_rgba(&doc, 0, 640, 360, &anchors).expect("slide 1 paints");
+        let bullets: std::collections::HashMap<(u32, String), Vec<Option<TextBullet>>> =
+            std::collections::HashMap::new();
+        let buf = raster::page_rgba(&doc, 0, 640, 360, &anchors, &bullets).expect("slide 1 paints");
         assert!(
             buf.chunks(4)
                 .any(|c| (c[0], c[1], c[2]) == (0x2f, 0x54, 0x96)),
             "the title band's #2f5496 fill is painted"
         );
-        let buf2 = raster::page_rgba(&doc, 1, 640, 360, &anchors).expect("slide 2 paints");
+        let buf2 = raster::page_rgba(&doc, 1, 640, 360, &anchors, &bullets).expect("slide 2 paints");
         assert!(
             buf2.chunks(4)
                 .any(|c| (c[0], c[1], c[2]) == (0x4f, 0x81, 0xbd)),
@@ -4371,7 +4710,12 @@ mod tests {
         ok("insertIcon", &ctx);
         let px = ctx
             .doc
-            .with_untracked(|d| raster::page_rgba(d, 0, 320, 180, &std::collections::HashMap::new()).expect("the slide raster"));
+            .with_untracked(|d| {
+                let no_bullets: std::collections::HashMap<(u32, String), Vec<Option<TextBullet>>> =
+                    std::collections::HashMap::new();
+                raster::page_rgba(d, 0, 320, 180, &std::collections::HashMap::new(), &no_bullets)
+                    .expect("the slide raster")
+            });
         let dark = px.chunks(4).filter(|p| p[0] < 100 && p[1] < 100 && p[2] < 100).count();
         assert!(dark > 200, "the icon painted real dark ink ({dark} px)");
         // The placeholder box's face color (226,230,236) must NOT appear — an icon is

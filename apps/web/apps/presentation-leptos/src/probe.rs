@@ -102,8 +102,13 @@ fn para_props(p: &wo_ooxml::model::DocxParagraph) -> Value {
 /// variant-specific detail a probe may want to assert (chart type, connector geometry,
 /// placeholder type, arrows) and the text-bearing shapes' run/paragraph truth. `anchor`
 /// is the shape's `a:bodyPr` vertical anchor from the app's body-anchor map (null when
-/// the frame carries none).
-fn shape_json(shape: &SlideShape, anchor: Option<&str>) -> Value {
+/// the frame carries none); `bullets` is the paragraphs' bullet truth from the app's
+/// bullet map (null / all-null entries when the paragraphs carry none).
+fn shape_json(
+    shape: &SlideShape,
+    anchor: Option<&str>,
+    bullets: Option<&[Option<wo_ooxml::model::TextBullet>]>,
+) -> Value {
     let b = shape.bounds();
     let mut v = json!({
         "id": crate::ops::shape_id(shape),
@@ -115,6 +120,10 @@ fn shape_json(shape: &SlideShape, anchor: Option<&str>) -> Value {
         "text": shape_text(shape),
         "fill": fill_name(shape_fill(shape)),
         "anchor": anchor,
+        "bullets": bullets.map(|bs| {
+            bs.iter().map(bullet_json).collect::<Vec<_>>()
+        }),
+        "effect": effect_json(shape_effect(shape)),
     });
     let obj = v.as_object_mut().expect("shape json is an object");
     match shape {
@@ -187,6 +196,66 @@ fn shape_fill(shape: &SlideShape) -> &Option<wo_ooxml::model::Fill> {
         SlideShape::Connector(s) => &s.fill,
         _ => &None,
     }
+}
+
+/// A shape's quick-style effect set (`a:effectLst`), when the model carries one.
+fn shape_effect(shape: &SlideShape) -> Option<&wo_ooxml::model::EffectList> {
+    match shape {
+        SlideShape::TextBox(s) => s.effect.as_ref(),
+        SlideShape::Placeholder(s) => s.effect.as_ref(),
+        SlideShape::Picture(s) => s.effect.as_ref(),
+        SlideShape::Connector(s) => s.effect.as_ref(),
+        _ => None,
+    }
+}
+
+/// One paragraph's bullet as JSON: `{"kind":"none"}` for an explicit `a:buNone`, the
+/// `char` bullet with its glyph, the `autonum` bullet with its scheme + start, `null`
+/// when the paragraph declares no bullet at all.
+fn bullet_json(b: &Option<wo_ooxml::model::TextBullet>) -> Value {
+    match b {
+        None => Value::Null,
+        Some(wo_ooxml::model::TextBullet::None) => json!({ "kind": "none" }),
+        Some(wo_ooxml::model::TextBullet::Char { character, .. }) => {
+            json!({ "kind": "char", "character": character })
+        }
+        Some(wo_ooxml::model::TextBullet::AutoNum {
+            auto_num_type,
+            start_at,
+            ..
+        }) => json!({
+            "kind": "autonum",
+            "type": auto_num_type,
+            "start_at": start_at,
+        }),
+    }
+}
+
+/// A shape's effect set as JSON (null when the shape carries none): the shadow's EMU
+/// deltas + color, the glow's radius + color, the reflection's blur + direction — the
+/// quick-styles presets' engine truth.
+fn effect_json(e: Option<&wo_ooxml::model::EffectList>) -> Value {
+    let Some(e) = e else { return Value::Null };
+    json!({
+        "shadow": e.shadow.as_ref().map(|s| json!({
+            "dx_emu": s.dx,
+            "dy_emu": s.dy,
+            "blur_emu": s.blur_radius,
+            "color": format!("#{}", s.color),
+            "opacity": s.opacity,
+        })),
+        "glow": e.glow.as_ref().map(|g| json!({
+            "radius_emu": g.radius,
+            "color": format!("#{}", g.color),
+            "opacity": g.opacity,
+        })),
+        "reflection": e.reflection.as_ref().map(|r| json!({
+            "blur_emu": r.blur_radius,
+            "start_opacity": r.start_opacity,
+            "end_pos": r.end_pos,
+            "direction": format!("{:?}", r.direction).to_lowercase(),
+        })),
+    })
 }
 
 /// A slide's background as JSON (`null` when the slide paints the plain white default);
@@ -279,10 +348,15 @@ fn slide_json(ctx: &AppCtx) -> Value {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         let Some(s) = d.slides.get(cur) else { return json!({"error": "no slide"}) };
         let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
+        let bullets = ctx.body_bullets.lock().expect("body-bullets lock");
         let mut v = slide_row(s, cur, cur);
         let obj = v.as_object_mut().expect("slide json is an object");
         obj.insert("shapes_detail".into(), json!(s.shapes.iter().map(|sh| {
-            shape_json(sh, anchors.get(&(s.id, crate::ops::shape_id(sh))).map(String::as_str))
+            shape_json(
+                sh,
+                anchors.get(&(s.id, crate::ops::shape_id(sh))).map(String::as_str),
+                bullets.get(&(s.id, crate::ops::shape_id(sh))).map(Vec::as_slice),
+            )
         }).collect::<Vec<_>>()));
         obj.insert(
             "animations_detail".into(),
@@ -321,6 +395,7 @@ fn selection_json(ctx: &AppCtx) -> Value {
     ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
+        let bullets = ctx.body_bullets.lock().expect("body-bullets lock");
         let shapes: Vec<Value> = ids
             .iter()
             .filter_map(|id| {
@@ -330,6 +405,9 @@ fn selection_json(ctx: &AppCtx) -> Value {
                         anchors
                             .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
                             .map(String::as_str),
+                        bullets
+                            .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
+                            .map(Vec::as_slice),
                     );
                     v.as_object_mut()
                         .expect("shape json is an object")
@@ -441,8 +519,30 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
         "painter" => {
             serde_json::to_string(&painter_json(ctx)).unwrap_or_else(|e| err(&e.to_string()))
         }
+        "find" => serde_json::to_string(&find_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "icons" => serde_json::to_string(&icons_json()).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
+    }
+}
+
+/// `woProbe("find")` — the find plane's cursor truth: no cursor, or the live term, its
+/// deck-wide hit count, the position the cursor sits on (1-based), and the stop it
+/// names (slide + shape id — the shape the find SELECTED). A read, never a mutation.
+fn find_json(ctx: &AppCtx) -> Value {
+    let cur = ctx.find_cursor.lock().expect("find-cursor lock");
+    match cur.as_ref() {
+        None => json!({ "active": false, "term": Value::Null, "hits": 0, "pos": 0 }),
+        Some(c) => {
+            let stop = c.stops.get(c.pos);
+            json!({
+                "active": true,
+                "term": c.term,
+                "hits": c.stops.len(),
+                "pos": c.pos + 1,
+                "slide": stop.map(|(si, _, _)| si + 1),
+                "shape": stop.map(|(_, _, id)| id),
+            })
+        }
     }
 }
 
@@ -493,12 +593,16 @@ fn single_shape(id: &str, ctx: &AppCtx) -> String {
     let out = ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
+        let bullets = ctx.body_bullets.lock().expect("body-bullets lock");
         find_shape(d, cur, id).map(|(si, sh)| {
             let mut v = shape_json(
                 sh,
                 anchors
                     .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
                     .map(String::as_str),
+                bullets
+                    .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
+                    .map(Vec::as_slice),
             );
             v.as_object_mut()
                 .expect("shape json is an object")

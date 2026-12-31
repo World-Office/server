@@ -458,6 +458,57 @@ const anchorProved = async (page, want) => {
     `the anchor survives save/reload through the app's own bytes (${back.anchor})`);
 };
 
+// Ink strictly inside the frame's LEFT GUTTER (the left ~20% of the frame's interior,
+// vertical middle band) — where the bullet glyph the bullets/numbering plane paints sits.
+// The selection overlay is dismissed first so only the frame's own ink is counted.
+const frameGutterInk = async (page, sh) => {
+  const layout = await L.layout(page);
+  const ppi = layout.canvas_px[0] / layout.slide_in[0];
+  await L.setup(page, 'select none');
+  return page.evaluate(({ box }) => {
+    const c = document.querySelector('.page canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const x0 = Math.round(box.x + 2);
+    const x1 = Math.round(box.x + box.w * 0.2);
+    const y0 = Math.round(box.y + 3);
+    const y1 = Math.round(box.y + box.h - 3);
+    let n = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * c.width + x) * 4;
+        if (d[i] !== 255 || d[i + 1] !== 255 || d[i + 2] !== 255) n++;
+      }
+    }
+    return n;
+  }, { box: { x: sh.x_in * ppi, y: sh.y_in * ppi, w: sh.w_in * ppi, h: sh.h_in * ppi } });
+};
+
+// Ink in a band JUST OUTSIDE the shape's right/bottom edge (a few px wide, along the
+// edge) — where an a:effectLst outerShdw offset paints. The selection overlay is
+// dismissed first so only the shape's own paint is counted.
+const shapeShadowInk = async (page, sh) => {
+  const layout = await L.layout(page);
+  const ppi = layout.canvas_px[0] / layout.slide_in[0];
+  await L.setup(page, 'select none');
+  return page.evaluate(({ box }) => {
+    const c = document.querySelector('.page canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const x0 = Math.round(box.x + box.w + 1);
+    const x1 = Math.round(box.x + box.w + 5);
+    const y0 = Math.round(box.y + 2);
+    const y1 = Math.round(box.y + box.h - 2);
+    let n = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * c.width + x) * 4;
+        if (i < 0 || i >= d.length) continue;
+        if (d[i] !== 255 || d[i + 1] !== 255 || d[i + 2] !== 255) n++;
+      }
+    }
+    return n;
+  }, { box: { x: sh.x_in * ppi, y: sh.y_in * ppi, w: sh.w_in * ppi, h: sh.h_in * ppi } });
+};
+
 // Three text frames on exact, uneven spots (through the REAL moveShape path), all
 // selected — the distribute anchor.
 const armedTrio = async (page) => {
@@ -755,14 +806,62 @@ const CONTROLS_NEW = [
         'bidi true (right-to-left) landed');
     },
   },
-  refused('Home:cmd-bullets', 'cmd-bullets', 'Home', 'bulletList',
-    'bullets live in the typed slide text body',
-    'GAP: bulletList — bullets are a:buChar/buAutoNum on the typed slide text body, which this editor\'s flat TextBody does not install (the named refusal) — armed with a selected text box, the probe asserts the honest refusal and an untouched paragraph',
-    'insert textbox'),
-  refused('Home:cmd-numbering', 'cmd-numbering', 'Home', 'orderedList',
-    'bullets live in the typed slide text body',
-    'GAP: orderedList — same unwired bullet/numbering plane as bullets (a:buAutoNum on the typed body this editor does not install) — the probe asserts the honest refusal and an untouched paragraph',
-    'insert textbox'),
+  // ── the text-formatting plane: bullets / numbering on the typed slide text body ──
+  // The flat slide model carries no bullet field, so the app holds the paragraphs'
+  // a:buChar / a:buAutoNum in its own rich-body plane (the bodyPr-anchor plane's twin):
+  // the command writes the map, serialize re-emits the bullets through the engine's rich
+  // slide writer, every open re-reads them, and the canvas paints the glyph in the
+  // paragraph's left gutter. The click toggles (all-paragraphs-this-bullet → clear).
+  {
+    meta: { key: 'Home:cmd-bullets', verdict: 'proved',
+      effect: 'text frame paragraphs bullet-less — one Bullets click — every paragraph carries a:buChar "•" in the engine, the canvas paints the bullet glyph in the frame\'s left gutter, the glyph survives save/reload (the reloaded bytes parse back buChar "•"), and one more click toggles it off' },
+    probe: async (page) => {
+      const sh = await armedFrame(page);
+      L.assert((sh.bullets || []).every((b) => !b), 'the paragraphs start bullet-less');
+      const gutter0 = await frameGutterInk(page, sh);
+      L.assert(gutter0 === 0, `the frame's left gutter starts empty (${gutter0} px)`);
+      await L.setup(page, 'select 2'); // the gutter census dismissed the selection
+      await L.click(page, 'cmd-bullets');
+      const on = (await L.slide(page)).shapes_detail[0];
+      L.assert(on.bullets && on.bullets.length === on.paras.length
+        && on.bullets.every((b) => b && b.kind === 'char' && b.character === '•'),
+        `a:buChar "•" landed on every paragraph (${JSON.stringify(on.bullets)})`);
+      const gutter1 = await frameGutterInk(page, on);
+      L.assert(gutter1 > gutter0,
+        `the canvas paints the bullet in the left gutter (${gutter0} → ${gutter1} px)`);
+      await L.setup(page, 'reload');
+      const back = (await L.slide(page)).shapes_detail[0];
+      L.assert((back.bullets || []).every((b) => b && b.kind === 'char' && b.character === '•'),
+        `the bullet survives save/reload through the app's own bytes (${JSON.stringify(back.bullets)})`);
+      await L.setup(page, 'select 2'); // the reload reopens with an empty selection
+      await L.click(page, 'cmd-bullets');
+      const off = (await L.slide(page)).shapes_detail[0];
+      L.assert((off.bullets || []).every((b) => !b), 'one more click toggles the bullet back off');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-numbering', verdict: 'proved',
+      effect: 'text frame paragraphs un-numbered — one Numbering click — every paragraph carries a:buAutoNum arabicPeriod startAt 1 in the engine, the canvas paints the "1." ordinal in the frame\'s left gutter, and the numbering survives save/reload (the reloaded bytes parse back buAutoNum)' },
+    probe: async (page) => {
+      const sh = await armedFrame(page);
+      L.assert((sh.bullets || []).every((b) => !b), 'the paragraphs start un-numbered');
+      const gutter0 = await frameGutterInk(page, sh);
+      L.assert(gutter0 === 0, `the frame's left gutter starts empty (${gutter0} px)`);
+      await L.setup(page, 'select 2'); // the gutter census dismissed the selection
+      await L.click(page, 'cmd-numbering');
+      const on = (await L.slide(page)).shapes_detail[0];
+      L.assert(on.bullets && on.bullets.length === on.paras.length
+        && on.bullets.every((b) => b && b.kind === 'autonum' && b.type === 'arabicPeriod' && b.start_at === 1),
+        `a:buAutoNum arabicPeriod startAt 1 landed (${JSON.stringify(on.bullets)})`);
+      const gutter1 = await frameGutterInk(page, on);
+      L.assert(gutter1 > gutter0,
+        `the canvas paints the ordinal in the left gutter (${gutter0} → ${gutter1} px)`);
+      await L.setup(page, 'reload');
+      const back = (await L.slide(page)).shapes_detail[0];
+      L.assert((back.bullets || []).every((b) => b && b.kind === 'autonum' && b.type === 'arabicPeriod'),
+        `the numbering survives save/reload through the app's own bytes (${JSON.stringify(back.bullets)})`);
+    },
+  },
   // The vertical-anchor plane: one click lands the bodyPr anchor (t/ctr/b) on the armed
   // text frame — the engine holds it, the canvas paint pins the text to that edge, and
   // it survives the real save/reload round-trip (the reload setup verb reopens the deck
@@ -846,10 +945,50 @@ const CONTROLS_NEW = [
       L.assert((await L.selection(page)).count === 1, 'the insert selects the new shape');
     },
   },
-  refused('Home:cmd-quick-styles', 'cmd-quick-styles', 'Home', 'quickStyles',
-    'the quick-style gallery presets shape effect/outline sets the model carries no fields for',
-    'GAP: quickStyles — the style gallery presets effect/outline fields the shape model does not carry (fill only; the named refusal) — armed with a selected shape, the probe asserts the honest refusal and an untouched deck',
-    'insert shape'),
+  // The quick-style gallery: named presets over the shape's own `effect` field
+  // (a:effectLst shadow/glow/reflection — the field the model carries, the engine
+  // writes and re-reads, so a preset survives save/reload through the plain bytes).
+  // The bar button carries no argument slot, so one click CYCLES the gallery
+  // (none → subtle → glow → reflection → none); the canvas paints the preset's shadow.
+  {
+    meta: { key: 'Home:cmd-quick-styles', verdict: 'proved',
+      effect: 'plain shape selected — one Quick Styles click — the engine holds the gallery\'s subtle preset (a:effectLst outerShdw dx 38100 / dy 25400 / #7F7F7F in the shape\'s own effect field), the canvas paints the offset shadow strip, the cycle walks glow → reflection, the preset survives save/reload, and the cycle closes on none (the effect record cleared)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert shape'); // the filled rect, auto-selected
+      await L.tab(page, 'Home');
+      const sh = (await L.slide(page)).shapes_detail[0];
+      L.assert(sh.effect === null, `the shape starts style-less (${JSON.stringify(sh.effect)})`);
+      const shadow0 = await shapeShadowInk(page, sh);
+      L.assert(shadow0 === 0, `no shadow paints at the start (${shadow0} px)`);
+      await L.setup(page, 'select 2'); // the shadow census dismissed the selection
+      await L.click(page, 'cmd-quick-styles');
+      const e1 = (await L.slide(page)).shapes_detail[0].effect;
+      L.assert(e1 && e1.shadow && e1.shadow.dx_emu === 38100 && e1.shadow.dy_emu === 25400
+        && e1.shadow.color === '#7F7F7F',
+        `the subtle preset landed in the engine (${JSON.stringify(e1)})`);
+      const shadow1 = await shapeShadowInk(page, sh);
+      L.assert(shadow1 > shadow0,
+        `the canvas paints the offset shadow (${shadow0} → ${shadow1} px)`);
+      await L.setup(page, 'select 2');
+      await L.click(page, 'cmd-quick-styles');
+      L.assert(((await L.slide(page)).shapes_detail[0].effect || {}).glow,
+        'the cycle reaches the glow preset');
+      await L.setup(page, 'select 2');
+      await L.click(page, 'cmd-quick-styles');
+      const e3 = (await L.slide(page)).shapes_detail[0].effect;
+      L.assert(e3 && e3.reflection && !e3.shadow && !e3.glow,
+        `the cycle reaches the reflection preset (${JSON.stringify(e3)})`);
+      await L.setup(page, 'reload');
+      const back = (await L.slide(page)).shapes_detail[0].effect;
+      L.assert(back && back.reflection && !back.shadow && !back.glow,
+        `the preset survives save/reload through the shape's own effect field (${JSON.stringify(back)})`);
+      await L.setup(page, 'select 2'); // the reload reopens with an empty selection
+      await L.click(page, 'cmd-quick-styles');
+      L.assert((await L.slide(page)).shapes_detail[0].effect === null,
+        'the cycle closes on none — the effect record cleared from the engine');
+    },
+  },
   {
     meta: { key: 'Home:cmd-arrange', verdict: 'proved', effect: 'two shapes, the FIRST selected — one arrange click — the engine\'s shape Vec order swaps (the selection is brought forward one z-index)' },
     probe: async (page) => {
@@ -869,10 +1008,60 @@ const CONTROLS_NEW = [
   refused('Home:cmd-start-slideshow', 'cmd-start-slideshow', 'Home', 'startPresentation',
     'the slideshow player (a full-screen staged advance that drives each slide\'s transition and animation) is not built',
     'GAP: start-slideshow — the player plane (full-screen staged advance driving transitions/animations) is not built in this editor (the named refusal) — the probe asserts the honest refusal and an untouched deck'),
-  refused('Home:cmd-find', 'cmd-find', 'Home', 'find', 'no value=',
-    'GAP: find — the bar\'s Find button is a one-shot dispatch and carries no term, and the bus refuses a value-less find (the named refusal); the deck-wide search itself is wired for a real value= — the probe asserts the honest refusal'),
-  refused('Home:cmd-replace', 'cmd-replace', 'Home', 'replace', 'no value=',
-    'GAP: replace — the bar\'s Replace button carries no term/with pair, and the bus refuses a value-less replace (the named refusal); the deck-wide rewrite itself is wired for a real value= — the probe asserts the honest refusal'),
+  // The find/replace plane: the bar buttons are the one-click dispatches, and the
+  // term/with pair rides the app's own find bar (two inputs under the command bar —
+  // richer bar surfaces are app DOM). Find builds a REAL cursor over the deck-wide
+  // matches and SELECTS the stop's shape (the visible hit); a repeat click advances
+  // the cursor (find-next). Replace rewrites every hit in the engine and persists.
+  {
+    meta: { key: 'Home:cmd-find', verdict: 'proved',
+      effect: 'two text frames carrying "Text Box", the term typed in the app\'s find bar — one Find click SELECTS the first hit (shape 2, the cursor probe names hit 1 of 2), the next click advances the cursor to shape 3 (hit 2 of 2) — the hits are really selected in the engine, never a silent no-op' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox', 'insert textbox');
+      await L.tab(page, 'Home');
+      await page.fill('#find-term', 'text');
+      await L.setup(page, 'select none');
+      L.assert((await L.selection(page)).count === 0, 'the search starts with no hit selected');
+      await L.click(page, 'cmd-find');
+      const sel1 = await L.selection(page);
+      L.assert(sel1.ids.includes('2') && sel1.count === 1,
+        `the first hit is selected in the engine (${JSON.stringify(sel1.ids)})`);
+      const c1 = await L.probe(page, 'find');
+      L.assert(c1.active && c1.term === 'text' && c1.hits === 2 && c1.pos === 1 && c1.shape === '2',
+        `the cursor sits on hit 1 of 2 (${JSON.stringify(c1)})`);
+      await L.click(page, 'cmd-find');
+      const sel2 = await L.selection(page);
+      L.assert(sel2.ids.includes('3') && sel2.count === 1,
+        `find-next advances to shape 3 (${JSON.stringify(sel2.ids)})`);
+      const c2 = await L.probe(page, 'find');
+      L.assert(c2.hits === 2 && c2.pos === 2 && c2.shape === '3',
+        `the cursor advanced to hit 2 (${JSON.stringify(c2)})`);
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-replace', verdict: 'proved',
+      effect: 'two text frames carrying "Text Box", term "text" / with "prose" in the app\'s find bar — one Replace click rewrites every hit in the engine (both runs become "prose Box"), the find cursor drops with the text it pointed at, and the rewrite persists through save/reload (the reloaded bytes carry "prose Box")' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'insert textbox', 'insert textbox');
+      await L.tab(page, 'Home');
+      await page.fill('#find-term', 'text');
+      await page.fill('#find-with', 'prose');
+      const st = await L.click(page, 'cmd-replace');
+      L.assert((st || '').startsWith('replace ok'),
+        `the rewrite ran (${String(st).slice(0, 80)})`);
+      const texts = (await L.slide(page)).shapes_detail.map((s) => s.text);
+      L.assert(texts.join('|') === 'prose Box|prose Box',
+        `both runs rewritten in the engine (${texts.join('|')})`);
+      L.assert((await L.probe(page, 'find')).active === false,
+        'the find cursor dropped with the text it pointed at');
+      await L.setup(page, 'reload');
+      const back = (await L.slide(page)).shapes_detail.map((s) => s.text);
+      L.assert(back.join('|') === 'prose Box|prose Box',
+        `the rewrite persists through save/reload (${back.join('|')})`);
+    },
+  },
 
   // ── Home > zoom: the fit-width fit ──
   {

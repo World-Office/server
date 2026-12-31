@@ -157,6 +157,14 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     let pixels: PagePixels = AppCtx::pixels(&ctx);
 
     let ctx_click = ctx.clone();
+    // The find/replace plane's term/with pair: the bar's Find/Replace buttons are
+    // one-click dispatches with no argument slot, so the pair rides THIS app-owned
+    // find bar (the shell's bar renders buttons/selects only — richer surfaces are
+    // app DOM, the word app's rule). The buttons read these signals at dispatch time;
+    // a dispatch that already carries its args (a setup verb, a value= dispatch)
+    // passes through untouched — the bus still owns `find`/`replace` exactly as before.
+    let find_term = RwSignal::new(String::new());
+    let find_with = RwSignal::new(String::new());
     let on_click = Callback::new(move |(page, x, y): (usize, f32, f32)| {
         // Slides ARE pages: clicking a slide navigates to it (the React current-slide model).
         ctx_click.current.set(page);
@@ -248,7 +256,20 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     let bus_file = bus;
     let ctx_file = ctx.clone();
     let on_command = Callback::new(move |raw: String| {
-        let (name, cmd) = parse_dispatch(&raw);
+        let (name, mut cmd) = parse_dispatch(&raw);
+        // The find/replace buttons' argument slot: a bare `find`/`replace` dispatch is
+        // completed from the find bar's inputs (the probe/user typed the term there).
+        match name.as_str() {
+            "find" if cmd.get("value").is_none() => {
+                cmd = cmd.arg("value", find_term.get_untracked());
+            }
+            "replace" if cmd.get("value").is_none() => {
+                cmd = cmd
+                    .arg("value", find_term.get_untracked())
+                    .arg("with", find_with.get_untracked());
+            }
+            _ => {}
+        }
         let base = docclient::base_url();
         // The file verbs are async docserver round-trips (docclient + conversion client) —
         // dispatched here, before the bus; the bus still OWNS the names (audit-clean).
@@ -413,6 +434,29 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     view! {
         <div class="app">
             <CommandBar tabs=tabs on_command=on_command />
+            <div
+                class="findbar"
+                aria-label="Find and replace"
+                style="display:flex;gap:8px;align-items:center;padding:4px 10px;border-bottom:1px solid #ddd;font-size:12px"
+            >
+                <label for="find-term">Find</label>
+                <input
+                    id="find-term"
+                    placeholder="find what"
+                    style="width:160px;padding:2px 6px"
+                    prop:value=move || find_term.get()
+                    on:input=move |e| find_term.set(event_target_value(&e))
+                />
+                <label for="find-with">Replace with</label>
+                <input
+                    id="find-with"
+                    placeholder="replace with"
+                    style="width:160px;padding:2px 6px"
+                    prop:value=move || find_with.get()
+                    on:input=move |e| find_with.set(event_target_value(&e))
+                />
+                <span class="find-hint">Home tab: Find selects the next hit, Replace rewrites every hit</span>
+            </div>
             <div class="workspace">
                 <Show when=show_list fallback=|| ()>
                     <SlideList ctx=ctx_list.clone() pixels=list_pixels.clone() />
