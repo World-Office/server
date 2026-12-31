@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 128,
-    "proved": 111,
-    "gap": 17
+    "proved": 116,
+    "gap": 12
   },
   "controls": {
     "Animation:cmd-anim-emphasis": {
@@ -168,8 +168,8 @@
       "effect": "text box run selected — one bold click — the run's bold flag is true in the engine"
     },
     "Home:cmd-bullets": {
-      "verdict": "gap",
-      "effect": "GAP: bulletList — bullets are a:buChar/buAutoNum on the typed slide text body, which this editor's flat TextBody does not install (the named refusal) — armed with a selected text box, the probe asserts the honest refusal and an untouched paragraph"
+      "verdict": "proved",
+      "effect": "text frame paragraphs bullet-less — one Bullets click — every paragraph carries a:buChar \"•\" in the engine, the canvas paints the bullet glyph in the frame's left gutter, the glyph survives save/reload (the reloaded bytes parse back buChar \"•\"), and one more click toggles it off"
     },
     "Home:cmd-clear-selection": {
       "verdict": "proved",
@@ -204,8 +204,8 @@
       "effect": "slide 1 (2 shapes) — one click — the engine holds 4 slides, the copy at index 1 with the same 2 shapes and current"
     },
     "Home:cmd-find": {
-      "verdict": "gap",
-      "effect": "GAP: find — the bar's Find button is a one-shot dispatch and carries no term, and the bus refuses a value-less find (the named refusal); the deck-wide search itself is wired for a real value= — the probe asserts the honest refusal"
+      "verdict": "proved",
+      "effect": "two text frames carrying \"Text Box\", the term typed in the app's find bar — one Find click SELECTS the first hit (shape 2, the cursor probe names hit 1 of 2), the next click advances the cursor to shape 3 (hit 2 of 2) — the hits are really selected in the engine, never a silent no-op"
     },
     "Home:cmd-first-slide": {
       "verdict": "proved",
@@ -272,8 +272,8 @@
       "effect": "viewing slide 1 — one click — deck.current is 1 (slide 2) in the engine"
     },
     "Home:cmd-numbering": {
-      "verdict": "gap",
-      "effect": "GAP: orderedList — same unwired bullet/numbering plane as bullets (a:buAutoNum on the typed body this editor does not install) — the probe asserts the honest refusal and an untouched paragraph"
+      "verdict": "proved",
+      "effect": "text frame paragraphs un-numbered — one Numbering click — every paragraph carries a:buAutoNum arabicPeriod startAt 1 in the engine, the canvas paints the \"1.\" ordinal in the frame's left gutter, and the numbering survives save/reload (the reloaded bytes parse back buAutoNum)"
     },
     "Home:cmd-paste": {
       "verdict": "proved",
@@ -284,16 +284,16 @@
       "effect": "viewing slide 3 — one click — deck.current is 1 (slide 2) in the engine"
     },
     "Home:cmd-quick-styles": {
-      "verdict": "gap",
-      "effect": "GAP: quickStyles — the style gallery presets effect/outline fields the shape model does not carry (fill only; the named refusal) — armed with a selected shape, the probe asserts the honest refusal and an untouched deck"
+      "verdict": "proved",
+      "effect": "plain shape selected — one Quick Styles click — the engine holds the gallery's subtle preset (a:effectLst outerShdw dx 38100 / dy 25400 / #7F7F7F in the shape's own effect field), the canvas paints the offset shadow strip, the cycle walks glow → reflection, the preset survives save/reload, and the cycle closes on none (the effect record cleared)"
     },
     "Home:cmd-redo": {
       "verdict": "proved",
       "effect": "add-slide then undo — one redo click — the deck holds 2 slides again with the same added-slide id"
     },
     "Home:cmd-replace": {
-      "verdict": "gap",
-      "effect": "GAP: replace — the bar's Replace button carries no term/with pair, and the bus refuses a value-less replace (the named refusal); the deck-wide rewrite itself is wired for a real value= — the probe asserts the honest refusal"
+      "verdict": "proved",
+      "effect": "two text frames carrying \"Text Box\", term \"text\" / with \"prose\" in the app's find bar — one Replace click rewrites every hit in the engine (both runs become \"prose Box\"), the find cursor drops with the text it pointed at, and the rewrite persists through save/reload (the reloaded bytes carry \"prose Box\")"
     },
     "Home:cmd-select-all": {
       "verdict": "proved",
