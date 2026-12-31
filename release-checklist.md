@@ -241,6 +241,23 @@ the release owner. Any red item stops the release — no partial cuts.
   `scripts/build-editor-wasm.sh` for all five editors (no `|| true` — a
   failed editor build fails the job) and the upload glob now carries
   `apps/web/apps/*/dist/`, so the next tag's release payload ships the
-  editor bundles. Runtime proof pending the v1.0.1 tag run — the honest
-  state is landed-pending-verification: v1.0.0's payload predates the fix
-  and is not retrofitted.
+  editor bundles. v1.0.0's payload predates the fix and is not retrofitted.
+  RESOLVED 2026-12-31 — runtime proof delivered by the v1.0.1 tag run
+  (run 52927084572, both jobs green): the v1.0.1 release carries 58 assets
+  including all five editors' `*_bg.wasm` plus `.br`/`.gz` variants, the
+  docserver binary, pdf.js fonts and the ops CSS. The worker also folded
+  the former create-release job into the web job (both artifacts still
+  download; `needs: [build-core]`) and added brotli to the apt list —
+  `build-editor-wasm.sh` refuses to run without it.
+
+- FINDING Release-Changelog (NEW, 2026-12-31, RESOLVED same day): v1.0.0's
+  `CHANGELOG.md` release asset was never the repo changelog — it was the
+  withdrawn December-6 tag's changelog (2446 bytes, `apps/web/CHANGELOG.md`,
+  conventional-commits era) that silently survived the withdrawal because
+  softprops skips assets that already exist on the release object, and a
+  dist-tree copy put a same-named file into the payload glob. v1.0.1 then
+  shipped NO changelog asset. Fix (commit 316e64217): `files:` names the
+  root `CHANGELOG.md` explicitly (gate (g) pins it — RED-proven), and both
+  releases were patched in place: v1.0.0 now carries the true 8360-byte
+  changelog as of that tag, v1.0.1 the stamped 1.0.1 one (8044 bytes).
+  Lesson: verify release assets BY CONTENT, not by name.
