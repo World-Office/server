@@ -118,5 +118,6 @@ jobs:
           # bundles flow into the release assets through this existing glob.
           files: |
             target/release/wo-docserver
+            CHANGELOG.md
             web-dist/**/*
           generate_release_notes: true
