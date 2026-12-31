@@ -1424,7 +1424,8 @@ mod tests {
         let ctx = ctx();
         ok_setup("reset", &ctx);
         ok_setup("add-slide", &ctx);
-        ok_setup("add-slide", &ctx); // three slides
+        ok_setup("add-slide", &ctx); // three slides (each add navigates to the new slide)
+        ok_setup("slide 1", &ctx); // stage the show from the deck's first slide
         assert!(!read("player", &ctx)["active"].as_bool().unwrap(), "starts down");
         let detail = exec_ok("startPresentation", &ctx);
         let p = read("player", &ctx);

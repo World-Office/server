@@ -5444,6 +5444,47 @@ mod tests {
         ctx.open_bytes(&bytes).expect("blank reopens");
         assert!(ctx.painter.lock().expect("lock").is_none(), "the reopen disarmed the painter");
     }
+
+    #[test]
+    fn the_transition_sound_lands_clears_and_persists_through_the_saved_bytes() {
+        let ctx = ctx();
+        // The chooser needs a transition to ride; a silent slide has nothing to clear.
+        assert!(refused("setTransitionSound", &ctx).contains("transition"),
+            "the bare sound-select names its precondition");
+        assert!(ok("setTransitionSoundNone", &ctx).contains("no sound"),
+            "sound-none on a silent slide honestly reports nothing to clear");
+        // Arm a Fade, open the chooser bare, land a stocked pick through Apply's
+        // `value=` dispatch — the real paths the bar and the panel drive.
+        ok("setTransitionFade", &ctx);
+        let opened = ok("setTransitionSound", &ctx);
+        assert!(opened.contains("sound chooser is open"), "{opened}");
+        assert!(ok_arg("setTransitionSound", "value", "chime.wav", &ctx).contains("chime.wav"));
+        // The SAVED bytes carry the sound: the slide part's <p:transition> holds a
+        // named <p:snd>, and the app's own open path reads it back (persistence, not
+        // view state).
+        let bytes = ctx.serialize().expect("serialize");
+        assert_eq!(
+            extract_transition_sounds(&bytes).get(&0).map(String::as_str),
+            Some("chime.wav"),
+            "the saved slide part carries the sound"
+        );
+        ctx.open_bytes(&bytes).expect("reopen");
+        let slide_id = ctx.doc.with_untracked(|d| d.slides[0].id);
+        assert_eq!(
+            ctx.transition_sound.lock().expect("lock").get(&slide_id).map(String::as_str),
+            Some("chime.wav"),
+            "the reopened deck carries the sound"
+        );
+        // sound-none clears it and the NEXT save carries no sound at all.
+        assert!(ok("setTransitionSoundNone", &ctx).contains("cleared"));
+        assert!(extract_transition_sounds(&ctx.serialize().expect("serialize")).is_empty(),
+            "the cleared slide's bytes carry no sound");
+        // An empty pick refuses (nothing to land, the chooser stays honest).
+        let empty = build_bus().expect("bus builds")
+            .exec(&Command::new("setTransitionSound").arg("value", ""), &ctx);
+        assert!(matches!(empty, Some(Err(refusal)) if refusal.contains("no sound named")),
+            "an empty sound pick refuses");
+    }
 }
 
 /// Follow a Solid fill to its hex (the tests' read-back helper).

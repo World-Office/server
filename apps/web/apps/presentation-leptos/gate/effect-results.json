@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 128,
-    "proved": 116,
-    "gap": 12
+    "proved": 120,
+    "gap": 8
   },
   "controls": {
     "Animation:cmd-anim-emphasis": {
@@ -28,8 +28,8 @@
       "effect": "entrance anchor — one anim-none click — the shape's animation record is GONE from the engine (0 records)"
     },
     "Animation:cmd-anim-pane": {
-      "verdict": "gap",
-      "effect": "GAP: anim-pane — no animation pane exists in this editor; the slide probe's animations_detail is the honest view of what the deck carries (the named refusal) — armed with a selected, animated shape, the probe asserts the honest refusal"
+      "verdict": "proved",
+      "effect": "armed with a selected shape carrying an entrance animation — one Pane click opens the side panel (.anim-pane in the DOM) titled with the slide it views, and the panel really lists the slide's animation record (the record's category and target shape are in the pane's text); a second click closes it; the engine's animation list is untouched throughout — the pane is a view, not a mutation"
     },
     "Animation:cmd-delay-select": {
       "verdict": "proved",
@@ -304,8 +304,8 @@
       "effect": "blank slide — one Shapes click — the engine holds a textbox shape filled #4f81bd (the palette fill) with real bounds and it is selected"
     },
     "Home:cmd-start-slideshow": {
-      "verdict": "gap",
-      "effect": "GAP: start-slideshow — the player plane (full-screen staged advance driving transitions/animations) is not built in this editor (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+      "verdict": "proved",
+      "effect": "the 3-slide fixture deck — one Start Slideshow click raises the full-screen player (.player, fixed inset-0 over the editor): the player probe reads active=true staged on slide 1 of 3 and the player canvas really painted the slide (non-black ink), one click on the surface stages slide 2 (probe: slide 2, still active), and Esc exits (active=false, the surface is gone, the editor lands on the slide the show stopped on)"
     },
     "Home:cmd-strikethrough": {
       "verdict": "proved",
@@ -500,12 +500,12 @@
       "effect": "one click — the engine holds the slide transition {Zoom, 1.0 s model default, advance Manual}"
     },
     "Transitions:cmd-sound-none": {
-      "verdict": "gap",
-      "effect": "GAP: sound-none — the engine's SlideTransition is {effect, duration, advance_mode, advance_timing}: no sound field exists to clear (the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition"
+      "verdict": "proved",
+      "effect": "armed with a live Fade transition carrying applause.wav (landed through the chooser's own Apply leg) — one No Sound click clears it (the slide probe's transition.sound reads null, the status names what it cleared); a second click on the now-silent slide honestly reports nothing to clear with the Fade untouched; the cleared state survives the app's save/reload round-trip — the next deck bytes carry no sound"
     },
     "Transitions:cmd-sound-select": {
-      "verdict": "gap",
-      "effect": "GAP: sound-select — same unwired sound plane (the transition model has no field to carry a sound; the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition"
+      "verdict": "proved",
+      "effect": "armed with a live Fade transition — one Sound click opens the app's sound chooser panel (stocked-sound select + file-path box + Apply/Cancel in the DOM); picking a stocked sound (chime.wav) and Apply lands it on the slide's transition (the slide probe's transition.sound reads it back) and closes the chooser; reopening and typing a file path lands that too; both survive the app's save/reload round-trip — the sound is persisted in the deck bytes, not just view state"
     },
     "View:cmd-slide-list": {
       "verdict": "proved",
