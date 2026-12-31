@@ -392,6 +392,96 @@ const armedParas = async (page) => {
   return (await L.slide(page)).shapes_detail[0].paras[0];
 };
 
+// ── the align/distribute plane's helpers ─────────────────────────────────────────────────
+// `a:bodyPr anchor` tolerance (EMU math rounds through the nudge path; 0.01 in is huge).
+const nearIn = (a, b) => Math.abs(a - b) < 0.01;
+
+// One fresh text frame on the blank deck, selected, Home tab live — starts unanchored.
+const armedFrame = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'insert textbox'); // a real text frame, auto-selected
+  await L.tab(page, 'Home');
+  const sh = (await L.slide(page)).shapes_detail[0];
+  L.assert(sh.kind === 'textbox' && !sh.anchor,
+    `the armed text frame starts unanchored (${sh.anchor})`);
+  return sh;
+};
+
+// Ink strictly inside the frame's interior, split at the frame's midline (±2 px) — the
+// deterministic raster's truth about WHERE the frame paints its text. The selection
+// overlay is dismissed first so only the frame's own ink is counted.
+const frameInkSplit = async (page, sh) => {
+  const layout = await L.layout(page);
+  const ppi = layout.canvas_px[0] / layout.slide_in[0];
+  await L.setup(page, 'select none');
+  return page.evaluate(({ box }) => {
+    const c = document.querySelector('.page canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const x0 = Math.round(box.x + 3);
+    const x1 = Math.round(box.x + box.w - 3);
+    const y0 = Math.round(box.y + 3);
+    const y1 = Math.round(box.y + box.h - 3);
+    const mid = box.y + box.h / 2;
+    let top = 0;
+    let bottom = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * c.width + x) * 4;
+        if (d[i] !== 255 || d[i + 1] !== 255 || d[i + 2] !== 255) {
+          if (y < mid - 2) top++;
+          if (y > mid + 2) bottom++;
+        }
+      }
+    }
+    return { top, bottom };
+  }, { box: { x: sh.x_in * ppi, y: sh.y_in * ppi, w: sh.w_in * ppi, h: sh.h_in * ppi } });
+};
+
+// The full anchor proof for one click: the engine holds the anchor, the canvas pins the
+// text to the anchored edge, and the anchor survives the save/reload round-trip (the
+// reload setup verb reopens the deck through its own serialized bytes).
+const anchorProved = async (page, want) => {
+  const sh = (await L.slide(page)).shapes_detail[0];
+  L.assert(sh.anchor === want, `bodyPr anchor=${want} landed in the engine (${sh.anchor})`);
+  const paint = await frameInkSplit(page, sh);
+  if (want === 't') {
+    L.assert(paint.top > 0 && paint.bottom === 0,
+      `the canvas paints the text at the frame's top edge (top ${paint.top} px, bottom ${paint.bottom})`);
+  }
+  if (want === 'b') {
+    L.assert(paint.bottom > 0 && paint.top === 0,
+      `the canvas paints the text at the frame's bottom edge (bottom ${paint.bottom} px, top ${paint.top})`);
+  }
+  await L.setup(page, 'reload');
+  const back = (await L.slide(page)).shapes_detail[0];
+  L.assert(back.anchor === want,
+    `the anchor survives save/reload through the app's own bytes (${back.anchor})`);
+};
+
+// Three text frames on exact, uneven spots (through the REAL moveShape path), all
+// selected — the distribute anchor.
+const armedTrio = async (page) => {
+  await L.reset(page);
+  await L.setup(page, 'insert textbox', 'insert textbox', 'insert textbox');
+  await L.setup(page, 'place 2 x=1 y=1', 'place 3 x=2.5 y=2', 'place 4 x=7 y=5.6');
+  await L.setup(page, 'select all');
+  await L.tab(page, 'Home');
+  const shapes = (await L.slide(page)).shapes_detail;
+  L.assert(shapes.length === 3, `three text frames are live (${shapes.length})`);
+  const xs = shapes.map((s) => s.x_in);
+  const ys = shapes.map((s) => s.y_in);
+  const w = shapes[0].w_in;
+  const h = shapes[0].h_in;
+  const gapsH = [xs[1] - xs[0] - w, xs[2] - xs[1] - w];
+  const gapsV = [ys[1] - ys[0] - h, ys[2] - ys[1] - h];
+  L.assert(w > 0 && h > 0, `the frames have real bounds (${w}×${h} in)`);
+  return {
+    xs, ys, w, h,
+    distributedBefore: !(nearIn(gapsH[0], gapsH[1]) && nearIn(gapsV[0], gapsV[1])),
+    unevenY: !nearIn(gapsV[0], gapsV[1]),
+  };
+};
+
 // A transition-anchored probe: the blank slide has no transition to time or apply, so the
 // fade click is the deterministic anchor (a real transition, the model's 1.0 s default).
 const armedTransition = async (page) => {
@@ -673,26 +763,73 @@ const CONTROLS_NEW = [
     'bullets live in the typed slide text body',
     'GAP: orderedList — same unwired bullet/numbering plane as bullets (a:buAutoNum on the typed body this editor does not install) — the probe asserts the honest refusal and an untouched paragraph',
     'insert textbox'),
-  refused('Home:cmd-align-top', 'cmd-align-top', 'Home', 'alignTop',
-    'vertical alignment is the text frame\'s bodyPr anchor',
-    'GAP: alignTop — vertical alignment is the bodyPr anchor on the typed slide text body this editor does not install (the named refusal) — the probe asserts the honest refusal and an untouched paragraph',
-    'insert textbox'),
-  refused('Home:cmd-align-middle', 'cmd-align-middle', 'Home', 'alignMiddle',
-    'vertical alignment is the text frame\'s bodyPr anchor',
-    'GAP: alignMiddle — same unwired bodyPr anchor plane (anchor=ctr lives on the typed body) — the probe asserts the honest refusal and an untouched paragraph',
-    'insert textbox'),
-  refused('Home:cmd-align-bottom', 'cmd-align-bottom', 'Home', 'alignBottom',
-    'vertical alignment is the text frame\'s bodyPr anchor',
-    'GAP: alignBottom — same unwired bodyPr anchor plane (anchor=b) — the probe asserts the honest refusal and an untouched paragraph',
-    'insert textbox'),
-  refused('Home:cmd-distribute-h', 'cmd-distribute-h', 'Home', 'distributeHorizontally',
-    'distribution needs a paragraph box to spread runs across',
-    'GAP: distributeHorizontally — distribution is a:pPr algn="dist" on a paragraph box the flat slide text model does not carry (the named refusal) — the probe asserts the honest refusal and an untouched deck',
-    'insert textbox'),
-  refused('Home:cmd-distribute-v', 'cmd-distribute-v', 'Home', 'distributeVertically',
-    'distribution needs a paragraph box to spread runs across',
-    'GAP: distributeVertically — same unwired distribution plane (algn="dist") — the probe asserts the honest refusal and an untouched deck',
-    'insert textbox'),
+  // The vertical-anchor plane: one click lands the bodyPr anchor (t/ctr/b) on the armed
+  // text frame — the engine holds it, the canvas paint pins the text to that edge, and
+  // it survives the real save/reload round-trip (the reload setup verb reopens the deck
+  // through its own serialized bytes).
+  {
+    meta: { key: 'Home:cmd-align-top', verdict: 'proved', effect: 'text frame unanchored — one align-top click — the shape\'s bodyPr anchor is t in the engine, the canvas paints the text at the frame\'s top edge, and the anchor survives save/reload (the reloaded bytes carry anchor="t")' },
+    probe: async (page) => {
+      await armedFrame(page);
+      await L.click(page, 'cmd-align-top');
+      await anchorProved(page, 't');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-align-middle', verdict: 'proved', effect: 'top-anchored frame — one align-middle click — the shape\'s bodyPr anchor is ctr in the engine (the canvas recenters) and the anchor survives save/reload (anchor="ctr" in the reloaded bytes)' },
+    probe: async (page) => {
+      await armedFrame(page);
+      await L.click(page, 'cmd-align-top');
+      L.assert((await L.slide(page)).shapes_detail[0].anchor === 't', 'the anchor anchor is t first');
+      await L.click(page, 'cmd-align-middle');
+      await anchorProved(page, 'ctr');
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-align-bottom', verdict: 'proved', effect: 'text frame unanchored — one align-bottom click — the shape\'s bodyPr anchor is b in the engine, the canvas paints the text at the frame\'s bottom edge, and the anchor survives save/reload (anchor="b" in the reloaded bytes)' },
+    probe: async (page) => {
+      await armedFrame(page);
+      await L.click(page, 'cmd-align-bottom');
+      await anchorProved(page, 'b');
+    },
+  },
+  // The distribute plane: the bar button is the shapes' own multi-select verb — the
+  // current-slide selection spreads with EVEN GAPS across the selection bounding box
+  // (the extremes pin to its edges; real geometry on the model's bounds, no stub).
+  {
+    meta: { key: 'Home:cmd-distribute-h', verdict: 'proved', effect: 'three shapes placed unevenly (x 1/2.5/7 in) and multi-selected — one distribute-h click — the shapes\' x positions sit at 1/4/7 in the engine (even gaps across the selection bounding box); a one-shape selection refuses honestly' },
+    probe: async (page) => {
+      const trio = await armedTrio(page);
+      L.assert(trio.distributedBefore, `the shapes start unevenly (${trio.xs.join(', ')})`);
+      // the honest boundary: one shape cannot distribute
+      await L.setup(page, 'select 2');
+      const st = await L.click(page, 'cmd-distribute-h');
+      L.assert((st || '').includes('at least two'),
+        `a one-shape selection refuses honestly (${String(st).slice(0, 80)})`);
+      await L.setup(page, 'select all');
+      await L.click(page, 'cmd-distribute-h');
+      const xs = (await L.slide(page)).shapes_detail.map((s) => s.x_in);
+      L.assert(nearIn(xs[0], 1) && nearIn(xs[1], 4) && nearIn(xs[2], 7),
+        `the x positions spread evenly over the bbox (1/4/7 in, got ${xs.join('/')})`);
+      const gaps = [xs[1] - xs[0] - trio.w, xs[2] - xs[1] - trio.w];
+      L.assert(nearIn(gaps[0], gaps[1]),
+        `the gaps are even (${gaps.map((g) => g.toFixed(3)).join(' vs ')} in)`);
+    },
+  },
+  {
+    meta: { key: 'Home:cmd-distribute-v', verdict: 'proved', effect: 'three shapes placed unevenly (y 1/2/5.6 in) and multi-selected — one distribute-v click — the shapes\' y positions sit at 1/3.3/5.6 in the engine (even gaps across the selection bounding box)' },
+    probe: async (page) => {
+      const trio = await armedTrio(page);
+      L.assert(trio.unevenY, `the shapes start unevenly (${trio.ys.join(', ')})`);
+      await L.click(page, 'cmd-distribute-v');
+      const ys = (await L.slide(page)).shapes_detail.map((s) => s.y_in);
+      L.assert(nearIn(ys[0], 1) && nearIn(ys[1], 3.3) && nearIn(ys[2], 5.6),
+        `the y positions spread evenly over the bbox (1/3.3/5.6 in, got ${ys.join('/')})`);
+      const gaps = [ys[1] - ys[0] - trio.h, ys[2] - ys[1] - trio.h];
+      L.assert(nearIn(gaps[0], gaps[1]),
+        `the gaps are even (${gaps.map((g) => g.toFixed(3)).join(' vs ')} in)`);
+    },
+  },
 
   // ── Home > drawing: the shape verb + the unwired gallery + the arrange sibling ──
   {

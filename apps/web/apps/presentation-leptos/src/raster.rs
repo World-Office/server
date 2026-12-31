@@ -354,8 +354,17 @@ pub fn background_color(slide: &Slide) -> (u8, u8, u8) {
 /// Rasterize slide `slide` of `pres` into exactly `w×h` RGBA bytes — the [`PagePixels`]
 /// shape. The scale is DERIVED from `w` (canvas px per slide-EMU), so the same function
 /// paints the main canvas, a zoomed canvas, and the slide-list thumbnails: change the
-/// target size, get that size.
-pub fn page_rgba(pres: &PptxPresentation, slide: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
+/// target size, get that size. `anchors` is the app's per-shape `a:bodyPr` anchor map
+/// (the vertical text placement the flat slide model cannot carry) — a text frame with
+/// anchor `t`/`b` paints its text at the frame's top/bottom edge, `ctr` (and any absent
+/// entry) keeps the centered default.
+pub fn page_rgba(
+    pres: &PptxPresentation,
+    slide: usize,
+    w: u32,
+    h: u32,
+    anchors: &std::collections::HashMap<(u32, String), String>,
+) -> Result<Vec<u8>, String> {
     if w == 0 || h == 0 {
         return Err(format!(
             "raster slide {}: target {w}×{h} has no pixels",
@@ -456,19 +465,30 @@ pub fn page_rgba(pres: &PptxPresentation, slide: usize, w: u32, h: u32) -> Resul
                 );
             }
         }
-        // The shape's text: up to three paragraph lines, centered, in the run's own color.
+        // The shape's text: up to three paragraph lines, centered horizontally, in the
+        // run's own color — vertically anchored per the shape's bodyPr (center default).
         let lines = shape_text(shape);
         let font_scale = ((r.h / (12.0 * lines.len().max(1) as f64)).floor() as i64).clamp(1, 4);
         let color = text_color(shape);
+        let line_h = 8.0 * font_scale as f64;
+        let block_h = line_h * lines.len().min(3) as f64;
+        let frame_cy = match anchors
+            .get(&(s.id, crate::ops::shape_id(shape)))
+            .map(String::as_str)
+        {
+            Some("t") => r.y + block_h / 2.0 + 4.0, // text pinned just inside the top edge
+            Some("b") => r.y + r.h - block_h / 2.0 - 4.0, // pinned just inside the bottom
+            _ => r.y + r.h / 2.0,                   // ctr / unset: the centered default
+        };
         for (i, line) in lines.iter().take(3).enumerate() {
-            let dy = (i as f64 - (lines.len().min(3) as f64 - 1.0) / 2.0) * 8.0 * font_scale as f64;
+            let dy = (i as f64 - (lines.len().min(3) as f64 - 1.0) / 2.0) * line_h;
             draw_text(
                 buf.as_mut_slice(),
                 w,
                 h,
                 line,
                 r.x + r.w / 2.0,
-                r.y + r.h / 2.0 + dy,
+                frame_cy + dy,
                 font_scale,
                 color,
             );
