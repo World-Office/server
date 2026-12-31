@@ -198,7 +198,13 @@ the release owner. Any red item stops the release — no partial cuts.
   re-ran GREEN on 2026-12-30: "Checkout desktop-releases repo",
   "Generate releases.json" and "Commit and push" all succeeded, and
   `releases.json` (latest_version 1.0.0 + download/notes URLs) landed on
-  `pages`. Pending nothing — this one IS verifiable now.
+  `pages`. Pending nothing — this one IS verifiable now. Extension
+  2026-12-31: the metadata workflow regenerated for v1.0.1 (run 52927084525)
+  but its download_url advertised a PHANTOM .deb asset (no desktop packaging
+  exists). Fixed honestly (commit ef21f2b2e): the workflow advertises the
+  .deb only if the release actually ships one, else links the release page;
+  the live pages release.json was patched by hand the same day (workflow
+  reruns use the tag's file — the fix lands on the next tag).
 - FINDING Release-Create: the `Create GitHub Release` step fails with
   "Parameter token or opts.auth is required" — `GH_RELEASE_TOKEN` (repo
   secret, dated 2026-12-06) resolves EMPTY at runtime (proven by a length
