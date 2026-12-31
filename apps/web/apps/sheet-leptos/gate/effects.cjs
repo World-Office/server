@@ -405,19 +405,31 @@ const CONTROLS = [
   numberFormat('Home:cmd-decimal-format', 'cmd-decimal-format', '#,##0.00',
     'one click on the blank default — cell A1 style.number_format is #,##0.00 in the engine (the spec\u2019s one decimal command; the retired increase/decrease-decimal stepper pair it replaces is recorded honestly below)'),
   {
-    // HONEST REFUSAL (X8-RIBBON's reshape): the pinned spec retired the clear-formatting
-    // control — there is no live control to drive, so the probe asserts the ABSENCE out
-    // of the engine (woProbe('bar') is every visible tab's live control list) instead of
-    // faking an effect.
-    meta: { key: 'Home:cmd-clear-format', verdict: 'gap',
-      effect: 'GAP: the pinned-spec reshape (spreadsheet-ribbon.ts sha256 526c2823…) retired the clear-formatting control — the probe reads woProbe("bar") and asserts no tab carries cmd-clear-format and BAR_SPEC has no clear-format row, i.e. no live command clears a cell\u2019s style; the honest answer is the named absence' },
+    // The audit plane (CZ-3): clear-format is BACK (un-retired) — the bar carries
+    // cmd-clear-format on home/cells and the bus owns clearFormat. The effect: every
+    // style field of the SELECTION resets to the default look, the VALUES AND FORMULAS
+    // stay exactly as they were (the probe checks the value survives).
+    meta: { key: 'Home:cmd-clear-format', verdict: 'proved',
+      effect: 'A1 armed 41.5 + bold + fill #cfe0f5 + 0.00% by three real clicks — one clear-format click — the value 41.5 SURVIVES and bold/fill/number_format are all back to the default look in the engine' },
     probe: async (page) => {
-      const bar = await L.probe(page, 'bar');
-      const ids = (bar.tabs || []).flatMap((t) => (t.controls || []).map((c) => c.id));
-      L.assert(!ids.includes('cmd-clear-format'), 'the reshaped bar carries no cmd-clear-format on any tab');
-      L.assert(!(bar.spec || []).some((r) => r.id === 'clear-format'), 'the pinned BAR_SPEC carries no clear-format row');
-      L.assert((bar.spec || []).some((r) => r.id === 'cell-styles' && r.tab === 'home'),
-        'the spec\u2019s styles group is real (cell-styles at home) — the retirement is a spec decision, not a render bug');
+      await L.reset(page);
+      await L.setup(page, 'set A1 41.5');
+      await L.tab(page, 'Home');
+      // The fixture: three REAL style clicks over the armed value.
+      await L.click(page, 'cmd-bold');
+      await L.choose(page, 'cmd-fill-color', '#cfe0f5');
+      await L.click(page, 'cmd-percent-format');
+      const styled = await L.cell(page, 'A1');
+      L.assert(styled.style && styled.style.bold === true, 'the fixture: A1 carries bold');
+      L.assert(styled.style && styled.style.background_color === '#cfe0f5', 'the fixture: A1 carries the #cfe0f5 fill');
+      L.assert(styled.style && styled.style.number_format === '0.00%', `the fixture: A1 carries the 0.00% format (${styled.style && styled.style.number_format})`);
+      const st = await L.click(page, 'cmd-clear-format');
+      L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+      const c = await L.cell(page, 'A1');
+      L.assert(c.raw === '41.5', `the VALUE survives the clear — raw is still 41.5 (${c.raw})`);
+      L.assert(c.style && c.style.bold !== true, `bold is reset to the default look (${c.style && c.style.bold})`);
+      L.assert(c.style && c.style.background_color !== '#cfe0f5', 'the fill is reset to the default look');
+      L.assert(c.style && c.style.number_format !== '0.00%', `the number format is reset (${c.style && c.style.number_format})`);
     },
   },
 
@@ -797,11 +809,118 @@ const CONTROLS = [
     },
   },
 
-  // ── the insert planes + formula auditing: HONEST GAPS. The controls render at their
-  //    spec tabs per the ribbon contract; the app's bus owns the commands and refuses
-  //    them by name ("not wired yet — <plane> is an unwired plane in this app"). The
-  //    probe drives the REAL control over a real data block, asserts the refusal names
-  //    the plane, and asserts the engine is untouched (revision unchanged).
+  // ── the audit plane (CZ-3): the trace arrows + the page header/footer are WIRED ──
+  // Trace Precedents/Dependents read the engine's formula dependency graph
+  // (wo_formula::dep_graph) and paint the arrows as an app render overlay the probe
+  // reads off woProbe("render").trace; a second toggle of the same command on the same
+  // cell clears the overlay. Insert ▸ Header / Footer open the small page-print text
+  // editor (#hf-confirm applies it); the text lands in the sheet's print model and the
+  // save bytes carry it (<headerFooter>) — the probe proves a save/reload keeps it.
+  {
+    meta: { key: 'Formula:cmd-trace-precedents', verdict: 'proved',
+      effect: 'A3 holds =A1+A2, active A3 — one click — the overlay holds 2 arrows from the precedent cells A1,A2 into A3 (render.trace kind precedents); a second click clears it (render.trace null)' },
+    probe: async (page) => {
+      await L.reset(page);
+      // NOTE the $-absolute refs: the engine's lexer resolves a bare A1 ref as an
+      // OFFSET from the formula's own cell (A1 = same row/col as the base), so a bare
+      // =A1+A2 in A3 would trace a self-arrow — the $-pin is the coordinate the trace
+      // overlay must draw, exactly what a user auditing A3 clicks.
+      await L.setup(page, 'set A1 10', 'set A2 32', 'set A3 =$A$1+$A$2', 'active A3');
+      await L.tab(page, 'Formula');
+      const st = await L.click(page, 'cmd-trace-precedents');
+      L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+      const t = (await L.probe(page, 'render')).trace;
+      L.assert(!!t, 'the overlay is on (woProbe("render").trace)');
+      L.assert(t.kind === 'precedents', `the overlay traces precedents (${t.kind})`);
+      L.assert(t.anchor === 'A3', `anchored on the active cell A3 (${t.anchor})`);
+      const from = (t.arrows || []).map((a) => a.from).sort();
+      L.assertArr(from, ['A1', 'A2'], `one arrow per precedent cell, read off the engine's dep graph (${JSON.stringify(t.arrows)})`);
+      L.assertArr((t.arrows || []).map((a) => a.to), ['A3', 'A3'], 'every arrow lands on the active cell');
+      const st2 = await L.click(page, 'cmd-trace-precedents');
+      L.assert(/off/.test(st2 || ''), `the second click toggles the overlay OFF (${String(st2 || '').slice(0, 80)})`);
+      L.assert(!(await L.probe(page, 'render')).trace, 'the arrows are GONE after the second click (render.trace is null)');
+    },
+  },
+  {
+    meta: { key: 'Formula:cmd-trace-dependents', verdict: 'proved',
+      effect: 'A1 read by A2 (=A1*2) and B1 (=A1+A2), active A1 — one click — the overlay holds 2 arrows from the dependent cells A2,B1 into A1 (render.trace kind dependents); a second click clears it' },
+    probe: async (page) => {
+      await L.reset(page);
+      // $-absolute refs again — the engine's bare-A1-as-offset quirk (see precedents).
+      await L.setup(page, 'set A1 5', 'set A2 =$A$1*2', 'set B1 =$A$1+$A$2', 'active A1');
+      await L.tab(page, 'Formula');
+      const st = await L.click(page, 'cmd-trace-dependents');
+      L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+      const t = (await L.probe(page, 'render')).trace;
+      L.assert(!!t, 'the overlay is on (woProbe("render").trace)');
+      L.assert(t.kind === 'dependents', `the overlay traces dependents (${t.kind})`);
+      L.assert(t.anchor === 'A1', `anchored on the active cell A1 (${t.anchor})`);
+      const from = (t.arrows || []).map((a) => a.from).sort();
+      L.assertArr(from, ['A2', 'B1'], `one arrow per dependent cell — the formulas that read A1 (${JSON.stringify(t.arrows)})`);
+      L.assertArr((t.arrows || []).map((a) => a.to), ['A1', 'A1'], 'every arrow lands on the active cell');
+      const st2 = await L.click(page, 'cmd-trace-dependents');
+      L.assert(/off/.test(st2 || ''), `the second click toggles the overlay OFF (${String(st2 || '').slice(0, 80)})`);
+      L.assert(!(await L.probe(page, 'render')).trace, 'the arrows are GONE after the second click (render.trace is null)');
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-header', verdict: 'proved',
+      effect: 'one click opens the page-header editor — "Q3 Review" typed and #hf-confirm applied — the sheet print model holds header "Q3 Review" (woProbe("sheet").header) and it SURVIVES a save/reload round-trip through the app\u2019s own xlsx bytes (<headerFooter>)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      const st = await L.click(page, 'cmd-insert-header');
+      L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+      const open = (await L.probe(page, 'render')).hf_panel;
+      L.assert(open && open.kind === 'header', `the page-header editor is open (render.hf_panel ${JSON.stringify(open)})`);
+      await page.waitForSelector('.funcpanel', { timeout: 6000 });
+      await page.fill('.fx-input', 'Q3 Review');
+      await page.click('#hf-confirm');
+      await page.waitForFunction(
+        () => (document.querySelector('.statusbar')?.textContent || '').includes(' ok '),
+        null, { timeout: 6000 },
+      ).catch(() => {});
+      const s = await L.probe(page, 'sheet');
+      L.assert(s.header === 'Q3 Review', `the sheet print model holds the header text (${JSON.stringify(s.header)})`);
+      // The save leg: the text rides the <headerFooter> element of the sheet part —
+      // a reload through the app's own save bytes keeps it.
+      await L.setup(page, 'reload');
+      const again = await L.probe(page, 'sheet');
+      L.assert(again.header === 'Q3 Review', `the header SURVIVES save/reload (${JSON.stringify(again.header)})`);
+    },
+  },
+  {
+    meta: { key: 'Insert:cmd-insert-footer', verdict: 'proved',
+      effect: 'one click opens the page-footer editor — "Page 1 · Confidential" typed and #hf-confirm applied — the sheet print model holds footer "Page 1 · Confidential" (woProbe("sheet").footer) and it SURVIVES a save/reload round-trip through the app\u2019s own xlsx bytes (<headerFooter>)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.tab(page, 'Insert');
+      const st = await L.click(page, 'cmd-insert-footer');
+      L.assert((st || '').includes('ok'), `the click answers ok (${String(st || '').slice(0, 80)})`);
+      const open = (await L.probe(page, 'render')).hf_panel;
+      L.assert(open && open.kind === 'footer', `the page-footer editor is open (render.hf_panel ${JSON.stringify(open)})`);
+      await page.waitForSelector('.funcpanel', { timeout: 6000 });
+      await page.fill('.fx-input', 'Page 1 · Confidential');
+      await page.click('#hf-confirm');
+      await page.waitForFunction(
+        () => (document.querySelector('.statusbar')?.textContent || '').includes(' ok '),
+        null, { timeout: 6000 },
+      ).catch(() => {});
+      const s = await L.probe(page, 'sheet');
+      L.assert(s.footer === 'Page 1 · Confidential', `the sheet print model holds the footer text (${JSON.stringify(s.footer)})`);
+      // The save leg: the text rides the <headerFooter> element of the sheet part —
+      // a reload through the app's own save bytes keeps it.
+      await L.setup(page, 'reload');
+      const again = await L.probe(page, 'sheet');
+      L.assert(again.footer === 'Page 1 · Confidential', `the footer SURVIVES save/reload (${JSON.stringify(again.footer)})`);
+    },
+  },
+
+  // ── the insert planes still honestly UNWIRED: the controls render at their spec
+  //    tabs per the ribbon contract; the app's bus owns the commands and refuses them
+  //    by name ("not wired yet — <plane> is an unwired plane in this app"). The probe
+  //    drives the REAL control over a real data block, asserts the refusal names the
+  //    plane, and asserts the engine is untouched (revision unchanged).
   //    Insert ▸ Table LEFT this cohort in PZ-SHEET-TABLE: it is wired (the probe above
   //    proves the real effect) — this list is the planes that are still honestly
   //    unwired, and the refusal string for the table plane is gone from ops.rs. ──
@@ -810,11 +929,7 @@ const CONTROLS = [
     ['Insert:cmd-online-pictures', 'cmd-online-pictures', 'Insert', 'the online-pictures service (a stock-image provider this local boot has none of)'],
     ['Insert:cmd-insert-shape', 'cmd-insert-shape', 'Insert', 'the shape object layer (no vector shapes over the grid yet)'],
     ['Insert:cmd-insert-link', 'cmd-insert-link', 'Insert', 'the hyperlink layer (wo-sheet cells carry no link field yet)'],
-    ['Insert:cmd-insert-header', 'cmd-insert-header', 'Insert', 'the page header (print header text is a SheetPrint field this dialog-plane writes elsewhere)'],
-    ['Insert:cmd-insert-footer', 'cmd-insert-footer', 'Insert', 'the page footer (print footer text is a SheetPrint field this dialog-plane writes elsewhere)'],
     ['Insert:cmd-insert-icons', 'cmd-insert-icons', 'Insert', 'the icon library (a stock-icon picker this local boot has none of)'],
-    ['Formula:cmd-trace-precedents', 'cmd-trace-precedents', 'Formula', 'the trace-arrow overlay (precedent/dependent visualization over the grid)'],
-    ['Formula:cmd-trace-dependents', 'cmd-trace-dependents', 'Formula', 'the trace-arrow overlay (precedent/dependent visualization over the grid)'],
   ].map(([key, id, tab, plane]) => ({
     meta: { key, verdict: 'gap',
       effect: `GAP: not wired yet — ${plane}. The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)` },
@@ -889,11 +1004,16 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'sheet\'s chart-object layer (draw order = list order, read back through woProbe("charts")); ' +
       'save/pdf need the docserver; Insert ▸ Table is REAL since PZ-SHEET-TABLE — the probe proves ' +
       'the worksheet-table object (woProbe("sheet").tables) AND its painted header/band styling off ' +
-      'the engine cells; the nine remaining insert-plane/trace-arrow commands are UNWIRED — the ' +
+      'the engine cells; the audit/meta plane (CZ-3) is REAL: the two trace commands read the engine\'s ' +
+      'formula dependency graph and paint the arrows as a render overlay (woProbe("render").trace, a second ' +
+      'toggle clears it), clear-format resets the selection\'s style fields with the values untouched, and ' +
+      'insert-header/footer land the page-print text in the sheet\'s print model, carried by the save bytes ' +
+      '(<headerFooter>) — the probes prove a save/reload keeps it; the five remaining insert-plane commands ' +
+      'are UNWIRED — the ' +
       'bus refuses them by name and the probes assert that refusal over a real data block with ' +
-      'the revision unchanged; Home:cmd-clear-format is the control the pinned-spec reshape ' +
-      'RETIRED — its honest record is the asserted absence in woProbe("bar") and BAR_SPEC). ' +
-      'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved ' +
+      'the revision unchanged). ' +
+      'With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver (the gate boots the ' +
+      'tree\u2019s own wo-docserver when the environment names none — CZ-1\u2019s local-server pattern) — save is proved ' +
       'through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app ' +
       'serialises the workbook to ODS (wo-sheet\'s own writer) and sends source_format=ods (xlsx→pdf ' +
       'has no chain), the server\'s chain finder (ods → wo-spreadsheet → pdf) answers, and the ' +

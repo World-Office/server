@@ -11,7 +11,7 @@
 //! Everything here runs on the host (`cargo test`) — signals are leptos's, the bus is the
 //! shell's, the DOM never shows up below `lib.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use leptos::prelude::*;
@@ -131,6 +131,87 @@ impl SparkKind {
             SparkKind::Column => "Column",
             SparkKind::WinLoss => "Win/loss",
         }
+    }
+}
+
+// ── the audit/meta plane: trace arrows + the page header/footer ─────────────────────────────
+
+/// One arrow of the formula-audit overlay: `from` (the precedent or dependent cell)
+/// points at `to` (the active cell). 0-based, same sheet as the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceArrow {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+}
+
+/// Which direction the audit overlay traces (the Formula tab's two trace commands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceKind {
+    Precedents,
+    Dependents,
+}
+
+impl TraceKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            TraceKind::Precedents => "precedents",
+            TraceKind::Dependents => "dependents",
+        }
+    }
+}
+
+/// The trace-arrow overlay (Formula ▸ Trace Precedents / Trace Dependents): the
+/// formula dependency graph read out of the engine's parsed ASTs
+/// (`wo_formula::dep_graph::DepGraph`) and drawn over the grid. App render
+/// state, like [`AppCtx::sparks`] — a second toggle of the same command clears it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraceOverlay {
+    pub kind: TraceKind,
+    /// The sheet the overlay was traced on (it paints there and nowhere else).
+    pub sheet: usize,
+    /// The cell the arrows converge on / fan out from, 0-based.
+    pub anchor: (u32, u32),
+    pub arrows: Vec<TraceArrow>,
+}
+
+/// Which page-print text the header/footer editor is filling in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HfKind {
+    Header,
+    Footer,
+}
+
+impl HfKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            HfKind::Header => "header",
+            HfKind::Footer => "footer",
+        }
+    }
+}
+
+/// One open header/footer editor: the kind plus the text typed so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HfArgs {
+    pub kind: HfKind,
+    pub text: String,
+}
+
+/// One sheet's page header/footer TEXT — the print plane's text fields, what the
+/// xlsx `<headerFooter><oddHeader>/<oddFooter>` element carries (the engine's
+/// `SheetPrint` models paper/orientation/margins; `wo_sheet::model::Sheet` has no
+/// text field, so the TEXT lives in this app-side model keyed by sheet NAME, and
+/// [`crate::xlsx`] carries it into the xlsx print model on save and back on open —
+/// a save/reload keeps it).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PageHeaderFooter {
+    pub header: String,
+    pub footer: String,
+}
+
+impl PageHeaderFooter {
+    pub fn is_empty(&self) -> bool {
+        self.header.is_empty() && self.footer.is_empty()
     }
 }
 
@@ -375,6 +456,17 @@ pub struct AppCtx {
     /// The chart layer's groups (`crate::arrange::ChartGroup`): members move
     /// through the draw order as one unit. Session state, cleared by a reload.
     pub chart_groups: RwSignal<Vec<crate::arrange::ChartGroup>>,
+    /// The page header/footer TEXT per sheet (keyed by sheet NAME — the print
+    /// plane's text fields, `src/xlsx.rs` carries them through the xlsx
+    /// `<headerFooter>` element on save and back on open). Cleared with the doc.
+    pub hf: RwSignal<BTreeMap<String, PageHeaderFooter>>,
+    /// The open header/footer editor (Insert ▸ Header / Insert ▸ Footer), if any —
+    /// the small dialog in `lib.rs` renders it, [`AppCtx::confirm_hf`] commits it.
+    pub hf_panel: RwSignal<Option<HfArgs>>,
+    /// The formula-audit trace-arrow overlay (Formula ▸ Trace Precedents /
+    /// Trace Dependents): the active cell's dependency edges, painted over the
+    /// grid. A second toggle of the same command clears it; a reload clears it.
+    pub trace: RwSignal<Option<TraceOverlay>>,
 }
 
 impl AppCtx {
@@ -399,6 +491,9 @@ impl AppCtx {
             charts: RwSignal::new(vec![]),
             chart_sel: RwSignal::new(vec![]),
             chart_groups: RwSignal::new(vec![]),
+            hf: RwSignal::new(BTreeMap::new()),
+            hf_panel: RwSignal::new(None),
+            trace: RwSignal::new(None),
         };
         ctx.set_sizes();
         ctx
@@ -443,6 +538,7 @@ impl AppCtx {
                 sparks: ctx.sparks.get_untracked(),
                 charts: ctx.charts.get_untracked(),
                 chart_sel: ctx.chart_sel.get_untracked(),
+                trace: ctx.trace.get_untracked(),
             };
             ctx.doc
                 .with_untracked(|d| raster::sheet_rgba(d, page as usize, w, h, &view, &layer))
@@ -516,6 +612,68 @@ impl AppCtx {
         })
     }
 
+    /// The header/footer editor's CONFIRM: the typed text becomes the ACTIVE sheet's
+    /// page header or footer — a real mutate (undo snapshot included), stored in the
+    /// app's print model keyed by the sheet name and carried into the save bytes'
+    /// `<headerFooter>` element. An empty confirm CLEARS that field (the honest way
+    /// to unset a header without leaving a blank string behind).
+    pub fn confirm_hf(&self) -> Result<String, String> {
+        let args = self
+            .hf_panel
+            .get_untracked()
+            .ok_or("the header/footer editor is not open")?;
+        let text = args.text.trim().to_string();
+        let sheet_name = self
+            .doc
+            .with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .map(|s| s.name.clone())
+                    .ok_or_else(|| "no active sheet".to_string())
+            })?;
+        let kind = args.kind;
+        let detail = self.mutate(|_wb| {
+            self.hf.update_untracked(|m| {
+                let entry = m.entry(sheet_name.clone()).or_default();
+                match kind {
+                    HfKind::Header => entry.header = text.clone(),
+                    HfKind::Footer => entry.footer = text.clone(),
+                }
+            });
+            Ok(String::new())
+        })?;
+        self.hf_panel.set(None);
+        let held = self.hf.with_untracked(|m| m.get(&sheet_name).cloned()).unwrap_or_default();
+        let now = match kind {
+            HfKind::Header => &held.header,
+            HfKind::Footer => &held.footer,
+        };
+        let sentence = if text.is_empty() {
+            format!(
+                "{} cleared — the sheet's print model carries no {} text",
+                kind.name(),
+                kind.name()
+            )
+        } else {
+            format!(
+                "{} {now:?} on {sheet_name} — the sheet's print model holds it and the save bytes carry it (<headerFooter>)",
+                kind.name()
+            )
+        };
+        Ok(if detail.is_empty() {
+            sentence
+        } else {
+            detail
+        })
+    }
+
+    /// The page header/footer TEXT of a sheet by name (empty strings = none).
+    pub fn hf_of(&self, sheet_name: &str) -> PageHeaderFooter {
+        self.hf
+            .with_untracked(|m| m.get(sheet_name).cloned())
+            .unwrap_or_default()
+    }
+
     /// The rectangular target of the current selection: the range when one is anchored,
     /// else the single active cell. `(r1, c1, r2, c2)`, inclusive, normalized.
     pub fn target(&self) -> (u32, u32, u32, u32) {
@@ -570,8 +728,11 @@ impl AppCtx {
                 // states the document really had.
                 let prev = self.undo.lock().expect("undo lock").pop();
                 if let Some(bytes) = prev {
-                    if let Ok(d) = xlsx::parse_workbook(&bytes) {
+                    // The rollback restores the FULL saved state: the workbook AND the
+                    // app-side print text the save bytes carry (header/footer).
+                    if let Ok((d, hf)) = xlsx::parse_workbook_hf(&bytes) {
                         self.doc.update_untracked(|cur| *cur = d);
+                        self.hf.update_untracked(|cur| *cur = hf);
                     }
                 }
             }
@@ -609,8 +770,12 @@ impl AppCtx {
     }
 
     /// Serialize the current document (the save/export/undo byte format is XLSX, always).
+    /// The app-side print text (per-sheet header/footer) rides in the sheet parts'
+    /// `<headerFooter>` element — the save bytes are the whole truth.
     pub fn serialize(&self) -> Result<Vec<u8>, String> {
-        self.doc.with_untracked(|d| xlsx::serialize_workbook(d))
+        self.doc.with_untracked(|d| {
+            xlsx::serialize_workbook_hf(d, &self.hf.get_untracked())
+        })
     }
 
     /// Open raw XLSX bytes: parse, install, reset selection/undo, repaint. `Err` carries the
@@ -626,15 +791,19 @@ impl AppCtx {
         self.charts.set(vec![]);
         self.chart_sel.set(vec![]);
         self.chart_groups.set(vec![]);
+        // The audit overlay belongs to the session that traced it — a reload clears it.
+        self.trace.set(None);
         Ok(detail)
     }
 
     /// Parse + install + repaint, WITHOUT touching the undo/redo stacks (undo/redo use this
-    /// path — history must survive the state it walks through).
+    /// path — history must survive the state it walks through). The saved bytes also carry
+    /// the app-side print text: the header/footer map comes back with the workbook.
     fn install_bytes(&self, bytes: &[u8]) -> Result<String, String> {
-        let doc = xlsx::parse_workbook(bytes)?;
+        let (doc, hf) = xlsx::parse_workbook_hf(bytes)?;
         let cells: usize = doc.sheets.iter().map(|s| s.cells.len()).sum();
         self.doc.update_untracked(|cur| *cur = doc);
+        self.hf.update_untracked(|cur| *cur = hf);
         self.active.set((0, 0));
         self.range.set(None);
         self.set_sizes();
@@ -721,6 +890,9 @@ pub const FORMAT_OWNED: &[&str] = &[
     "percentFormat",
     "decimalFormat",
     "conditionalFormatting",
+    // The audit plane (CZ-3): clear-format resets the SELECTION's style fields to the
+    // default look — the values (and formulas) stay exactly as they were.
+    "clearFormat",
 ];
 
 fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
@@ -1060,6 +1232,33 @@ fn format_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
                 apply_to_workbook(wb, &SheetOp::SetStyle { range, style: general })
                     .map(|_| format!("number format General applied to {label}"))
                     .map_err(|e| e.to_string())
+            }))
+        }
+        // Clear format (the audit plane): every style field of the selection resets to
+        // the default look. The engine's SetStyle MERGES Some-fields, so it cannot unset
+        // one — this writes the default style straight onto the cells through the ONE
+        // mutate path (undo snapshot included). VALUES AND FORMULAS ARE NEVER TOUCHED,
+        // and no phantom cells are created (clearing format on an empty cell is a no-op).
+        "clearFormat" => {
+            let label = ctx.target_label();
+            let range = ctx.target_range();
+            Some(ctx.mutate(|wb| {
+                wb.active_sheet = wb.active_sheet.min(wb.sheets.len().saturating_sub(1));
+                let sheet = wb.sheets.get_mut(wb.active_sheet).ok_or("no active sheet")?;
+                let mut reset = 0usize;
+                for r in range.start_row..=range.end_row {
+                    for c in range.start_col..=range.end_col {
+                        if let Some(cell) = sheet.cells.get_mut(&(r, c)) {
+                            if cell.style != CellStyle::default() {
+                                cell.style = CellStyle::default();
+                                reset += 1;
+                            }
+                        }
+                    }
+                }
+                Ok(format!(
+                    "format cleared on {label} — {reset} styled cell(s) back to the default look; the values stay"
+                ))
             }))
         }
         _ => None,
@@ -2309,28 +2508,60 @@ fn insert_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
     if cmd.name.as_str() == "insertTable" {
         return Some(insert_table(ctx));
     }
-    let plane = match cmd.name.as_str() {
-        "insertPicture" => "the picture object layer (no image drawing part in this app's save leg)",
-        "onlinePictures" => "the online-pictures service (a stock-image provider this local boot has none of)",
-        "insertShape" => "the shape object layer (no vector shapes over the grid yet)",
-        "insertLink" => "the hyperlink layer (wo-sheet cells carry no link field yet)",
-        "insertHeader" => "the page header (print header text is a SheetPrint field this dialog-plane writes elsewhere)",
-        "insertFooter" => "the page footer (print footer text is a SheetPrint field this dialog-plane writes elsewhere)",
-        "insertIcons" => "the icon library (a stock-icon picker this local boot has none of)",
-        _ => return None,
-    };
-    let _ = ctx;
-    Some(Err(format!(
-        "not wired yet — {} is an unwired plane in this app (the control is rendered at its spec tab per the ribbon contract; the refusal is the honest answer)",
-        plane
-    )))
+    match cmd.name.as_str() {
+        // Header/Footer (the audit plane): the page-print TEXT fields. The command
+        // opens the small editor (the dialog in lib.rs); CONFIRM lands the text in
+        // the sheet's print model (app-side, keyed by sheet name) and the save
+        // bytes carry it as `<headerFooter>` — a save/reload keeps it.
+        "insertHeader" | "insertFooter" => {
+            let (kind, label) = match cmd.name.as_str() {
+                "insertHeader" => (HfKind::Header, "Header"),
+                _ => (HfKind::Footer, "Footer"),
+            };
+            let sheet_name = ctx
+                .doc
+                .with_untracked(|d| {
+                    d.sheets
+                        .get(d.active_sheet)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| "Sheet1".into())
+                });
+            let text = ctx.hf.with_untracked(|m| {
+                m.get(&sheet_name)
+                    .map(|h| match kind {
+                        HfKind::Header => h.header.clone(),
+                        HfKind::Footer => h.footer.clone(),
+                    })
+                    .unwrap_or_default()
+            });
+            ctx.hf_panel.set(Some(HfArgs { kind, text }));
+            Some(Ok(format!(
+                "insert{label} — the page-{0} editor is open on {sheet_name}: type the text (empty = clear it) and confirm; it lands in the sheet's print model",
+                kind.name()
+            )))
+        }
+        _ => {
+            let plane = match cmd.name.as_str() {
+                "insertPicture" => "the picture object layer (no image drawing part in this app's save leg)",
+                "onlinePictures" => "the online-pictures service (a stock-image provider this local boot has none of)",
+                "insertShape" => "the shape object layer (no vector shapes over the grid yet)",
+                "insertLink" => "the hyperlink layer (wo-sheet cells carry no link field yet)",
+                "insertIcons" => "the icon library (a stock-icon picker this local boot has none of)",
+                _ => return None,
+            };
+            Some(Err(format!(
+                "not wired yet — {} is an unwired plane in this app (the control is rendered at its spec tab per the ribbon contract; the refusal is the honest answer)",
+                plane
+            )))
+        }
+    }
 }
 
 // ── module: formula (defined names / calc mode / auditing) ──────────────────────────────────
 
 /// The formula tab's own planes: defined names and the calc mode are REAL engine
 /// state ([`wo_sheet::model::Workbook::defined_names`] / `calc_mode`); the trace
-/// arrows are an unwired plane and refuse honestly.
+/// arrows are the audit overlay over the engine's formula dependency graph.
 pub const FORMULA_OWNED: &[&str] = &[
     "nameManager",
     "createFromSelection",
@@ -2408,13 +2639,114 @@ fn formula_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
             wb.calc_mode = wo_sheet::model::CalcMode::Manual;
             Ok("calculation mode set to Manual — the engine recalculates only on demand".into())
         })),
-        // The trace arrows are an unwired plane (no dependency-graph visualization
-        // over the grid yet) — the honest refusal names it.
-        "tracePrecedents" | "traceDependents" => Some(Err(
-            "not wired yet — the trace-arrow overlay (precedent/dependent visualization over the grid) is an unwired plane in this app; the control is rendered at its spec tab per the ribbon contract and this refusal is the honest answer".into(),
-        )),
+        // Trace arrows (the audit plane): the formula dependency graph read out of the
+        // engine's own parsed ASTs (`wo_formula::dep_graph::DepGraph` — the graph the
+        // recalc pass builds), drawn over the grid as an overlay. A second toggle of
+        // the SAME command clears the overlay.
+        "tracePrecedents" => Some(trace_arrows(ctx, TraceKind::Precedents)),
+        "traceDependents" => Some(trace_arrows(ctx, TraceKind::Dependents)),
         _ => None,
     }
+}
+
+/// Build ONE sheet's formula dependency graph from the engine's parsed ASTs — the same
+/// `wo_formula::dep_graph::DepGraph` the recalc pass builds, fed from the sheet's
+/// `Cell.formula` fields.
+fn sheet_dep_graph(sheet: &wo_sheet::model::Sheet) -> wo_formula::dep_graph::DepGraph {
+    let mut graph = wo_formula::dep_graph::DepGraph::new();
+    let mut keys: Vec<(u32, u32)> = sheet
+        .cells
+        .iter()
+        .filter(|(_, cell)| cell.formula.is_some())
+        .map(|(k, _)| *k)
+        .collect();
+    keys.sort_unstable();
+    for (r, c) in keys {
+        if let Some(expr) = sheet.get_cell(r, c).and_then(|cell| cell.formula.as_ref()) {
+            graph.add_formula((r, c), expr);
+        }
+    }
+    graph
+}
+
+/// How many arrows one overlay may draw — a pathological sheet (every cell =A1) must
+/// not stall the paint; the rest are named honestly in the status, never faked away.
+const TRACE_ARROW_CAP: usize = 512;
+
+/// The Formula tab's two trace commands: compute the active cell's precedent/dependent
+/// edges and show them as the trace-arrow overlay (painted by [`crate::raster`], read
+/// back by `woProbe("render").trace`). A second toggle of the same command clears it.
+fn trace_arrows(ctx: &AppCtx, kind: TraceKind) -> Result<String, String> {
+    let (ar, ac) = ctx.active.get_untracked();
+    let sheet_idx = ctx
+        .doc
+        .with_untracked(|d| d.active_sheet.min(d.sheets.len().saturating_sub(1)));
+    // Second toggle of the SAME command on the SAME cell: the overlay goes away.
+    if let Some(t) = ctx.trace.get_untracked() {
+        if t.kind == kind && t.sheet == sheet_idx && t.anchor == (ar, ac) {
+            let n = t.arrows.len();
+            ctx.trace.set(None);
+            ctx.set_sizes();
+            return Ok(format!(
+                "trace {} off — the {n} arrow(s) are cleared from the grid",
+                kind.name()
+            ));
+        }
+    }
+    let (label, sheet_name, cells) = ctx.doc.with_untracked(|d| {
+        let sheet = d.sheets.get(sheet_idx).ok_or("no active sheet")?;
+        let graph = sheet_dep_graph(sheet);
+        let mut cells: Vec<(u32, u32)> = match kind {
+            TraceKind::Precedents => graph.dependencies_of(&(ar, ac)).into_iter().collect(),
+            TraceKind::Dependents => graph.dependents_of(&(ar, ac)).into_iter().collect(),
+        };
+        cells.sort_unstable();
+        Ok::<(String, String, Vec<(u32, u32)>), String>((
+            ctx.target_label(),
+            sheet.name.clone(),
+            cells,
+        ))
+    })?;
+    if cells.is_empty() {
+        return Err(match kind {
+            TraceKind::Precedents => format!(
+                "trace precedents — {label} carries no formula, so it has no precedents to draw"
+            ),
+            TraceKind::Dependents => format!(
+                "trace dependents — no formula on {sheet_name} reads {label}, so it has no dependents to draw"
+            ),
+        });
+    }
+    let drawn = cells.len().min(TRACE_ARROW_CAP);
+    let arrows: Vec<TraceArrow> = cells
+        .iter()
+        .take(TRACE_ARROW_CAP)
+        .map(|&(r, c)| TraceArrow {
+            from: (r, c),
+            to: (ar, ac),
+        })
+        .collect();
+    let count = arrows.len();
+    ctx.trace.set(Some(TraceOverlay {
+        kind,
+        sheet: sheet_idx,
+        anchor: (ar, ac),
+        arrows,
+    }));
+    ctx.set_sizes();
+    let extra = if cells.len() > TRACE_ARROW_CAP {
+        format!(" (+{} beyond the {}-arrow cap, named not drawn)", cells.len() - TRACE_ARROW_CAP, TRACE_ARROW_CAP)
+    } else {
+        String::new()
+    };
+    Ok(match kind {
+        TraceKind::Precedents => format!(
+            "trace precedents on — {count} arrow(s) into {label} (the cells its formula reads){extra}; a second click clears"
+        ),
+        TraceKind::Dependents => format!(
+            "trace dependents on — {count} arrow(s) out of {label} (the formulas that read it){extra}; a second click clears"
+        ),
+    })
 }
 
 // ── module: file ────────────────────────────────────────────────────────────────────────────
@@ -2499,6 +2831,9 @@ pub const BAR_SPEC: &[BarSpecRow] = &[
     BarSpecRow { tab: "home", group: "cells", id: "insert-cells", command: "insertCells" },
     BarSpecRow { tab: "home", group: "cells", id: "delete-cells", command: "deleteCells" },
     BarSpecRow { tab: "home", group: "cells", id: "format-cells", command: "formatCells" },
+    // The audit plane (CZ-3): the spec's reshape had retired clear-formatting; the
+    // command is LIVE again — it resets the selection's style fields, values stay.
+    BarSpecRow { tab: "home", group: "cells", id: "clear-format", command: "clearFormat" },
     BarSpecRow { tab: "home", group: "editing", id: "find", command: "find" },
     BarSpecRow { tab: "home", group: "editing", id: "replace", command: "replace" },
     BarSpecRow { tab: "home", group: "editing", id: "sum", command: "sum" },
@@ -2649,6 +2984,9 @@ pub fn bar_tabs() -> Vec<BarTab> {
                 BarControl::button("cmd-insert-cells", "Insert cells", "insertCells"),
                 BarControl::button("cmd-delete-cells", "Delete cells", "deleteCells"),
                 BarControl::button("cmd-format-cells", "Format cells", "formatCells"),
+                // The audit plane (CZ-3): clear-format resets the selection's style
+                // fields — values and formulas stay exactly as they were.
+                BarControl::button("cmd-clear-format", "Clear format", "clearFormat"),
                 BarControl::separator(),
                 // editing
                 BarControl::button("cmd-find", "Find", "find"),
@@ -3020,10 +3358,12 @@ mod tests {
             .filter(|p| placed.iter().filter(|q| q == p).count() > 1)
             .collect();
         assert!(dupes.is_empty(), "duplicate spec rows: {dupes:?}");
-        // The census floor: 67 visible spec controls (home 28 + insert 18 + layout 11 +
+        // The census floor: 67 visible spec controls (home 29 + insert 18 + layout 11 +
         // formula 10) — the six single-line spec rows the census parser skips (sort,
-        // filter, func-min, func-max, func-if, group) ride along, 73 BAR_SPEC rows.
-        assert_eq!(BAR_SPEC.len(), 73, "the visible spec renders whole");
+        // filter, func-min, func-max, func-if, group) ride along, 74 BAR_SPEC rows
+        // (clear-format rejoined the cells group since CZ-3: a LIVE reset-the-style
+        // command, values stay).
+        assert_eq!(BAR_SPEC.len(), 74, "the visible spec renders whole");
     }
 
     /// The spec's own gates: insert + layout are the ctx.isEditMode tabs; the datatable
@@ -3913,6 +4253,7 @@ mod tests {
             chart_sel: vec![],
             wrapped: ctx.wrapped.get_untracked(),
             sparks: vec![],
+            trace: None,
         };
         let (lw, lh) = raster::layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
@@ -3969,7 +4310,7 @@ mod tests {
         // The raster actually draws the chart inside the cell: with a sparkline the cell
         // box gains ink the plain paint does not have.
         let wb = wb_of(&ctx);
-        let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone(), charts: vec![], chart_sel: vec![] };
+        let layer = raster::GridLayer { wrapped: Default::default(), sparks: sparks.clone(), charts: vec![], chart_sel: vec![], trace: None };
         let (lw, lh) = raster::layout_size(&wb.sheets[0]);
         let (w, h) = (lw as u32, lh as u32);
         let view = raster::GridView { active: (1, 0), range: None, gridlines: false, headings: true };

@@ -1,10 +1,10 @@
 {
-  "note": "sheet-leptos EFFECT results — one probe per command-bar control of the reshaped bar's FULL command set (X8-RIBBON's pinned 78-control spec plus the survivor tabs). Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts / bar). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the sheet's chart-object layer (draw order = list order, read back through woProbe(\"charts\")); save/pdf need the docserver; Insert ▸ Table is REAL since PZ-SHEET-TABLE — the probe proves the worksheet-table object (woProbe(\"sheet\").tables) AND its painted header/band styling off the engine cells; the nine remaining insert-plane/trace-arrow commands are UNWIRED — the bus refuses them by name and the probes assert that refusal over a real data block with the revision unchanged; Home:cmd-clear-format is the control the pinned-spec reshape RETIRED — its honest record is the asserted absence in woProbe(\"bar\") and BAR_SPEC). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver — save is proved through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app serialises the workbook to ODS (wo-sheet's own writer) and sends source_format=ods (xlsx→pdf has no chain), the server's chain finder (ods → wo-spreadsheet → pdf) answers, and the sheet.pdf download's bytes carry the %PDF- magic; without the URL they assert the honest refusal.",
+  "note": "sheet-leptos EFFECT results — one probe per command-bar control of the reshaped bar's FULL command set (X8-RIBBON's pinned 78-control spec plus the survivor tabs). Each probe sets the state the control needs through window.woSetup (the app's own op path), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (model / sheet / selected / cell:<ref> / render / layout / charts / bar). verdict \"proved\" = the effect was asserted in the engine; verdict \"gap\" = the control's effect does not exist in this app and the probe asserts the honest refusal instead (the six chart inserts are real session-held wo-chart models with the xlsx drawing leg DECLARED deferred — the save/reload loss is host-test-pinned; the seven arrange verbs are REAL since G-SHEET-ARRANGE: they move the sheet's chart-object layer (draw order = list order, read back through woProbe(\"charts\")); save/pdf need the docserver; Insert ▸ Table is REAL since PZ-SHEET-TABLE — the probe proves the worksheet-table object (woProbe(\"sheet\").tables) AND its painted header/band styling off the engine cells; the audit/meta plane (CZ-3) is REAL: the two trace commands read the engine's formula dependency graph and paint the arrows as a render overlay (woProbe(\"render\").trace, a second toggle clears it), clear-format resets the selection's style fields with the values untouched, and insert-header/footer land the page-print text in the sheet's print model, carried by the save bytes (<headerFooter>) — the probes prove a save/reload keeps it; the five remaining insert-plane commands are UNWIRED — the bus refuses them by name and the probes assert that refusal over a real data block with the revision unchanged). With WO_DOCSERVER_URL set the file-path controls drive the LIVE docserver (the gate boots the tree’s own wo-docserver when the environment names none — CZ-1’s local-server pattern) — save is proved through the real save/reload round-trip, and the pdf export is proved by its RESULT: the app serialises the workbook to ODS (wo-sheet's own writer) and sends source_format=ods (xlsx→pdf has no chain), the server's chain finder (ods → wo-spreadsheet → pdf) answers, and the sheet.pdf download's bytes carry the %PDF- magic; without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the sheet-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 100,
-    "proved": 90,
-    "gap": 10
+    "proved": 95,
+    "gap": 5
   },
   "controls": {
     "Data:cmd-delete-col": {
@@ -104,12 +104,12 @@
       "effect": "a real create-from-selection click first, then one name-manager click — the report names exactly the defined name the engine holds (woProbe(\"model\").defined_names), i.e. the control reports the workbook's REAL list, not a canned string"
     },
     "Formula:cmd-trace-dependents": {
-      "verdict": "gap",
-      "effect": "GAP: not wired yet — the trace-arrow overlay (precedent/dependent visualization over the grid). The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)"
+      "verdict": "proved",
+      "effect": "A1 read by A2 (=A1*2) and B1 (=A1+A2), active A1 — one click — the overlay holds 2 arrows from the dependent cells A2,B1 into A1 (render.trace kind dependents); a second click clears it"
     },
     "Formula:cmd-trace-precedents": {
-      "verdict": "gap",
-      "effect": "GAP: not wired yet — the trace-arrow overlay (precedent/dependent visualization over the grid). The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)"
+      "verdict": "proved",
+      "effect": "A3 holds =A1+A2, active A3 — one click — the overlay holds 2 arrows from the precedent cells A1,A2 into A3 (render.trace kind precedents); a second click clears it (render.trace null)"
     },
     "Home:cmd-align-center": {
       "verdict": "proved",
@@ -132,8 +132,8 @@
       "effect": "A1:A2 armed with values — one cell-styles click — both cells hold style.background_color #e2efda (the Good fill) and style.bold=true in the engine"
     },
     "Home:cmd-clear-format": {
-      "verdict": "gap",
-      "effect": "GAP: the pinned-spec reshape (spreadsheet-ribbon.ts sha256 526c2823…) retired the clear-formatting control — the probe reads woProbe(\"bar\") and asserts no tab carries cmd-clear-format and BAR_SPEC has no clear-format row, i.e. no live command clears a cell’s style; the honest answer is the named absence"
+      "verdict": "proved",
+      "effect": "A1 armed 41.5 + bold + fill #cfe0f5 + 0.00% by three real clicks — one clear-format click — the value 41.5 SURVIVES and bold/fill/number_format are all back to the default look in the engine"
     },
     "Home:cmd-cond-remove": {
       "verdict": "proved",
@@ -264,12 +264,12 @@
       "effect": "A1:A3 = 1,2,3 — one click — the engine holds a Column sparkline at A1 over A1:A3"
     },
     "Insert:cmd-insert-footer": {
-      "verdict": "gap",
-      "effect": "GAP: not wired yet — the page footer (print footer text is a SheetPrint field this dialog-plane writes elsewhere). The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)"
+      "verdict": "proved",
+      "effect": "one click opens the page-footer editor — \"Page 1 · Confidential\" typed and #hf-confirm applied — the sheet print model holds footer \"Page 1 · Confidential\" (woProbe(\"sheet\").footer) and it SURVIVES a save/reload round-trip through the app’s own xlsx bytes (<headerFooter>)"
     },
     "Insert:cmd-insert-header": {
-      "verdict": "gap",
-      "effect": "GAP: not wired yet — the page header (print header text is a SheetPrint field this dialog-plane writes elsewhere). The control renders at its spec tab per the ribbon contract; the probe drives it with a real data block armed, asserts the honest refusal names the unwired plane, and asserts the engine is untouched (revision unchanged)"
+      "verdict": "proved",
+      "effect": "one click opens the page-header editor — \"Q3 Review\" typed and #hf-confirm applied — the sheet print model holds header \"Q3 Review\" (woProbe(\"sheet\").header) and it SURVIVES a save/reload round-trip through the app’s own xlsx bytes (<headerFooter>)"
     },
     "Insert:cmd-insert-icons": {
       "verdict": "gap",

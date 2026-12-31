@@ -13,11 +13,18 @@ E2E_NM="${WO_E2E_NODE_MODULES:-/tmp/wo-pw/node_modules}"
 
 # ── the docserver leg (X-DOCSERVER) ─────────────────────────────────────────────────────────
 # WO_DOCSERVER_URL (or the coedit stack's DOCSERVER_URL) names the LIVE wo-docserver the
-# file-path controls drive save/export through. Unset → they assert the honest refusal.
+# file-path controls drive save/export through. Set → it is preflighted and used as-is.
+# Unset → the cohort boots the TREE'S OWN wo-docserver (cargo build -p wo-docserver, empty
+# data dir, private port — the campaign export gate's local-server pattern, the CZ-1
+# precedent: the register floors are pinned at the docserver-backed numbers, so a bare run
+# must NOT degrade the two file-path controls to refusals) and points WO_DOCSERVER_URL at
+# it: save/export are proved through the REAL round-trip either way.
 # Set-but-unreachable → FAIL here, loudly, with the URL in the message: PREFLIGHT, not a
 # skip (a gate that silently degrades measures nothing — the bundle-checker lesson).
 WO_DOCSERVER_URL="${WO_DOCSERVER_URL:-${DOCSERVER_URL:-}}"
-export WO_DOCSERVER_URL
+DS_LOG="$(mktemp)"
+DS_PID=""
+DS_DATA=""
 if [ -n "$WO_DOCSERVER_URL" ]; then
   dh=$(curl -s --max-time 10 "$WO_DOCSERVER_URL/health" || true)
   case "$dh" in
@@ -25,8 +32,33 @@ if [ -n "$WO_DOCSERVER_URL" ]; then
     *) echo "FAIL effect preflight — WO_DOCSERVER_URL $WO_DOCSERVER_URL/health: ${dh:-no answer}"; exit 1 ;;
   esac
 else
-  echo "effect: no WO_DOCSERVER_URL — the file-path controls assert the honest refusal"
+  echo "effect: no WO_DOCSERVER_URL — booting the tree's own wo-docserver for the file-path controls"
+  if ! (cd "$ROOT" && cargo build --release -p wo-docserver) >"$DS_LOG" 2>&1; then
+    grep -E "^error|ERROR|error\[" -A6 "$DS_LOG" | head -60
+    echo "effect: WO-DOCSERVER BUILD FAILED"
+    exit 1
+  fi
+  DS_PORT=""
+  for p in $(shuf -i 8950-8980); do
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then DS_PORT=$p; break; fi
+  done
+  [ -n "$DS_PORT" ] || { echo "effect: no free docserver port in 8950-8980"; exit 2; }
+  DS_DATA="$(mktemp -d /tmp/wo-effect-ds.XXXXXX)"
+  JWT_SECRET=effect-gate DOCSERVER_AUTH_ENABLED=false \
+    DOCSERVER_DATA_DIR="$DS_DATA" DOCSERVER_HOST=127.0.0.1 DOCSERVER_PORT="$DS_PORT" \
+    "$ROOT/target/release/wo-docserver" >"$DS_DATA/docserver.log" 2>&1 &
+  DS_PID=$!
+  DS_UP=""
+  for _ in $(seq 1 120); do
+    if curl -s --max-time 2 "http://127.0.0.1:$DS_PORT/health" | grep -q ok; then DS_UP=1; break; fi
+    kill -0 "$DS_PID" 2>/dev/null || { echo "effect: local docserver died during boot:"; tail -20 "$DS_DATA/docserver.log"; exit 1; }
+    sleep 0.5
+  done
+  [ -n "$DS_UP" ] || { echo "effect: local docserver never became ready:"; tail -20 "$DS_DATA/docserver.log"; exit 1; }
+  WO_DOCSERVER_URL="http://127.0.0.1:$DS_PORT"
+  echo "effect: local docserver up on $WO_DOCSERVER_URL (pid $DS_PID)"
 fi
+export WO_DOCSERVER_URL
 
 cd "$CRATE"
 LOG="$(mktemp)"
