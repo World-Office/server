@@ -1169,6 +1169,50 @@ mod tests {
         );
     }
 
+    /// THE quick-styles persistence proof: the gallery preset the shape's own
+    /// `a:effectLst` carries survives the real save/reload round-trip — serialize
+    /// through the app's save path, reopen through its parse path (which re-attaches
+    /// the effect the engine's parser cannot see inside `p:spPr`).
+    #[test]
+    fn quick_style_preset_survives_save_and_reload_through_the_serialized_bytes() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("insert shape", &ctx);
+        exec_ok("quickStyles", &ctx); // subtle: the offset shadow preset
+        let bytes = ctx.serialize().expect("serializes");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).expect("zip");
+        let slide_xml = {
+            let mut f = zip.by_name("ppt/slides/slide1.xml").expect("slide1");
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut f, &mut s).expect("utf8");
+            s
+        };
+        assert!(
+            slide_xml.contains("<a:outerShdw") && slide_xml.contains("val=\"7F7F7F\""),
+            "the writer carries the preset's shadow into the slide part"
+        );
+        // Reload through the app's own open path: the preset comes back intact (a
+        // docserver save/reload rides exactly these bytes).
+        ok_setup("reload", &ctx);
+        let e = &read("slide", &ctx)["shapes_detail"][0]["effect"];
+        assert_eq!(
+            e["shadow"]["color"], "#7F7F7F",
+            "the shadow preset re-attaches through the reload"
+        );
+        assert_eq!(e["shadow"]["dx_emu"], 38100);
+        assert_eq!(e["shadow"]["opacity"], 0.55);
+        assert!(e["glow"].is_null() && e["reflection"].is_null());
+        // The reflection preset round-trips too (the gallery's far step).
+        ok_setup("select 2", &ctx); // the reload reopens with an empty selection
+        exec_ok_arg("quickStyles", "value", "reflection", &ctx);
+        ok_setup("reload", &ctx);
+        let e = &read("slide", &ctx)["shapes_detail"][0]["effect"];
+        assert!(
+            !e["reflection"].is_null() && e["shadow"].is_null() && e["glow"].is_null(),
+            "the reflection preset re-attaches through the reload: {e}"
+        );
+    }
+
     /// Distribute: even gaps across the selection bounding box, extremes pinned.
     #[test]
     fn distribute_spreads_three_shapes_evenly_on_both_axes() {

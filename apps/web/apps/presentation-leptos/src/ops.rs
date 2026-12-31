@@ -636,6 +636,7 @@ pub fn parse_pptx(bytes: &[u8]) -> Result<PptxPresentation, String> {
         .map_err(|e| format!("not a readable PPTX ({e})"))?
         .ok_or_else(|| "not a readable PPTX (no ppt/presentation.xml part)".to_string())?;
     reattach_fills(&mut archive, &mut pres);
+    reattach_effects(&mut archive, &mut pres);
     Ok(pres)
 }
 
@@ -694,6 +695,155 @@ fn set_shape_fill(shape: &mut SlideShape, color: String) {
         SlideShape::TextBox(s) => s.fill = Some(Fill::Solid(color)),
         SlideShape::Placeholder(s) => s.fill = Some(Fill::Solid(color)),
         SlideShape::Connector(s) => s.fill = Some(Fill::Solid(color)),
+        _ => {}
+    }
+}
+
+/// Re-attach the `a:effectLst` shape effects the engine's parser drops: its
+/// `parse_pptx_effect_list` greps `a:spPr`, but slide XML carries `p:spPr`, so a shape's
+/// shadow/glow/reflection come back None even though the serializer wrote them into the
+/// slide part — the same namespace gap [`reattach_fills`] works around for fills, and
+/// the plane the quick-styles presets (and every real deck with styled shapes) ride.
+/// Per slide part, per shape id, the `<a:outerShdw>` / `<a:glow>` / `<a:reflection>`
+/// elements inside the shape's block — exactly what the serializer wrote.
+fn reattach_effects(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    pres: &mut PptxPresentation,
+) {
+    use std::io::Read;
+    for (i, slide) in pres.slides.iter_mut().enumerate() {
+        let part = format!("ppt/slides/slide{}.xml", i + 1);
+        let Ok(mut file) = archive.by_name(&part) else {
+            continue;
+        };
+        let mut xml = String::new();
+        if file.read_to_string(&mut xml).is_err() {
+            continue;
+        }
+        for shape in slide.shapes.iter_mut() {
+            let id = shape_id(shape);
+            if let Some(effect) = extract_sp_effect(&xml, &id) {
+                set_shape_effect(shape, effect);
+            }
+        }
+    }
+}
+
+/// The shape `id`'s `a:effectLst` (from its `<p:cNvPr id="…">` to the shape's closing
+/// tag): `None` when the block carries no effect list or no effect element inside it.
+fn extract_sp_effect(xml: &str, id: &str) -> Option<EffectList> {
+    let anchor = format!("<p:cNvPr id=\"{id}\"");
+    let start = xml.find(&anchor)?;
+    let rest = &xml[start..];
+    // The block ends at the shape's own closing tag (`p:sp` text frames,
+    // `p:cxnSp` connectors, `p:pic` pictures — whichever comes first), so an effect
+    // can never be read off a LATER shape.
+    let after_anchor = &rest[anchor.len()..];
+    let end = ["</p:sp>", "</p:cxnSp>", "</p:pic>"]
+        .iter()
+        .filter_map(|tag| after_anchor.find(tag))
+        .min()
+        .map(|i| i + anchor.len())
+        .unwrap_or(rest.len());
+    let block = &rest[..end];
+    let lst_at = block.find("<a:effectLst>")?;
+    let tail = &block[lst_at..];
+    let lst_end = tail.find("</a:effectLst>")?;
+    let lst = &tail[..lst_end];
+
+    let shadow = element(lst, "outerShdw").map(|el| ShadowEffect {
+        dx: attr(&el, "dx").and_then(|v| v.parse().ok()).unwrap_or(0),
+        dy: attr(&el, "dy").and_then(|v| v.parse().ok()).unwrap_or(0),
+        blur_radius: attr(&el, "blurRad")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        color: child_attr(&el, "srgbClr", "val").unwrap_or_else(|| "000000".into()),
+        opacity: child_attr(&el, "alpha", "val")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|a| a / 1000.0)
+            .unwrap_or(1.0),
+    });
+    let glow = element(lst, "glow").map(|el| GlowEffect {
+        radius: attr(&el, "rad").and_then(|v| v.parse().ok()).unwrap_or(0),
+        color: child_attr(&el, "srgbClr", "val").unwrap_or_else(|| "000000".into()),
+        opacity: child_attr(&el, "alpha", "val")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|a| a / 1000.0)
+            .unwrap_or(1.0),
+    });
+    let reflection = element(lst, "reflection").map(|el| ReflectionEffect {
+        blur_radius: attr(&el, "blurRad")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        start_opacity: attr(&el, "stA")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|a| a / 1000.0)
+            .unwrap_or(1.0),
+        end_pos: attr(&el, "pos")
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|a| a / 1000.0)
+            .unwrap_or(0.0),
+        direction: if attr(&el, "dir").as_deref() == Some("fade") {
+            ReflectionDirection::Fade
+        } else {
+            ReflectionDirection::Mirror
+        },
+    });
+    if shadow.is_some() || glow.is_some() || reflection.is_some() {
+        Some(EffectList {
+            shadow,
+            glow,
+            reflection,
+        })
+    } else {
+        None
+    }
+}
+
+/// One element's full span in `lst`, located by tag name: the opening tag through its
+/// closing tag (`a:outerShdw`/`a:glow` carry children), or through the self-close for
+/// an `a:reflection`. The span carries both the attributes (opening tag) and the color
+/// / alpha children the outerShdw/glow nest.
+fn element(lst: &str, tag: &str) -> Option<String> {
+    let open = format!("<a:{tag}");
+    let at = lst.find(&open)?;
+    let rest = &lst[at..];
+    let tag_end = rest.find('>')?;
+    if rest[..tag_end].ends_with('/') {
+        return Some(rest[..=tag_end].to_string()); // self-closing: `<a:reflection … />`
+    }
+    let close = format!("</a:{tag}>");
+    let close_at = rest[tag_end..].find(&close)?;
+    Some(rest[..tag_end + close_at + close.len()].to_string())
+}
+
+/// `name="…"` inside an element's OPENING tag (attributes live only there; the leading
+/// space keeps `dx` from matching inside a longer attribute name).
+fn attr(span: &str, name: &str) -> Option<String> {
+    let tag_end = span.find('>')?;
+    let needle = format!(" {name}=\"");
+    let at = span[..tag_end].find(&needle)?;
+    let tail = &span[at + needle.len()..];
+    let end = tail.find('"')?;
+    Some(tail[..end].to_string())
+}
+
+/// The first `<tag …>` child's `attr` value inside an element block (the color and
+/// alpha the outerShdw/glow carry).
+fn child_attr(el: &str, tag: &str, name: &str) -> Option<String> {
+    let open = format!("<a:{tag}");
+    let at = el.find(&open)?;
+    attr(&el[at..], name)
+}
+
+/// The model shape's effect setter (the stylable shapes the quick-styles gallery and
+/// `a:effectLst` decks carry).
+fn set_shape_effect(shape: &mut SlideShape, effect: EffectList) {
+    match shape {
+        SlideShape::TextBox(s) => s.effect = Some(effect),
+        SlideShape::Placeholder(s) => s.effect = Some(effect),
+        SlideShape::Picture(s) => s.effect = Some(effect),
+        SlideShape::Connector(s) => s.effect = Some(effect),
         _ => {}
     }
 }
