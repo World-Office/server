@@ -44,6 +44,41 @@ pub fn fill_color(f: &Fill) -> Option<(u8, u8, u8)> {
     }
 }
 
+/// A shape's quick-style shadow (`a:effectLst`/`a:outerShdw` — the preset the
+/// quick-styles gallery writes into the shape's own effect field): a translucent gray
+/// box behind the shape's box, offset by the declared EMU deltas at the canvas scale,
+/// alpha-blended over the page color. No shadow → no paint (the default shape is
+/// pixel-identical to before).
+fn draw_shadow(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    r: &PxRect,
+    effect: Option<&wo_ooxml::model::EffectList>,
+    scale: f64,
+    bg: (u8, u8, u8),
+) {
+    let Some(shadow) = effect.and_then(|e| e.shadow.as_ref()) else {
+        return;
+    };
+    let c = parse_color(&shadow.color).unwrap_or((127, 127, 127));
+    let a = shadow.opacity.clamp(0.0, 1.0) as f32;
+    let paint = (
+        (c.0 as f32 * a + bg.0 as f32 * (1.0 - a)) as u8,
+        (c.1 as f32 * a + bg.1 as f32 * (1.0 - a)) as u8,
+        (c.2 as f32 * a + bg.2 as f32 * (1.0 - a)) as u8,
+    );
+    let x0 = (r.x + shadow.dx as f64 * scale).floor() as i64;
+    let y0 = (r.y + shadow.dy as f64 * scale).floor() as i64;
+    let bw = r.w.ceil().max(1.0) as i64;
+    let bh = r.h.ceil().max(1.0) as i64;
+    for py in y0..y0 + bh {
+        for px in x0..x0 + bw {
+            put(buf, w, h, px, py, paint);
+        }
+    }
+}
+
 /// Set one pixel (bounds-checked, no-op outside). `x`/`y` are i64 so the shape loops can
 /// saturate at the canvas edge without unsigned underflow.
 fn put(buf: &mut [u8], w: u32, h: u32, x: i64, y: i64, c: (u8, u8, u8)) {
@@ -358,12 +393,14 @@ pub fn background_color(slide: &Slide) -> (u8, u8, u8) {
 /// (the vertical text placement the flat slide model cannot carry) — a text frame with
 /// anchor `t`/`b` paints its text at the frame's top/bottom edge, `ctr` (and any absent
 /// entry) keeps the centered default.
+#[allow(clippy::too_many_arguments)]
 pub fn page_rgba(
     pres: &PptxPresentation,
     slide: usize,
     w: u32,
     h: u32,
     anchors: &std::collections::HashMap<(u32, String), String>,
+    bullets: &std::collections::HashMap<(u32, String), Vec<Option<wo_ooxml::model::TextBullet>>>,
 ) -> Result<Vec<u8>, String> {
     if w == 0 || h == 0 {
         return Err(format!(
@@ -400,6 +437,7 @@ pub fn page_rgba(
         let r = shape_px_rect(&shape.bounds(), scale);
         match shape {
             SlideShape::TextBox(tb) => {
+                draw_shadow(buf.as_mut_slice(), w, h, &r, tb.effect.as_ref(), scale, bg);
                 let fill = tb
                     .fill
                     .as_ref()
@@ -408,6 +446,7 @@ pub fn page_rgba(
                 draw_box(buf.as_mut_slice(), w, h, &r, fill, ink);
             }
             SlideShape::Placeholder(p) => {
+                draw_shadow(buf.as_mut_slice(), w, h, &r, p.effect.as_ref(), scale, bg);
                 let fill = p
                     .fill
                     .as_ref()
@@ -466,8 +505,21 @@ pub fn page_rgba(
             }
         }
         // The shape's text: up to three paragraph lines, centered horizontally, in the
-        // run's own color — vertically anchored per the shape's bodyPr (center default).
-        let lines = shape_text(shape);
+        // run's own color — vertically anchored per the shape's bodyPr (center default),
+        // with each bulleted paragraph carrying its bullet glyph in the line's left
+        // gutter (a:buChar paints the glyph, a:buAutoNum paints the ordinal "N.").
+        let body_paras = shape_paragraphs(shape);
+        let shape_bullets = bullets
+            .get(&(s.id, crate::ops::shape_id(shape)))
+            .cloned()
+            .unwrap_or_default();
+        let lines: Vec<(&str, usize)> = body_paras
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.as_str(), i))
+            .filter(|(t, _)| !t.trim().is_empty())
+            .take(3)
+            .collect();
         let font_scale = ((r.h / (12.0 * lines.len().max(1) as f64)).floor() as i64).clamp(1, 4);
         let color = text_color(shape);
         let line_h = 8.0 * font_scale as f64;
@@ -480,8 +532,8 @@ pub fn page_rgba(
             Some("b") => r.y + r.h - block_h / 2.0 - 4.0, // pinned just inside the bottom
             _ => r.y + r.h / 2.0,                   // ctr / unset: the centered default
         };
-        for (i, line) in lines.iter().take(3).enumerate() {
-            let dy = (i as f64 - (lines.len().min(3) as f64 - 1.0) / 2.0) * line_h;
+        for (li, (line, para_idx)) in lines.iter().enumerate() {
+            let dy = (li as f64 - (lines.len().min(3) as f64 - 1.0) / 2.0) * line_h;
             draw_text(
                 buf.as_mut_slice(),
                 w,
@@ -492,7 +544,53 @@ pub fn page_rgba(
                 font_scale,
                 color,
             );
+            // The bullet gutter: the glyph sits left of the line, sized to the line's font.
+            match shape_bullets.get(*para_idx).cloned().flatten() {
+                Some(wo_ooxml::model::TextBullet::AutoNum { start_at, .. }) => {
+                    let n = start_at.unwrap_or(1) + *para_idx as i64;
+                    let label = format!("{n}.");
+                    draw_text(
+                        buf.as_mut_slice(),
+                        w,
+                        h,
+                        &label,
+                        r.x + 7.0 * font_scale as f64,
+                        frame_cy + dy,
+                        font_scale,
+                        color,
+                    );
+                }
+                Some(wo_ooxml::model::TextBullet::Char { .. }) => {
+                    let cx = (r.x + 5.0 * font_scale as f64).round() as i64;
+                    let cy = (frame_cy + dy).round() as i64;
+                    let rad = font_scale.max(1);
+                    for by in -rad..=rad {
+                        for bx in -rad..=rad {
+                            if bx * bx + by * by <= rad * rad {
+                                put(buf.as_mut_slice(), w, h, cx + bx, cy + by, color);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
     Ok(buf)
+}
+
+/// A shape's paragraph texts (runs concatenated), one entry per paragraph INCLUDING the
+/// empty ones (the bullet lookup is per body-paragraph index — [`shape_text`] drops the
+/// empties and cannot serve it).
+fn shape_paragraphs(shape: &SlideShape) -> Vec<String> {
+    let body = match shape {
+        SlideShape::TextBox(tb) => Some(&tb.text_body),
+        SlideShape::Placeholder(p) => p.text_body.as_ref(),
+        _ => None,
+    };
+    let Some(body) = body else { return vec![] };
+    body.paragraphs
+        .iter()
+        .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+        .collect()
 }
