@@ -3,8 +3,8 @@
   "generated_by": "gate/effect.sh — the presentation-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 128,
-    "proved": 106,
-    "gap": 22
+    "proved": 111,
+    "gap": 17
   },
   "controls": {
     "Animation:cmd-anim-emphasis": {
@@ -136,8 +136,8 @@
       "effect": "docserver-backed save: a live docserver document seeded with the fixture pptx is booted via ?doc_id=, the deck grows a 4th slide, one click — saveDocument PUTs the app's serialized pptx through the live server, the bytes read back differ from the boot snapshot (a zip), and the reload from the same ?doc_id= re-opens the SAVED deck with 4 slides in the engine"
     },
     "Home:cmd-align-bottom": {
-      "verdict": "gap",
-      "effect": "GAP: alignBottom — same unwired bodyPr anchor plane (anchor=b) — the probe asserts the honest refusal and an untouched paragraph"
+      "verdict": "proved",
+      "effect": "text frame unanchored — one align-bottom click — the shape's bodyPr anchor is b in the engine, the canvas paints the text at the frame's bottom edge, and the anchor survives save/reload (anchor=\"b\" in the reloaded bytes)"
     },
     "Home:cmd-align-center": {
       "verdict": "proved",
@@ -148,16 +148,16 @@
       "effect": "text box paragraph unaligned — one align-left click — the paragraph's alignment is Left in the engine"
     },
     "Home:cmd-align-middle": {
-      "verdict": "gap",
-      "effect": "GAP: alignMiddle — same unwired bodyPr anchor plane (anchor=ctr lives on the typed body) — the probe asserts the honest refusal and an untouched paragraph"
+      "verdict": "proved",
+      "effect": "top-anchored frame — one align-middle click — the shape's bodyPr anchor is ctr in the engine (the canvas recenters) and the anchor survives save/reload (anchor=\"ctr\" in the reloaded bytes)"
     },
     "Home:cmd-align-right": {
       "verdict": "proved",
       "effect": "text box paragraph unaligned — one align-right click — the paragraph's alignment is Right in the engine"
     },
     "Home:cmd-align-top": {
-      "verdict": "gap",
-      "effect": "GAP: alignTop — vertical alignment is the bodyPr anchor on the typed slide text body this editor does not install (the named refusal) — the probe asserts the honest refusal and an untouched paragraph"
+      "verdict": "proved",
+      "effect": "text frame unanchored — one align-top click — the shape's bodyPr anchor is t in the engine, the canvas paints the text at the frame's top edge, and the anchor survives save/reload (the reloaded bytes carry anchor=\"t\")"
     },
     "Home:cmd-arrange": {
       "verdict": "proved",
@@ -192,12 +192,12 @@
       "effect": "slide 2 of 3 deleted — the engine holds 2 slides and the old slide 3 (text box + chart) is now slide 2; the last slide refuses to be deleted"
     },
     "Home:cmd-distribute-h": {
-      "verdict": "gap",
-      "effect": "GAP: distributeHorizontally — distribution is a:pPr algn=\"dist\" on a paragraph box the flat slide text model does not carry (the named refusal) — the probe asserts the honest refusal and an untouched deck"
+      "verdict": "proved",
+      "effect": "three shapes placed unevenly (x 1/2.5/7 in) and multi-selected — one distribute-h click — the shapes' x positions sit at 1/4/7 in the engine (even gaps across the selection bounding box); a one-shape selection refuses honestly"
     },
     "Home:cmd-distribute-v": {
-      "verdict": "gap",
-      "effect": "GAP: distributeVertically — same unwired distribution plane (algn=\"dist\") — the probe asserts the honest refusal and an untouched deck"
+      "verdict": "proved",
+      "effect": "three shapes placed unevenly (y 1/2/5.6 in) and multi-selected — one distribute-v click — the shapes' y positions sit at 1/3.3/5.6 in the engine (even gaps across the selection bounding box)"
     },
     "Home:cmd-duplicate-slide": {
       "verdict": "proved",
