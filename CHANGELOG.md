@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-30
+
 ### Added
 
 - The `v1.0.0` GitHub Release is published: 2026-12-30 13:07 UTC, not a
@@ -144,7 +146,8 @@ First stable release, cut at 3a70f1f26 after the census and the release track
   the unauthenticated arbitrary-file-read on `/dictionaries` closed with
   canonicalize + starts_with containment (48a412b06).
 
-[Unreleased]: https://codeberg.org/World-Office/server/compare/v1.0.0...HEAD
+[Unreleased]: https://codeberg.org/World-Office/server/compare/v1.0.1...HEAD
+[1.0.1]: https://codeberg.org/World-Office/server/compare/v1.0.0...v1.0.1
 [1.0.0]: https://codeberg.org/World-Office/server/releases/tag/v1.0.0
 [release]: https://github.com/World-Office/server/releases/tag/v1.0.0
 [run]: https://github.com/World-Office/server/actions/runs/52638813725
