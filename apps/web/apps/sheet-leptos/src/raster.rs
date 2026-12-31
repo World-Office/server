@@ -51,6 +51,9 @@ pub struct GridLayer {
     pub charts: Vec<crate::charts::SheetChart>,
     /// The selected chart ids (the arrange selection — a double border).
     pub chart_sel: Vec<u64>,
+    /// The formula-audit trace arrows (`Formula ▸ Trace Precedents/Dependents`),
+    /// painted over the grid: blue shafts for precedents, red for dependents.
+    pub trace: Option<crate::ops::TraceOverlay>,
 }
 
 /// The per-kind accent the chart box paints in (the glyph + border). Distinct
@@ -376,6 +379,83 @@ fn stroke_rect(
     h_line(buf, w, h, y1, x0, x1, c);
     v_line(buf, w, h, x0, y0, y1, c);
     v_line(buf, w, h, x1, y0, y1, c);
+}
+
+/// An arbitrary 1px line (Bresenham) — the trace-arrow overlay's shafts. Inclusive in
+/// both endpoints; clipping is `put`'s job.
+fn line(buf: &mut [u8], w: u32, h: u32, x0: i64, y0: i64, x1: i64, y1: i64, c: (u8, u8, u8)) {
+    let mut x = x0;
+    let mut y = y0;
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        put(buf, w, h, x, y, c);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// The trace-arrow overlay: one arrow FROM a precedent/dependent cell TO the active
+/// cell — a solid shaft with a solid arrowhead at the `to` end (Excel's audit arrows,
+/// blue for precedents / red for dependents). Pure pixels: the arrows are the app's
+/// render state ([`crate::ops::TraceOverlay`]); the DEPENDENCY GRAPH behind them is the
+/// engine's (`wo_formula::dep_graph::DepGraph`, see `ops::trace_arrows`).
+fn paint_trace_arrow(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    fx: i64,
+    fy: i64,
+    tx: i64,
+    ty: i64,
+    c: (u8, u8, u8),
+) {
+    if (fx, fy) == (tx, ty) {
+        return;
+    }
+    // Shrink the shaft a little off each cell centre so the dot of the `from` cell and
+    // the head of the arrow stay inside their cells.
+    let (dx, dy) = (tx - fx, ty - fy);
+    let len = ((dx * dx + dy * dy) as f64).sqrt().max(1.0);
+    let (ux, uy) = (dx as f64 / len, dy as f64 / len);
+    let sx = fx + (ux * 3.0).round() as i64;
+    let sy = fy + (uy * 3.0).round() as i64;
+    let ex = tx - (ux * 3.0).round() as i64;
+    let ey = ty - (uy * 3.0).round() as i64;
+    if (sx, sy) != (ex, ey) {
+        line(buf, w, h, sx, sy, ex, ey, c);
+    }
+    // The head: two short barbs at ±135° off the shaft direction.
+    let head = 5.0_f64;
+    for sign in [-1.0, 1.0] {
+        let hx = (ux * -0.7071 + uy * sign * 0.7071) * head;
+        let hy = (uy * -0.7071 - ux * sign * 0.7071) * head;
+        line(
+            buf,
+            w,
+            h,
+            ex,
+            ey,
+            ex + hx.round() as i64,
+            ey + hy.round() as i64,
+            c,
+        );
+    }
+    // A 2×2 dot at the `from` end — the audited cell's anchor.
+    fill_rect(buf, w, h, sx - 1, sy - 1, sx, sy, c);
 }
 
 // ── the 3×5 pixel font (copied from the visio adapter — the repo's one honest font) ─────────
@@ -908,6 +988,31 @@ pub fn sheet_rgba(
         let y1 = head_h + ((r2 + 1) as f64 * ROW_H * sy).round() as i64;
         let selected = layer.chart_sel.contains(&chart.id);
         paint_chart(&mut buf, w, h, x0, y0, x1, y1, chart, selected, sel_c);
+    }
+
+    // The formula-audit overlay (Formula ▸ Trace Precedents / Trace Dependents): one
+    // arrow per dependency edge of the ACTIVE cell, painted on the sheet it was traced
+    // on and nowhere else. Blue = precedents (the cells the formula reads), red =
+    // dependents (the formulas that read the cell) — Excel's audit convention.
+    if let Some(trace) = &layer.trace {
+        if trace.sheet == page {
+            let c = match trace.kind {
+                crate::ops::TraceKind::Precedents => parse_color("#1a73e8"),
+                crate::ops::TraceKind::Dependents => parse_color("#c00000"),
+            }
+            .expect("trace color parses");
+            let centre = |(r, c0): (u32, u32)| {
+                (
+                    head_w + ((c0 as f64 + 0.5) * COL_W * sx).round() as i64,
+                    head_h + ((r as f64 + 0.5) * ROW_H * sy).round() as i64,
+                )
+            };
+            let (tx, ty) = centre(trace.anchor);
+            for arrow in &trace.arrows {
+                let (fx, fy) = centre(arrow.from);
+                paint_trace_arrow(&mut buf, w, h, fx, fy, tx, ty, c);
+            }
+        }
     }
 
     // Selection: the range boxed light, the active cell boxed bold blue.

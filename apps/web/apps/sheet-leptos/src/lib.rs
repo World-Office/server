@@ -459,12 +459,14 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     let tabs = ops::bar_tabs_visible(ctx.edit_mode.get_untracked());
     let ctx_tabs = ctx.clone();
     let ctx_panel = ctx.clone();
+    let ctx_hf = ctx.clone();
     install_escape_close(ctx.clone());
 
     view! {
         <div class="app">
             <CommandBar tabs=tabs on_command=on_command />
             <FuncPanel ctx=ctx_panel />
+            <HfPanel ctx=ctx_hf />
             <div class="workspace">
                 <CanvasPageView
                     pages=ctx.pages
@@ -486,6 +488,7 @@ fn install_escape_close(ctx: Arc<AppCtx>) {
         if let Ok(key) = e.dyn_into::<web_sys::KeyboardEvent>() {
             if key.key() == "Escape" {
                 ctx.func_panel.set(None);
+                ctx.hf_panel.set(None);
             }
         }
     };
@@ -590,6 +593,89 @@ fn FuncPanel(ctx: Arc<AppCtx>) -> impl IntoView {
                 <div class="fx-actions">
                     <button id="fx-confirm" class="bar-button" on:click=on_confirm>Insert formula</button>
                     <button id="fx-cancel" class="bar-button" on:click=on_cancel>Cancel</button>
+                </div>
+            </div>
+        })
+    }
+}
+
+/// The header/footer editor (Insert ▸ Header / Insert ▸ Footer, the audit plane): one
+/// small panel under the command bar with a single text field, an Apply that lands the
+/// text in the sheet's print model through [`ops::AppCtx::confirm_hf`], and Cancel —
+/// the same dialog shape as [`FuncPanel`] (the `.funcpanel` classes + `.fx-input`,
+/// distinct `#hf-confirm` / `#hf-cancel` ids). Empty text + Apply CLEARS the field.
+#[component]
+fn HfPanel(ctx: Arc<AppCtx>) -> impl IntoView {
+    let ctx_input = ctx.clone();
+    let on_input = move |ev: web_sys::Event| {
+        let v = event_target_value(&ev);
+        ctx_input.hf_panel.update_untracked(|slot| {
+            if let Some(a) = slot {
+                a.text = v;
+            }
+        });
+    };
+    let ctx_confirm = ctx.clone();
+    let ctx_cancel = ctx.clone();
+    let on_confirm = move |_| {
+        let prefix = match ctx_confirm
+            .hf_panel
+            .get_untracked()
+            .map(|a| a.kind)
+        {
+            Some(ops::HfKind::Footer) => "insertFooter",
+            _ => "insertHeader",
+        };
+        match ctx_confirm.confirm_hf() {
+            Ok(detail) => ctx_confirm.status.set(format!("{prefix} ok — {detail}")),
+            Err(reason) => ctx_confirm.status.set(format!("{prefix} — {reason}")),
+        }
+    };
+    let on_cancel = move |_| {
+        ctx_cancel.hf_panel.set(None);
+        ctx_cancel
+            .status
+            .set("the header/footer editor closed without changing the print model".into());
+    };
+    // The panel renders once per open/close (and kind flip), never per keystroke — the
+    // typed text is read once at open, so typing never tears the input down under the
+    // user's cursor (the FuncPanel shape memo, same trick).
+    let ctx_kind = ctx.clone();
+    let kind = Memo::new(move |_| ctx_kind.hf_panel.with(|s| s.as_ref().map(|a| a.kind)));
+    move || {
+        let kind = kind.get()?;
+        let args = ctx.hf_panel.get_untracked()?;
+        let on_confirm = on_confirm.clone();
+        let (title, label, hint) = match kind {
+            ops::HfKind::Header => (
+                "Page header",
+                "Header text",
+                "e.g. Q3 Report — empty applies a clear",
+            ),
+            ops::HfKind::Footer => (
+                "Page footer",
+                "Footer text",
+                "e.g. Page &P of &N — empty applies a clear",
+            ),
+        };
+        let sheet = ctx
+            .doc
+            .with_untracked(|d| {
+                d.sheets
+                    .get(d.active_sheet)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default()
+            });
+        Some(view! {
+            <div class="funcpanel">
+                <div class="fx-title">{title} <span class="fx-target">"→ " {sheet}</span></div>
+                <label class="fx-row">
+                    <span class="fx-label">{label}</span>
+                    <input class="fx-input" placeholder=hint value=args.text on:input=on_input />
+                </label>
+                <div class="fx-actions">
+                    <button id="hf-confirm" class="bar-button" on:click=on_confirm>Apply</button>
+                    <button id="hf-cancel" class="bar-button" on:click=on_cancel>Cancel</button>
                 </div>
             </div>
         })

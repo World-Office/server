@@ -109,8 +109,15 @@ fn merge_label(m: &wo_sheet::model::MergeRange) -> String {
 }
 
 /// A sheet's STRUCTURE (everything but the cell map): merges, widths, heights, filter,
-/// validations, protection, print setup — what the Sheets/Data/View-tab effects land in.
-fn sheet_structure(sheet: &wo_sheet::model::Sheet, index: usize, active: usize) -> Value {
+/// validations, protection, print setup, the print TEXT (header/footer) — what the
+/// Sheets/Data/View-tab effects land in. `hf` is the app-side print-text record for
+/// THIS sheet's name (None = the sheet carries no header/footer text).
+fn sheet_structure(
+    sheet: &wo_sheet::model::Sheet,
+    index: usize,
+    active: usize,
+    hf: Option<&crate::ops::PageHeaderFooter>,
+) -> Value {
     let merges: Vec<String> = sheet.merges.iter().map(merge_label).collect();
     let col_widths: BTreeMap<String, f32> = sheet
         .col_widths
@@ -168,6 +175,8 @@ fn sheet_structure(sheet: &wo_sheet::model::Sheet, index: usize, active: usize) 
         "tables": tables,
         "protection": { "enabled": sheet.protection.enabled },
         "print": sheet.print.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
+        "header": hf.map(|h| h.header.clone()).unwrap_or_default(),
+        "footer": hf.map(|h| h.footer.clone()).unwrap_or_default(),
         "used": {
             "max_row": sheet.max_row(),
             "max_col": sheet.max_col(),
@@ -185,7 +194,8 @@ fn model_json(ctx: &AppCtx) -> Value {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let mut v = sheet_structure(s, i, d.active_sheet);
+                let hf = ctx.hf.with_untracked(|m| m.get(&s.name).cloned());
+                let mut v = sheet_structure(s, i, d.active_sheet, hf.as_ref());
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("cells".into(), cells_json(d, i));
                 }
@@ -326,6 +336,20 @@ fn render_json(ctx: &AppCtx) -> Value {
         "sparks": sparks,
         "wrapped": wrapped,
         "func_panel": panel,
+        "hf_panel": ctx.hf_panel.get_untracked().map(|a| {
+            json!({ "kind": a.kind.name(), "text": a.text })
+        }),
+        "trace": ctx.trace.get_untracked().map(|t| {
+            json!({
+                "kind": t.kind.name(),
+                "sheet": t.sheet,
+                "anchor": crate::xlsx::rc_to_a1(t.anchor.0, t.anchor.1),
+                "arrows": t.arrows.iter().map(|a| json!({
+                    "from": crate::xlsx::rc_to_a1(a.from.0, a.from.1),
+                    "to": crate::xlsx::rc_to_a1(a.to.0, a.to.1),
+                })).collect::<Vec<_>>(),
+            })
+        }),
         "undo_depth": ctx.undo.lock().expect("undo lock").len(),
         "redo_depth": ctx.redo.lock().expect("redo lock").len(),
         "clipboard": clip,
@@ -466,13 +490,12 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
     match arm {
         "model" => serde_json::to_string(&model_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "sheet" => serde_json::to_string(&ctx.doc.with_untracked(|d| {
-            sheet_structure(
-                d.sheets
-                    .get(d.active_sheet)
-                    .expect("a workbook always keeps at least one sheet"),
-                d.active_sheet,
-                d.active_sheet,
-            )
+            let sheet = d
+                .sheets
+                .get(d.active_sheet)
+                .expect("a workbook always keeps at least one sheet");
+            let hf = ctx.hf.with_untracked(|m| m.get(&sheet.name).cloned());
+            sheet_structure(sheet, d.active_sheet, d.active_sheet, hf.as_ref())
         }))
         .unwrap_or_else(|e| err(&e.to_string())),
         "sheets" => serde_json::to_string(&ctx.doc.with_untracked(|d| {
@@ -535,6 +558,10 @@ fn err(message: &str) -> String {
 ///   sheet <n|name>   switch the active sheet (1-based number, or exact name)
 ///   chart-sel <A1s>  select the charts anchored at those cells (`A1+E1`,
 ///                    `A1,A5`, or `none` to clear) — the arrange selection
+///   reload           re-open the CURRENT document through the app's own save bytes
+///                    (serialize → parse → install) — the static gate's stand-in for
+///                    a docserver reload; the effect under test stays the control
+///                    click, this is only how the saved state is read back
 pub fn setup(request: &str, ctx: &AppCtx) -> String {
     let mut parts = request.split_whitespace();
     let verb = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -555,6 +582,7 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                         ctx.chart_sel.set(vec![]);
                         ctx.chart_groups.set(vec![]);
                         ctx.wrapped.set(Default::default());
+                        ctx.trace.set(None);
                         *ctx.clipboard.lock().expect("clipboard lock") = None;
                         // The view state is app-local (the workbook carries none of it):
                         // restore the boot defaults so every probe starts identical.
@@ -566,6 +594,21 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 },
             }
         }
+        // RELOAD through the app's own save bytes: serialize the CURRENT document
+        // (the exact bytes a save PUTs — `<headerFooter>` print text included) and
+        // re-open them through the REAL open path. The save/reload probes' read
+        // mechanism on a static gate (no docserver to boot a saved ?doc_id= from):
+        // the effect under test is always the CONTROL CLICK before it, this is only
+        // how the probe reads the saved state back.
+        "reload" => match ctx.serialize() {
+            Err(e) => format!("setup — serialize: {e}"),
+            Ok(bytes) => match ctx.open_bytes(&bytes) {
+                Err(e) => format!("setup — reopen failed: {e}"),
+                Ok(detail) => {
+                    format!("setup ok — the document re-opened from its own save bytes ({detail})")
+                }
+            },
+        },
         "set" => {
             if rest.is_empty() {
                 return "setup — set needs a cell ref and a value (set A1 5)".into();

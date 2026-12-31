@@ -21,12 +21,14 @@
 
 use wo_formula::ast::CellValue;
 use wo_ooxml::model::{
-    CellType as XlsxType, XlsxBook, XlsxCell, XlsxCellXf, XlsxCol, XlsxFont, XlsxMergeCell,
-    XlsxNumFmt, XlsxPageMargins, XlsxPageSetup, XlsxRow, XlsxSheet, XlsxSheetProperties,
-    XlsxStyles, XlsxWorkbook, XlsxWorkbookProperties,
+    CellType as XlsxType, XlsxBook, XlsxCell, XlsxCellXf, XlsxCol, XlsxFont, XlsxHeaderFooter,
+    XlsxMergeCell, XlsxNumFmt, XlsxPageMargins, XlsxPageSetup, XlsxRow, XlsxSheet,
+    XlsxSheetProperties, XlsxStyles, XlsxWorkbook, XlsxWorkbookProperties,
 };
 use wo_ooxml::{OoxmlParser, OoxmlSerializer};
 use wo_sheet::model::{Cell, CellStyle, MergeRange, Sheet, Workbook};
+
+use crate::ops::PageHeaderFooter;
 
 /// Parse an A1-style reference ("B3") → 0-based `(row, col)`. `Err` on garbage.
 pub fn a1_to_rc(r: &str) -> Result<(u32, u32), String> {
@@ -85,8 +87,19 @@ fn value_text(v: &CellValue) -> String {
     }
 }
 
-/// xlsx bytes → the engine workbook. `Err` carries a human sentence.
-pub fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
+/// xlsx bytes → the engine workbook PLUS the sheets' print text: the workbook and one
+/// `PageHeaderFooter` per sheet that carries `<headerFooter>` text (keyed by sheet
+/// name, non-empty entries only). The open path uses this so a save/reload keeps the
+/// page header/footer.
+pub fn parse_workbook_hf(
+    bytes: &[u8],
+) -> Result<
+    (
+        Workbook,
+        std::collections::BTreeMap<String, PageHeaderFooter>,
+    ),
+    String,
+> {
     let mut book: XlsxBook = OoxmlParser::new()
         .parse_xlsx_book(bytes)
         .map_err(|e| format!("not a readable XLSX ({e})"))?;
@@ -95,7 +108,12 @@ pub fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
     // headers, fills, number formats and alignment must survive an open, or the first
     // save would silently strip every style in the book.
     book.workbook.styles = parse_styles_xml(bytes).unwrap_or_default();
-    book_to_workbook(book)
+    book_to_workbook_hf(book)
+}
+
+/// xlsx bytes → the engine workbook. `Err` carries a human sentence.
+pub fn parse_workbook(bytes: &[u8]) -> Result<Workbook, String> {
+    parse_workbook_hf(bytes).map(|(wb, _)| wb)
 }
 
 /// `xl/styles.xml` → the OOXML style table: fonts (b/i/u/sz/name/color), solid fills,
@@ -212,8 +230,23 @@ fn color_of(
 
 /// The parsed OOXML book → the engine workbook (cells, merges, widths, heights, names).
 pub fn book_to_workbook(book: XlsxBook) -> Result<Workbook, String> {
+    book_to_workbook_hf(book).map(|(wb, _)| wb)
+}
+
+/// The workbook builder plus the sheets' print text: one `PageHeaderFooter` per sheet
+/// whose xlsx part carries `<headerFooter>` (keyed by sheet NAME, non-empty only).
+pub fn book_to_workbook_hf(
+    book: XlsxBook,
+) -> Result<
+    (
+        Workbook,
+        std::collections::BTreeMap<String, PageHeaderFooter>,
+    ),
+    String,
+> {
     let xw = book.workbook;
     let mut wb = Workbook::default();
+    let mut hf: std::collections::BTreeMap<String, PageHeaderFooter> = Default::default();
     for (i, xs) in xw.sheets.iter().enumerate() {
         let mut sheet = Sheet::new(xs.name.clone());
         sheet.id = xs.sheet_id.to_string();
@@ -243,6 +276,9 @@ pub fn book_to_workbook(book: XlsxBook) -> Result<Workbook, String> {
             }
         }
         sheet.print = sheet_print(&xs.properties);
+        if let Some(text) = sheet_header_footer(&xs.properties) {
+            hf.insert(xs.name.clone(), text);
+        }
         wb.add_sheet(sheet);
     }
     if wb.sheets.is_empty() {
@@ -258,7 +294,7 @@ pub fn book_to_workbook(book: XlsxBook) -> Result<Workbook, String> {
         .iter()
         .map(|d| wo_sheet::model::DefinedName::new(d.name.clone(), d.ref_range.clone()))
         .collect();
-    Ok(wb)
+    Ok((wb, hf))
 }
 
 /// Split an xlsx merge ref "A1:B2" → ("A1", "B2"); a single ref maps to itself twice.
@@ -354,8 +390,15 @@ fn engine_style(s: &Option<u32>, styles: &XlsxStyles) -> CellStyle {
     st
 }
 
-/// The engine workbook → xlsx bytes (save / export / the undo snapshots' format).
-pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
+/// The engine workbook → xlsx bytes (save / export / the undo snapshots' format),
+/// WITH the app-side print text: each sheet whose name maps to a `PageHeaderFooter`
+/// gets its `<headerFooter>` element in the sheet part. A sheet with no text (or an
+/// empty record) serializes exactly as before — byte-identical output for
+/// header/footer-less books.
+pub fn serialize_workbook_hf(
+    wb: &Workbook,
+    hf: &std::collections::BTreeMap<String, PageHeaderFooter>,
+) -> Result<Vec<u8>, String> {
     let mut shared: Vec<String> = vec![];
     let mut styles = BuiltStyles::default();
     let mut sheets: Vec<XlsxSheet> = vec![];
@@ -428,7 +471,7 @@ pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
                     ),
                 })
                 .collect(),
-            properties: sheet_properties(sheet),
+            properties: sheet_properties_hf(sheet, hf.get(&sheet.name)),
         });
     }
     let xw = XlsxWorkbook {
@@ -451,10 +494,18 @@ pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("xlsx serialize: {e}"))
 }
 
+/// The engine workbook → xlsx bytes with NO print text (the plain form the engine-only
+/// tests and the blank-workbook reset use).
+pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<u8>, String> {
+    serialize_workbook_hf(wb, &Default::default())
+}
+
 /// The engine sheet's print/page-setup → the xlsx sheet properties' print model.
 /// `None` print serializes to NO page-setup elements at all (a sheet never touched
-/// by a page-setup command keeps the byte-exact output it always had).
-fn sheet_properties(sheet: &Sheet) -> XlsxSheetProperties {
+/// by a page-setup command keeps the byte-exact output it always had). `hf` — the
+/// app-side print TEXT — rides as the `<headerFooter>` element of the same print
+/// model, exactly where the xlsx format keeps it.
+fn sheet_properties_hf(sheet: &Sheet, hf: Option<&PageHeaderFooter>) -> XlsxSheetProperties {
     let mut props = XlsxSheetProperties::default();
     if let Some(p) = &sheet.print {
         props.print.page_setup = Some(XlsxPageSetup {
@@ -471,7 +522,25 @@ fn sheet_properties(sheet: &Sheet) -> XlsxSheetProperties {
             footer: p.margins.footer,
         });
     }
+    if let Some(text) = hf.filter(|t| !t.is_empty()) {
+        props.print.header_footer = Some(XlsxHeaderFooter {
+            odd_header: (!text.header.is_empty()).then(|| text.header.clone()),
+            odd_footer: (!text.footer.is_empty()).then(|| text.footer.clone()),
+            ..Default::default()
+        });
+    }
     props
+}
+
+/// The xlsx sheet properties' `<headerFooter>` text → the app-side print record.
+/// `None` when the part carries no header/footer text at all (the common sheet).
+fn sheet_header_footer(props: &XlsxSheetProperties) -> Option<PageHeaderFooter> {
+    let hf = props.print.header_footer.as_ref()?;
+    let text = PageHeaderFooter {
+        header: hf.odd_header.clone().unwrap_or_default(),
+        footer: hf.odd_footer.clone().unwrap_or_default(),
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 /// The xlsx sheet properties' print model → the engine sheet's print/page-setup.
