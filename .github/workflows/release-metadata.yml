@@ -22,14 +22,25 @@ jobs:
         run: |
           VERSION=${{ github.ref_name }}
           VERSION="${VERSION#v}"
+          # Honest download URL: advertise the .deb ONLY if the release actually
+          # ships one — desktop packaging does not exist yet, so until then the
+          # URL must 200 (the release page), not 404 (a phantom asset).
+          DEB="world-office_${VERSION}_amd64.deb"
+          if gh api "repos/World-Office/server/releases/tags/v${VERSION}" --jq '.assets[].name' | grep -qx "$DEB"; then
+            DL="https://github.com/World-Office/server/releases/download/v${VERSION}/${DEB}"
+          else
+            DL="https://github.com/World-Office/server/releases/tag/v${VERSION}"
+          fi
           cat > releases.json <<EOF
           {
             "latest_version": "${VERSION}",
-            "download_url": "https://github.com/World-Office/server/releases/download/v${VERSION}/world-office_${VERSION}_amd64.deb",
+            "download_url": "${DL}",
             "release_notes_url": "https://github.com/World-Office/server/releases/tag/v${VERSION}",
             "checksum": ""
           }
           EOF
+        env:
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
 
       - name: Commit and push
         run: |
