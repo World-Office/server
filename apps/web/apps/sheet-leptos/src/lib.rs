@@ -646,6 +646,8 @@ fn HfPanel(ctx: Arc<AppCtx>) -> impl IntoView {
         let kind = kind.get()?;
         let args = ctx.hf_panel.get_untracked()?;
         let on_confirm = on_confirm.clone();
+        let on_cancel = on_cancel.clone();
+        let on_input = on_input.clone();
         let (title, label, hint) = match kind {
             ops::HfKind::Header => (
                 "Page header",

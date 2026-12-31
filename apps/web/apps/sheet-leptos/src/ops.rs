@@ -11,7 +11,7 @@
 //! Everything here runs on the host (`cargo test`) — signals are leptos's, the bus is the
 //! shell's, the DOM never shows up below `lib.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use leptos::prelude::*;
