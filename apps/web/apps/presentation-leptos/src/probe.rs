@@ -279,17 +279,25 @@ fn background_json(bg: &Option<SlideBackground>) -> Value {
 }
 
 /// A slide's transition as JSON (`null` when the slide has none) — the engine's own
-/// serialized enum (effect names are the model's variant names).
-fn transition_json(t: &Option<SlideTransition>) -> Value {
+/// serialized enum (effect names are the model's variant names), plus the app's
+/// transition-sound field (the flat engine struct carries none — the app's own
+/// per-slide map does; see [`crate::ops::AppCtx::transition_sound`]).
+fn transition_json(t: &Option<SlideTransition>, sound: Option<&str>) -> Value {
     match t {
         None => Value::Null,
-        Some(tr) => serde_json::to_value(tr).unwrap_or(Value::Null),
+        Some(tr) => {
+            let mut v = serde_json::to_value(tr).unwrap_or(Value::Null);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("sound".into(), sound.map(|s| json!(s)).unwrap_or(Value::Null));
+            }
+            v
+        }
     }
 }
 
-/// A slide WITHOUT the shape bodies: identity, background, transition, animation count,
-/// shape count — the `deck` arm's row per slide.
-fn slide_row(slide: &Slide, index: usize, current: usize) -> Value {
+/// A slide WITHOUT the shape bodies: identity, background, transition (+ sound),
+/// animation count, shape count — the `deck` arm's row per slide.
+fn slide_row(slide: &Slide, index: usize, current: usize, sound: Option<&str>) -> Value {
     json!({
         "index": index,
         "current": index == current,
@@ -298,7 +306,7 @@ fn slide_row(slide: &Slide, index: usize, current: usize) -> Value {
         "layout_id": slide.layout_id,
         "master_id": slide.master_id,
         "background": background_json(&slide.background),
-        "transition": transition_json(&slide.transition),
+        "transition": transition_json(&slide.transition, sound),
         "animations": slide.animations.len(),
         "shapes": slide.shapes.len(),
     })
@@ -321,6 +329,7 @@ fn theme_json(t: &Option<wo_ooxml::model::Theme>) -> Value {
 /// count, the theme. THE truth arm — everything else is a focused view over the same
 /// document.
 fn deck_json(ctx: &AppCtx) -> Value {
+    let sounds = ctx.transition_sound.lock().expect("transition-sound lock");
     ctx.doc.with_untracked(|d| {
         let current = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         json!({
@@ -335,7 +344,7 @@ fn deck_json(ctx: &AppCtx) -> Value {
             "masters": d.slide_masters.len(),
             "theme": theme_json(&d.theme),
             "slides": d.slides.iter().enumerate()
-                .map(|(i, s)| slide_row(s, i, current))
+                .map(|(i, s)| slide_row(s, i, current, sounds.get(&s.id).map(String::as_str)))
                 .collect::<Vec<_>>(),
         })
     })
@@ -344,12 +353,13 @@ fn deck_json(ctx: &AppCtx) -> Value {
 /// The CURRENT slide with its full shape bodies (position/size/text/fill/runs per shape)
 /// and its animation records (what the animation-tab clicks write).
 fn slide_json(ctx: &AppCtx) -> Value {
+    let sounds = ctx.transition_sound.lock().expect("transition-sound lock");
     ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         let Some(s) = d.slides.get(cur) else { return json!({"error": "no slide"}) };
         let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
         let bullets = ctx.body_bullets.lock().expect("body-bullets lock");
-        let mut v = slide_row(s, cur, cur);
+        let mut v = slide_row(s, cur, cur, sounds.get(&s.id).map(String::as_str));
         let obj = v.as_object_mut().expect("slide json is an object");
         obj.insert("shapes_detail".into(), json!(s.shapes.iter().map(|sh| {
             shape_json(
@@ -520,6 +530,7 @@ pub fn probe(what: &str, ctx: &AppCtx) -> String {
             serde_json::to_string(&painter_json(ctx)).unwrap_or_else(|e| err(&e.to_string()))
         }
         "find" => serde_json::to_string(&find_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
+        "player" => serde_json::to_string(&player_json(ctx)).unwrap_or_else(|e| err(&e.to_string())),
         "icons" => serde_json::to_string(&icons_json()).unwrap_or_else(|e| err(&e.to_string())),
         other => err(&format!("unknown probe {other}")),
     }
@@ -570,6 +581,18 @@ fn painter_json(ctx: &AppCtx) -> Value {
             })),
         }),
     }
+}
+
+/// `woProbe("player")` — the slideshow player's truth: whether the full-screen show is
+/// live, the slide it is staged on (1-based; 0 when down), and the deck's slide count.
+/// A read, never a mutation.
+fn player_json(ctx: &AppCtx) -> Value {
+    let p = ctx.player.get_untracked();
+    json!({
+        "active": p.active,
+        "slide": if p.active { p.slide + 1 } else { 0 },
+        "count": ctx.slide_count(),
+    })
 }
 
 /// `woProbe("icons")` — the built-in icon catalog: its size (the `>= 12` floor), the
@@ -649,6 +672,9 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 ctx.zoom.set(100);
                 ctx.slide_list.set(true);
                 ctx.session.clear();
+                ctx.sound_chooser.set(false);
+                ctx.anim_pane.set(false);
+                ctx.player.set(crate::ops::PlayerState::default());
                 format!("setup ok — blank presentation reopened ({detail})")
             }
         },
@@ -759,7 +785,18 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
             run_setup_command(cmd, ctx)
         }
         "add-slide" => run_setup_command("addSlide", ctx),
-        other => format!("setup — unknown verb {other:?} (reset/fixture/slide/select/insert/add-slide)"),
+        // `sound <name|none>` — the transition sound, through the REAL bus ops (the
+        // chooser's Apply path): a name lands it on the current slide's transition,
+        // `none` clears it. Needs an armed transition, exactly like the bar's flow.
+        "sound" => {
+            let want = rest.trim();
+            if want.is_empty() || want == "none" {
+                run_setup_command("setTransitionSoundNone", ctx)
+            } else {
+                run_setup_command_args("setTransitionSound", &[("value", want.to_string())], ctx)
+            }
+        }
+        other => format!("setup — unknown verb {other:?} (reset/fixture/slide/select/insert/add-slide/sound)"),
     }
 }
 
@@ -1268,6 +1305,159 @@ mod tests {
         match crate::ops::build_bus()
             .expect("bus builds")
             .exec(&Command::new(cmd), ctx)
+        {
+            Some(Err(reason)) => reason,
+            Some(Ok(detail)) => panic!("{cmd} must refuse, not fake success: {detail}"),
+            None => panic!("{cmd} not owned by any module"),
+        }
+    }
+
+    // ── the player plane (CZ-4): sound, anim pane, slideshow ──
+
+    /// The transition sound: armed on a live transition, reported by the slide probe,
+    /// cleared by sound-none — and the choice survives save/reload through the app's
+    /// own bytes (the `<p:sndAc>` splice + the parse re-attach).
+    #[test]
+    fn transition_sound_sets_clears_and_survives_save_reload() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        exec_ok("setTransitionFade", &ctx); // the sound rides the transition
+        assert!(
+            read("slide", &ctx)["transition"]["sound"].is_null(),
+            "a fresh transition starts silent"
+        );
+        exec_ok_arg("setTransitionSound", "value", "applause.wav", &ctx);
+        assert_eq!(
+            read("slide", &ctx)["transition"]["sound"], "applause.wav",
+            "the stocked sound landed on the transition"
+        );
+        // A typed path replaces the stocked pick (the chooser's file-path leg).
+        exec_ok_arg("setTransitionSound", "value", "media/whoosh.wav", &ctx);
+        assert_eq!(read("slide", &ctx)["transition"]["sound"], "media/whoosh.wav");
+        // The bytes carry the sound into the slide part (the splice).
+        let bytes = ctx.serialize().expect("serializes");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).expect("zip");
+        let slide_xml = {
+            let mut f = zip.by_name("ppt/slides/slide1.xml").expect("slide1");
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut f, &mut s).expect("utf8");
+            s
+        };
+        assert!(
+            slide_xml.contains("<p:sndAc><p:snd name=\"media/whoosh.wav\"/></p:sndAc>"),
+            "the transition part carries the sound block"
+        );
+        drop(zip);
+        // Reload through the app's own open path: the sound re-attaches.
+        ok_setup("reload", &ctx);
+        assert_eq!(
+            read("slide", &ctx)["transition"]["sound"], "media/whoosh.wav",
+            "the sound survives save/reload"
+        );
+        // sound-none clears it, and the clear persists too.
+        exec_ok("setTransitionSoundNone", &ctx);
+        assert!(
+            read("slide", &ctx)["transition"]["sound"].is_null(),
+            "sound-none cleared the field"
+        );
+        ok_setup("reload", &ctx);
+        assert!(
+            read("slide", &ctx)["transition"]["sound"].is_null(),
+            "the clear survives save/reload (the bytes carry no sndAc)"
+        );
+    }
+
+    /// The sound refuses without a transition to ride (the honest precondition), and
+    /// removing the transition drops the sound with it.
+    #[test]
+    fn transition_sound_needs_a_transition_and_drops_with_it() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        let reason = exec_refused_arg("setTransitionSound", "value", "applause.wav", &ctx);
+        assert!(reason.contains("rides the slide's transition"), "{reason}");
+        exec_ok("setTransitionFade", &ctx);
+        exec_ok_arg("setTransitionSound", "value", "bell.wav", &ctx);
+        assert_eq!(read("slide", &ctx)["transition"]["sound"], "bell.wav");
+        exec_ok("setTransitionNone", &ctx); // the transition goes, the sound with it
+        assert!(
+            read("slide", &ctx)["transition"].is_null(),
+            "the transition record is gone"
+        );
+        assert!(
+            read("slide", &ctx)["transition"].is_null()
+                && !serde_json::to_string(&read("slide", &ctx))
+                    .unwrap_or_default()
+                    .contains("bell.wav"),
+            "the sound dropped with its transition"
+        );
+        // sound-none on a silent slide is an honest no-op success, never a fake.
+        let detail = exec_ok("setTransitionSoundNone", &ctx);
+        assert!(detail.contains("nothing to clear") || detail.contains("no sound"), "{detail}");
+    }
+
+    /// The animation pane toggles as a view (the deck is untouched), and the setup
+    /// sound verb rides the bus.
+    #[test]
+    fn open_animation_pane_toggles_and_the_setup_sound_verb_lands() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        assert!(!ctx.anim_pane.get_untracked(), "the pane starts closed");
+        let detail = exec_ok("openAnimationPane", &ctx);
+        assert!(ctx.anim_pane.get_untracked(), "the click opened the pane");
+        assert!(detail.contains("0 animation record"), "{detail}");
+        exec_ok("openAnimationPane", &ctx);
+        assert!(!ctx.anim_pane.get_untracked(), "the second click closed it");
+        // The deck never moved (the pane is a view).
+        assert_eq!(read("deck", &ctx)["slide_count"], 1);
+        // The setup verb: arm a transition + a sound through the REAL bus ops.
+        exec_ok("setTransitionFade", &ctx);
+        ok_setup("sound chime.wav", &ctx);
+        assert_eq!(read("slide", &ctx)["transition"]["sound"], "chime.wav");
+        ok_setup("sound none", &ctx);
+        assert!(read("slide", &ctx)["transition"]["sound"].is_null());
+    }
+
+    /// The slideshow player: start stages the current slide, advance/back walk the
+    /// deck, the last advance ends the show, Esc lands the editor on the staged slide.
+    #[test]
+    fn start_presentation_stages_advances_and_ends() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("add-slide", &ctx);
+        ok_setup("add-slide", &ctx); // three slides (each add navigates to the new slide)
+        ok_setup("slide 1", &ctx); // stage the show from the deck's first slide
+        assert!(!read("player", &ctx)["active"].as_bool().unwrap(), "starts down");
+        let detail = exec_ok("startPresentation", &ctx);
+        let p = read("player", &ctx);
+        assert_eq!(p["slide"], 1, "the show stages on the editor's slide");
+        assert_eq!(p["count"], 3);
+        assert!(p["active"].as_bool().unwrap());
+        assert!(detail.contains("the show is live"), "{detail}");
+        crate::ops::player_advance(&ctx); // → slide 2
+        assert_eq!(read("player", &ctx)["slide"], 2);
+        crate::ops::player_back(&ctx); // ← slide 1
+        assert_eq!(read("player", &ctx)["slide"], 1);
+        crate::ops::player_advance(&ctx);
+        crate::ops::player_advance(&ctx); // slide 3, the last
+        assert_eq!(read("player", &ctx)["slide"], 3);
+        crate::ops::player_advance(&ctx); // past the end → the show ends
+        assert!(!read("player", &ctx)["active"].as_bool().unwrap());
+        assert_eq!(read("deck", &ctx)["current"], 2, "the editor lands where the show stopped");
+        assert_eq!(read("deck", &ctx)["slide_count"], 3, "the deck is untouched by the show");
+        // Esc mid-show: the exit lands on the staged slide.
+        ok_setup("slide 1", &ctx);
+        exec_ok("startPresentation", &ctx);
+        crate::ops::player_advance(&ctx); // slide 2
+        crate::ops::player_exit(&ctx);
+        assert!(!read("player", &ctx)["active"].as_bool().unwrap());
+        assert_eq!(read("deck", &ctx)["current"], 1, "the exit lands on slide 2");
+    }
+
+    /// An arg'd dispatch that must refuse (the sound precondition's shape).
+    fn exec_refused_arg(cmd: &str, k: &str, v: &str, ctx: &AppCtx) -> String {
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new(cmd).arg(k, v), ctx)
         {
             Some(Err(reason)) => reason,
             Some(Ok(detail)) => panic!("{cmd} must refuse, not fake success: {detail}"),

@@ -253,6 +253,29 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
     }
     esc.forget();
 
+    // The slideshow player's key lane (registered ONCE, same shape as the painter's Esc
+    // lane): while the show is live, →/Space/PageDown/Enter stage forward, ←/PageUp/
+    // Backspace step back, Esc exits. Every path lands its sentence on the status line.
+    let ctx_player_keys = ctx.clone();
+    let player_keys = Closure::wrap(Box::new(move |e: web_sys::KeyboardEvent| {
+        if !ops::player_active(&ctx_player_keys) {
+            return;
+        }
+        match e.key().as_str() {
+            "ArrowRight" | " " | "PageDown" | "Enter" => ops::player_advance(&ctx_player_keys),
+            "ArrowLeft" | "PageUp" | "Backspace" => ops::player_back(&ctx_player_keys),
+            "Escape" => ops::player_exit(&ctx_player_keys),
+            _ => return,
+        }
+        e.prevent_default();
+    }) as Box<dyn FnMut(_)>);
+    if let Some(window) = web_sys::window() {
+        window
+            .add_event_listener_with_callback("keydown", player_keys.as_ref().unchecked_ref())
+            .expect("player keydown listener registers");
+    }
+    player_keys.forget();
+
     let bus_file = bus;
     let ctx_file = ctx.clone();
     let on_command = Callback::new(move |raw: String| {
@@ -431,6 +454,13 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
         ctx_panel_show.selection.track();
         ctx_panel_show.panel_text().is_some()
     };
+    let ctx_sound = ctx.clone();
+    let ctx_pane = ctx.clone();
+    let anim_pane_sig = ctx.anim_pane;
+    let sound_chooser_sig = ctx.sound_chooser;
+    let player_sig = ctx.player;
+    let ctx_player_show = ctx.clone();
+    let player_pixels = pixels.clone();
     view! {
         <div class="app">
             <CommandBar tabs=tabs on_command=on_command />
@@ -470,7 +500,16 @@ fn app_view(ctx: Arc<AppCtx>) -> impl IntoView {
                 <Show when=show_panel fallback=|| ()>
                     <TextPanel ctx=ctx_panel_arg.clone() />
                 </Show>
+                <Show when=move || anim_pane_sig.get() fallback=|| ()>
+                    <AnimPane ctx=ctx_pane.clone() />
+                </Show>
             </div>
+            <Show when=move || sound_chooser_sig.get() fallback=|| ()>
+                <SoundChooser ctx=ctx_sound.clone() />
+            </Show>
+            <Show when=move || player_sig.get().active fallback=|| ()>
+                <Player ctx=ctx_player_show.clone() pixels=player_pixels.clone() />
+            </Show>
             <wo_editor_shell::app_frame::StatusBar status=status />
         </div>
     }
@@ -663,6 +702,218 @@ fn TextPanel(ctx: Arc<AppCtx>) -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// The transition sound chooser — the app DOM panel the bar's Sound button opens: the
+/// stocked sounds (PowerPoint's own stock `.wav` names) in a real select, a file-path
+/// box beside them, Apply landing the choice on the slide's transition (the bus's
+/// `setTransitionSound value=…` op), Cancel closing without touching anything. The
+/// TextPanel precedent: richer surfaces are app DOM; the op stays owned by the bus.
+#[component]
+fn SoundChooser(ctx: Arc<AppCtx>) -> impl IntoView {
+    let stock = RwSignal::new(String::new());
+    let path = RwSignal::new(String::new());
+    let apply_ctx = ctx.clone();
+    let apply = move |_| {
+        // A typed path wins over the stocked pick (the box is the deliberate override);
+        // with neither there is nothing to land and the chooser stays open, honest.
+        let typed = path.get_untracked();
+        let picked = stock.get_untracked();
+        let want = if typed.trim().is_empty() { picked } else { typed };
+        match ops::transition_sound_apply(&apply_ctx, &want) {
+            Ok(detail) => {
+                apply_ctx.status.set(format!("setTransitionSound ok — {detail}"));
+                apply_ctx.sound_chooser.set(false);
+            }
+            Err(reason) => {
+                apply_ctx.status.set(format!("setTransitionSound — {reason}"));
+            }
+        }
+    };
+    let cancel_ctx = ctx.clone();
+    let cancel = move |_| {
+        cancel_ctx.sound_chooser.set(false);
+        cancel_ctx
+            .status
+            .set("the sound chooser closed — the transition sound is untouched".to_string());
+    };
+    view! {
+        <div
+            class="sound-chooser"
+            aria-label="Transition sound chooser"
+            style="display:flex;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid #ddd;background:#fffbe8;font-size:12px"
+        >
+            <strong>Transition sound</strong>
+            <label for="cmd-sound-stock">Stocked</label>
+            <select
+                id="cmd-sound-stock"
+                style="padding:2px 4px"
+                prop:value=move || stock.get()
+                on:change=move |e| {
+                    stock.set(event_target_value(&e));
+                    path.set(String::new());
+                }
+            >
+                <option value="">(pick a stocked sound)</option>
+                {ops::TRANSITION_SOUNDS
+                    .iter()
+                    .map(|s| view! { <option value=*s>{*s}</option> })
+                    .collect_view()}
+            </select>
+            <label for="sound-path">or a file path</label>
+            <input
+                id="sound-path"
+                placeholder="media/my-whoosh.wav"
+                style="width:200px;padding:2px 6px"
+                prop:value=move || path.get()
+                on:input=move |e| path.set(event_target_value(&e))
+            />
+            <button id="cmd-sound-apply" on:click=apply>Apply</button>
+            <button id="cmd-sound-cancel" on:click=cancel>Cancel</button>
+        </div>
+    }
+}
+
+/// The animation pane — the side panel listing the CURRENT slide's animation records
+/// (the engine's `Slide.animations` stays the store; the pane is a view of it, the
+/// slide probe's `animations_detail` in panel form). Opened/closed by
+/// `openAnimationPane` (the bar's Pane button).
+#[component]
+fn AnimPane(ctx: Arc<AppCtx>) -> impl IntoView {
+    // Rows track the deck revision + the current slide, exactly like the slide list's
+    // labels — an edit re-renders the list, a navigation re-aims it.
+    let rows_ctx = ctx.clone();
+    let rows = move || {
+        let _rev = rows_ctx.pages.rev.get();
+        let cur = rows_ctx.current.get();
+        let _ = rows_ctx.slide_count();
+        rows_ctx.doc.with_untracked(|d| {
+            let lines: Vec<String> = match d.slides.get(cur) {
+                None => vec!["no slide under the pane".to_string()],
+                Some(s) if s.animations.is_empty() => vec![format!(
+                    "no animation records on slide {} — select a shape and pick an effect",
+                    cur + 1
+                )],
+                Some(s) => s
+                    .animations
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        format!(
+                            "{}. {} / {} — shape {} — start {}, {:.1} s, delay {:.1} s",
+                            i + 1,
+                            a.category,
+                            a.effect,
+                            a.target,
+                            a.start,
+                            a.duration,
+                            a.delay
+                        )
+                    })
+                    .collect(),
+            };
+            lines
+                .into_iter()
+                .map(|t| view! { <div class="anim-row">{t}</div> }.into_view())
+                .collect_view()
+        })
+    };
+    let title_ctx = ctx.clone();
+    let title = move || {
+        format!(
+            "Animation Pane — slide {} of {}",
+            title_ctx.current.get() + 1,
+            title_ctx.slide_count()
+        )
+    };
+    view! {
+        <div
+            class="anim-pane"
+            aria-label="Animation pane"
+            style="width:260px;border-left:1px solid #ddd;padding:8px;font-size:12px;overflow:auto"
+        >
+            <span class="anim-pane-title" style="font-weight:600">{title}</span>
+            <div class="anim-rows">{rows}</div>
+        </div>
+    }
+}
+
+/// The slideshow player — the full-screen staged surface `startPresentation` raises:
+/// one canvas painted through the SAME raster seam as the editor (the shared
+/// `PagePixels` closure, target size decides the scale), fit to the viewport on black,
+/// a HUD naming the stage. Click stages forward; the key lane (→ ← Esc, registered at
+/// view build) does the rest; the show ends on the last slide's advance or Esc.
+#[component]
+fn Player(ctx: Arc<AppCtx>, pixels: PagePixels) -> impl IntoView {
+    let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    // The staged advance (the surface's click; the key lane calls the same op).
+    let advance_ctx = ctx.clone();
+    let onclick = move |_e: leptos::ev::MouseEvent| {
+        ops::player_advance(&advance_ctx);
+    };
+    // Paint the staged slide whenever the stage moves (or the deck changes mid-show):
+    // fit the slide aspect inside the viewport, black letterbox around it.
+    let paint_ctx = ctx.clone();
+    let paint_pixels = pixels.clone();
+    Effect::new(move |_| {
+        let st = paint_ctx.player.get();
+        let _rev = paint_ctx.pages.rev.get();
+        if !st.active {
+            return;
+        }
+        if let Some(c) = canvas_ref.get() {
+            let (vw, vh) = viewport_px();
+            let (sw, sh) = paint_ctx.doc.with_untracked(|d| {
+                (d.slide_size.cx.max(1) as f64, d.slide_size.cy.max(1) as f64)
+            });
+            let scale = (f64::from(vw) / sw).min(f64::from(vh) / sh);
+            let w = ((sw * scale).round() as u32).max(1);
+            let h = ((sh * scale).round() as u32).max(1);
+            c.set_width(w);
+            c.set_height(h);
+            if let Err(e) = paint(&c, &paint_pixels, st.slide as u32, w, h) {
+                paint_ctx.status.set(format!("slideshow paint failed — {e}"));
+            }
+        }
+    });
+    let hud_ctx = ctx.clone();
+    view! {
+        <div
+            class="player"
+            aria-label="Slideshow player"
+            on:click=onclick
+            style="position:fixed;inset:0;background:#000;z-index:9999;display:flex;align-items:center;justify-content:center"
+        >
+            <canvas node_ref=canvas_ref class="player-canvas"></canvas>
+            <span
+                class="player-hud"
+                style="position:absolute;bottom:12px;left:0;right:0;text-align:center;color:#ddd;font-size:13px"
+            >
+                {move || {
+                    let p = hud_ctx.player.get();
+                    format!(
+                        "slide {} of {} — click or → advances, ← steps back, Esc exits",
+                        p.slide + 1,
+                        hud_ctx.slide_count()
+                    )
+                }}
+            </span>
+        </div>
+    }
+}
+
+/// The viewport in CSS px (the player's fit math). A headless/default fallback keeps
+/// the math total when the window refuses to answer.
+fn viewport_px() -> (u32, u32) {
+    let w = web_sys::window()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0);
+    let h = web_sys::window()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(720.0);
+    ((w.round() as u32).max(1), (h.round() as u32).max(1))
 }
 
 /// Boot: `?doc=<url>` pptx bytes, else `?doc_id=<id>` through the docclient, else the blank

@@ -96,6 +96,32 @@ pub struct AppCtx {
     /// `find` builds/advances it and SELECTS the stop's shape; `replace` drops it (the
     /// text under the cursor just changed).
     pub find_cursor: Mutex<Option<FindCursor>>,
+    /// The transition sound per slide id — the rich transition field the FLAT
+    /// `SlideTransition` model cannot carry (wo-ooxml's struct is
+    /// `{ effect, duration, advance_mode, advance_timing }` and the engine crate sits
+    /// outside this app's file scope). The same rich-body plane as
+    /// [`AppCtx::body_anchor`]: the sound commands write here, the serialize path
+    /// re-emits it into the slide part's `<p:transition>` (`p:sndAc`/`p:snd`), and
+    /// every open re-reads it — the sound survives save/reload for real.
+    pub transition_sound: Mutex<HashMap<u32, String>>,
+    /// The transition sound chooser's open state (the app DOM panel the bar's Sound
+    /// button opens — the stocked-sound select + the file-path box). App-local view
+    /// state, exactly like [`AppCtx::slide_list`].
+    pub sound_chooser: RwSignal<bool>,
+    /// The animation pane's open state (the side panel listing the current slide's
+    /// animation records). App-local view state, toggled by `openAnimationPane`.
+    pub anim_pane: RwSignal<bool>,
+    /// The slideshow player's state: whether the full-screen show is live and which
+    /// slide (0-based deck index) it is staged on. `startPresentation` activates it,
+    /// the player surface (lib.rs) advances/backs it, Esc or the last advance ends it.
+    pub player: RwSignal<PlayerState>,
+}
+
+/// The slideshow player's stage: active + the slide (0-based) it is showing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlayerState {
+    pub active: bool,
+    pub slide: usize,
 }
 
 /// One find cursor: the term it was built for, the deck-wide match stops (slide index,
@@ -126,6 +152,10 @@ impl AppCtx {
             body_anchor: Mutex::new(HashMap::new()),
             body_bullets: Mutex::new(HashMap::new()),
             find_cursor: Mutex::new(None),
+            transition_sound: Mutex::new(HashMap::new()),
+            sound_chooser: RwSignal::new(false),
+            anim_pane: RwSignal::new(false),
+            player: RwSignal::new(PlayerState::default()),
         };
         ctx.set_sizes();
         ctx
@@ -251,7 +281,8 @@ impl AppCtx {
     /// Serialize the current document (the save/export/undo byte format is PPTX, always).
     /// Shapes carrying a `bodyPr` anchor or paragraph bullets serialize through the
     /// engine's rich slide writer (the slide parts are rewritten inside the plain
-    /// package); neither plane touched → the plain bytes stand byte-for-byte.
+    /// package); transition sounds re-emit into the slide parts' `<p:transition>` the
+    /// same way. Neither plane touched → the plain bytes stand byte-for-byte.
     pub fn serialize(&self) -> Result<Vec<u8>, String> {
         self.doc.with_untracked(|d| {
             let flat = OoxmlSerializer::new()
@@ -259,10 +290,17 @@ impl AppCtx {
                 .map_err(|e| format!("pptx serialize: {e}"))?;
             let anchors = self.body_anchor.lock().expect("body-anchor lock");
             let bullets = self.body_bullets.lock().expect("body-bullets lock");
-            if anchors.is_empty() && bullets.is_empty() {
-                return Ok(flat);
+            let flat = if anchors.is_empty() && bullets.is_empty() {
+                flat
+            } else {
+                write_with_rich_bodies(&flat, d, &anchors, &bullets)?
+            };
+            let sounds = self.transition_sound.lock().expect("transition-sound lock");
+            if sounds.is_empty() {
+                Ok(flat)
+            } else {
+                write_with_transition_sounds(&flat, d, &sounds)
             }
-            write_with_rich_bodies(&flat, d, &anchors, &bullets)
         })
     }
 
@@ -293,6 +331,7 @@ impl AppCtx {
         // state they walk through.
         let slide_ids: Vec<u32> = doc.slides.iter().map(|s| s.id).collect();
         self.refresh_rich_bodies(bytes, &slide_ids);
+        self.refresh_transition_sounds(bytes, &slide_ids);
         self.doc.update_untracked(|cur| *cur = doc);
         self.current.set(0);
         self.selection.set(vec![]);
@@ -347,6 +386,21 @@ impl AppCtx {
     /// Number of slides (the count the status line reports).
     pub fn slide_count(&self) -> usize {
         self.doc.with_untracked(|d| d.slides.len())
+    }
+
+    /// Re-read the transition sounds (the `<p:snd>` names the slide parts carry) from
+    /// deck `bytes`, mapped to slide ids (slide ORDER matches the parser's: both walk
+    /// `ppt/slides/slideN.xml` sorted by N). Every deck the app opens — and every undo
+    /// snapshot, which is serialize() output — passes through [`AppCtx::install_bytes`],
+    /// so the sound map can never drift from the installed document.
+    fn refresh_transition_sounds(&self, bytes: &[u8], slide_ids: &[u32]) {
+        let mut map = self.transition_sound.lock().expect("transition-sound lock");
+        map.clear();
+        for (i, sound) in extract_transition_sounds(bytes) {
+            if let Some(slide_id) = slide_ids.get(i) {
+                map.insert(*slide_id, sound);
+            }
+        }
     }
 
     /// The selected shapes as `(slide index, shape index, id)`, document order.
@@ -539,9 +593,52 @@ fn write_with_rich_bodies(
     anchors: &HashMap<(u32, String), String>,
     bullets: &HashMap<(u32, String), Vec<Option<TextBullet>>>,
 ) -> Result<Vec<u8>, String> {
-    let ser = OoxmlSerializer::new();
+    repack_slide_parts(flat, d, &mut |name, data, slide| {
+        let _ = name;
+        let bodies = rich_bodies(slide, anchors, bullets);
+        if bodies.is_empty() {
+            return None;
+        }
+        Some(
+            OoxmlSerializer::new()
+                .build_slide_xml_with_text_bodies(slide, &bodies)
+                .into_bytes(),
+        )
+    })
+}
+
+/// Re-emit the slide parts whose transition carries a sound: the `<p:sndAc><p:snd …/>`
+/// block is spliced into the part's `<p:transition>` element (the OOXML spelling — the
+/// engine's flat writer cannot emit it, see [`AppCtx::transition_sound`]). Slides with
+/// no transition element in the part carry nothing — the sound rides the transition.
+fn write_with_transition_sounds(
+    flat: &[u8],
+    d: &PptxPresentation,
+    sounds: &HashMap<u32, String>,
+) -> Result<Vec<u8>, String> {
+    repack_slide_parts(flat, d, &mut |name, data, slide| {
+        let Some(sound) = sounds.get(&slide.id) else {
+            return None;
+        };
+        let sound_xml = format!(
+            "<p:sndAc><p:snd name=\"{}\"/></p:sndAc>",
+            escape_xml_attr(sound)
+        );
+        splice_transition_sound(&String::from_utf8_lossy(data), name, &sound_xml)
+            .map(String::into_bytes)
+    })
+}
+
+/// The one slide-part repack loop (the anchor writer's shape): walk the package, hand
+/// each `ppt/slides/slideN.xml` part's bytes + its `Slide` to `rewrite`, write back
+/// whatever `Some(bytes)` it returns, copy every other part untouched.
+fn repack_slide_parts(
+    flat: &[u8],
+    d: &PptxPresentation,
+    rewrite: &mut dyn FnMut(&str, &[u8], &Slide) -> Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(flat))
-        .map_err(|e| format!("pptx anchor repack: {e}"))?;
+        .map_err(|e| format!("pptx slide-part repack: {e}"))?;
     let buf = std::io::Cursor::new(Vec::new());
     let mut out = zip::ZipWriter::new(buf);
     let options = zip::write::SimpleFileOptions::default()
@@ -550,38 +647,112 @@ fn write_with_rich_bodies(
         let name = {
             let f = archive
                 .by_index(i)
-                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+                .map_err(|e| format!("pptx slide-part repack: {e}"))?;
             f.name().map(|n| n.to_string()).unwrap_or_default()
         };
         let mut data = Vec::new();
         {
             let mut f = archive
                 .by_index(i)
-                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+                .map_err(|e| format!("pptx slide-part repack: {e}"))?;
             std::io::Read::read_to_end(&mut f, &mut data)
-                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+                .map_err(|e| format!("pptx slide-part repack: {e}"))?;
         }
-        // A slide part this document still holds → rewrite it with the rich bodies.
+        // A slide part this document still holds → let the rewrite speak.
         if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
             if let Some(n) = rest.strip_suffix(".xml").and_then(|s| s.parse::<usize>().ok()) {
                 if let Some(slide) = d.slides.get(n.saturating_sub(1)) {
-                    let bodies = rich_bodies(slide, anchors, bullets);
-                    if !bodies.is_empty() {
-                        data = ser
-                            .build_slide_xml_with_text_bodies(slide, &bodies)
-                            .into_bytes();
+                    if let Some(new_data) = rewrite(&name, &data, slide) {
+                        data = new_data;
                     }
                 }
             }
         }
         out.start_file(&name, options)
-            .map_err(|e| format!("pptx anchor repack: {e}"))?;
+            .map_err(|e| format!("pptx slide-part repack: {e}"))?;
         use std::io::Write as _;
-        out.write_all(&data).map_err(|e| format!("pptx anchor repack: {e}"))?;
+        out.write_all(&data).map_err(|e| format!("pptx slide-part repack: {e}"))?;
     }
     out.finish()
         .map(|c| c.into_inner())
-        .map_err(|e| format!("pptx anchor repack: {e}"))
+        .map_err(|e| format!("pptx slide-part repack: {e}"))
+}
+
+/// Splice `sound_xml` into the slide part's `<p:transition> … </p:transition>` block —
+/// right before its closing tag, so the element order stays `<{effect}/> <p:sndAc/>`.
+/// `None` when the part carries no transition element (nothing to splice into).
+fn splice_transition_sound(xml: &str, _name: &str, sound_xml: &str) -> Option<String> {
+    let open = xml.find("<p:transition")?;
+    let close = xml[open..].find("</p:transition>")? + open;
+    let mut out = String::with_capacity(xml.len() + sound_xml.len());
+    out.push_str(&xml[..close]);
+    out.push_str(sound_xml);
+    out.push_str(&xml[close..]);
+    Some(out)
+}
+
+/// The five XML attribute escapes, the serializer's `escape_xml` spellings (the sound
+/// is a user-supplied name/path — never splice it raw into a part).
+fn escape_xml_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Read the transition sounds back out of deck `bytes`: per slide part, the `name`
+/// attribute of the `<p:snd>` inside the `<p:transition>` block — slide ORDER index →
+/// sound (the caller maps indices to slide ids). The parse-path twin of
+/// [`write_with_transition_sounds`].
+pub fn extract_transition_sounds(bytes: &[u8]) -> HashMap<usize, String> {
+    let mut out = HashMap::new();
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return out;
+    };
+    for i in 0..archive.len() {
+        let Ok(mut f) = archive.by_index(i) else { continue };
+        let name = f.name().map(|n| n.to_string()).unwrap_or_default();
+        let Some(rest) = name.strip_prefix("ppt/slides/slide") else {
+            continue;
+        };
+        let Some(n) = rest.strip_suffix(".xml").and_then(|s| s.parse::<usize>().ok()) else {
+            continue;
+        };
+        let mut xml_bytes = Vec::new();
+        if std::io::Read::read_to_end(&mut f, &mut xml_bytes).is_err() {
+            continue;
+        }
+        let xml = String::from_utf8_lossy(&xml_bytes);
+        if let Some(sound) = read_transition_sound(&xml) {
+            out.insert(n.saturating_sub(1), sound);
+        }
+    }
+    out
+}
+
+/// The `name` of the `<p:snd>` inside the part's `<p:transition>` block, unescaped.
+fn read_transition_sound(xml: &str) -> Option<String> {
+    let open = xml.find("<p:transition")?;
+    let close = xml[open..].find("</p:transition>")? + open;
+    let block = &xml[open..close];
+    let snd_at = block.find("<p:snd ")?;
+    let tail = &block[snd_at..];
+    let name_at = tail.find("name=\"")? + "name=\"".len();
+    let rest = &tail[name_at..];
+    let end = rest.find('"')?;
+    let raw = &rest[..end];
+    let unescaped = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    if unescaped.is_empty() {
+        None
+    } else {
+        Some(unescaped)
+    }
 }
 
 /// Slide canvas px at `zoom` percent (the sizes the shell's page canvases get).
@@ -1102,9 +1273,8 @@ pub const SLIDES_OWNED: &[&str] = &[
     "goToPrevSlide",
     "goToNextSlide",
     "goToLastSlide",
-    // the spec's slideshow row: owned so the bar's dispatch is covered — the player
-    // plane (full-screen staged advance driving each slide's transition) is not built,
-    // and the answer is the honest refusal, never a fake success.
+    // the spec's slideshow row: owned + wired — `startPresentation` raises the
+    // full-screen player (lib.rs renders the surface, these ops stage it).
     "startPresentation",
 ];
 
@@ -1118,9 +1288,99 @@ fn slides_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "goToPrevSlide" => Some(go_to(ctx, ctx.current.get_untracked().saturating_sub(1))),
         "goToNextSlide" => Some(go_to(ctx, ctx.current.get_untracked() + 1)),
         "goToLastSlide" => Some(go_to(ctx, ctx.slide_count().saturating_sub(1))),
-        "startPresentation" => Some(Err("startPresentation — the slideshow player (a full-screen staged advance that drives each slide's transition and animation) is not built in this editor; the plane is unwired".into())),
+        "startPresentation" => Some(start_presentation(ctx)),
         _ => None,
     }
+}
+
+// ── the slideshow player (the spec's slideshow row, for real) ─────────────────────────────
+// `startPresentation` stages the FULL-SCREEN player on the current slide; the surface
+// (lib.rs) drives the staged advance through the app's ONE raster seam (the same
+// `PagePixels` the editor canvas and the thumbnails paint through), click / → advances,
+// ← steps back, Esc or the last advance ends the show and lands the editor back on the
+// slide the show stopped on. These ops are the pure state machine the surface rides —
+// host-testable, no DOM below lib.rs.
+
+/// Raise the player on the current slide. A deck always has a slide to show (the boot
+/// guarantees one), so the only honest refusal is an empty document.
+pub fn start_presentation(ctx: &AppCtx) -> Result<String, String> {
+    let cur = ctx.current.get_untracked();
+    let count = ctx.slide_count();
+    if count == 0 {
+        return Err("there is no slide to present — the deck is empty".into());
+    }
+    ctx.player.set(PlayerState { active: true, slide: cur });
+    Ok(format!(
+        "the show is live — slide {} of {count} full-screen (click or → advances, ← steps back, Esc exits)",
+        cur + 1
+    ))
+}
+
+/// The player is up?
+pub fn player_active(ctx: &AppCtx) -> bool {
+    ctx.player.get_untracked().active
+}
+
+/// Stage forward: the next slide, or the end of the deck (the show ends and the editor
+/// lands on the slide the show stopped on).
+pub fn player_advance(ctx: &AppCtx) {
+    let p = ctx.player.get_untracked();
+    if !p.active {
+        return;
+    }
+    let count = ctx.slide_count();
+    let next = p.slide + 1;
+    if next >= count {
+        player_end(ctx, &format!("the show ended after {count} slide(s) — back in the editor"));
+    } else {
+        ctx.player.set(PlayerState { active: true, slide: next });
+        ctx.status.set(format!(
+            "slideshow — slide {} of {count} (click or → advances, Esc exits)",
+            next + 1
+        ));
+    }
+}
+
+/// Stage back (never past the first slide).
+pub fn player_back(ctx: &AppCtx) {
+    let p = ctx.player.get_untracked();
+    if !p.active {
+        return;
+    }
+    let prev = p.slide.saturating_sub(1);
+    let count = ctx.slide_count();
+    ctx.player.set(PlayerState { active: true, slide: prev });
+    ctx.status.set(format!(
+        "slideshow — back on slide {} of {count} (click or → advances, Esc exits)",
+        prev + 1
+    ));
+}
+
+/// Exit the show (Esc): the editor lands on the slide the show stopped on.
+pub fn player_exit(ctx: &AppCtx) {
+    let p = ctx.player.get_untracked();
+    if !p.active {
+        return;
+    }
+    player_end(
+        ctx,
+        &format!(
+            "the show exited on slide {} — back in the editor",
+            p.slide + 1
+        ),
+    );
+}
+
+/// The one end-the-show path: the player drops, the editor navigates to the slide the
+/// show stopped on (the real decks' behavior — the show leaves you where it stopped).
+fn player_end(ctx: &AppCtx, sentence: &str) {
+    let p = ctx.player.get();
+    ctx.player.set(PlayerState { active: false, slide: 0 });
+    let at = p.slide.min(ctx.slide_count().saturating_sub(1));
+    ctx.current.set(at);
+    ctx.selection.set(vec![]);
+    ctx.sync_selection_overlay();
+    ctx.status.set(sentence.to_string());
 }
 
 fn add_slide(cmd: &Command, ctx: &AppCtx) -> Result<String, String> {
@@ -2444,10 +2704,14 @@ fn transitions_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String
         "setDurationNormal" => Some(set_transition_duration(ctx, 1.0, "normal")),
         "setDurationSlow" => Some(set_transition_duration(ctx, 1.5, "slow")),
         "setDurationVerySlow" => Some(set_transition_duration(ctx, 3.0, "very slow")),
-        // Both sound controls answer the honest refusal: the engine's SlideTransition
-        // carries { effect, duration, advance_mode, advance_timing } — no sound field.
-        "setTransitionSoundNone" => Some(Err(TRANSITION_SOUND_REFUSAL.into())),
-        "setTransitionSound" => Some(Err(TRANSITION_SOUND_REFUSAL.into())),
+        // The sound controls: the select opens the app's chooser panel (the stocked
+        // sounds + a file path) when dispatched bare, and a `value=` dispatch (the
+        // chooser's Apply, a setup verb) lands the sound on the slide's transition.
+        "setTransitionSoundNone" => Some(transition_sound_none(ctx)),
+        "setTransitionSound" => match cmd.get("value") {
+            Some(v) => Some(transition_sound_apply(ctx, v)),
+            None => Some(open_sound_chooser(ctx)),
+        },
         "setAdvanceClick" => Some(set_advance_mode(ctx, AdvanceMode::Manual)),
         "setAdvanceTiming" => Some(set_advance_timing(ctx, cmd)),
         "applyTransitionToAll" => Some(apply_transition_to_all(ctx)),
@@ -2456,6 +2720,94 @@ fn transitions_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String
 }
 
 const TRANSITION_SOUND_REFUSAL: &str = "transition sounds have no model field to carry (the engine's SlideTransition is { effect, duration, advance_mode, advance_timing }) — the sound plane is unwired in this engine";
+
+/// The stocked transition sounds the chooser offers (PowerPoint's own `.wav` stock; a
+/// file path typed into the chooser's box rides the exact same field).
+pub const TRANSITION_SOUNDS: &[&str] = &[
+    "applause.wav", "arrow.wav", "beam.wav", "bell.wav", "bomb.wav", "bounce.wav",
+    "camera.wav", "cash-register.wav", "chime.wav", "click.wav", "coin.wav", "whoosh.wav",
+];
+
+/// Open the app's sound chooser (the DOM panel the bar's Sound button shows): the
+/// stocked-sound select + the file-path box + Apply/Cancel. A view-state flip, exactly
+/// like `toggleSlideList` — the panel is where the choice becomes a `value=` dispatch.
+fn open_sound_chooser(ctx: &AppCtx) -> Result<String, String> {
+    let cur = ctx.current.get_untracked();
+    let armed = ctx.doc.with_untracked(|d| {
+        d.slides.get(cur).map(|s| s.transition.is_some()).unwrap_or(false)
+    });
+    if !armed {
+        return Err(
+            "the sound chooser needs a transition to ride — pick a transition effect first, then sound it"
+                .into(),
+        );
+    }
+    ctx.sound_chooser.set(true);
+    Ok(format!(
+        "the sound chooser is open — pick a stocked sound or type a file path, Apply sets it on slide {}'s transition",
+        cur + 1
+    ))
+}
+
+/// Land the chosen sound on the current slide's transition (the chooser's Apply leg and
+/// the `value=` dispatch shape). The sound rides [`AppCtx::transition_sound`] (the flat
+/// engine model has no field for it) and re-emits into the saved bytes on serialize.
+pub fn transition_sound_apply(ctx: &AppCtx, raw: &str) -> Result<String, String> {
+    let value = raw.trim().to_string();
+    if value.is_empty() {
+        return Err("no sound named — pick a stocked sound or type a file path, then Apply".into());
+    }
+    if value.len() > 200 {
+        return Err(format!("\"{}…\" is too long to be a sound name or path (200-char cap)", &value[..40]));
+    }
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        if s.transition.is_none() {
+            return Err(
+                "the sound rides the slide's transition — pick a transition effect first".into(),
+            );
+        }
+        ctx.transition_sound
+            .lock()
+            .expect("transition-sound lock")
+            .insert(s.id, value.clone());
+        Ok(format!(
+            "slide {} transition sound set to {value}",
+            cur + 1
+        ))
+    })
+}
+
+/// Clear the current slide's transition sound (`sound-none`): the map entry drops, the
+/// serialize path stops re-emitting it, the next save carries no `<p:sndAc>`.
+fn transition_sound_none(ctx: &AppCtx) -> Result<String, String> {
+    ctx.mutate(|d| {
+        let cur = ctx.current.get_untracked();
+        let s = d
+            .slides
+            .get_mut(cur)
+            .ok_or("the current slide vanished from the document")?;
+        let removed = ctx
+            .transition_sound
+            .lock()
+            .expect("transition-sound lock")
+            .remove(&s.id);
+        match removed {
+            Some(old) => Ok(format!(
+                "slide {} transition sound cleared (was {old})",
+                cur + 1
+            )),
+            None => Ok(format!(
+                "slide {} transition has no sound — the slide is silent (nothing to clear)",
+                cur + 1
+            )),
+        }
+    })
+}
 
 /// Write the effect on the current slide's transition, keeping any duration/advance the
 /// slide already had (or the model default when the slide had none).
@@ -2480,7 +2832,8 @@ fn set_transition_effect(ctx: &AppCtx, effect: TransitionEffect) -> Result<Strin
     })
 }
 
-/// Remove the current slide's transition entirely (the spec's effect-none row).
+/// Remove the current slide's transition entirely (the spec's effect-none row). The
+/// slide's transition sound rides the transition, so it drops with it.
 fn clear_transition(ctx: &AppCtx) -> Result<String, String> {
     ctx.mutate(|d| {
         let cur = ctx.current.get_untracked();
@@ -2490,13 +2843,22 @@ fn clear_transition(ctx: &AppCtx) -> Result<String, String> {
             .ok_or("the current slide vanished from the document")?;
         let had = s.transition.is_some();
         s.transition = None;
+        let sound = ctx
+            .transition_sound
+            .lock()
+            .expect("transition-sound lock")
+            .remove(&s.id);
         Ok(format!(
-            "slide {} transition removed ({})",
+            "slide {} transition removed ({}){}",
             cur + 1,
             if had {
                 "the effect was dropped"
             } else {
                 "there was none"
+            },
+            match sound {
+                Some(old) => format!(", the sound {old} dropped with it"),
+                None => String::new(),
             }
         ))
     })
@@ -3418,9 +3780,7 @@ fn animation_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>>
         "setAnimationEmphasis" => Some(animation_category(ctx, "emphasis")),
         "setAnimationExit" => Some(animation_category(ctx, "exit")),
         "setAnimationMotionPath" => Some(animation_category(ctx, "path")),
-        "openAnimationPane" => Some(Err(
-            "openAnimationPane — there is no animation pane in this editor (the slide probe's animation list is the honest view of what the deck carries)".into(),
-        )),
+        "openAnimationPane" => Some(toggle_anim_pane(ctx)),
         "setStartOnClick" => Some(animation_start(ctx, "onClick")),
         "setStartWithPrevious" => Some(animation_start(ctx, "withPrevious")),
         "setStartAfterPrevious" => Some(animation_start(ctx, "afterPrevious")),
@@ -3431,6 +3791,30 @@ fn animation_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>>
         "setAnimationDelay" => Some(animation_delay(ctx, cmd)),
         _ => None,
     }
+}
+
+/// Toggle the animation pane (the side panel listing the current slide's animation
+/// records — the DOM surface in lib.rs). The pane is a VIEW over the slide's records
+/// (the engine's `Slide.animations` stays the store), so a toggle never mutates the
+/// deck — it flips [`AppCtx::anim_pane`] and says what the pane will list.
+fn toggle_anim_pane(ctx: &AppCtx) -> Result<String, String> {
+    let cur = ctx.current.get_untracked();
+    let records = ctx.doc.with_untracked(|d| {
+        d.slides
+            .get(cur)
+            .map(|s| s.animations.len())
+            .unwrap_or(0)
+    });
+    let opening = !ctx.anim_pane.get_untracked();
+    ctx.anim_pane.set(opening);
+    Ok(if opening {
+        format!(
+            "the animation pane is open — slide {} carries {records} animation record(s) (click again to close)",
+            cur + 1
+        )
+    } else {
+        "the animation pane is closed".to_string()
+    })
 }
 
 /// The selected shape's animation record (the model: `Slide.animations` carrying
@@ -5059,6 +5443,47 @@ mod tests {
             .expect("blank serializes");
         ctx.open_bytes(&bytes).expect("blank reopens");
         assert!(ctx.painter.lock().expect("lock").is_none(), "the reopen disarmed the painter");
+    }
+
+    #[test]
+    fn the_transition_sound_lands_clears_and_persists_through_the_saved_bytes() {
+        let ctx = ctx();
+        // The chooser needs a transition to ride; a silent slide has nothing to clear.
+        assert!(refused("setTransitionSound", &ctx).contains("transition"),
+            "the bare sound-select names its precondition");
+        assert!(ok("setTransitionSoundNone", &ctx).contains("no sound"),
+            "sound-none on a silent slide honestly reports nothing to clear");
+        // Arm a Fade, open the chooser bare, land a stocked pick through Apply's
+        // `value=` dispatch — the real paths the bar and the panel drive.
+        ok("setTransitionFade", &ctx);
+        let opened = ok("setTransitionSound", &ctx);
+        assert!(opened.contains("sound chooser is open"), "{opened}");
+        assert!(ok_arg("setTransitionSound", "value", "chime.wav", &ctx).contains("chime.wav"));
+        // The SAVED bytes carry the sound: the slide part's <p:transition> holds a
+        // named <p:snd>, and the app's own open path reads it back (persistence, not
+        // view state).
+        let bytes = ctx.serialize().expect("serialize");
+        assert_eq!(
+            extract_transition_sounds(&bytes).get(&0).map(String::as_str),
+            Some("chime.wav"),
+            "the saved slide part carries the sound"
+        );
+        ctx.open_bytes(&bytes).expect("reopen");
+        let slide_id = ctx.doc.with_untracked(|d| d.slides[0].id);
+        assert_eq!(
+            ctx.transition_sound.lock().expect("lock").get(&slide_id).map(String::as_str),
+            Some("chime.wav"),
+            "the reopened deck carries the sound"
+        );
+        // sound-none clears it and the NEXT save carries no sound at all.
+        assert!(ok("setTransitionSoundNone", &ctx).contains("cleared"));
+        assert!(extract_transition_sounds(&ctx.serialize().expect("serialize")).is_empty(),
+            "the cleared slide's bytes carry no sound");
+        // An empty pick refuses (nothing to land, the chooser stays honest).
+        let empty = build_bus().expect("bus builds")
+            .exec(&Command::new("setTransitionSound").arg("value", ""), &ctx);
+        assert!(matches!(empty, Some(Err(refusal)) if refusal.contains("no sound named")),
+            "an empty sound pick refuses");
     }
 }
 

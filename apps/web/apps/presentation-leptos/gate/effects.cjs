@@ -1004,10 +1004,50 @@ const CONTROLS_NEW = [
     },
   },
 
-  // ── Home > slideshow / editing: the named unwired planes ──
-  refused('Home:cmd-start-slideshow', 'cmd-start-slideshow', 'Home', 'startPresentation',
-    'the slideshow player (a full-screen staged advance that drives each slide\'s transition and animation) is not built',
-    'GAP: start-slideshow — the player plane (full-screen staged advance driving transitions/animations) is not built in this editor (the named refusal) — the probe asserts the honest refusal and an untouched deck'),
+  // ── Home > slideshow: the player plane, for real ──
+  // Start Slideshow raises the FULL-SCREEN player surface (lib.rs's Player component —
+  // fixed inset-0, black, the slide painted through the app's one raster seam) staged on
+  // the current slide; a click on the surface stages the next slide; Esc exits and lands
+  // the editor on the slide the show stopped on.
+  {
+    meta: { key: 'Home:cmd-start-slideshow', verdict: 'proved',
+      effect: 'the 3-slide fixture deck — one Start Slideshow click raises the full-screen player (.player, fixed inset-0 over the editor): the player probe reads active=true staged on slide 1 of 3 and the player canvas really painted the slide (non-black ink), one click on the surface stages slide 2 (probe: slide 2, still active), and Esc exits (active=false, the surface is gone, the editor lands on the slide the show stopped on)' },
+    probe: async (page) => {
+      await L.reset(page);
+      await L.setup(page, 'fixture');
+      L.assert((await L.deck(page)).slide_count === 3, 'the fixture deck is live (3 slides)');
+      L.assert(await page.locator('.player').count() === 0, 'no player surface before the command');
+      await L.tab(page, 'Home');
+      const st = await L.click(page, 'cmd-start-slideshow');
+      L.assert((st || '').startsWith('startPresentation ok'),
+        `the show is live (${String(st).slice(0, 80)})`);
+      const pane = page.locator('.player');
+      L.assert(await pane.count() === 1, 'the full-screen player surface is in the DOM');
+      const p0 = await L.probe(page, 'player');
+      L.assert(p0.active === true && p0.slide === 1 && p0.count === 3,
+        `the player is staged on slide 1 of 3 (${p0.slide}/${p0.count})`);
+      const painted = await page.evaluate(() => {
+        const c = document.querySelector('.player-canvas');
+        if (!c || !c.width || !c.height) return 0;
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] || d[i + 1] || d[i + 2]) n++;
+        return n;
+      });
+      L.assert(painted > 0, `the player canvas really painted the slide (${painted} non-black px)`);
+      await pane.click();
+      await page.waitForTimeout(200);
+      const p1 = await L.probe(page, 'player');
+      L.assert(p1.active === true && p1.slide === 2, `the click staged slide 2 (${p1.slide})`);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+      const p2 = await L.probe(page, 'player');
+      L.assert(p2.active === false, 'Esc exits the show (active=false)');
+      L.assert(await page.locator('.player').count() === 0, 'the player surface is gone');
+      L.assert((await L.slide(page)).index === 1,
+        'the editor landed on the slide the show stopped on (slide 2)');
+    },
+  },
   // The find/replace plane: the bar buttons are the one-click dispatches, and the
   // term/with pair rides the app's own find bar (two inputs under the command bar —
   // richer bar surfaces are app DOM). Find builds a REAL cursor over the deck-wide
@@ -1374,32 +1414,75 @@ const CONTROLS_NEW = [
       L.assert((await L.slide(page)).transition.duration === 1.0, 'the duration is 1.0 s (normal)');
     },
   },
+  // The sound plane, for real: the transition sound rides the app's per-slide sound map
+  // (the flat engine struct has no field — the app's own map does) and re-emits into the
+  // slide part's <p:transition> on save. sound-select opens the app's chooser panel; the
+  // stocked pick / typed file path lands on the slide's transition through the chooser's
+  // Apply; sound-none clears it. Persistence is proved through the app's OWN serialize →
+  // open round-trip (woSetup reload), never through view state alone.
   {
-    meta: { key: 'Transitions:cmd-sound-none', verdict: 'gap', effect: 'GAP: sound-none — the engine\'s SlideTransition is {effect, duration, advance_mode, advance_timing}: no sound field exists to clear (the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition' },
+    meta: { key: 'Transitions:cmd-sound-none', verdict: 'proved',
+      effect: 'armed with a live Fade transition carrying applause.wav (landed through the chooser\'s own Apply leg) — one No Sound click clears it (the slide probe\'s transition.sound reads null, the status names what it cleared); a second click on the now-silent slide honestly reports nothing to clear with the Fade untouched; the cleared state survives the app\'s save/reload round-trip — the next deck bytes carry no sound' },
     probe: async (page) => {
       await armedTransition(page);
-      const before = await L.slide(page);
+      // arm a real sound first, through the chooser's own path (sound-select's Apply leg)
+      await L.click(page, 'cmd-sound-select');
+      await page.selectOption('#cmd-sound-stock', 'applause.wav');
+      await L.click(page, 'cmd-sound-apply');
+      const armed = (await L.slide(page)).transition;
+      L.assert(armed && armed.sound === 'applause.wav',
+        `the slide carries a sound to clear (${armed && armed.sound})`);
       const st = await L.click(page, 'cmd-sound-none');
-      L.assert((st || '').startsWith('setTransitionSoundNone —'),
-        `the honest refusal names the plane (${String(st).slice(0, 90)})`);
-      const after = await L.slide(page);
-      L.assert(after.transition && after.transition.effect === 'Fade'
-        && after.transition.duration === before.transition.duration,
-        'the live transition is untouched by the refused command');
+      L.assert((st || '').startsWith('setTransitionSoundNone ok'),
+        `the clear answered (${String(st).slice(0, 80)})`);
+      L.assert((st || '').includes('applause.wav'),
+        'the status names what it cleared (was applause.wav)');
+      const after = (await L.slide(page)).transition;
+      L.assert(after && after.sound === null, `the sound is gone (${after && after.sound})`);
+      L.assert(after.effect === 'Fade', 'the Fade transition itself is untouched');
+      const st2 = await L.click(page, 'cmd-sound-none');
+      L.assert((st2 || '').includes('no sound'),
+        `the second click is honest about the silence (${String(st2).slice(0, 80)})`);
+      L.assert((await L.slide(page)).transition.sound === null,
+        'still silent after the second click');
+      await L.setup(page, 'reload'); // the app's own serialize → open round-trip
+      const reloaded = (await L.slide(page)).transition;
+      L.assert(reloaded && reloaded.effect === 'Fade' && reloaded.sound === null,
+        'the silence persists through the save/reload round-trip (no sound in the deck bytes)');
     },
   },
   {
-    meta: { key: 'Transitions:cmd-sound-select', verdict: 'gap', effect: 'GAP: sound-select — same unwired sound plane (the transition model has no field to carry a sound; the named refusal) — armed with a live Fade transition the probe asserts the honest refusal and an untouched transition' },
+    meta: { key: 'Transitions:cmd-sound-select', verdict: 'proved',
+      effect: 'armed with a live Fade transition — one Sound click opens the app\'s sound chooser panel (stocked-sound select + file-path box + Apply/Cancel in the DOM); picking a stocked sound (chime.wav) and Apply lands it on the slide\'s transition (the slide probe\'s transition.sound reads it back) and closes the chooser; reopening and typing a file path lands that too; both survive the app\'s save/reload round-trip — the sound is persisted in the deck bytes, not just view state' },
     probe: async (page) => {
       await armedTransition(page);
-      const before = await L.slide(page);
+      L.assert(await page.locator('.sound-chooser').count() === 0,
+        'no chooser before the command');
       const st = await L.click(page, 'cmd-sound-select');
-      L.assert((st || '').startsWith('setTransitionSound —'),
-        `the honest refusal names the plane (${String(st).slice(0, 90)})`);
-      const after = await L.slide(page);
-      L.assert(after.transition && after.transition.effect === 'Fade'
-        && after.transition.duration === before.transition.duration,
-        'the live transition is untouched by the refused command');
+      L.assert((st || '').startsWith('setTransitionSound ok'),
+        `the chooser opened (${String(st).slice(0, 80)})`);
+      L.assert(await page.locator('.sound-chooser').count() === 1,
+        'the sound chooser panel is in the DOM');
+      const stocked = await page.locator('#cmd-sound-stock option').count();
+      L.assert(stocked > 8, `the chooser stocks a real sound list (${stocked} options)`);
+      await page.selectOption('#cmd-sound-stock', 'chime.wav');
+      await L.click(page, 'cmd-sound-apply');
+      let t = (await L.slide(page)).transition;
+      L.assert(t && t.sound === 'chime.wav', `the stocked pick landed (${t && t.sound})`);
+      L.assert(await page.locator('.sound-chooser').count() === 0,
+        'Apply closes the chooser');
+      // the other leg: a typed file path rides the exact same field
+      await L.click(page, 'cmd-sound-select');
+      await page.fill('#sound-path', 'media/my-whoosh.wav');
+      await L.click(page, 'cmd-sound-apply');
+      t = (await L.slide(page)).transition;
+      L.assert(t && t.sound === 'media/my-whoosh.wav',
+        `the typed file path landed over the stock pick (${t && t.sound})`);
+      await L.setup(page, 'reload'); // the app's own serialize → open round-trip
+      const reloaded = (await L.slide(page)).transition;
+      L.assert(reloaded && reloaded.effect === 'Fade'
+        && reloaded.sound === 'media/my-whoosh.wav',
+        `the sound survives the save/reload round-trip (${reloaded && reloaded.sound})`);
     },
   },
   {
@@ -1476,10 +1559,34 @@ const CONTROLS_NEW = [
       L.assert(s.animations_detail.length === 0, 'the animations_detail list is empty');
     },
   },
-  refused('Animation:cmd-anim-pane', 'cmd-anim-pane', 'Animation', 'openAnimationPane',
-    'there is no animation pane in this editor',
-    'GAP: anim-pane — no animation pane exists in this editor; the slide probe\'s animations_detail is the honest view of what the deck carries (the named refusal) — armed with a selected, animated shape, the probe asserts the honest refusal',
-    'insert shape'),
+  // The animation pane, for real: the Pane button toggles the side panel (lib.rs's
+  // AnimPane — a view over the slide's animation records, never a mutation of them);
+  // the pane lists the CURRENT slide's records and a second click closes it.
+  {
+    meta: { key: 'Animation:cmd-anim-pane', verdict: 'proved',
+      effect: 'armed with a selected shape carrying an entrance animation — one Pane click opens the side panel (.anim-pane in the DOM) titled with the slide it views, and the panel really lists the slide\'s animation record (the record\'s category and target shape are in the pane\'s text); a second click closes it; the engine\'s animation list is untouched throughout — the pane is a view, not a mutation' },
+    probe: async (page) => {
+      const a = await armedAnimation(page);
+      L.assert(await page.locator('.anim-pane').count() === 0,
+        'no animation pane before the command');
+      const st = await L.click(page, 'cmd-anim-pane');
+      L.assert((st || '').startsWith('openAnimationPane ok'),
+        `the pane command answered (${String(st).slice(0, 80)})`);
+      const pane = page.locator('.anim-pane');
+      L.assert(await pane.count() === 1, 'the animation pane is in the DOM');
+      const txt = await pane.textContent();
+      L.assert((txt || '').includes('Animation Pane'), 'the pane names itself');
+      L.assert((txt || '').includes('slide 1'), 'the pane titles the slide it views');
+      L.assert((txt || '').includes(a.category) && (txt || '').includes(a.target),
+        `the pane lists the slide's animation record (${a.category} on shape ${a.target})`);
+      await L.click(page, 'cmd-anim-pane');
+      L.assert(await page.locator('.anim-pane').count() === 0,
+        'the second click closes the pane');
+      const s = await L.slide(page);
+      L.assert(s.animations === 1 && s.animations_detail[0].effect === a.effect,
+        'the engine\'s animation list is untouched by the pane (1 record)');
+    },
+  },
   ...[
     ['Animation:cmd-timing-with-previous', 'withPrevious'],
     ['Animation:cmd-timing-after-previous', 'afterPrevious'],
