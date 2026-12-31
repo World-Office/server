@@ -42,10 +42,16 @@ impl DocServerConfig {
     /// Panics if `JWT_SECRET` is not set.
     pub fn from_env() -> Self {
         Self {
-            host: env::var("DOCSERVER_HOST").unwrap_or_else(|_| "0.0.0.0".into()),
+            // HOST/PORT are the generic spellings the local-dev invocations
+            // (and the gates' docserver legs, e.g. cz5-visio-export.sh) use;
+            // the DOCSERVER_* names keep precedence.
+            host: env::var("DOCSERVER_HOST")
+                .or_else(|_| env::var("HOST"))
+                .unwrap_or_else(|_| "0.0.0.0".into()),
             port: env::var("DOCSERVER_PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
+                .or_else(|| env::var("PORT").ok().and_then(|p| p.parse().ok()))
                 .unwrap_or(80),
             jwt_secret: env::var("JWT_SECRET")
                 .expect("JWT_SECRET environment variable is required"),
@@ -95,6 +101,7 @@ mod tests {
             "DOCSERVER_HOST",
             "DOCSERVER_PORT",
             "PORT",
+            "HOST",
             "WOPI_HOST",
             "WOPI_HOST_URL",
             "DOCSERVER_PUBLIC_URL",
@@ -133,6 +140,30 @@ mod tests {
         assert_eq!(config.bind_addr(), "0.0.0.0:9090");
         // Clean up
         env::remove_var("DOCSERVER_PORT");
+    }
+
+    /// The generic HOST/PORT spellings the local-dev invocations and the
+    /// gates' docserver legs use: DOCSERVER_* keeps precedence, plain
+    /// HOST/PORT are the fallback.
+    #[test]
+    #[serial]
+    fn test_config_generic_host_port_fallback() {
+        for var in ["DOCSERVER_HOST", "DOCSERVER_PORT", "HOST", "PORT"] {
+            env::remove_var(var);
+        }
+        env::set_var("JWT_SECRET", "test-secret");
+        env::set_var("HOST", "127.0.0.1");
+        env::set_var("PORT", "8991");
+        let config = DocServerConfig::from_env();
+        assert_eq!(config.bind_addr(), "127.0.0.1:8991");
+        // Precedence: the DOCSERVER_* names win over the generic ones.
+        env::set_var("DOCSERVER_PORT", "8992");
+        env::set_var("DOCSERVER_HOST", "0.0.0.0");
+        let config = DocServerConfig::from_env();
+        assert_eq!(config.bind_addr(), "0.0.0.0:8992");
+        for var in ["DOCSERVER_HOST", "DOCSERVER_PORT", "HOST", "PORT"] {
+            env::remove_var(var);
+        }
     }
 
     #[test]

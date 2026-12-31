@@ -45,7 +45,7 @@ const ok = (m) => console.log('visio-ribbon ok: ' + m)
 const DIVERGENCES = {
   'cmd-new': 'no file row in the pinned view-only spec (it defers file operations to the WOPI-gated cloud tab); a standalone editor still needs New',
   'cmd-save': 'no file row in the pinned view-only spec (cloud tab defers it); the save is PROVED through the live docserver round-trip',
-  'cmd-export-png': 'no file row in the pinned view-only spec; the PNG round-trip honestly refuses (the docserver matrix has no vsdx→png pair)',
+  'cmd-export-png': 'no file row in the pinned view-only spec; the PNG round-trip is PROVED through the live docserver (CZ-5: the matrix has a real vsdx→png conversion pair)',
   'cmd-insert-rectangle': 'no shape-family row in the pinned view-only spec; the Home insert family is the app effect-proved palette',
   'cmd-insert-process': 'no shape-family row in the pinned view-only spec; the Home insert family is the app effect-proved palette',
   'cmd-insert-decision': 'no shape-family row in the pinned view-only spec; the Home insert family is the app effect-proved palette',

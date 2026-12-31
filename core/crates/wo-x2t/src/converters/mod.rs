@@ -30,6 +30,7 @@ mod presentation;
 mod rtf;
 mod spreadsheet;
 mod visio;
+mod visio_render;
 mod xps;
 
 /// Bridge-visible run -> span mapping (full-fidelity DOCX run formatting).
@@ -72,6 +73,7 @@ pub use spreadsheet::{
 pub use visio::{
     VsdmToVsdxConverter, VsdxToVsdmConverter, VsdxToWoDiagramConverter, WoDiagramToVsdxConverter,
 };
+pub use visio_render::{VsdxToPngConverter, VsdxToSvgConverter};
 pub use xps::{
     DocxToPdfConverter, DocxToXpsConverter, XpsToDocxConverter, XpsToHtmlConverter,
     XpsToTxtConverter,
