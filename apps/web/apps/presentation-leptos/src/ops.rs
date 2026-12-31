@@ -12,6 +12,7 @@
 //! Everything here runs on the host (`cargo test`) — signals are leptos's, the bus is the
 //! shell's, and the DOM never shows up below `lib.rs`.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use leptos::prelude::*;
@@ -73,6 +74,14 @@ pub struct AppCtx {
     pub painter: Mutex<Option<PainterCapture>>,
     pub undo: Mutex<Vec<Vec<u8>>>,
     pub redo: Mutex<Vec<Vec<u8>>>,
+    /// The text frame's `a:bodyPr` vertical anchor per (slide id, shape id) — the rich
+    /// slide-body field the FLAT slide model cannot carry (wo-ooxml's `TextBody` has no
+    /// anchor field, and core/crates/wo-ooxml sits outside this app's file scope). The
+    /// app holds the one rich attribute itself: captured from every deck it opens
+    /// ([`OoxmlParser::parse_pptx_text_bodies`]), re-emitted on every serialize through
+    /// the engine's rich slide writer ([`OoxmlSerializer::build_slide_xml_with_text_bodies`])
+    /// so the align-top/middle/bottom plane survives save/reload for real.
+    pub body_anchor: Mutex<HashMap<(u32, String), String>>,
 }
 
 impl AppCtx {
@@ -91,6 +100,7 @@ impl AppCtx {
             painter: Mutex::new(None),
             undo: Mutex::new(vec![]),
             redo: Mutex::new(vec![]),
+            body_anchor: Mutex::new(HashMap::new()),
         };
         ctx.set_sizes();
         ctx
@@ -115,8 +125,10 @@ impl AppCtx {
             let ctx = ctx
                 .upgrade()
                 .ok_or_else(|| "app context gone".to_string())?;
-            ctx.doc
-                .with_untracked(|d| raster::page_rgba(d, page as usize, w, h))
+            ctx.doc.with_untracked(|d| {
+                let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
+                raster::page_rgba(d, page as usize, w, h, &anchors)
+            })
         })
     }
 
@@ -195,10 +207,13 @@ impl AppCtx {
             }
             Err(_) => {
                 // Refused mutations roll the snapshot back out: undo must only ever reach
-                // states the document really had.
+                // states the document really had. The anchor map rolls back with it — it
+                // is a pure function of the bytes being restored.
                 let prev = self.undo.lock().expect("undo lock").pop();
                 if let Some(bytes) = prev {
                     if let Ok(d) = parse_pptx(&bytes) {
+                        let slide_ids: Vec<u32> = d.slides.iter().map(|s| s.id).collect();
+                        self.refresh_body_anchors(&bytes, &slide_ids);
                         self.doc.update_untracked(|cur| *cur = d);
                     }
                 }
@@ -208,11 +223,19 @@ impl AppCtx {
     }
 
     /// Serialize the current document (the save/export/undo byte format is PPTX, always).
+    /// Shapes carrying a `bodyPr` anchor serialize through the engine's rich slide writer
+    /// (the slide parts are rewritten inside the plain package); no anchors → the plain
+    /// bytes stand byte-for-byte.
     pub fn serialize(&self) -> Result<Vec<u8>, String> {
         self.doc.with_untracked(|d| {
-            OoxmlSerializer::new()
+            let flat = OoxmlSerializer::new()
                 .serialize_pptx(d)
-                .map_err(|e| format!("pptx serialize: {e}"))
+                .map_err(|e| format!("pptx serialize: {e}"))?;
+            let anchors = self.body_anchor.lock().expect("body-anchor lock");
+            if anchors.is_empty() {
+                return Ok(flat);
+            }
+            write_with_body_anchors(&flat, d, &anchors)
         })
     }
 
@@ -237,6 +260,11 @@ impl AppCtx {
             doc.slides.iter().map(|s| s.shapes.len()).sum(),
         );
         let widescreen = doc.slide_size.cx > 10_000_000;
+        // The rich body plane rides alongside: the anchor map is a pure function of the
+        // bytes, so EVERY install (boot, open, undo, redo) re-reads it from the same
+        // snapshot it installs — undo/redo restore exactly the state they walk through.
+        let slide_ids: Vec<u32> = doc.slides.iter().map(|s| s.id).collect();
+        self.refresh_body_anchors(bytes, &slide_ids);
         self.doc.update_untracked(|cur| *cur = doc);
         self.current.set(0);
         self.selection.set(vec![]);
@@ -247,6 +275,27 @@ impl AppCtx {
             if widescreen { "widescreen" } else { "standard" },
             self.zoom.get_untracked()
         ))
+    }
+
+    /// Re-read the `a:bodyPr` anchor map from deck `bytes` (slide order matches the
+    /// parser's slide order: both walk `ppt/slides/slideN.xml` sorted by N). Every deck
+    /// the app opens — and every undo snapshot, which is serialize() output — passes
+    /// through here, so the map can never drift from the installed document.
+    fn refresh_body_anchors(&self, bytes: &[u8], slide_ids: &[u32]) {
+        let mut map = self.body_anchor.lock().expect("body-anchor lock");
+        map.clear();
+        let Ok(per_slide) = OoxmlParser::new().parse_pptx_text_bodies(bytes) else {
+            return; // a deck whose rich bodies do not parse paints/anchors nothing
+        };
+        for (i, bodies) in per_slide.iter().enumerate() {
+            let Some(slide_id) = slide_ids.get(i) else { continue };
+            for body in bodies {
+                let Some(anchor) = body.body_pr.as_ref().and_then(|bp| bp.anchor.clone()) else {
+                    continue;
+                };
+                map.insert((*slide_id, body.shape_id.clone()), anchor);
+            }
+        }
     }
 
     /// Number of slides (the count the status line reports).
@@ -335,6 +384,130 @@ impl AppCtx {
 }
 
 // ── model helpers ───────────────────────────────────────────────────────────────────────────
+
+/// A `SlideShape`'s bounds mutably (the one match every geometry op needs).
+fn bounds_mut(shape: &mut SlideShape) -> &mut Bounds {
+    match shape {
+        SlideShape::TextBox(s) => &mut s.bounds,
+        SlideShape::Picture(s) => &mut s.bounds,
+        SlideShape::Placeholder(s) => &mut s.bounds,
+        SlideShape::Table(s) => &mut s.bounds,
+        SlideShape::Connector(s) => &mut s.bounds,
+        SlideShape::Chart(s) => &mut s.bounds,
+        SlideShape::SmartArt(s) => &mut s.bounds,
+    }
+}
+
+/// A shape's `a:bodyPr` anchor from the map (`slide id, shape id` keyed), if any.
+fn body_anchor_of(
+    anchors: &HashMap<(u32, String), String>,
+    slide_id: u32,
+    shape: &SlideShape,
+) -> Option<String> {
+    let id = match shape {
+        SlideShape::TextBox(s) => Some(&s.id),
+        SlideShape::Placeholder(s) => Some(&s.id),
+        _ => None,
+    }?;
+    anchors.get(&(slide_id, id.clone())).cloned()
+}
+
+/// The rich slide text bodies for shapes that carry a `bodyPr` anchor: the CURRENT flat
+/// paragraphs lifted into the typed view (never a stale parsed body — text edits must
+/// survive) with the anchor attached. Shapes without an anchor stay on the flat path, so
+/// decks that never touch vertical alignment serialize exactly as before.
+fn anchored_bodies(
+    slide: &Slide,
+    anchors: &HashMap<(u32, String), String>,
+) -> Vec<wo_ooxml::model::SlideTextBody> {
+    let mut bodies = Vec::new();
+    for shape in &slide.shapes {
+        let Some(anchor) = body_anchor_of(anchors, slide.id, shape) else {
+            continue;
+        };
+        let text_body = match shape {
+            SlideShape::TextBox(tb) => Some(&tb.text_body),
+            SlideShape::Placeholder(p) => p.text_body.as_ref(),
+            _ => None,
+        };
+        let Some(text_body) = text_body else { continue };
+        bodies.push(wo_ooxml::model::SlideTextBody {
+            shape_id: shape_id(shape),
+            body_pr: Some(anchored_body_pr(&anchor)),
+            paragraphs: text_body
+                .paragraphs
+                .iter()
+                .map(|p| wo_ooxml::model::SlideParagraph {
+                    paragraph: p.clone(),
+                    bullet: None,
+                })
+                .collect(),
+        });
+    }
+    bodies
+}
+
+/// The `a:bodyPr` the anchor command writes: one attribute, the vertical anchor
+/// (`"t"` / `"ctr"` / `"b"` — the OOXML spellings the parse-back reads).
+fn anchored_body_pr(anchor: &str) -> wo_ooxml::model::SlideBodyProperties {
+    wo_ooxml::model::SlideBodyProperties {
+        anchor: Some(anchor.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Re-emit the slide parts that carry anchors through the engine's rich slide writer,
+/// repacking the plain package. Everything else (presentation.xml, theme, masters, rels)
+/// rides the plain bytes untouched — this is a slide-part swap, not a second writer.
+fn write_with_body_anchors(
+    flat: &[u8],
+    d: &PptxPresentation,
+    anchors: &HashMap<(u32, String), String>,
+) -> Result<Vec<u8>, String> {
+    let ser = OoxmlSerializer::new();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(flat))
+        .map_err(|e| format!("pptx anchor repack: {e}"))?;
+    let buf = std::io::Cursor::new(Vec::new());
+    let mut out = zip::ZipWriter::new(buf);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for i in 0..archive.len() {
+        let name = {
+            let f = archive
+                .by_index(i)
+                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+            f.name().map(|n| n.to_string()).unwrap_or_default()
+        };
+        let mut data = Vec::new();
+        {
+            let mut f = archive
+                .by_index(i)
+                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+            std::io::Read::read_to_end(&mut f, &mut data)
+                .map_err(|e| format!("pptx anchor repack: {e}"))?;
+        }
+        // A slide part this document still holds → rewrite it with the rich bodies.
+        if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+            if let Some(n) = rest.strip_suffix(".xml").and_then(|s| s.parse::<usize>().ok()) {
+                if let Some(slide) = d.slides.get(n.saturating_sub(1)) {
+                    let bodies = anchored_bodies(slide, anchors);
+                    if !bodies.is_empty() {
+                        data = ser
+                            .build_slide_xml_with_text_bodies(slide, &bodies)
+                            .into_bytes();
+                    }
+                }
+            }
+        }
+        out.start_file(&name, options)
+            .map_err(|e| format!("pptx anchor repack: {e}"))?;
+        use std::io::Write as _;
+        out.write_all(&data).map_err(|e| format!("pptx anchor repack: {e}"))?;
+    }
+    out.finish()
+        .map(|c| c.into_inner())
+        .map_err(|e| format!("pptx anchor repack: {e}"))
+}
 
 /// Slide canvas px at `zoom` percent (the sizes the shell's page canvases get).
 pub fn slide_sizes_px(size: &SlideSize, zoom: f64) -> Vec<(u32, u32)> {
@@ -2171,10 +2344,12 @@ fn toggle_bool(
 // The slide text model is `TextBody { paragraphs: Vec<DocxParagraph> }` over
 // `DocxRun { bold, italic, underline, strikethrough, font_size, color, highlight, … }`
 // and `DocxParagraphProperties { alignment, indent_*, spacing_line, bidi, … }`. Every
-// control below maps onto one of those REAL fields and is wired; the vertical-anchor /
-// distribute / bullet / numbering planes have no field in the flat body (anchors and
-// bullets live in the typed `SlideTextBody` view this editor does not install) and answer
-// the honest refusal instead.
+// control below maps onto one of those REAL fields and is wired — and the vertical-anchor
+// plane rides the app's own per-shape `a:bodyPr` anchor map ([`AppCtx::body_anchor`]:
+// the one rich body attribute the flat model cannot carry, round-tripped through the
+// engine's rich slide writer), while distribute is the shapes' own geometry (even gaps
+// on the selection bounding box). Bullets/numbering have no field to carry them and
+// answer the honest refusal instead.
 
 pub const TEXT_OWNED: &[&str] = &[
     "bold",
@@ -2218,10 +2393,11 @@ fn text_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
         "alignLeft" => Some(set_alignment(ctx, TextAlignment::Left)),
         "alignCenter" => Some(set_alignment(ctx, TextAlignment::Center)),
         "alignRight" => Some(set_alignment(ctx, TextAlignment::Right)),
-        "alignTop" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
-        "alignMiddle" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
-        "alignBottom" => Some(Err(VERTICAL_ANCHOR_REFUSAL.into())),
-        "distributeHorizontally" | "distributeVertically" => Some(Err(DISTRIBUTE_REFUSAL.into())),
+        "alignTop" => Some(set_vertical_anchor(ctx, "t")),
+        "alignMiddle" => Some(set_vertical_anchor(ctx, "ctr")),
+        "alignBottom" => Some(set_vertical_anchor(ctx, "b")),
+        "distributeHorizontally" => Some(distribute_selection(ctx, true)),
+        "distributeVertically" => Some(distribute_selection(ctx, false)),
         "outdent" => Some(step_indent(ctx, -360)),
         "indent" => Some(step_indent(ctx, 360)),
         "lineSpacing" => Some(cycle_line_spacing(ctx)),
@@ -2233,8 +2409,128 @@ fn text_exec(cmd: &Command, ctx: &AppCtx) -> Option<Result<String, String>> {
 }
 
 const BULLET_REFUSAL: &str = "bullets live in the typed slide text body (a:buChar / a:buAutoNum on SlideParagraph), which this editor's flat TextBody does not install — the bullet/numbering plane is unwired";
-const VERTICAL_ANCHOR_REFUSAL: &str = "vertical alignment is the text frame's bodyPr anchor (a:bodyPr anchor=), carried by the typed slide text body this editor does not install — the anchor plane is unwired";
-const DISTRIBUTE_REFUSAL: &str = "distribution needs a paragraph box to spread runs across (a:pPr with algn=\"dist\"), which the flat slide text model does not carry — the plane is unwired";
+
+/// The vertical-anchor write (alignTop/Middle/Bottom): the text frame's `a:bodyPr`
+/// anchor ("t"/"ctr"/"b") on every selected text-bearing shape. The flat slide model
+/// carries no anchor field, so the attribute rides the app's per-shape anchor map —
+/// re-emitted through the engine's rich slide writer on serialize, re-read on open
+/// (see [`AppCtx::body_anchor`]) — and the canvas paints the text at the anchored edge.
+fn set_vertical_anchor(ctx: &AppCtx, anchor: &'static str) -> Result<String, String> {
+    let hits = ctx.selected();
+    selected_text_shape_ok(&hits)?;
+    let label = match anchor {
+        "t" => "top",
+        "ctr" => "middle",
+        _ => "bottom",
+    };
+    ctx.mutate(move |d| {
+        let mut touched: Vec<String> = Vec::new();
+        for (si, xi, id) in &hits {
+            let Some(slide) = d.slides.get_mut(*si) else {
+                continue;
+            };
+            let Some(shape) = slide.shapes.get_mut(*xi) else {
+                continue;
+            };
+            let text_frame = matches!(shape, SlideShape::TextBox(_) | SlideShape::Placeholder(_));
+            if !text_frame {
+                continue;
+            }
+            let shape_id = shape_id(shape);
+            ctx.body_anchor
+                .lock()
+                .expect("body-anchor lock")
+                .insert((slide.id, shape_id), anchor.to_string());
+            touched.push(format!("#{id}"));
+        }
+        if touched.is_empty() {
+            return Err(
+                "vertical alignment needs a text frame — the selection carries none".into(),
+            );
+        }
+        Ok(format!(
+            "align {label} — bodyPr anchor={anchor} on {} text frame(s): {}",
+            touched.len(),
+            touched.join(", ")
+        ))
+    })
+}
+
+/// The distribute write (distributeHorizontally/Vertically): the selected shapes ON THE
+/// CURRENT SLIDE are spread so the gaps between them are even, over the selection's
+/// bounding box (the extremes pin to its edges — the design tools' distribute, and the
+/// bar button's honest multi-select semantics). A one-shape selection has nothing to
+/// spread and refuses.
+fn distribute_selection(ctx: &AppCtx, horizontal: bool) -> Result<String, String> {
+    let cur = ctx.current.get_untracked();
+    let hits: Vec<(usize, usize, String)> = ctx
+        .selected()
+        .into_iter()
+        .filter(|(si, _, _)| *si == cur)
+        .collect();
+    if hits.len() < 2 {
+        return Err(
+            "distribute needs at least two selected shapes on one slide — it spreads the selection's positions evenly across the selection bounding box".into(),
+        );
+    }
+    ctx.mutate(move |d| {
+        let Some(slide) = d.slides.get(cur) else {
+            return Err("no slide under the selection".into());
+        };
+        // (shape index, low edge, size) on the distribute axis — read BEFORE mutating.
+        let mut items: Vec<(usize, i64, i64)> = Vec::new();
+        for (_si, xi, _) in &hits {
+            let b = slide
+                .shapes
+                .get(*xi)
+                .map(|s| s.bounds())
+                .ok_or("the selected shape vanished from the document")?;
+            let (lo, size) = if horizontal { (b.x, b.cx) } else { (b.y, b.cy) };
+            items.push((*xi, lo, size));
+        }
+        items.sort_by_key(|it| it.1);
+        let n = items.len();
+        let lo = items.first().map(|it| it.1).unwrap_or(0);
+        let hi = items.iter().map(|it| it.1 + it.2).max().unwrap_or(0);
+        let total: i64 = items.iter().map(|it| it.2).sum();
+        // Even gaps between consecutive shapes: (bbox − Σsizes) split over the n−1 gaps
+        // (negative when the shapes already overlap — the extremes still pin).
+        let gap = if n > 1 {
+            ((hi - lo) - total) as f64 / (n - 1) as f64
+        } else {
+            0.0
+        };
+        let Some(slide) = d.slides.get_mut(cur) else {
+            return Err("no slide under the selection".into());
+        };
+        let mut pos = lo as f64;
+        for (k, (xi, _, size)) in items.iter().enumerate() {
+            let shape = slide
+                .shapes
+                .get_mut(*xi)
+                .ok_or("the selected shape vanished from the document")?;
+            let b = bounds_mut(shape);
+            // The last shape pins to the far edge exactly (no rounding drift at the end).
+            let p = if k == n - 1 {
+                (hi - size) as f64
+            } else {
+                pos
+            };
+            if horizontal {
+                b.x = p.round() as i64;
+            } else {
+                b.y = p.round() as i64;
+            }
+            pos += *size as f64 + gap;
+        }
+        Ok(format!(
+            "distributed {n} shape(s) {} — even gaps across the selection bounding box ({:.2}–{:.2} in)",
+            if horizontal { "horizontally" } else { "vertically" },
+            lo as f64 / raster::EMU_IN,
+            hi as f64 / raster::EMU_IN,
+        ))
+    })
+}
 
 /// The selected shapes' text bodies, one at a time (text frames and text-bearing
 /// placeholders; the other kinds carry no editable text — the same rule the slide-text
@@ -3910,13 +4206,14 @@ mod tests {
         assert_eq!(doc.slides[2].name, "Thanks");
         assert_eq!(doc.slides[1].shapes.len(), 4);
         // The raster really paints the palette's colors (a slide of nothing would be blank).
-        let buf = raster::page_rgba(&doc, 0, 640, 360).expect("slide 1 paints");
+        let anchors = std::collections::HashMap::new();
+        let buf = raster::page_rgba(&doc, 0, 640, 360, &anchors).expect("slide 1 paints");
         assert!(
             buf.chunks(4)
                 .any(|c| (c[0], c[1], c[2]) == (0x2f, 0x54, 0x96)),
             "the title band's #2f5496 fill is painted"
         );
-        let buf2 = raster::page_rgba(&doc, 1, 640, 360).expect("slide 2 paints");
+        let buf2 = raster::page_rgba(&doc, 1, 640, 360, &anchors).expect("slide 2 paints");
         assert!(
             buf2.chunks(4)
                 .any(|c| (c[0], c[1], c[2]) == (0x4f, 0x81, 0xbd)),
@@ -4074,7 +4371,7 @@ mod tests {
         ok("insertIcon", &ctx);
         let px = ctx
             .doc
-            .with_untracked(|d| raster::page_rgba(d, 0, 320, 180).expect("the slide raster"));
+            .with_untracked(|d| raster::page_rgba(d, 0, 320, 180, &std::collections::HashMap::new()).expect("the slide raster"));
         let dark = px.chunks(4).filter(|p| p[0] < 100 && p[1] < 100 && p[2] < 100).count();
         assert!(dark > 200, "the icon painted real dark ink ({dark} px)");
         // The placeholder box's face color (226,230,236) must NOT appear — an icon is

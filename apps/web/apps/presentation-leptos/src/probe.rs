@@ -100,8 +100,10 @@ fn para_props(p: &wo_ooxml::model::DocxParagraph) -> Value {
 
 /// One shape as JSON: id, kind, position + size in inches, text, fill — plus the
 /// variant-specific detail a probe may want to assert (chart type, connector geometry,
-/// placeholder type, arrows) and the text-bearing shapes' run/paragraph truth.
-fn shape_json(shape: &SlideShape) -> Value {
+/// placeholder type, arrows) and the text-bearing shapes' run/paragraph truth. `anchor`
+/// is the shape's `a:bodyPr` vertical anchor from the app's body-anchor map (null when
+/// the frame carries none).
+fn shape_json(shape: &SlideShape, anchor: Option<&str>) -> Value {
     let b = shape.bounds();
     let mut v = json!({
         "id": crate::ops::shape_id(shape),
@@ -112,6 +114,7 @@ fn shape_json(shape: &SlideShape) -> Value {
         "h_in": inches(b.cy),
         "text": shape_text(shape),
         "fill": fill_name(shape_fill(shape)),
+        "anchor": anchor,
     });
     let obj = v.as_object_mut().expect("shape json is an object");
     match shape {
@@ -275,9 +278,12 @@ fn slide_json(ctx: &AppCtx) -> Value {
     ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
         let Some(s) = d.slides.get(cur) else { return json!({"error": "no slide"}) };
+        let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
         let mut v = slide_row(s, cur, cur);
         let obj = v.as_object_mut().expect("slide json is an object");
-        obj.insert("shapes_detail".into(), json!(s.shapes.iter().map(shape_json).collect::<Vec<_>>()));
+        obj.insert("shapes_detail".into(), json!(s.shapes.iter().map(|sh| {
+            shape_json(sh, anchors.get(&(s.id, crate::ops::shape_id(sh))).map(String::as_str))
+        }).collect::<Vec<_>>()));
         obj.insert(
             "animations_detail".into(),
             json!(s.animations.iter().map(|a| json!({
@@ -314,11 +320,17 @@ fn selection_json(ctx: &AppCtx) -> Value {
     let ids = ctx.selection.get_untracked();
     ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
+        let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
         let shapes: Vec<Value> = ids
             .iter()
             .filter_map(|id| {
                 find_shape(d, cur, id).map(|(si, sh)| {
-                    let mut v = shape_json(sh);
+                    let mut v = shape_json(
+                        sh,
+                        anchors
+                            .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
+                            .map(String::as_str),
+                    );
                     v.as_object_mut()
                         .expect("shape json is an object")
                         .insert("slide".into(), json!(si));
@@ -480,8 +492,14 @@ fn single_shape(id: &str, ctx: &AppCtx) -> String {
     let id = id.trim();
     let out = ctx.doc.with_untracked(|d| {
         let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
+        let anchors = ctx.body_anchor.lock().expect("body-anchor lock");
         find_shape(d, cur, id).map(|(si, sh)| {
-            let mut v = shape_json(sh);
+            let mut v = shape_json(
+                sh,
+                anchors
+                    .get(&(d.slides[si].id, crate::ops::shape_id(sh)))
+                    .map(String::as_str),
+            );
             v.as_object_mut()
                 .expect("shape json is an object")
                 .insert("slide".into(), json!(si));
@@ -504,8 +522,12 @@ fn err(message: &str) -> String {
 /// so undo history and the repaint stay what a user's actions would leave behind:
 ///   reset             reopen the BLANK one-slide presentation, restore the view defaults
 ///   fixture           reopen the committed sample deck (3 slides / 8 shapes)
+///   reload            serialize the live deck and reopen ITS OWN bytes (the save/reload
+///                     round-trip through the app's real save + open paths)
 ///   slide <n>         go to slide n (1-based; clears the selection, like navigation does)
 ///   select <id|none|all>   select one shape by id, clear, or select the slide's shapes
+///   place <id> x=<in> y=<in>   move the shape onto the exact spot through the REAL
+///                     moveShape path (the delta computed against its live bounds)
 ///   insert <kind>     textbox|shape|connector|chart — a real insert on the current slide
 ///   add-slide         a real addSlide on the current slide
 pub fn setup(request: &str, ctx: &AppCtx) -> String {
@@ -533,6 +555,15 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                 ctx.slide_list.set(true);
                 format!("setup ok — sample deck reopened ({detail})")
             }
+        },
+        "reload" => match ctx.serialize() {
+            Err(e) => format!("setup — save failed: {e}"),
+            Ok(bytes) => match ctx.open_bytes(&bytes) {
+                Err(e) => format!("setup — reload failed: {e}"),
+                Ok(detail) => {
+                    format!("setup ok — deck reloaded through its own saved bytes ({detail})")
+                }
+            },
         },
         "slide" => match rest.trim().parse::<usize>() {
             Ok(n) if n >= 1 && n <= ctx.slide_count() => {
@@ -568,19 +599,49 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
                     ctx.sync_selection_overlay();
                     format!("setup ok — {n} shape(s) selected on slide {}", cur + 1)
                 }
-                id => {
-                    let known = ctx.doc.with_untracked(|d| {
-                        let cur = ctx.current.get_untracked();
-                        find_shape(d, cur, id).is_some()
-                    });
-                    if !known {
-                        return format!("setup — no shape {id:?} in the deck");
+                id => setup_select(ctx, id),
+            }
+        }
+        "place" => {
+            // place <id> x=<in> y=<in> — the shape lands on the exact spot through the
+            // REAL moveShape path (selection included, undo history included): the dx/dy
+            // is computed against its live bounds, then dispatched on the bus.
+            let mut toks = rest.split_whitespace();
+            let Some(id) = toks.next() else {
+                return "setup — place needs an id".into();
+            };
+            let mut x = None;
+            let mut y = None;
+            for tok in toks {
+                if let Some((k, v)) = tok.split_once('=') {
+                    match k {
+                        "x" => x = v.parse::<f64>().ok(),
+                        "y" => y = v.parse::<f64>().ok(),
+                        _ => {}
                     }
-                    ctx.selection.set(vec![id.to_string()]);
-                    ctx.sync_selection_overlay();
-                    format!("setup ok — shape {id} selected")
                 }
             }
+            let (Some(x), Some(y)) = (x, y) else {
+                return "setup — place needs x=<inches> y=<inches>".into();
+            };
+            let at = ctx.doc.with_untracked(|d| {
+                let cur = ctx.current.get_untracked().min(d.slides.len().saturating_sub(1));
+                find_shape(d, cur, id)
+                    .map(|(_, sh)| sh.bounds())
+                    .map(|b| (b.x as f64 / crate::raster::EMU_IN, b.y as f64 / crate::raster::EMU_IN))
+            });
+            let Some((fx, fy)) = at else {
+                return format!("setup — no shape {id:?} in the deck");
+            };
+            let sel = setup_select(ctx, id);
+            if !sel.starts_with("setup ok") {
+                return sel;
+            }
+            run_setup_command_args(
+                "moveShape",
+                &[("dx", format!("{}", x - fx)), ("dy", format!("{}", y - fy))],
+                ctx,
+            )
         }
         "insert" => {
             let cmd = match rest.trim() {
@@ -600,15 +661,38 @@ pub fn setup(request: &str, ctx: &AppCtx) -> String {
 
 /// One setup mutation through the REAL bus (the same dispatch a bar click runs).
 fn run_setup_command(name: &str, ctx: &AppCtx) -> String {
+    run_setup_command_args(name, &[], ctx)
+}
+
+/// The same, with `key=value` arguments (the bar's select controls dispatch this shape).
+fn run_setup_command_args(name: &str, args: &[(&str, String)], ctx: &AppCtx) -> String {
     let bus = match crate::ops::build_bus() {
         Ok(b) => b,
         Err(e) => return format!("setup — bus: {e}"),
     };
-    match bus.exec(&Command::new(name), ctx) {
+    let mut cmd = Command::new(name);
+    for (k, v) in args {
+        cmd = cmd.arg(*k, v.clone());
+    }
+    match bus.exec(&cmd, ctx) {
         Some(Ok(detail)) => format!("setup ok — {detail}"),
         Some(Err(reason)) => format!("setup — {name} refused: {reason}"),
         None => format!("setup — {name} not owned by any module (bug)"),
     }
+}
+
+/// `select <id>` — the selection the setup verbs share (place selects before it moves).
+fn setup_select(ctx: &AppCtx, id: &str) -> String {
+    let known = ctx.doc.with_untracked(|d| {
+        let cur = ctx.current.get_untracked();
+        find_shape(d, cur, id).is_some()
+    });
+    if !known {
+        return format!("setup — no shape {id:?} in the deck");
+    }
+    ctx.selection.set(vec![id.to_string()]);
+    ctx.sync_selection_overlay();
+    format!("setup ok — shape {id} selected")
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────
@@ -903,5 +987,143 @@ mod tests {
         let pic = read("slide", &ctx)["shapes_detail"][1].clone();
         assert_eq!(pic["name"], "Picture");
         assert!(pic.get("icon").is_none(), "ordinary pictures carry no icon marker");
+    }
+
+    // ── the align/distribute plane ──────────────────────────────────────────────────────
+
+    /// The anchor plane: one click lands the bodyPr anchor on the text frame, the probe
+    /// reads it back, and the canvas paint follows the anchor (top pins the ink up).
+    #[test]
+    fn align_top_middle_bottom_land_the_body_pr_anchor() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("insert textbox", &ctx);
+        assert_eq!(
+            read("slide", &ctx)["shapes_detail"][0]["anchor"],
+            Value::Null,
+            "a fresh text frame carries no anchor"
+        );
+        exec_ok("alignTop", &ctx);
+        assert_eq!(read("slide", &ctx)["shapes_detail"][0]["anchor"], "t");
+        exec_ok("alignMiddle", &ctx);
+        assert_eq!(read("slide", &ctx)["shapes_detail"][0]["anchor"], "ctr");
+        exec_ok("alignBottom", &ctx);
+        assert_eq!(read("slide", &ctx)["shapes_detail"][0]["anchor"], "b");
+    }
+
+    #[test]
+    fn anchor_refuses_without_a_selection_and_with_a_non_text_shape() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        assert!(exec_refused("alignTop", &ctx).contains("select a shape first"));
+        ok_setup("insert connector", &ctx);
+        let reason = exec_refused("alignMiddle", &ctx);
+        assert!(reason.contains("text frame"), "{reason}");
+        assert_eq!(read("render", &ctx)["undo_depth"], 1, "the refusal is no-op");
+    }
+
+    /// THE persistence proof: the anchor survives the real save/reload round-trip —
+    /// serialize through the app's save path, reopen through its parse path — and the
+    /// saved bytes carry the OOXML attribute the writer emits.
+    #[test]
+    fn anchor_survives_save_and_reload_through_the_serialized_bytes() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("insert textbox", &ctx);
+        exec_ok("alignTop", &ctx);
+        let bytes = ctx.serialize().expect("serializes");
+        // The slide part the writer emitted carries the anchor attribute.
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).expect("zip");
+        let slide_xml = {
+            let mut f = zip.by_name("ppt/slides/slide1.xml").expect("slide1");
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut f, &mut s).expect("utf8");
+            s
+        };
+        assert!(
+            slide_xml.contains("anchor=\"t\""),
+            "the writer round-trips the anchor into the slide part"
+        );
+        // Reload through the app's own open path: the anchor comes back (a docserver
+        // save/reload rides exactly these bytes).
+        ok_setup("reload", &ctx);
+        assert_eq!(read("slide", &ctx)["shapes_detail"][0]["anchor"], "t");
+    }
+
+    #[test]
+    fn a_deck_without_anchors_serializes_byte_identical_to_the_plain_writer() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("insert textbox", &ctx);
+        let plain = wo_ooxml::OoxmlSerializer::new()
+            .serialize_pptx(&ctx.doc.with_untracked(|d| d.clone()))
+            .expect("plain serializes");
+        assert_eq!(
+            ctx.serialize().expect("app serializes"),
+            plain,
+            "no anchors → the plain package stands"
+        );
+    }
+
+    /// Distribute: even gaps across the selection bounding box, extremes pinned.
+    #[test]
+    fn distribute_spreads_three_shapes_evenly_on_both_axes() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        for _ in 0..3 {
+            ok_setup("insert textbox", &ctx);
+        }
+        ok_setup("place 2 x=1 y=1", &ctx);
+        ok_setup("place 3 x=2.5 y=2", &ctx);
+        ok_setup("place 4 x=7 y=5.6", &ctx);
+        ok_setup("select all", &ctx);
+        let xs = |ctx: &AppCtx| -> Vec<f64> {
+            read("slide", ctx)["shapes_detail"]
+                .as_array()
+                .expect("shapes")
+                .iter()
+                .map(|s| s["x_in"].as_f64().unwrap_or(0.0))
+                .collect()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        exec_ok("distributeHorizontally", &ctx);
+        let x = xs(&ctx);
+        assert!(
+            near(x[0], 1.0) && near(x[1], 4.0) && near(x[2], 7.0),
+            "the horizontal gaps even out over the bbox (1–10 in, 3 in boxes): {x:?}"
+        );
+        exec_ok("distributeVertically", &ctx);
+        let ys: Vec<f64> = read("slide", &ctx)["shapes_detail"]
+            .as_array()
+            .expect("shapes")
+            .iter()
+            .map(|s| s["y_in"].as_f64().unwrap_or(0.0))
+            .collect();
+        assert!(
+            near(ys[0], 1.0) && near(ys[1], 3.3) && near(ys[2], 5.6),
+            "the vertical gaps even out over the bbox (1–6.4 in, 0.8 in boxes): {ys:?}"
+        );
+    }
+
+    #[test]
+    fn distribute_refuses_a_one_shape_selection() {
+        let ctx = ctx();
+        ok_setup("reset", &ctx);
+        ok_setup("insert textbox", &ctx);
+        let reason = exec_refused("distributeHorizontally", &ctx);
+        assert!(reason.contains("at least two"), "{reason}");
+        assert!(exec_refused("distributeVertically", &ctx).contains("at least two"));
+    }
+
+    /// Exec helper: the honest-refusal assertion (`Err` reason) for a bus command.
+    fn exec_refused(cmd: &str, ctx: &AppCtx) -> String {
+        match crate::ops::build_bus()
+            .expect("bus builds")
+            .exec(&Command::new(cmd), ctx)
+        {
+            Some(Err(reason)) => reason,
+            Some(Ok(detail)) => panic!("{cmd} must refuse, not fake success: {detail}"),
+            None => panic!("{cmd} not owned by any module"),
+        }
     }
 }
