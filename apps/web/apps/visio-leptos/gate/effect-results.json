@@ -1,10 +1,10 @@
 {
-  "note": "visio-leptos EFFECT results — one probe per command-bar control (35 — the X10-RIBBON reshaped bar: the 30 measured controls plus the 5 new spec commands toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar / show-left-panel, and cmd-export-svg re-homed File → View with its honest UnsupportedFormat gap intact). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render / bar / editor). verdict \"proved\" = the effect was asserted in the engine (for the chrome Show toggles: in the DOM as well — the command bar / status line really hide and show; for editor mode: the generated outline textarea really replaces and restores the canvas, re-rendered from the live document on each flip); verdict \"gap\" = the control's effect does not exist in this app — the absent left-panel surface, or the docserver's own UnsupportedFormat answer for the svg/png export round-trips — and the probe asserts the honest refusal and an untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through the real save/reload round-trip) and the svg/png exports quote the server's own UnsupportedFormat answer (its /api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured live; the only vsdx targets the matrix has are identity flips, the x2t vsdm converter returns the bytes unchanged, and a JSON bridge dump, neither a real conversion, and no diagram render pipeline exists to build one); without the URL they assert the honest refusal.",
+  "note": "visio-leptos EFFECT results — one probe per command-bar control (35 — the X10-RIBBON reshaped bar: the 30 measured controls plus the 5 new spec commands toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar / show-left-panel, and cmd-export-svg re-homed File → View). Each probe sets the state the control needs through window.woSetup (the app's own op paths), drives the control through the REAL bus (a click / selectOption), and reads the RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / connectors / layout / render / bar / editor). verdict \"proved\" = the effect was asserted in the engine (for the chrome Show toggles: in the DOM as well — the command bar / status line really hide and show; for editor mode: the generated outline textarea really replaces and restores the canvas, re-rendered from the live document on each flip); verdict \"gap\" = the control's effect does not exist in this app — the absent left-panel surface, or the docserver's own answer when a file verb needs one and none is wired — and the probe asserts the honest refusal and an untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through the real save/reload round-trip) and the svg/png exports drive its LIVE vsdx→svg and vsdx→png conversion pairs (CZ-5 closed the export plane: the x2t diagram renderer turns the parsed shape tree into a standalone SVG / a real PNG server-side, the app downloads the converted bytes, and the probe asserts the browser's real download event and reads the file back — the SVG's own markup, the PNG's own container); without the URL they assert the honest refusal.",
   "generated_by": "gate/effect.sh — the visio-leptos effect cohort (gate/effects.cjs)",
   "counts": {
     "controls": 35,
-    "proved": 32,
-    "gap": 3
+    "proved": 34,
+    "gap": 1
   },
   "controls": {
     "Edit:cmd-copy": {
@@ -32,8 +32,8 @@
       "effect": "Rectangle.1 with label \"Rectangle\" — one click — the ENGINE label becomes the model name \"Rectangle.1\"; a second click relabels nothing (labels already carry the names)"
     },
     "File:cmd-export-png": {
-      "verdict": "gap",
-      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to png is not supported\", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample"
+      "verdict": "proved",
+      "effect": "docserver-backed png export (CZ-5): one click on the File tab POSTs the app's canonical vsdx to the LIVE conversion endpoint — the matrix now carries a real vsdx→png pair, the server rasterizes the parsed shape tree and encodes a real PNG — and the app downloads the converted bytes; the probe asserts the browser's real download event (suggested name diagram.png), reads the downloaded file back (PNG signature + IHDR, the letter page raster at 96 dpi = 816×1056), and an untouched 4-shape engine"
     },
     "File:cmd-new": {
       "verdict": "proved",
@@ -92,8 +92,8 @@
       "effect": "an ellipse inserted — one undo click — the engine holds 0 shapes again with the history moved to redo (depth 1); the nothing-to-undo refusal is honest"
     },
     "View:cmd-export-svg": {
-      "verdict": "gap",
-      "effect": "GAP (the server's own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers \"status UnsupportedFormat — Conversion from vsdx to svg is not supported\", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server from the View tab (the X10-RIBBON re-home), asserts that refusal and an untouched 4-shape sample"
+      "verdict": "proved",
+      "effect": "docserver-backed svg export (CZ-5): one click on the View tab (the X10-RIBBON re-home) POSTs the app's canonical vsdx to the LIVE conversion endpoint — the matrix now carries a real vsdx→svg pair, the server renders the parsed shape tree to a standalone SVG — and the app downloads the converted bytes; the probe asserts the browser's real download event (suggested name diagram.svg), reads the downloaded file back (<svg with the xmlns, the silhouettes <rect, the connector ink <line, the fixture's \"Start\" label), and an untouched 4-shape engine"
     },
     "View:cmd-fit-page": {
       "verdict": "proved",

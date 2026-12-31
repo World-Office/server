@@ -31,7 +31,6 @@
 //! in both legs. A conversion exports the FIRST page (the page-thumbnail
 //! semantics a single-image export implies), the same rule pdf→png applies.
 
-use super::helpers::*;
 use crate::converter::FormatConverter;
 use crate::error::ConversionError;
 
