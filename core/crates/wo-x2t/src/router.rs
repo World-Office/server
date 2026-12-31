@@ -23,13 +23,13 @@ use crate::converters::{
     OfdToHtmlConverter, OfdToTxtConverter, PdfToWoPdfConverter, PptToWoPresentationConverter,
     PptxToWoPresentationConverter, RtfToDocxConverter, RtfToHtmlConverter, RtfToTxtConverter,
     TxtToDocxConverter, TxtToEpubConverter, TxtToFb2Converter, TxtToHtmlConverter,
-    TxtToOdtConverter, TxtToRtfConverter, VsdmToVsdxConverter, VsdxToVsdmConverter,
-    VsdxToWoDiagramConverter, WoDiagramToVsdxConverter, WoPdfToPdfConverter,
-    WoPresentationToHtmlConverter, WoPresentationToOdpConverter, WoPresentationToPptxConverter,
-    WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter, WoSpreadsheetToPdfConverter,
-    WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter, XlsToWoSpreadsheetConverter,
-    XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter, XpsToDocxConverter,
-    XpsToHtmlConverter, XpsToTxtConverter,
+    TxtToOdtConverter, TxtToRtfConverter, VsdmToVsdxConverter, VsdxToPngConverter,
+    VsdxToSvgConverter, VsdxToVsdmConverter, VsdxToWoDiagramConverter, WoDiagramToVsdxConverter,
+    WoPdfToPdfConverter, WoPresentationToHtmlConverter, WoPresentationToOdpConverter,
+    WoPresentationToPptxConverter, WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter,
+    WoSpreadsheetToPdfConverter, WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter,
+    XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
+    XpsToDocxConverter, XpsToHtmlConverter, XpsToTxtConverter,
 };
 use crate::model::{ConversionOutput, ConversionResult, ConversionStatus};
 use crate::FormatConverter;
@@ -115,6 +115,14 @@ impl ConversionRouter {
         registry.register(WoDiagramToVsdxConverter);
         registry.register(VsdmToVsdxConverter);
         registry.register(VsdxToVsdmConverter);
+        // CZ-5: the diagram render pairs — vsdx→svg (vector emission from the
+        // parsed shape tree) and vsdx→png (RGBA raster + PNG encode), both in
+        // converters/visio_render.rs. Pure Rust in this crate: no pdfium, no
+        // headless browser, no new dependency — the pair converts identically
+        // in the host router and the wasm one, and the visio editor's export
+        // controls drive it through the docserver.
+        registry.register(VsdxToSvgConverter);
+        registry.register(VsdxToPngConverter);
         registry.register(PdfToWoPdfConverter);
         registry.register(WoPdfToPdfConverter);
         registry.register(Word2003XmlToDocxConverter);
@@ -694,6 +702,9 @@ mod tests {
         // Visio format converters
         assert!(pairs.contains(&("vsdm", "vsdx")));
         assert!(pairs.contains(&("vsdx", "vsdm")));
+        // Visio render pairs (CZ-5): the diagram export plane.
+        assert!(pairs.contains(&("vsdx", "svg")));
+        assert!(pairs.contains(&("vsdx", "png")));
         // PDF format converters
         assert!(pairs.contains(&("pdf", "wo-pdf-document")));
         assert!(pairs.contains(&("wo-pdf-document", "pdf")));
@@ -710,8 +721,8 @@ mod tests {
         assert!(pairs.contains(&("xml", "docx")));
         assert_eq!(
             pairs.len(),
-            60,
-            "expected 60 registered converters, got {}",
+            62,
+            "expected 62 registered converters, got {}",
             pairs.len()
         );
     }

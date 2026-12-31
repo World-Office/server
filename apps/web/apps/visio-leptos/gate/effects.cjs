@@ -2,11 +2,11 @@
 // effects.cjs — THE visio-leptos effect cohort: one probe per command-bar control
 // (35 — the reshaped X10-RIBBON bar: the 30 measured controls plus the 5 new spec
 // commands toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar /
-// show-left-panel, and cmd-export-svg re-homed File → View with its honest
-// UnsupportedFormat gap intact), each of which (1) sets the state the control needs
-// through window.woSetup, (2) drives the control through the REAL bus (a click / a
-// selectOption), and (3) reads the RESULT out of the engine with window.woProbe — never
-// out of the status string alone.
+// show-left-panel, and cmd-export-svg re-homed File → View with its docserver-backed
+// download proof — CZ-5 closed the export plane), each of which (1) sets the state the
+// control needs through window.woSetup, (2) drives the control through the REAL bus (a
+// click / a selectOption), and (3) reads the RESULT out of the engine with window.woProbe —
+// never out of the status string alone.
 //
 // The 24 fluid controls live in their own gate/<name>.cjs files (standalone-runnable);
 // the remaining 11 are defined here: the four docserver-dependent file verbs (proved
@@ -97,10 +97,13 @@ const cmdSaveDs = async (page, L2, base) => {
   } finally { await ctx.close(); }
 };
 
-// File > Export SVG/PNG against the LIVE docserver: the server's own formats table has no
-// vsdx→svg and no vsdx→png pair (measured: /api/conversion/formats), so the conversion
-// endpoint refuses — and the probe asserts the server's ACTUAL answer, not a fabricated one.
-const exportRefusalDs = (id, verb, fmt, tabName = 'File') => async (page, L2, base) => {
+// File > Export SVG/PNG against the LIVE docserver (CZ-5 — the export plane is closed).
+// The server's matrix carries REAL vsdx→svg and vsdx→png pairs now (the x2t diagram
+// renderer), so one click returns converted bytes and the app hands them to the browser as
+// a download. The probe asserts the REAL download: the browser's download event, the
+// suggested filename, and the bytes themselves (the SVG's own markup / the PNG's own
+// container, read back off disk), plus the untouched engine.
+const exportDs = (id, verb, fmt, tabName = 'File') => async (page, L2, base) => {
   const { ctx, page: p } = await L.docserverPage(page.context().browser(), base);
   try {
     await L.open(p, base);
@@ -108,14 +111,41 @@ const exportRefusalDs = (id, verb, fmt, tabName = 'File') => async (page, L2, ba
     await L.tab(p, tabName);
     const d = await L.doc(p);
     L.assert(d.shapes === 4, `the sample diagram is live (${d.shapes} shapes)`);
-    const st = await L.click(p, id, 20000);
-    L.assert((st || '').startsWith(`${verb} — convert: status UnsupportedFormat`),
-      `the live docserver refuses the export honestly (${String(st).slice(0, 100)})`);
-    L.assert((st || '').includes(`Conversion from vsdx to ${fmt} is not supported`),
-      `the refusal quotes the server's actual answer (no vsdx→${fmt} pair)`);
+    const downloading = p.waitForEvent('download', { timeout: 30000 });
+    const st = await L.click(p, id, 30000);
+    const download = await downloading;
+    L.assert((st || '').startsWith(`${verb} ok`),
+      `one click exported through the live docserver (${String(st).slice(0, 100)})`);
+    L.assert((st || '').includes(`downloaded as diagram.${fmt}`),
+      `the ack names the download (diagram.${fmt}: ${String(st).slice(0, 90)})`);
+    L.assert(download.suggestedFilename() === `diagram.${fmt}`,
+      `the browser downloaded diagram.${fmt} (${download.suggestedFilename()})`);
+    const bytes = require('node:fs').readFileSync(await download.path());
+    L.assert(bytes.length > 500, `the download carries real bytes (${bytes.length})`);
+    if (fmt === 'png') {
+      L.assert(
+        bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+        'the bytes are a PNG (signature + IHDR)',
+      );
+      L.assert(bytes.subarray(12, 16).toString('latin1') === 'IHDR', 'the first chunk is IHDR');
+      const w = bytes.readUInt32BE(16);
+      const h = bytes.readUInt32BE(20);
+      L.assert(w === 816 && h === 1056, `the raster is the letter page at 96 dpi (${w}×${h})`);
+    } else {
+      const text = bytes.toString('utf8');
+      L.assert(
+        text.includes('<svg') && text.includes('http://www.w3.org/2000/svg'),
+        'the bytes are an SVG document',
+      );
+      L.assert(
+        text.includes('<rect') && text.includes('<line'),
+        'the diagram made it into the vector (silhouettes + connector ink)',
+      );
+      L.assert(text.includes('>Start</text>'), 'the fixture\'s first label is in the vector');
+    }
     const after = await L.doc(p);
     L.assert(after.shapes === 4 && after.page_count === 1,
-      'the engine is untouched by the refused export');
+      'the engine is untouched by the export');
   } finally { await ctx.close(); }
 };
 
@@ -133,21 +163,21 @@ const CONTROLS = [
   {
     // X10-RIBBON re-homed export-svg file → view (the spec's view/export group — the
     // census's one placement finding). The key follows the control's REAL tab; the move is
-    // not a behavior change, so the verdict stays the same honest docserver-conversion gap.
+    // not a behavior change. CZ-5 made the pair REAL: the live docserver converts.
     meta: DS
-      ? { key: 'View:cmd-export-svg', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→svg conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to svg is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server from the View tab (the X10-RIBBON re-home), asserts that refusal and an untouched 4-shape sample' }
+      ? { key: 'View:cmd-export-svg', verdict: 'proved',
+          effect: 'docserver-backed svg export (CZ-5): one click on the View tab (the X10-RIBBON re-home) POSTs the app\'s canonical vsdx to the LIVE conversion endpoint — the matrix now carries a real vsdx→svg pair, the server renders the parsed shape tree to a standalone SVG — and the app downloads the converted bytes; the probe asserts the browser\'s real download event (suggested name diagram.svg), reads the downloaded file back (<svg with the xmlns, the silhouettes <rect, the connector ink <line, the fixture\'s "Start" label), and an untouched 4-shape engine' }
       : { key: 'View:cmd-export-svg', verdict: 'gap',
           effect: 'GAP: svg export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
-    probe: DS ? exportRefusalDs('cmd-export-svg', 'exportSvg', 'svg', 'View') : fileRefusal('cmd-export-svg', 'exportSvg —', 'View'),
+    probe: DS ? exportDs('cmd-export-svg', 'exportSvg', 'svg', 'View') : fileRefusal('cmd-export-svg', 'exportSvg —', 'View'),
   },
   {
     meta: DS
-      ? { key: 'File:cmd-export-png', verdict: 'gap',
-          effect: 'GAP (the server\'s own answer): the LIVE docserver has no vsdx→png conversion — POST /api/conversion/convert answers "status UnsupportedFormat — Conversion from vsdx to png is not supported", and no diagram render pipeline exists anywhere in the fleet to build one (the only vsdx targets the matrix has are identity flips — the x2t vsdm converter returns the bytes unchanged — and a JSON bridge dump, neither a real conversion); the probe drives the export through the live server, asserts that refusal and an untouched 4-shape sample' }
+      ? { key: 'File:cmd-export-png', verdict: 'proved',
+          effect: 'docserver-backed png export (CZ-5): one click on the File tab POSTs the app\'s canonical vsdx to the LIVE conversion endpoint — the matrix now carries a real vsdx→png pair, the server rasterizes the parsed shape tree and encodes a real PNG — and the app downloads the converted bytes; the probe asserts the browser\'s real download event (suggested name diagram.png), reads the downloaded file back (PNG signature + IHDR, the letter page raster at 96 dpi = 816×1056), and an untouched 4-shape engine' }
       : { key: 'File:cmd-export-png', verdict: 'gap',
           effect: 'GAP: png export needs the docserver conversion service (status 501 on the static gate) — the probe asserts the honest refusal and an untouched 4-shape sample' },
-    probe: DS ? exportRefusalDs('cmd-export-png', 'exportPng', 'png') : fileRefusal('cmd-export-png', 'exportPng —'),
+    probe: DS ? exportDs('cmd-export-png', 'exportPng', 'png') : fileRefusal('cmd-export-png', 'exportPng —'),
   },
 
 // ── Edit: the two former host gaps are REAL hosts now (E-FORMAT-HONESTY) ──
@@ -443,27 +473,25 @@ for (const f of FILES) CONTROLS.push(require(path.join(__dirname, f)));
       'visio-leptos EFFECT results — one probe per command-bar control (35 — the ' +
       'X10-RIBBON reshaped bar: the 30 measured controls plus the 5 new spec commands ' +
       'toggle-editor-mode / toggle-word-wrap / show-toolbar / show-statusbar / ' +
-      'show-left-panel, and cmd-export-svg re-homed File → View with its honest ' +
-      'UnsupportedFormat gap intact). Each probe ' +
+      'show-left-panel, and cmd-export-svg re-homed File → View). Each probe ' +
       'sets the state the control needs through window.woSetup (the app\'s own op paths), ' +
       'drives the control through the REAL bus (a click / selectOption), and reads the ' +
-      'RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection / ' +
-      'connectors / layout / render / bar / editor). verdict "proved" = the effect was ' +
+      'RESULT out of the engine with window.woProbe (doc / page / shape:<id> / selection ' +
+      '/ connectors / layout / render / bar / editor). verdict "proved" = the effect was ' +
       'asserted in the engine (for the chrome Show toggles: in the DOM as well — the ' +
       'command bar / status line really hide and show; for editor mode: the generated ' +
       'outline textarea really replaces and restores the canvas, re-rendered from the ' +
       'live document on each flip); verdict "gap" = the control\'s effect does not ' +
       'exist in this app — the absent left-panel surface, or the docserver\'s own ' +
-      'UnsupportedFormat answer for the ' +
-      'svg/png export round-trips — and the probe asserts the honest refusal and an ' +
-      'untouched engine instead, with the named reason. With WO_DOCSERVER_URL set the save ' +
-      'control drives the LIVE docserver (proved through the real save/reload round-trip) ' +
-      'and the svg/png exports quote the server\'s own UnsupportedFormat answer (its ' +
-      '/api/conversion/formats has no vsdx→svg or vsdx→png pair — E-SLIDE-VISIO re-measured ' +
-      'live; the only vsdx targets the matrix has are identity flips, the x2t vsdm ' +
-      'converter returns the bytes unchanged, and a JSON bridge dump, neither a real ' +
-      'conversion, and no diagram render pipeline exists to build one); without the URL ' +
-      'they assert the honest refusal.',
+      'answer when a file verb needs one and none is wired — and the probe asserts the ' +
+      'honest refusal and an untouched engine instead, with the named reason. With ' +
+      'WO_DOCSERVER_URL set the save control drives the LIVE docserver (proved through ' +
+      'the real save/reload round-trip) and the svg/png exports drive its LIVE ' +
+      'vsdx→svg and vsdx→png conversion pairs (CZ-5 closed the export plane: the x2t ' +
+      'diagram renderer turns the parsed shape tree into a standalone SVG / a real PNG ' +
+      'server-side, the app downloads the converted bytes, and the probe asserts the ' +
+      'browser\'s real download event and reads the file back — the SVG\'s own markup, ' +
+      'the PNG\'s own container); without the URL they assert the honest refusal.',
     );
   }
   console.log(`effect cohort: ${L.passed} asserts passed, ${L.failed} failed, ${controls.length} control(s)`);

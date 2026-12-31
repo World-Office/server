@@ -12105,18 +12105,14 @@ fn test_export_parity_declared_absences() {
         // pptx->pdf and odp->pdf answer "not supported".
         ("pptx", "pdf", "no presentation renderer"),
         ("odp", "pdf", "no presentation renderer"),
-        // Visio -> SVG/PNG/PDF: a diagram to raster/vector is a RENDER.
-        // wo-visio has parser+serializer (vsdx <-> wo-visio-diagram) but
-        // no renderer. Measured live: all three answer "not supported".
-        // G-RASTER settled this honestly (2026-12-12): there is NO vsdx
-        // render path anywhere in the engine stack — wo-visio ships
-        // lib/model/parser/serializer only, wo-renderer/wo-chart have no
-        // diagram consumer, and visio-leptos rasterises CLIENT-side in
-        // wasm app code (src/raster.rs), which is a browser painting, not
-        // a server conversion. The refusal stays.
-        ("vsdx", "svg", "no diagram renderer"),
-        ("vsdx", "png", "no diagram renderer"),
-        ("vsdx", "pdf", "no diagram renderer"),
+        // Visio -> PDF: a diagram to PDF is a RENDER with a PDF writer of
+        // diagrams, and none exists. Measured live: it answers "not
+        // supported". (vsdx→svg and vsdx→png USED to sit here — CZ-5 landed
+        // the diagram renderer: converters/visio_render.rs emits the parsed
+        // shape tree as a standalone SVG and rasterizes it to a real PNG,
+        // both registered in the built-in router — pinned positively in
+        // visio_render.rs (the_pairs_are_registered_in_the_router).)
+        ("vsdx", "pdf", "no diagram pdf writer"),
         // PDF -> SVG/HTML: svg needs a VECTOR renderer (pdfium rasterises,
         // it does not emit vector drawing ops), html needs a pdf→html
         // text-extractor pair; neither exists. pdf->png USED to sit here
