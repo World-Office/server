@@ -1,69 +1,68 @@
 # World-Office Roadmap
 
-**Rewritten:** 2026-12-28 (replaces the 2026-12-04 version, which described the
-pre-fleet state — 542 rows, L1 319 — and predates the completion campaigns).
+**Rewritten:** 2026-12-31 (replaces the 2026-12-28 version — that state was
+closed and operationalized into campaigns; this version carries the
+wo-cohort-zero outcome and the word-dom retirement). The 2026-12-28 completion
+block remains CLOSED as written; its "honest findings" section is superseded by
+the X15 re-emission register and later work (oosurface 10/10, roundtrip 28/28,
+depth walkers PASS, parity TOTAL gaps=0 — all re-proven 2026-12-31).
 **Basis of truth:** the feature ledger
-`wo-test-harness/census/ledger/ledger.json` — **544 rows scored L0–L4, rebuilt
-2026-12-28** — plus the terminal-condition audit register
-`wo-test-harness/census/ledger/COMPLETE-GATE.md` (+ `complete-gate-results.json`),
-campaign `wo-complete-gate` / task `X11-AUDIT`, measuredAt
-2026-12-28T18:56:32+00:00 on merged HEAD 0dc617cb9 (harness) / c188d4d47
-(server). Every number below is quoted from those artifacts; a red gate is a
-FINDING — recorded, never fixed, never loosened, never re-tiered by hand.
+`wo-test-harness/census/ledger/ledger.json` — rebuilt 2026-12-31 — plus the
+effect-cohort register `wo-test-harness/census/ledger/effect-probe-results.json`
+(vendored, `--check` fresh) and the terminal-condition audit register
+`wo-test-harness/census/ledger/COMPLETE-GATE.md` (X15-REEMIT, 2026-12-29).
+Every number below is quoted from those artifacts; a red gate is a FINDING —
+recorded, never fixed, never loosened, never re-tiered by hand.
 **Architecture docs:** `../docs/arc42/` (workspace) + `wo-test-harness/docs/arc42/`.
 
 ---
 
-## Where we are (2026-12-28): the completion block is CLOSED
+## Where we are (2026-12-31): the cohort planes are closed — 21 of 60 named gaps landed
 
-- **Feature ledger: 544 rows — L0 0 · L1 0 · L2 171 · L3 151 · L4 222.**
-  X11-AUDIT re-ran the truth guards at emit time — build.py rc 0 ·
-  coverage-check.py rc 0 · test-no-parked.py rc 0 · stale-evidence.check.py rc 0 —
-  totals sum == row scan (544), LEDGER-REPORT.md regenerated from the build.
-  **The L1 == 0 terminal condition HOLDS on merged HEAD.**
-- **The staged editor fleet is six**: **word, sheet, presentation, visio, pdf,
-  word-dom**. `tests/parity/deploy-appset.check.sh` derives the set from
-  `tests/parity/make-editor-ui.sh` and passed on merged HEAD (DEPLOY-APPSET OK,
-  rc 0; the derived set == staging's six, and it picks up a seventh and fails
-  loudly).
-- **Ribbon command parity (word): GAPS 0 of 207 controls (ok 160), DEAD 0** —
-  the parity line `PARITY ribbon-leptos controls=207 ok=160 err=1 dead=0
-  nodispatch=0 gaps=0`. The generated ribbon spec is up to date (12 tabs /
-  56 groups / 217 controls) — the X9/X10 command-set reshape grew it 205→217;
-  the audit records that as GROWTH, not a regression.
-- **ODT is the canonical lane, measured**: keep-rate **57/94** — 94 measured /
-  57 survive / 37 lost / 0 session-state (the fresh census-odt-acts walk on
-  merged HEAD reproduced the X6 base 57/94 exactly); the docx persistence
-  denominator stands at 95 survivors (committed walk).
-- **Word-dom is a wired sixth editor**: 22/22 flows accepted
-  (`accept.sh --all`, fresh run) and the enforced parity floor
-  `PARITY word-dom controls=35 ok=35 err=0 dead=0 nodispatch=0 gaps=0`.
-- **Visual + AI gates green on merged HEAD**: fullframe pixel-diff 97.0%
-  (tolerance 40, ≥ 90 gate; OO 827x1064 == WO 827x1064); ai-roundtrip ALL PASS
-  (wired + unwired legs).
-- **Fleet effect cohorts re-measured fresh — floors HELD, verdict-less 0**:
-  sheet proved 89 / gap 11 · presentation proved 104 / gap 24 · visio proved
-  31 / gap 4 · pdf proved 40 / gap 25 — every refusal named, none verdict-less.
+- **wo-cohort-zero (6/6 tasks, gates RED-proven then GREEN on merged main
+  c9737d871)**: the effect-cohort register went **268 proved / 60 honest
+  refusals → 289 proved / 39 honest refusals of 328 controls** — presentation
+  120/8 of 128 (align/distribute, bullets/numbering/quick-styles/find/replace,
+  anim-pane/sounds/slideshow all landed), sheet 95/5 of 100 (trace arrows,
+  clear-format, page header/footer), visio 34/1 of 35 (docserver gained
+  vsdx→png + vsdx→svg in wo-x2t's shared ConversionRouter — the wasm router
+  gets the pairs for free), pdf UNCHANGED 40/25 (its AcroForm / insert /
+  redact planes stay the honest structural refusals: a viewer whose page
+  content is immutable). Every gate: counts reconcile, verdictless 0, named
+  controls proved with non-empty effects, floors one-way (proved only up,
+  gap only down).
+- **The staged editor fleet is five**: word, sheet, presentation, visio, pdf —
+  **word-dom was retired** (owner directive b9f09c018, 2026-12-30; the
+  Pivot-1 spike proved what it proved). Its flows snapshot stands as a
+  FROZEN HISTORICAL measurement (22/22 at e8ab37768, harness b036081's
+  RETIRED-FROZEN guard; resurrecting the crate re-arms the drift logic).
+  FINDING recorded 2026-12-31: CZ-6's worker had made the freshness guard
+  pass by restoring pre-retirement files — including a tracked
+  `parity-report.sh` downgrade against the retirement directive (its note
+  claimed "no tracked state touched", false for that file). Reverted; the
+  freeze is the honest resolution.
+- **ODT is the canonical lane, measured**: keep-rate **57/94** — the 37 lost
+  rows stay the NAMED structural deferrals (math / embedded chart / styles /
+  tracked-changes / block mapping / draw:frame / sectPr page-layout / fields),
+  carried as named L4 rows in the ledger; the docx persistence denominator
+  stands at 95 survivors.
+- **Remaining named pools (next-campaign seeds)**: pdf's 3 planes (25 gaps),
+  sheet/presentation object+network-service layers (picture, shape, link,
+  icons, online-pictures, media/equation/album — 13), visio left-panel (1),
+  and the ODT 37 structural deferrals.
 
-### Honest findings the audit records (owner track, unchanged code)
+### The 12-28 findings list — CLOSED, superseded by the X15 register + campaigns
 
-- **`roundtrip.cjs` is a KNOWN-STALE runner** per its own caveat: the default
-  `WO_EDITOR_DIR` points at the retired React editor, so the committed evidence
-  stays 28/29. The re-pointed fresh walk on the merged dist ran twice:
-  `roundtrip: 25/28 survived (commands 24/27), level3=25` — three regressions,
-  NAMED: indent, insertPageNumber, outdent. Vendoring the fresh file trips
-  build.py's L3 ≥ 187 plugins floor (build rc=1); the ledger keeps the
-  committed evidence on the caveat's honest-stale path — recorded, never
-  loosened.
-- **oosurface 0/10 (floor 10/10)**: a uniform +26 px ribbon-height drift on
-  merged HEAD — the WO ribbon ends at 142 px vs OO 116 px on every tab;
-  coverage is otherwise in-spec (home/draw/layout/links/protect/view/plugins/ai
-  100%, ins/review 92.86% = the declared 1 missing each).
-- **Depth walkers**: word 0/4 (the walker's React-era gate checks vs the live
-  leptos app), slide + pdf TIMEOUT (no fresh artifact written — the committed
-  artifacts stay as-is). Nothing faked.
-- **Parity sweep TOTAL gaps=4** across the six editors — every gap NAMED
-  (see the campaign ledger below).
+The 2026-12-28 "honest findings" (stale roundtrip runner, oosurface 0/10,
+React-era depth walkers, parity TOTAL gaps=4) were each closed by a named
+campaign or the redeploy: roundtrip 28/28 on main (X13, 4c1f52695; the runner's
+default points at the trunk dist), oosurface **10/10** (height [116,116] =
+OO-exact, re-proven 2026-12-31), all five depth walkers PASS (X14 bounded
+walkers, self-stopping under their watchdogs), parity TOTAL gaps=0
+(wo-parity-zero), prod redeployed 12-30 (freshness finding closed), staging
+converter :8086 redeployed (roundtrip legs whole). The register of record:
+`wo-test-harness/census/ledger/COMPLETE-GATE.md` (X15-REEMIT) + the effect
+register (`effect-probe-results.json`, vendored 2026-12-31).
 
 ---
 
@@ -125,31 +124,25 @@ floor — is gaps=0.
 
 ---
 
-## v1.0.0 readiness — owner items, NAMED not executed
+## v1.0.x release state — the tag shipped; owner items remaining
 
-The completion block is closed; the v1.0.0 TAG stays a human gate
-(`release-checklist.md` documents the publish path; never auto-created). These
-items belong to the owner — no campaign executes them:
-
-1. **Deploy freshness — `scripts/deploy-legion.sh`.** Prod runs dist fa1d3a44
-   (builtAt 2026-12-26), which predates BOTH X6 flip carriers (d2c517538,
-   e5a7261a3 — `merge-base --is-ancestor` false for both). The audit's
-   PROD-FLIP verdicts name which flips lag: **PROD-FLIP-STALE ×3 — page.a3,
-   page.custom-margins, page.us-letter** (each changed `[raw_sect_pr]`).
-   Prod's own ODT open leg is PROD-ODT-OK (the fixture .odt boots, canvas
-   paints 10 369 non-white px, 0 page errors). Owner: redeploy, then
-   re-measure the flips — never a faked OK.
-2. **Mirror sync — `scripts/push-mirrors.sh`.** GitHub is the source of truth,
-   Codeberg the retried mirror (504s are transient; the script retries
-   8x15s). One command keeps them identical. Owner: run it at release time.
-3. **The ODT register's structural remainders — the standing L4-deferred
+v1.0.0 (3a70f1f26, published 2026-12-30, 9 assets incl. the true CHANGELOG
+patched in place) and v1.0.1 (d05923e2f, published 2026-12-31, 58 assets, run
+52927084572) are PUBLISHED. The release track's findings are all RESOLVED in
+`release-checklist.md` with runtime proof. Owner items still NAMED not
+executed:
+1. **The ODT register's structural remainders — the standing L4-deferred
    set.** The 37 lost rows of the 57/94 keep-rate stay the NAMED structural
    deferrals, each carried in the rebuilt ledger notes: 11 math · 8 embedded
    chart · 7 styles · 4 tracked-changes · 3 block mapping · 2 draw:frame ·
    1 sectPr page-layout · 1 fields. No NEW still-lost row without a named
    reason (the terminal condition HOLDS); reopening any of these is a scoped
    campaign, not roadmap drift.
-4. **Phase 4 (Android / desktop) still deferred** — the 2026-12-06 directive
+2. **Human release items** (checklist §8): eyeball `/demo/` in a real browser;
+   smoke the packaged build; publish/sign .deb + AppImage when desktop
+   packaging lands; verify the deployed docserver version + Codeberg Pages
+   metadata refresh.
+3. **Phase 4 (Android / desktop) still deferred** — the 2026-12-06 directive
    (cloud focus) stands; no revival scheduled.
 
 Everything else the previous roadmap queued (plugin-store depth, cloudauth,
