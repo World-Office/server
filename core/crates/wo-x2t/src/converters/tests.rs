@@ -4937,6 +4937,7 @@ mod converter_tests {
                             field: None,
 
                             marker: None,
+                            math: None,
                         },
                         TextSpan {
                             text: " italic".into(),
@@ -4950,6 +4951,7 @@ mod converter_tests {
                             field: None,
 
                             marker: None,
+                            math: None,
                         },
                         TextSpan {
                             text: " underlined".into(),
@@ -4963,6 +4965,7 @@ mod converter_tests {
                             field: None,
 
                             marker: None,
+                            math: None,
                         },
                     ],
                 })],

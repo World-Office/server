@@ -466,7 +466,11 @@ pub fn Panel(ui: Ui) -> impl IntoView {
 .sh-btn { padding: 0 10px; height: 24px; font: inherit; color: inherit; background: #fff;
   border: 1px solid #ccc; border-radius: 3px; cursor: pointer; }
 .sh-btn:hover { background: #eef3fb; }
-.sh-note { margin: 8px 0 0; color: #666; }";
+.sh-note { margin: 8px 0 0; color: #666; }
+.sh-preview { margin: 8px 0 0; padding: 6px; border: 1px dashed #b5b5b5; border-radius: 3px;
+  background: #fff; }
+.sh-preview .sh-math { font-size: 15px; min-height: 20px; overflow-x: auto; }
+.sh-preview .sh-linear { margin: 4px 0 0; color: #666; font-family: monospace; font-size: 11px; }";
     let open = RwSignal::new(false);
     let mode = RwSignal::new("image");
     let value = RwSignal::new(String::new());
@@ -566,6 +570,32 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                     on:input=on_input on:keydown=on_keydown/>
                 <button class="sh-btn" id="shapes-apply" on:click=move |_| submit()>"Apply"</button>
             </div>
+            // The equation dialog's live Preview (the OMML crate's structured
+            // read): every keystroke parses the linear notation and renders
+            // the MathML — what the dialog inserts as OMML before you do.
+            {move || {
+                if mode.get() != "equation" {
+                    return None;
+                }
+                let typed = value.get();
+                let linear = typed.trim().to_string();
+                if linear.is_empty() {
+                    return Some(view! {
+                        <div class="sh-preview" id="shapes-preview">
+                            <div class="sh-math">" "</div>
+                            <p class="sh-linear">" "</p>
+                        </div>
+                    });
+                }
+                let equation = wo_renderer_wasm::wo_omml::parse_linear(&linear);
+                let mathml = wo_renderer_wasm::wo_omml::to_mathml(&equation, true);
+                Some(view! {
+                    <div class="sh-preview" id="shapes-preview">
+                        <div class="sh-math" inner_html=mathml.clone()></div>
+                        <p class="sh-linear">{wo_renderer_wasm::wo_omml::mathml_linear(&mathml)}</p>
+                    </div>
+                })
+            }}
             <p class="sh-note">{move || match mode.get() {
                 "equation" => "Lands after the caret paragraph as OMML; drawn in its linear form.".to_string(),
                 "textBox" => "Lands after the caret paragraph as a framed paragraph.".to_string(),

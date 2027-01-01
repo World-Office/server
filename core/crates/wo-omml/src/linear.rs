@@ -5,7 +5,7 @@
 //! used by the dialog (live preview) and by the engine's `insert-equation`
 //! op (the OMML the model stores).
 
-use crate::model::Equation;
+use super::model::Equation;
 
 /// Word-triggered structure, longest match first. A word only fires on a
 /// word boundary (a letter/digit before or an identifier continuing after
@@ -240,17 +240,29 @@ impl<'a> Parser<'a> {
                     sup,
                     e: Box::new(e),
                 });
-                return Equation::Group(parts); // the nary owns the rest
+                // the nary owns the rest — a lone nary is the equation, not
+                // a group around it (the same unwrap sequence's tail does)
+                if parts.len() == 1 {
+                    return parts.pop().unwrap();
+                }
+                return Equation::Group(parts);
             }
             if self.at("lim") && self.s[self.pos + 3..].starts_with('_') {
                 flush!();
                 self.pos += 4; // lim_
                 let lim = self.operand();
                 let rest_e = self.sequence(stop);
-                parts.push(Equation::Group(vec![
-                    Equation::LimLow(Box::new(Equation::Text("lim".into())), Box::new(lim)),
-                    rest_e,
-                ]));
+                // flat: LimLow is a part like any other (OMML has no group
+                // element, so a nested Group would not survive the round
+                // trip — the reader answers the same flat shape)
+                parts.push(Equation::LimLow(
+                    Box::new(Equation::Text("lim".into())),
+                    Box::new(lim),
+                ));
+                parts.push(rest_e);
+                if parts.len() == 1 {
+                    return parts.pop().unwrap();
+                }
                 return Equation::Group(parts);
             }
             let accent = ACCENT_WORDS.iter().find(|(w, _)| self.at(w));

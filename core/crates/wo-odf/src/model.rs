@@ -117,8 +117,28 @@ pub enum TextSpanField {
     PageCount,
 }
 
+/// The OMML math a span carries (`math:math` — the ODF spelling of the
+/// DOCX `m:oMath`/`m:oMathPara` run object). The ODF data model is MathML;
+/// WO's equation model is OMML, so the package carries BOTH: the OMML
+/// verbatim (byte-exact, in a `math:annotation encoding="WoOmml"` CDATA
+/// annotation) and the linear text (`encoding="WoLinear"`, what consumers
+/// that cannot read OMML render). The verbatim annotation is what makes the
+/// canonical ODT save→reload byte-exact for the equation family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSpanMath {
+    /// The OMML subtree byte-exact (`<m:oMathPara>…</m:oMathPara>` for
+    /// display math, `<m:oMath>…</m:oMath>` inline).
+    pub verbatim: String,
+    /// The linear form (every `m:t` chunk in document order) — the span's
+    /// renderable text.
+    pub linear_text: String,
+    /// True when the math is a display equation (`m:oMathPara`, its own
+    /// paragraph level) — serialized as `math:display="block"`.
+    pub display: bool,
+}
+
 /// An inline text span.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextSpan {
     pub text: String,
     pub style_name: Option<String>,
@@ -147,6 +167,10 @@ pub struct TextSpan {
     /// run index) survives the package. Plain text spans keep `None`.
     #[serde(default)]
     pub marker: Option<TextSpanMarker>,
+    /// OMML math the span carries (`math:math`). A math span carries no
+    /// character style — the element IS the content, like a field span.
+    #[serde(default)]
+    pub math: Option<TextSpanMath>,
 }
 
 /// The run markers a span can carry (mirrors the DOCX `FieldMarker` /

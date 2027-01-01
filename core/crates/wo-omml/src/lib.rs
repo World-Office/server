@@ -10,11 +10,17 @@
 //! host tests alike.
 //!
 //! Wire-up (P3, the equation bucket):
-//! - the equation dialog parses the linear notation live (`parse_linear`);
-//! - `wo-renderer-wasm`'s `insert-equation` op stores the structured OMML
-//!   as the run's verbatim math (`parse_linear` → `to_omml`);
-//! - the ODT lane (`wo-odf` + the odt bridge) embeds `to_mathml` and
-//!   carries the OMML verbatim, so an equation survives the canonical ODT
+//! - the equation dialog parses the linear notation live (`parse_linear`)
+//!   and renders the structured preview (`to_mathml`) — wo-ribbon-leptos
+//!   reaches the crate through wo-renderer-wasm's `wo_omml` module;
+//! - `wo-renderer-wasm`'s `insert-equation` op writes the OMML the model
+//!   stores with `to_omml` — the equation family's byte-stable LINEAR form
+//!   (`Equation::Text`), whose single `m:t` IS the typed text, so the docx
+//!   lane's parse→serialize keeps it verbatim;
+//! - the ODT lane (wo-odf `TextSpan::math` + both odf bridges) carries the
+//!   OMML verbatim byte-exact in a `math:annotation encoding="WoOmml"`
+//!   CDATA element (plus the linear form as `WoLinear`), so an equation
+//!   survives the canonical ODT
 //!   save→reboot byte-exact.
 
 pub mod linear;
@@ -70,8 +76,10 @@ mod tests {
             ),
             (
                 "lim_(x to 0) x",
+                // flat: the LimLow is a part of the equation (OMML has no
+                // group element, so the canonical form never nests Groups)
                 Box::new(|e: &Equation| {
-                    matches!(e, Equation::Group(parts) if parts.iter().any(|p| matches!(p, Equation::Group(inner) if inner.iter().any(|q| matches!(q, Equation::LimLow(_, _))))))
+                    matches!(e, Equation::Group(parts) if parts.iter().any(|p| matches!(p, Equation::LimLow(_, _))))
                 }),
             ),
             (

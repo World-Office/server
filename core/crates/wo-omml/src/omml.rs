@@ -4,7 +4,7 @@
 //! No dependencies: the subset is small enough to own (the crate's whole
 //! point — one OMML surface, pinned by the tests below).
 
-use crate::model::Equation;
+use super::model::Equation;
 
 /// Escape XML text content (`&`, `<`, `>`) — attributes additionally
 /// escape the quote (the ODT foreign attribute carries the verbatim).
@@ -342,8 +342,14 @@ fn parse_range(s: &str, range: (usize, usize)) -> Equation {
                 let mut rows: Vec<Vec<Equation>> = Vec::new();
                 let mut j = el.inner.0;
                 while let Some(mr) = scan_el(s, j) {
-                    if mr.name != "mr" || mr.after > el.inner.1 {
+                    if mr.after > el.inner.1 {
                         break;
+                    }
+                    // m:mPr (and any other property child) is skipped —
+                    // the rows are the m:mr children
+                    if mr.name != "mr" {
+                        j = mr.after;
+                        continue;
                     }
                     let mut cells = Vec::new();
                     let mut k = mr.inner.0;
@@ -374,7 +380,13 @@ fn parse_range(s: &str, range: (usize, usize)) -> Equation {
                 }
             }
             "acc" => {
-                let chr = scan_child_val(s, el.inner, "chr").unwrap_or_else(|| "\u{302}".to_string());
+                // the operator character lives on the accPr child (the
+                // naryPr shape): scan INSIDE it — a top-level scan of the
+                // m:acc inner never sees the nested m:chr
+                let chr = two_named(s, el.inner, ("accPr", ""))
+                    .0
+                    .and_then(|pr| scan_child_val(s, pr, "chr"))
+                    .unwrap_or_else(|| "\u{302}".to_string());
                 let (e, _) = two_named(s, el.inner, ("e", "accPr"));
                 Equation::Accent {
                     chr: chr.chars().next().unwrap_or('\u{302}'),
@@ -489,14 +501,47 @@ fn parse_omml_inner(s: &str) -> Equation {
 }
 
 /// Every `m:t` chunk of a malformed/unparsed OMML string, concatenated.
+/// Total: an unclosed wrapper (`<m:oMath>` with no close) still answers its
+/// `m:t` texts — the reader never loses the text it can salvage.
 fn linear_text_fallback(s: &str) -> String {
     let mut out = String::new();
     let mut i = 0usize;
-    while let Some(el) = scan_el(s, i) {
-        if el.name == "t" {
-            out.push_str(&unescape(&s[el.inner.0..el.inner.1]));
-        }
-        i = el.after;
+    while let Some(k) = s[i..].find("<m:t") {
+        let open = i + k;
+        // the tag's end — or the string's end on a truncated tag
+        let gt = s[open..].find('>').map(|k| open + k);
+        let Some(gt) = gt else { break };
+        let content_from = gt + 1;
+        // the chunk ends at `</m:t>` or at the next `<` (an unclosed chunk
+        // at the tail of a malformed string still counts)
+        let end = match s[content_from..].find("</m:t>") {
+            Some(k) => content_from + k,
+            None => s[content_from..]
+                .find('<')
+                .map(|k| content_from + k)
+                .unwrap_or(s.len()),
+        };
+        out.push_str(&unescape(&s[content_from..end]));
+        i = end;
+    }
+    if out.is_empty() {
+        // no m:t chunks at all (a bare fragment, not even OMML): the text
+        // it can salvage is the string minus its tags
+        return strip_tags(s);
     }
     out
+}
+
+/// The text between tags, entities resolved — the last resort of the
+/// total reader ("not math" stays "not math").
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while let Some(k) = s[i..].find('<') {
+        out.push_str(s[i..i + k].trim());
+        let Some(c) = s[i + k..].find('>') else { break };
+        i = i + k + c + 1;
+    }
+    out.push_str(s[i..].trim());
+    unescape(&out)
 }

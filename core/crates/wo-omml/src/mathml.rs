@@ -5,8 +5,8 @@
 //! serializer emits — the lossless lane, the same house pattern as the
 //! docx side's verbatim run capture).
 
-use crate::model::Equation;
-use crate::omml::escape_xml;
+use super::model::Equation;
+use super::omml::escape_xml;
 
 /// The MathML namespace prefix the ODF serializer declares.
 pub const MATHML_PREFIX: &str = "math";
@@ -167,11 +167,15 @@ pub fn to_mathml(e: &Equation, display: bool) -> String {
     }
 }
 
-/// The characters of a `math:*` fragment (every element's text, in order)
-/// — the plain-text fallback for a foreign ODT whose math carries no
-/// `wo:omml` source attribute.
+/// The characters of a `math:*` fragment (every element's text, in order,
+/// with the fraction bar between an `math:mfrac`'s two children) — the
+/// plain-text fallback for a foreign ODT whose math carries no `wo:omml`
+/// source attribute.
 pub fn mathml_linear(mathml: &str) -> String {
     let mut out = String::new();
+    // one slot per open `math:mfrac`: has the bar between its children
+    // been emitted yet?
+    let mut fracs: Vec<bool> = Vec::new();
     let mut i = 0usize;
     let bytes = mathml.as_bytes();
     while i < bytes.len() {
@@ -186,8 +190,27 @@ pub fn mathml_linear(mathml: &str) -> String {
                 // text before the tag
                 out.push_str(mathml[i..open_start].trim());
                 if mathml[open_start..].starts_with("</") {
+                    // a closing tag: pop the element it closes; a fraction
+                    // whose first child just closed takes its bar here
+                    let name = mathml[open_start + 2..close].trim();
+                    if let Some(top) = fracs.last_mut() {
+                        if name == "math:mrow" && !*top {
+                            out.push('/');
+                            *top = true;
+                        } else if name == "math:mfrac" {
+                            fracs.pop();
+                        }
+                    }
                     i = close + 1;
                     continue;
+                }
+                if mathml[open_start..close].ends_with('/') {
+                    // self-closing: no children to track
+                    i = close + 1;
+                    continue;
+                }
+                if mathml[open_start + 1..close].trim() == "math:mfrac" {
+                    fracs.push(false);
                 }
                 // skip the open tag; its content is visited by the loop
                 i = close + 1;

@@ -177,18 +177,27 @@ fn insert_image(value: &str, ctx: &mut OpCtx) -> Result<(), String> {
 /// `insert-equation`: the equation's linear form as a display `m:oMathPara` on its own
 /// paragraph after the caret paragraph — the model's math marker run (text = linear text,
 /// nothing else), which the serializer emits as the bare verbatim element.
+///
+/// The stored OMML is written by the OMML crate (`crate::wo_omml`, included
+/// by source path): `to_omml(&Equation::Text(linear), true)` — the
+/// equation family's byte-stable LINEAR form (the single `m:t` whose
+/// content IS the typed text, so the docx lane's parse→serialize keeps it
+/// verbatim). The crate's structured read (`parse_linear`) drives the
+/// equation dialog's live MathML preview; the ODT lane carries the
+/// verbatim byte-exact through the canonical ODT save.
 fn insert_equation(text: &str, ctx: &mut OpCtx) -> Result<(), String> {
     if text.is_empty() {
         return Err("type the equation (its linear form, e.g. E=mc^2)".into());
     }
+    let linear_text = text.to_string();
     let run = DocxRun {
-        text: text.to_string(),
+        text: linear_text.clone(),
         math: Some(DocxMath {
-            verbatim: format!(
-                "<m:oMathPara><m:oMath><m:r><m:t xml:space=\"preserve\">{}</m:t></m:r></m:oMath></m:oMathPara>",
-                escape_xml(text)
+            verbatim: crate::wo_omml::to_omml(
+                &crate::wo_omml::Equation::Text(linear_text.clone()),
+                true,
             ),
-            linear_text: text.to_string(),
+            linear_text,
             display: true,
         }),
         ..Default::default()
@@ -898,22 +907,6 @@ fn le_u16(b: &[u8]) -> u16 {
 
 fn le_u32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-}
-
-/// The characters an XML text node cannot carry raw.
-fn escape_xml(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ use wo_odf::model::{
     OdfTextContent, OdfType, SpreadsheetCell as OdfSpreadsheetCell,
     SpreadsheetRow as OdfSpreadsheetRow, TableCell as OdfTableCell, TableRow as OdfTableRow,
     TextHeading, TextParagraph, TextSpan,
+    TextSpanMath,
 };
 use wo_ooxml::model::{
     Bounds, ConnectorShape, ConnectorShapeType, CoreProperties, DocxBody, DocxBorder, DocxField,
@@ -2213,6 +2214,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2231,6 +2233,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2249,6 +2252,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2267,6 +2271,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2285,6 +2290,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2303,6 +2309,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2320,6 +2327,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2338,6 +2346,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                             field: None,
 
                             marker: None,
+                            math: None,
                         });
                     }
                 }
@@ -2362,6 +2371,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -2380,6 +2390,7 @@ pub(crate) fn html_inlines_to_odf_spans(inlines: &[InlineElement]) -> Vec<TextSp
                         field: None,
 
                         marker: None,
+                        math: None,
                     });
                 }
             }
@@ -3074,6 +3085,30 @@ pub(crate) fn docx_to_odf(doc: &OoxmlDocument) -> OdfDocument {
 pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     for run in runs {
+        // A math run maps onto a `math:math` span — the OMML verbatim rides
+        // the WoOmml annotation byte-exact (the same mapping the renderer's
+        // odt_bridge applies, so the conversion service keeps equations
+        // through docx -> odt exactly like the editor's canonical save).
+        if let Some(math) = &run.math {
+            spans.push(TextSpan {
+                text: math.linear_text.clone(),
+                style_name: None,
+                bold: false,
+                italic: false,
+                underline: false,
+                strike: false,
+                font: None,
+                color: None,
+                field: None,
+                marker: None,
+                math: Some(TextSpanMath {
+                    verbatim: math.verbatim.clone(),
+                    linear_text: math.linear_text.clone(),
+                    display: math.display,
+                }),
+            });
+            continue;
+        }
         if run.text.is_empty() {
             continue;
         }
@@ -3089,6 +3124,7 @@ pub(crate) fn docx_runs_to_odf_spans(runs: &[DocxRun]) -> Vec<TextSpan> {
             field: None,
 
             marker: None,
+            math: None,
         });
     }
     spans

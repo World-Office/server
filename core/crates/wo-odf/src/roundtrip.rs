@@ -236,6 +236,7 @@ mod fidelity_tests {
             color: None,
             field: None,
             marker: None,
+            math: None,
         }
     }
 

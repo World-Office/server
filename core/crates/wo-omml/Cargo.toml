@@ -12,4 +12,7 @@ categories = ["parser-implementations"]
 
 # standalone: the crate owns its tiny XML subset outright — no workspace
 # inheritance, no dependency to pin (the strongest pin there is).
+# Consumers (wo-renderer-wasm, the leptos app) include it with a `#[path]`
+# module include instead of a dependency edge, so the server lockfile and
+# the app lockfile never churn for a zero-dep crate (P3's file-scope rule).
 [workspace]
