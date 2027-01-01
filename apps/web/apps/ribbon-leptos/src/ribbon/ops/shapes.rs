@@ -284,7 +284,15 @@ fn shape_click(command: &str, value: &str) -> (String, String) {
         ),
         ("alignObjects", v) => (
             if v.is_empty() { "left" } else { v }.to_string(),
-            "alignObjects ok (aligned the selected shapes to the left edge)".into(),
+            // The edge the value names — the trio's top/middle/bottom are the vertical
+            // edges (the ctx SHAPE menu's align rows dispatch exactly them).
+            match v {
+                "top" => "alignObjects ok (aligned the selected shapes to the top edge)",
+                "middle" => "alignObjects ok (aligned the selected shapes to the middle)",
+                "bottom" => "alignObjects ok (aligned the selected shapes to the bottom edge)",
+                _ => "alignObjects ok (aligned the selected shapes to the left edge)",
+            }
+            .into(),
         ),
         ("groupObjects", v) => (
             if v.is_empty() { "group" } else { v }.to_string(),
@@ -304,10 +312,16 @@ fn shape_click(command: &str, value: &str) -> (String, String) {
         ),
         ("wrapping", v) => {
             let mode = if v.is_empty() { "square" } else { v };
-            (
-                mode.to_string(),
-                format!("wrapping ok (text {mode}-wraps the selected shape or floating image)"),
-            )
+            let what = match mode {
+                // The no-wrap float — OO's `In front of text` lands here (the SHAPE menu's
+                // row): the shape floats without a wrap rectangle, text runs past it.
+                "none" => "wrapping ok (the shape floats without wrap — text runs past it)",
+                "inline" => "wrapping ok (the shape sits in line — no float wrap)",
+                other => &format!(
+                    "wrapping ok (text {other}-wraps the selected shape or floating image)"
+                ),
+            };
+            (mode.to_string(), what.to_string())
         }
         // A name in OWNED without an arm above would silently fall through — never let that
         // pass as a fake success or as `None` (which would steal the command from no one).

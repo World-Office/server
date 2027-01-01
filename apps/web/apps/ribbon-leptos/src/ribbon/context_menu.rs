@@ -71,6 +71,37 @@
 //!   secure-context blocker measured by X-CTX-PROBE), which is the browser's honest noop, not
 //!   a menu one.
 //!
+//! X-CTX3-WIRE (wo-parity-100 P1) — the rows whose op the bus ALREADY carried, one more
+//! menu (SHAPE), and one real spell surface. NO new engine op is invented anywhere.
+//! * SHAPE menu: while the engine's selection is a SHAPE (the Draw select tool's
+//!   `draw-select` hits, the model's `shapes[].selected` — [`shape_selected_in_model`]),
+//!   the right-click offers the object rows OO shows for a selected shape: the distribute
+//!   pair (honest engine `Err` — no distribute op), the z-order quartet, and the rows this
+//!   change adds — the vertical align trio on the Layout tab's own `alignObjects` control
+//!   (the engine's `align-shapes top|middle|bottom`, which moves the selected shapes' float
+//!   offsets in the model) and the wrap set on the Layout tab's `wrapping` control (the
+//!   engine's `set-wrap`: inline / square / tight / through / top-and-bottom land verbatim,
+//!   `In front of text` lands the no-wrap float `none` — the model has no behind-text flag,
+//!   so OO's `Behind text` is NOT shipped: a caption whose model field does not exist is
+//!   never a disguised toggle).
+//! * TEXT menu: Update table of contents / Update entire table are the References tab's
+//!   `updateToc` (the engine's `update-toc` rebuild — a real model rewrite when the headings
+//!   moved); Table of contents settings is the References tab's `tocDialog`; Bullets and
+//!   numbering is the Home tab's `listSettings` dialog; Text direction is the Home tab's
+//!   `setTextDirection` (the model's one direction flag — `rtl` flips `bidi`; OO's
+//!   Horizontal / Rotate down / Rotate up cell rotations have no engine token and stay
+//!   deferred); Spelling / Ignore all / Add to dictionary ride `ops::spell`'s REAL surface —
+//!   the engine's own `spell_add_to_user_dict` call with the word at the caret, and a panel
+//!   that shows the session user dictionary the checker honours (`spell_check_word` reads it
+//!   first). Ignore (the one-occurrence suppression) has no engine token — not shipped.
+//! * The named deferrals stand: edit points / edit wrap boundary (no point or contour model
+//!   — Phase 5 / WO-22, LOUD parks, never re-tiered), distribute (the engine has no
+//!   distribute op — the rows ship and answer its honest `Err`), crop / rotate / actual
+//!   size / save as picture / replace image / convert to shape (no image-editing ops),
+//!   Behind text (no behind flag), the table-menu family (no table ops in the engine),
+//!   the field trio beyond insert (update / toggle codes / clear — insert-only family),
+//!   Ignore (no per-occurrence op).
+//!
 //! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
 //! in the document area (OO shows it there only) and suppresses the native menu; any left
 //! click, Escape, or a right-click on the chrome closes it. Open/close and position live in
@@ -265,6 +296,57 @@ pub const ITEMS: &[CtxItem] = &[
         command: "insertCaption",
     },
     CtxItem::Sep,
+    // X-CTX3-WIRE: the TOC family — Update (entire) table is the References tab's
+    // `updateToc` (the engine's `update-toc` rebuild: the TOC field's cached result is
+    // rewritten from the document's headings, so a moved heading really changes the model);
+    // Table of contents settings is the References tab's `tocDialog` (DD-TOC).
+    CtxItem::Cmd {
+        label: "Update table of contents",
+        command: "updateToc",
+    },
+    CtxItem::Cmd {
+        label: "Update entire table",
+        command: "updateToc",
+    },
+    CtxItem::Cmd {
+        label: "Table of contents settings",
+        command: "tocDialog",
+    },
+    CtxItem::Sep,
+    // X-CTX3-WIRE: Bullets and numbering — the Home tab's List settings dialog
+    // (`listSettings`, DD-LIST): the dialog the ledger row names, opened on the caret's list.
+    CtxItem::Cmd {
+        label: "Bullets and numbering",
+        command: "listSettings",
+    },
+    // X-CTX3-WIRE: Text direction — the Home tab's `setTextDirection` carrying `rtl`, the
+    // model's one direction flag (paragraph `bidi`). OO's table-menu submenu rotates CELL
+    // text (Horizontal / Rotate down / Rotate up) — no engine token for those, so the row
+    // ships the flag the model really has and says so in the module doc.
+    CtxItem::Valued {
+        label: "Text direction",
+        command: "setTextDirection",
+        value: "rtl",
+    },
+    CtxItem::Sep,
+    // X-CTX3-WIRE: the spell family — Spelling opens `ops::spell`'s REAL surface (the
+    // engine's checker state: the word at the caret and the session user dictionary);
+    // Ignore all / Add to dictionary make the engine's own `spell_add_to_user_dict` call
+    // with the word at the caret, then show that dictionary. Ignore (one occurrence) has
+    // no engine token — not shipped, named above.
+    CtxItem::Cmd {
+        label: "Spelling",
+        command: "spellCheck",
+    },
+    CtxItem::Cmd {
+        label: "Ignore all",
+        command: "ignoreAll",
+    },
+    CtxItem::Cmd {
+        label: "Add to dictionary",
+        command: "addToDictionary",
+    },
+    CtxItem::Sep,
     // X-CTX2-WIRE: OO's `Edit header` — the Header & Footer tab's Header control
     // (`ops::headers`: the panel takes the header text). OO offers it for a click in the
     // header band; the engine has no caret-in-header model, so the row opens the document's
@@ -405,14 +487,130 @@ pub const OBJECT_ITEMS: &[CtxItem] = &[
     },
 ];
 
+/// The OO SHAPE menu (X-CTX3-WIRE) — the rows a selected shape offers: the distribute pair
+/// (honest engine `Err` — no distribute op), the z-order quartet, the vertical align trio
+/// (the Layout tab's `alignObjects` — the engine's `align-shapes` moves the selected
+/// shapes' float offsets) and the wrap set (the Layout tab's `wrapping` — the engine's
+/// `set-wrap`; `In front of text` lands the no-wrap float `none`, the model has no
+/// behind-text flag so OO's `Behind text` is not shipped — module doc). Shown while the
+/// ENGINE's selection is a shape ([`shape_selected_in_model`]), the Draw select tool's
+/// hits — a `&[CtxItem]` like [`ITEMS`] / [`OBJECT_ITEMS`].
+pub const SHAPE_ITEMS: &[CtxItem] = &[
+    CtxItem::Cmd {
+        label: "Distribute horizontally",
+        command: "distributeHorizontally",
+    },
+    CtxItem::Cmd {
+        label: "Distribute vertically",
+        command: "distributeVertically",
+    },
+    CtxItem::Sep,
+    CtxItem::Cmd {
+        label: "Bring forward",
+        command: "bringForward",
+    },
+    CtxItem::Cmd {
+        label: "Send backward",
+        command: "sendBackward",
+    },
+    CtxItem::Sep,
+    CtxItem::Valued {
+        label: "Align top",
+        command: "alignObjects",
+        value: "top",
+    },
+    CtxItem::Valued {
+        label: "Align middle",
+        command: "alignObjects",
+        value: "middle",
+    },
+    CtxItem::Valued {
+        label: "Align bottom",
+        command: "alignObjects",
+        value: "bottom",
+    },
+    CtxItem::Sep,
+    CtxItem::Valued {
+        label: "In line with text",
+        command: "wrapping",
+        value: "inline",
+    },
+    CtxItem::Valued {
+        label: "Square",
+        command: "wrapping",
+        value: "square",
+    },
+    CtxItem::Valued {
+        label: "Tight",
+        command: "wrapping",
+        value: "tight",
+    },
+    CtxItem::Valued {
+        label: "Through",
+        command: "wrapping",
+        value: "through",
+    },
+    CtxItem::Valued {
+        label: "Top and bottom",
+        command: "wrapping",
+        value: "top-and-bottom",
+    },
+    CtxItem::Valued {
+        label: "In front of text",
+        command: "wrapping",
+        value: "none",
+    },
+];
+
 /// The menu to show for a right-click: the OBJECT rows while a chart is the engine's
-/// selection, the text rows otherwise — one set at a time, as OO swaps its menus by target.
+/// selection, the SHAPE rows while a drawn shape is, the text rows otherwise — one set at
+/// a time, as OO swaps its menus by target.
 pub fn items_for(chart_selected: bool) -> &'static [CtxItem] {
     if chart_selected {
         OBJECT_ITEMS
     } else {
         ITEMS
     }
+}
+
+/// Which of the three sets a right-click shows, from the MODEL (the same truth the click
+/// gestures read): a chart's `selected` flag wins (the chart sits in front), then a shape's
+/// `selected` (the Draw select tool's hits — `draw-select` sets exactly them), else the text
+/// rows. The index is the [`ContextMenu`]'s `data-menu` value: `text` / `object` / `shape`.
+pub fn items_kind_for(model_json: &str) -> usize {
+    if chart_selected_in_model(model_json) {
+        1
+    } else if shape_selected_in_model(model_json) {
+        2
+    } else {
+        0
+    }
+}
+
+/// The item set of an [`items_kind_for`] kind — the view and the tests share it, so the DOM
+/// and the model read can never drift apart.
+pub fn items_of_kind(kind: usize) -> &'static [CtxItem] {
+    match kind {
+        1 => OBJECT_ITEMS,
+        2 => SHAPE_ITEMS,
+        _ => ITEMS,
+    }
+}
+
+/// Is a drawn shape the engine's selection? Read from the MODEL: the `shapes` entries carry
+/// a `selected` flag the Draw select tool's `draw-select` op sets (the same truth the
+/// status bar's "N shapes selected" reads). False for anything the model does not show.
+pub fn shape_selected_in_model(model_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(model_json)
+        .ok()
+        .and_then(|v| {
+            v.get("shapes")?.as_array().map(|shapes| {
+                shapes
+                    .iter()
+                    .any(|s| s.get("selected").and_then(|s| s.as_bool()).unwrap_or(false))
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Is a chart the engine's selection? Read from the MODEL (the document's `charts` entries
@@ -610,17 +808,18 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
     // format painter's mouse hook. A click outside the pages, any Escape, or a right-click
     // outside the pages closes the menu; a right-click inside a page opens it at the cursor.
     // Which set the open menu shows: decided at open time from the engine's selection (the
-    // model's chart `selected` flags), so the rows re-render for exactly this right-click.
-    let object_menu = RwSignal::new(false);
+    // model's chart and shape `selected` flags — [`items_kind_for`]), so the rows re-render
+    // for exactly this right-click. The kind doubles as the `data-menu` value.
+    let menu_kind = RwSignal::new(0usize);
     let ctx_menu = Closure::wrap(Box::new(move |e: web_sys::MouseEvent| {
         if in_document_area(&e) {
-            let chart_selected = ui
+            let kind = ui
                 .doc()
                 .model()
-                .map(|m| chart_selected_in_model(&m))
-                .unwrap_or(false);
-            object_menu.set(chart_selected);
-            open_at(&e, items_for(chart_selected));
+                .map(|m| items_kind_for(&m))
+                .unwrap_or(0);
+            menu_kind.set(kind);
+            open_at(&e, items_of_kind(kind));
         } else {
             close();
         }
@@ -643,9 +842,13 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
 
     view! {
         <div id="ctx-menu" role="menu" aria-label="Document context menu"
-            data-menu=move || if object_menu.get() { "object" } else { "text" }>
+            data-menu=move || match menu_kind.get() {
+                1 => "object",
+                2 => "shape",
+                _ => "text",
+            }>
             {move || {
-                items_for(object_menu.get())
+                items_of_kind(menu_kind.get())
                     .iter()
                     .map(|it| match it {
                     CtxItem::Sep => view! { <hr class="ctx-sep" /> }.into_any(),
