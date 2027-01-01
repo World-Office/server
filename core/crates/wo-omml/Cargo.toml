@@ -1,0 +1,18 @@
+[package]
+name = "wo-omml"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "OMML (Office Math Markup Language) parser, linear-notation parser and MathML renderer for the World-Office equation editor"
+repository = "https://codeberg.org/World-Office/server"
+keywords = ["omml", "math", "equation", "ooxml", "mathml"]
+categories = ["parser-implementations"]
+
+[dependencies]
+
+# standalone: the crate owns its tiny XML subset outright — no workspace
+# inheritance, no dependency to pin (the strongest pin there is).
+# Consumers (wo-renderer-wasm, the leptos app) include it with a `#[path]`
+# module include instead of a dependency edge, so the server lockfile and
+# the app lockfile never churn for a zero-dep crate (P3's file-scope rule).
+[workspace]

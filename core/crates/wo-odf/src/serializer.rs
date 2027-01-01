@@ -247,8 +247,21 @@ fn escape_xml(s: &str) -> String {
             '\'' => out.push_str("&apos;"),
             _ => out.push(ch),
         }
+    }    out
+}
+
+/// Push `s` as a CDATA section, splitting any `]]>` so the payload stays
+/// byte-exact (the OMML verbatim the ODT lane re-reads).
+fn push_cdata(xml: &mut String, s: &str) {
+    xml.push_str("<![CDATA[");
+    let mut rest = s;
+    while let Some(i) = rest.find("]]>") {
+        xml.push_str(&rest[..i]);
+        xml.push_str("]]]]><![CDATA[>");
+        rest = &rest[i + 3..];
     }
-    out
+    xml.push_str(rest);
+    xml.push_str("]]>");
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +374,7 @@ fn build_content_xml(doc: &OdfDocument) -> String {
          xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
          xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" \
          xmlns:presentation=\"urn:oasis:names:tc:opendocument:xmlns:presentation:1.0\" \
+         xmlns:math=\"http://www.w3.org/1998/Math/MathML\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
          office:version=\"{}\">",
         doc.version
@@ -543,6 +557,11 @@ fn collect_one_span_auto_style(
     idx: &mut u32,
     styles: &[OdfStyle],
 ) {
+    // A math span consumes no positional style (the body pass emits the
+    // math element, never a T{n} span) — skip it here to stay in lockstep.
+    if span.math.is_some() {
+        return;
+    }
     if span_references_style(span, styles) {
         let needs_inner_positional =
             span_link_carrier(span, styles).is_some() && span_is_formatted(span);
@@ -607,6 +626,25 @@ fn emit_span_style(xml: &mut String, idx: &mut u32, span: &TextSpan) {
 /// 3. fall back to the positional `T{n}` auto style generated from the
 ///    span's typed formatting.
 fn serialize_span(span: &TextSpan, xml: &mut String, style_idx: &mut u32, styles: &[OdfStyle]) {
+    // A math span wraps the ODF math element — the element IS the content,
+    // no character style (and no positional auto style: both passes skip
+    // math spans, so the T-counter stays in lockstep). The OMML verbatim
+    // rides a CDATA annotation byte-exact (the ODT lane's round-trip
+    // contract), the linear form a second annotation for consumers that
+    // render only the linear text.
+    if let Some(math) = &span.math {
+        xml.push_str("<math:math math:display=\"");
+        xml.push_str(if math.display { "block" } else { "inline" });
+        xml.push_str("\"><math:semantics>");
+        xml.push_str("<math:annotation math:encoding=\"WoOmml\">");
+        push_cdata(xml, &math.verbatim);
+        xml.push_str("</math:annotation>");
+        xml.push_str("<math:annotation math:encoding=\"WoLinear\">");
+        xml.push_str(&escape_xml(&math.linear_text));
+        xml.push_str("</math:annotation>");
+        xml.push_str("</math:semantics></math:math>");
+        return;
+    }
     // A field span wraps an ODF text field — the element IS the content,
     // no character style (and no positional auto style: both passes skip
     // field spans, so the T-counter stays in lockstep).
@@ -1896,6 +1934,7 @@ mod tests {
                     field: None,
 
                     marker: None,
+                    math: None,
                 },
                 TextSpan {
                     text: "italic".into(),
@@ -1909,6 +1948,7 @@ mod tests {
                     field: None,
 
                     marker: None,
+                    math: None,
                 },
             ],
         })]);
@@ -1942,6 +1982,7 @@ mod tests {
                     field: None,
 
                     marker: None,
+                    math: None,
                 },
                 TextSpan {
                     text: "fancy".into(),
@@ -1955,6 +1996,7 @@ mod tests {
                     field: None,
 
                     marker: None,
+                    math: None,
                 },
             ],
         })]);

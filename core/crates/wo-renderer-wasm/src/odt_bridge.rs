@@ -28,12 +28,12 @@ use wo_odf::model::{
     cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
     OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle,
     OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
-    TextSpanField, TextSpanMarker,
+    TextSpanField, TextSpanMarker, TextSpanMath,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxField, DocxImage, DocxParagraph, DocxParagraphProperties, DocxRun,
-    DocxTable, FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType,
+    DocxBlock, DocxBody, DocxField, DocxImage, DocxMath, DocxParagraph, DocxParagraphProperties,
+    DocxRun, DocxTable, FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType,
     VerticalAlignment,
 };
 
@@ -370,6 +370,20 @@ fn spans_to_runs(
     spans
         .iter()
         .flat_map(|span| {
+            // A math span restores ONE math run — the exact OMML verbatim
+            // the save half carried (byte-exact via the WoOmml annotation),
+            // so the equation family survives the canonical ODT save.
+            if let Some(math) = &span.math {
+                return vec![DocxRun {
+                    text: math.linear_text.clone(),
+                    math: Some(DocxMath {
+                        verbatim: math.verbatim.clone(),
+                        linear_text: math.linear_text.clone(),
+                        display: math.display,
+                    }),
+                    ..DocxRun::default()
+                }];
+            }
             // A field span expands back into the complex-field run sequence
             // the field ops write (Begin / Instruction / Separate / cached
             // result / End) — the shape the probe reads as
@@ -1022,6 +1036,7 @@ impl OdfSaveCtx {
             color: run.color.as_deref().map(|c| format!("#{c}")),
             field: None,
             marker: None,
+            math: None,
         }
     }
 
@@ -1411,6 +1426,31 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             }
             None => {}
         }
+        // A math run wraps the OMML as a math span — the element IS the
+        // content (no carrier style, the T-counter stays in lockstep), the
+        // OMML verbatim riding the span byte-exact for the reload half.
+        // Taken before the pending-field fold: a math run never closes a
+        // pending PAGE/NUMPAGES fold.
+        if let Some(math) = &run.math {
+            spans.push(TextSpan {
+                text: math.linear_text.clone(),
+                style_name: None,
+                bold: false,
+                italic: false,
+                underline: false,
+                strike: false,
+                font: None,
+                color: None,
+                field: None,
+                marker: None,
+                math: Some(TextSpanMath {
+                    verbatim: math.verbatim.clone(),
+                    linear_text: math.linear_text.clone(),
+                    display: math.display,
+                }),
+            });
+            continue;
+        }
         let field = pending_field.take();
         // A field span wraps the field element — it carries no character
         // style, so it takes no carrier either (the T-counter skips it in
@@ -1438,6 +1478,7 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             color: run.color.as_deref().map(|c| format!("#{c}")),
             field,
             marker: None,
+            math: None,
         });
     }
     spans
@@ -1463,6 +1504,7 @@ mod tests {
             color: None,
             field: None,
             marker: None,
+            math: None,
         }
     }
 
@@ -1607,6 +1649,62 @@ mod tests {
         assert_eq!(t.rows.len(), 1);
         assert_eq!(t.rows[0].cells[0].paragraphs[0].runs[0].text, "a");
         assert_eq!(t.rows[0].cells[0].column_span, 2);
+    }
+
+    /// The equation family's ODT lane (P3): a math run maps onto a
+    /// `math:math` span whose OMML verbatim rides the WoOmml annotation
+    /// byte-exact — serialize the body to ODT bytes, re-open them, and the
+    /// reloaded run's math reads back EQUAL (verbatim, linear text and
+    /// display flag), so the canonical ODT save→reboot keeps every math
+    /// path the census judges.
+    #[test]
+    fn math_survives_the_odt_save_reboot_byte_exact() {
+        let run = DocxRun {
+            text: "matrix(a,b;c,d)".to_string(),
+            math: Some(DocxMath {
+                verbatim: "<m:oMathPara><m:oMath><m:r><m:t xml:space=\"preserve\">matrix(a,b;c,d)</m:t></m:r></m:oMath></m:oMathPara>".to_string(),
+                linear_text: "matrix(a,b;c,d)".to_string(),
+                display: true,
+            }),
+            ..Default::default()
+        };
+        let body = DocxBody {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![run],
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        // the model carries the math span (the OMML verbatim, byte-exact)
+        let OdfContent::Text { content, .. } = &odf.content else {
+            panic!("text content");
+        };
+        let OdfTextContent::Paragraph(para) = &content[0] else {
+            panic!("paragraph content");
+        };
+        let span_math = para.spans[0].math.as_ref().expect("the math span");
+        assert_eq!(
+            span_math.verbatim,
+            "<m:oMathPara><m:oMath><m:r><m:t xml:space=\"preserve\">matrix(a,b;c,d)</m:t></m:r></m:oMath></m:oMathPara>",
+            "the span carries the OMML verbatim byte-exact"
+        );
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        let DocxBlock::Paragraph(para) = &rt.blocks[0] else {
+            panic!("the math paragraph is a paragraph");
+        };
+        assert_eq!(para.runs.len(), 1, "one run in, one run back");
+        let back = para.runs[0].math.as_ref().expect("the math came back");
+        assert_eq!(back.verbatim, "<m:oMathPara><m:oMath><m:r><m:t xml:space=\"preserve\">matrix(a,b;c,d)</m:t></m:r></m:oMath></m:oMathPara>", "the OMML verbatim is byte-exact");
+        assert_eq!(back.linear_text, "matrix(a,b;c,d)");
+        assert!(back.display, "display math stays display");
+        assert_eq!(para.runs[0].text, "matrix(a,b;c,d)", "the renderable text is the linear form");
     }
 
     #[test]

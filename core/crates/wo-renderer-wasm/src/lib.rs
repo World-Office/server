@@ -7,6 +7,15 @@
 //! code to create and manipulate canvas instances, render shapes and text,
 //! and retrieve pixel data.
 
+/// The OMML equation surface (`wo-omml`), included by source path instead of
+/// a dependency edge: the crate is zero-dependency and self-rooted (its own
+/// workspace), so the server lockfile never churns for it — one OMML
+/// parser/renderer, one source of truth, wired here (`insert-equation`),
+/// in the ODT lane's byte-exact math carry, and in the app's equation
+/// dialog (`wo_renderer_wasm::wo_omml`).
+#[path = "../../wo-omml/src/lib.rs"]
+pub mod wo_omml;
+
 pub mod canvas_bridge;
 pub mod events;
 pub(crate) mod hyphenation;

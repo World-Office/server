@@ -475,22 +475,38 @@ fn spans_to_runs(spans: &[TextSpan], fallback_text: &str) -> Vec<DocxRun> {
     }
     spans
         .iter()
-        .map(|span| DocxRun {
-            text: span.text.clone(),
-            bold: span.bold,
-            italic: span.italic,
-            underline: if span.underline {
-                Some(UnderlineType::Single)
-            } else {
-                None
-            },
-            strikethrough: span.strike,
-            font: span.font.clone(),
-            color: span
-                .color
-                .as_deref()
-                .map(|c| c.trim_start_matches('#').to_string()),
-            ..DocxRun::default()
+        .flat_map(|span| {
+            // A math span restores ONE math run — the OMML verbatim the
+            // save half carried (byte-exact via the WoOmml annotation),
+            // mapping-for-mapping identical to the renderer's odt_bridge.
+            if let Some(math) = &span.math {
+                return vec![DocxRun {
+                    text: math.linear_text.clone(),
+                    math: Some(wo_ooxml::model::DocxMath {
+                        verbatim: math.verbatim.clone(),
+                        linear_text: math.linear_text.clone(),
+                        display: math.display,
+                    }),
+                    ..DocxRun::default()
+                }];
+            }
+            vec![DocxRun {
+                text: span.text.clone(),
+                bold: span.bold,
+                italic: span.italic,
+                underline: if span.underline {
+                    Some(UnderlineType::Single)
+                } else {
+                    None
+                },
+                strikethrough: span.strike,
+                font: span.font.clone(),
+                color: span
+                    .color
+                    .as_deref()
+                    .map(|c| c.trim_start_matches('#').to_string()),
+                ..DocxRun::default()
+            }]
         })
         .collect()
 }

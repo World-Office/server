@@ -28,6 +28,9 @@ const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const SVG_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const PRESENTATION_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
+/// The MathML namespace: ODF spells equations as `math:math` in exactly this
+/// namespace (the ODT lane's equation family).
+const MATH_NS: &str = "http://www.w3.org/1998/Math/MathML";
 /// The OOXML word-processing namespace: the bridge's `w:sectPr` children ride
 /// the `style:page-layout` as foreign elements in exactly this namespace.
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -430,12 +433,34 @@ impl OdfParser {
         let mut parts = Vec::new();
         for desc in node.descendants() {
             if desc.is_text() {
+                // The math element's payload (the OMML verbatim CDATA and
+                // its linear annotation) is the span's content, never the
+                // paragraph's plain-text fallback — a math paragraph's
+                // fallback text stays empty, like a span-less equation.
+                if desc.ancestors().any(|a| a.has_tag_name((MATH_NS, "math"))) {
+                    continue;
+                }
                 if let Some(t) = desc.text() {
                     parts.push(t.to_string());
                 }
             }
         }
         parts.join("").trim().to_string()
+    }
+
+    /// The text of a subtree BYTE-EXACT: every text node (CDATA included)
+    /// in document order, concatenated, no trim and no whitespace repair —
+    /// this is how the OMML verbatim annotation is read back.
+    fn collect_raw_text(node: roxmltree::Node) -> String {
+        let mut parts = Vec::new();
+        for desc in node.descendants() {
+            if desc.is_text() {
+                if let Some(t) = desc.text() {
+                    parts.push(t.to_string());
+                }
+            }
+        }
+        parts.join("")
     }
 
     /// Styled-span text: whitespace is SIGNIFICANT (a span's trailing space
@@ -532,6 +557,7 @@ impl OdfParser {
                     color: None,
                     field: None,
                     marker: None,
+                    math: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "span")) {
                 let text = Self::collect_span_text(child);
@@ -569,6 +595,7 @@ impl OdfParser {
                     color,
                     field: None,
                     marker,
+                    math: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "page-number")) {
                 // A page-number field (text:page-number inside a running
@@ -584,6 +611,7 @@ impl OdfParser {
                     color: None,
                     field: Some(crate::model::TextSpanField::PageNumber),
                     marker: None,
+                    math: None,
                 });
             } else if child.has_tag_name((TEXT_NS, "page-count")) {
                 // The total page count field (text:page-count).
@@ -598,7 +626,46 @@ impl OdfParser {
                     color: None,
                     field: Some(crate::model::TextSpanField::PageCount),
                     marker: None,
+                    math: None,
                 });
+            } else if child.has_tag_name((MATH_NS, "math")) {
+                // OMML math (math:math). The OMML verbatim rides the
+                // `WoOmml` CDATA annotation byte-exact, the linear form the
+                // `WoLinear` annotation; `math:display` says block vs
+                // inline. The span's text is the linear form (what renders).
+                let mut verbatim = String::new();
+                let mut linear = String::new();
+                for ann in child
+                    .descendants()
+                    .filter(|n| n.has_tag_name((MATH_NS, "annotation")))
+                {
+                    match ann.attribute((MATH_NS, "encoding")) {
+                        Some("WoOmml") => verbatim.push_str(&Self::collect_raw_text(ann)),
+                        Some("WoLinear") => linear.push_str(&Self::collect_raw_text(ann)),
+                        _ => {}
+                    }
+                }
+                if !verbatim.is_empty() {
+                    spans.push(TextSpan {
+                        text: linear.clone(),
+                        style_name: None,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        strike: false,
+                        font: None,
+                        color: None,
+                        field: None,
+                        marker: None,
+                        math: Some(crate::model::TextSpanMath {
+                            verbatim,
+                            linear_text: linear,
+                            display: child
+                                .attribute((MATH_NS, "display"))
+                                .is_some_and(|d| d == "block"),
+                        }),
+                    });
+                }
             } else if child.has_tag_name((TEXT_NS, "a")) {
                 // Hyperlink. The href/tooltip sit on the ELEMENT, not on a
                 // style — synthesize a `link`-family carrier for them so
@@ -662,6 +729,7 @@ impl OdfParser {
                     color,
                     field: None,
                     marker: None,
+                    math: None,
                 });
             }
         }
