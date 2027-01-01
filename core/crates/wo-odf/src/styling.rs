@@ -50,6 +50,15 @@ pub mod keys {
     pub const LINE_HEIGHT_AT_LEAST: &str = "paragraph-properties:line-height-at-least";
     /// `style:line-spacing` — proportional (Auto) line spacing.
     pub const LINE_SPACING: &str = "paragraph-properties:line-spacing";
+    /// `style:wo-line-rule-auto` — the engine's annotation for an Auto line
+    /// rule stated WITHOUT a `w:line` value (the Paragraph dialog writes
+    /// `lineRule auto` alone; ODF's proportional spelling needs a number,
+    /// so the bare rule rides its own carrier key and restores
+    /// `spacing_line_rule=Auto` with `spacing_line` left unset).
+    pub const LINE_RULE_AUTO: &str = "paragraph-properties:wo-line-rule-auto";
+    /// `fo:text-direction` — the paragraph's writing direction, the ODF
+    /// spelling of `w:bidi` ("rtl" carries it; absent = left-to-right).
+    pub const TEXT_DIRECTION: &str = "paragraph-properties:text-direction";
     pub const KEEP_TOGETHER: &str = "paragraph-properties:keep-together";
     pub const KEEP_WITH_NEXT: &str = "paragraph-properties:keep-with-next";
     pub const WIDOWS: &str = "paragraph-properties:widows";
@@ -143,6 +152,12 @@ pub struct ParagraphDirect {
     /// `(key, value)` — one of `LINE_HEIGHT_EXACT`, `LINE_HEIGHT_AT_LEAST`,
     /// `LINE_SPACING`.
     pub line_height: Option<(String, String)>,
+    /// The bare Auto line rule (`w:lineRule="auto"` with no `w:line`):
+    /// restores `spacing_line_rule=Auto` on a paragraph whose model carries
+    /// no `spacing_line` at all.
+    pub line_rule_auto: bool,
+    /// Right-to-left paragraph (`w:bidi`), carried as `fo:text-direction`.
+    pub rtl: bool,
     pub keep_together: bool,
     pub keep_with_next: bool,
     /// `Some(true)` — widows/orphans 2 (control on); `Some(false)` — 1/1
@@ -178,6 +193,12 @@ impl ParagraphDirect {
         push(keys::MARGIN_BOTTOM, &self.margin_bottom);
         if let Some((k, v)) = &self.line_height {
             props.push((k.clone(), v.clone()));
+        }
+        if self.line_rule_auto {
+            props.push((keys::LINE_RULE_AUTO.to_string(), "auto".to_string()));
+        }
+        if self.rtl {
+            props.push((keys::TEXT_DIRECTION.to_string(), "rtl".to_string()));
         }
         if self.keep_together {
             props.push((keys::KEEP_TOGETHER.to_string(), "always".to_string()));
@@ -283,6 +304,13 @@ pub fn paragraph_direct_from_styles(
     } else if let Some(v) = resolve_prop(styles, name, keys::LINE_SPACING) {
         direct.line_height = Some((keys::LINE_SPACING.to_string(), v));
     }
+    // The bare Auto rule (no proportional value beside it) — the Paragraph
+    // dialog's `lineRule auto` without a `w:line`.
+    direct.line_rule_auto = resolve_prop(styles, name, keys::LINE_RULE_AUTO)
+        .is_some_and(|v| v == "auto");
+    // `fo:text-direction="rtl"` is the ODF spelling of `w:bidi`.
+    direct.rtl =
+        resolve_prop(styles, name, keys::TEXT_DIRECTION).is_some_and(|v| v == "rtl");
     direct.keep_together =
         resolve_prop(styles, name, keys::KEEP_TOGETHER).is_some_and(|v| v == "always");
     direct.keep_with_next =

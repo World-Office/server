@@ -44,6 +44,27 @@ fn write_text_images(
     Ok(())
 }
 
+/// Write every embedded object's chart document (`Object N/content.xml`,
+/// generated from the typed chart) into the archive.
+fn write_text_objects(
+    content: &[OdfTextContent],
+    writer: &mut ArchiveWriter,
+) -> Result<(), anyhow::Error> {
+    let mut seen: Vec<String> = Vec::new();
+    for item in content {
+        walk_objects(item, &mut |obj| {
+            if let Some(chart) = &obj.chart {
+                let path = object_part_path(&obj.href);
+                if !seen.contains(&path) {
+                    seen.push(path.clone());
+                    let _ = writer.add_file(&path, chart.to_xml().as_bytes());
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
 /// Serializes an [`OdfDocument`] into ODT bytes (ZIP archive).
 pub struct OdfSerializer;
 
@@ -79,8 +100,10 @@ impl OdfSerializer {
         } = &doc.content
         {
             write_text_images(content, &mut writer)?;
+            write_text_objects(content, &mut writer)?;
             for section in sections {
                 write_text_images(&section.content, &mut writer)?;
+                write_text_objects(&section.content, &mut writer)?;
             }
         }
         if let OdfContent::Presentation { slides } = &doc.content {
@@ -345,8 +368,55 @@ fn build_manifest(doc: &OdfDocument) -> String {
         }
     }
 
+    // The embedded chart documents (`Object N/content.xml`), one manifest
+    // entry per object with the ODF chart media type.
+    if let OdfContent::Text { content, sections, .. } = &doc.content {
+        let mut seen: Vec<String> = Vec::new();
+        let note_object = |obj: &crate::model::OdfObject, xml: &mut String, seen: &mut Vec<String>| {
+            let path = object_part_path(&obj.href);
+            if !seen.contains(&path) {
+                writeln!(
+                    xml,
+                    " <manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/>",
+                    path
+                )
+                .unwrap();
+                seen.push(path);
+            }
+        };
+        for item in content {
+            walk_objects(item, &mut |obj| note_object(obj, &mut xml, &mut seen));
+        }
+        for section in sections {
+            for item in &section.content {
+                walk_objects(item, &mut |obj| note_object(obj, &mut xml, &mut seen));
+            }
+        }
+    }
+
     xml.push_str("</manifest:manifest>");
     xml
+}
+
+/// An object href -> its package part path (`./Object 1` → `Object 1/content.xml`).
+fn object_part_path(href: &str) -> String {
+    let base = href.trim_start_matches("./").trim_start_matches('/');
+    format!("{}/content.xml", base)
+}
+
+/// Walk every [`OdfTextContent::Object`] in the tree (lists included).
+fn walk_objects(item: &OdfTextContent, f: &mut dyn FnMut(&crate::model::OdfObject)) {
+    match item {
+        OdfTextContent::Object(obj) => f(obj),
+        OdfTextContent::List(list) => {
+            for li in &list.items {
+                for item in &li.content {
+                    walk_objects(item, f);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +446,7 @@ fn build_content_xml(doc: &OdfDocument) -> String {
          xmlns:presentation=\"urn:oasis:names:tc:opendocument:xmlns:presentation:1.0\" \
          xmlns:math=\"http://www.w3.org/1998/Math/MathML\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         xmlns:wo=\"urn:worldoffice:odf:chart:1.0\" \
          office:version=\"{}\">",
         doc.version
     )
@@ -1012,6 +1083,43 @@ fn serialize_text_content(
                 .unwrap();
                 writeln!(xml, "{}</draw:frame>", pad).unwrap();
             }
+        }
+        OdfTextContent::Object(obj) => {
+            // The embedded chart: a real draw:frame + draw:object (the ODF
+            // mechanism), the engine's wrap/float tokens riding wo:
+            // attributes beside them.
+            write!(xml, "{}<draw:frame", pad).unwrap();
+            if let Some(w) = &obj.width {
+                write!(xml, " svg:width=\"{}\"", escape_xml(w)).unwrap();
+            }
+            if let Some(h) = &obj.height {
+                write!(xml, " svg:height=\"{}\"", escape_xml(h)).unwrap();
+            }
+            if let Some(a) = &obj.anchor_type {
+                write!(xml, " text:anchor-type=\"{}\"", escape_xml(a)).unwrap();
+            }
+            if let Some(x) = &obj.x {
+                write!(xml, " svg:x=\"{}\"", escape_xml(x)).unwrap();
+            }
+            if let Some(y) = &obj.y {
+                write!(xml, " svg:y=\"{}\"", escape_xml(y)).unwrap();
+            }
+            if let Some(wrap) = &obj.wrap {
+                write!(xml, " wo:wrap=\"{}\"", escape_xml(wrap)).unwrap();
+            }
+            if let Some(align) = &obj.float_align {
+                write!(xml, " wo:float-align=\"{}\"", escape_xml(align)).unwrap();
+            }
+            writeln!(xml, ">").unwrap();
+            writeln!(
+                xml,
+                "{}  <draw:object xlink:href=\"{}\" xlink:type=\"simple\" \
+                 xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
+                pad,
+                escape_xml(&obj.href)
+            )
+            .unwrap();
+            writeln!(xml, "{}</draw:frame>", pad).unwrap();
         }
     }
 }

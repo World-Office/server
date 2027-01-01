@@ -26,15 +26,15 @@ use std::collections::HashMap;
 
 use wo_odf::model::{
     cm_of_twips, sect_geometry_of, twips_of_length, CellType, OdfContent, OdfDocument, OdfImage,
-    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfPageLayout, OdfSectChild, OdfStyle,
-    OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph, TextSpan,
-    TextSpanField, TextSpanMarker, TextSpanMath,
+    OdfList, OdfListItem, OdfListType, OdfMetadata, OdfObject, OdfPageLayout, OdfSectChild,
+    OdfStyle, OdfTable, OdfTextContent, OdfType, TableCell, TableRow, TextHeading, TextParagraph,
+    TextSpan, TextSpanField, TextSpanMarker, TextSpanMath,
 };
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
-    DocxBlock, DocxBody, DocxField, DocxImage, DocxMath, DocxParagraph, DocxParagraphProperties,
-    DocxRun, DocxTable, FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType,
-    VerticalAlignment,
+    DocxBlock, DocxBody, DocxChart, DocxChartRotation, DocxChartSeries, DocxField, DocxImage,
+    DocxImageFloat, DocxMath, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
+    FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType, VerticalAlignment,
 };
 
 /// One EMU per cm (1 in = 914400 EMU = 2.54 cm).
@@ -70,6 +70,7 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
     let mut rid_counter = 0usize;
 
     let mut blocks: Vec<DocxBlock> = Vec::new();
+    let mut charts: Vec<DocxChart> = Vec::new();
     for item in content {
         match item {
             OdfTextContent::Heading(h) => {
@@ -180,6 +181,59 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                     float: None,
                 }));
             }
+            OdfTextContent::Object(obj) => {
+                // The embedded chart: its typed document restores the
+                // body-level chart the ops edited (X-CHART-WIRE) — flags,
+                // series, categories, extent, wrap and float all read back.
+                let Some(chart) = &obj.chart else { continue };
+                let float = obj.anchor_type.as_deref().and_then(|a| {
+                    if a == "as-char" {
+                        None
+                    } else {
+                        Some(DocxImageFloat {
+                            align: obj.float_align.clone().unwrap_or_default(),
+                            offset_x: parse_length_emu(obj.x.as_deref()),
+                            offset_y: parse_length_emu(obj.y.as_deref()),
+                        })
+                    }
+                });
+                charts.push(DocxChart {
+                    chart_type: chart.chart_type.clone(),
+                    title: chart.title.clone(),
+                    series: chart
+                        .series
+                        .iter()
+                        .map(|s| DocxChartSeries {
+                            name: s.name.clone(),
+                            values: s.values.clone(),
+                        })
+                        .collect(),
+                    categories: chart.categories.clone(),
+                    show_title: chart.show_title,
+                    show_legend: chart.show_legend,
+                    show_axes: chart.show_axes,
+                    show_data_labels: chart.show_data_labels,
+                    show_axis_titles: chart.show_axis_titles,
+                    show_error_bars: chart.show_error_bars,
+                    show_trendline: chart.show_trendline,
+                    show_up_down_bars: chart.show_up_down_bars,
+                    axis_title: chart.axis_title.clone(),
+                    legend_position: chart.legend_position.clone(),
+                    show_percent: chart.show_percent,
+                    gap_width: chart.gap_width,
+                    rotation: DocxChartRotation {
+                        rot_x: chart.rotation.rot_x,
+                        rot_y: chart.rotation.rot_y,
+                        rot_z: chart.rotation.rot_z,
+                        perspective: chart.rotation.perspective,
+                    },
+                    width_emu: parse_length_emu(obj.width.as_deref()),
+                    height_emu: parse_length_emu(obj.height.as_deref()),
+                    wrap_mode: obj.wrap.clone().unwrap_or_else(|| "square".to_string()),
+                    float,
+                    ..DocxChart::default()
+                });
+            }
         }
     }
 
@@ -223,6 +277,7 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
 
     DocxBody {
         blocks,
+        charts,
         hyperlink_rels,
         header,
         footer,
@@ -267,25 +322,32 @@ fn paragraph_from_odf(
     hyperlink_rels: &mut Vec<Relationship>,
     rid_counter: &mut usize,
 ) -> Option<DocxParagraph> {
-    let runs = spans_to_runs(
+    let mut runs = spans_to_runs(
         &p.spans,
         p.text.as_str(),
         styles,
         hyperlink_rels,
         rid_counter,
     );
+    // An EMPTY paragraph survives the reboot too: the block ops (page-break,
+    // section-break, a pressed Enter) insert exactly this shape — no spans,
+    // no text, one default run — and dropping it shifted every later block
+    // by one (X-PERSIST's ODT-lane shift family). A span-less paragraph
+    // synthesizes one plain run from its text, so the empty case is the only
+    // one that lands here; restore the one default run the ops write.
     if runs.is_empty() {
-        return None;
+        runs = vec![DocxRun::default()];
     }
     let mut properties = DocxParagraphProperties::default();
     let mut style_id = p.style_name.clone();
     if let Some(direct) = styling::paragraph_direct_from_styles(styles, p.style_name.as_deref()) {
         apply_paragraph_direct(&direct, &mut properties);
-        // The carrier's parent is the paragraph's underlying named style —
-        // restore that as the style id, not the carrier name.
-        if let Some(parent) = styling::carrier_parent(styles, p.style_name.as_deref()) {
-            style_id = Some(parent);
-        }
+        // The carrier's parent is the paragraph's underlying named style.
+        // A PARENT-LESS carrier is pure direct formatting (the block ops'
+        // paragraphs carry no named style at all) — restoring the carrier
+        // name ("P1") as the style id invented a style the pre-save model
+        // never had, so the style id comes back unset instead.
+        style_id = styling::carrier_parent(styles, p.style_name.as_deref());
     }
     Some(DocxParagraph {
         style_id,
@@ -584,6 +646,12 @@ fn apply_paragraph_direct(direct: &ParagraphDirect, props: &mut DocxParagraphPro
             _ => {}
         }
     }
+    // The bare Auto rule restores `spacing_line_rule` alone — the model's
+    // `spacing_line` stays unset, exactly the shape the dialog op wrote.
+    if direct.line_rule_auto && props.spacing_line.is_none() {
+        props.spacing_line_rule = Some(wo_ooxml::model::LineSpacingRule::Auto);
+    }
+    props.bidi = props.bidi || direct.rtl;
     props.keep_lines = props.keep_lines || direct.keep_together;
     props.keep_next = props.keep_next || direct.keep_with_next;
     if direct.widow_control.is_some() {
@@ -781,6 +849,13 @@ pub fn docx_body_to_odf(body: &DocxBody, meta: OdfMetadata) -> OdfDocument {
                 content.push(OdfTextContent::Image(image_to_odf(image, image_counter)));
             }
         }
+    }
+
+    // The embedded charts (X-CHART-WIRE): each body chart becomes a real
+    // `draw:frame` + `draw:object` referencing its `Object N/content.xml`
+    // chart document, in insertion order after the body blocks.
+    for (i, chart) in body.charts.iter().enumerate() {
+        content.push(OdfTextContent::Object(chart_to_odf(chart, i + 1)));
     }
 
     // Page furniture: the running header/footer travels as the default
@@ -1120,6 +1195,14 @@ fn paragraph_props_to_direct(props: &DocxParagraphProperties) -> Option<Paragrap
             },
             (None, _) => None,
         },
+        // The bare Auto rule (the Paragraph dialog's `lineRule auto` without
+        // a `w:line`) rides its own carrier key — the proportional spelling
+        // would invent a `w:line` the model never had.
+        line_rule_auto: matches!(
+            props.spacing_line_rule,
+            Some(wo_ooxml::model::LineSpacingRule::Auto)
+        ) && props.spacing_line.is_none(),
+        rtl: props.bidi,
         keep_together: props.keep_lines,
         keep_with_next: props.keep_next,
         widow_control: props.widow_control,
@@ -1247,6 +1330,56 @@ fn list_item_from_paragraph(para: &DocxParagraph, ctx: &mut OdfSaveCtx) -> OdfLi
     OdfListItem {
         content: vec![OdfTextContent::Paragraph(paragraph_to_odf(para, ctx))],
         nesting_level: u32::from(para.properties.ilvl.unwrap_or(0)),
+    }
+}
+
+/// One body chart -> the `draw:frame` + `draw:object` content entry whose
+/// typed chart document carries every field the Chart Design ops edit.
+fn chart_to_odf(chart: &DocxChart, index: usize) -> OdfObject {
+    OdfObject {
+        href: format!("./Object {index}"),
+        width: Some(format!("{:.2}cm", chart.width_emu as f64 / EMU_PER_CM)),
+        height: Some(format!("{:.2}cm", chart.height_emu as f64 / EMU_PER_CM)),
+        anchor_type: Some(if chart.float.is_some() {
+            "paragraph".to_string()
+        } else {
+            "as-char".to_string()
+        }),
+        x: chart.float.as_ref().map(|f| format!("{:.2}cm", f.offset_x as f64 / EMU_PER_CM)),
+        y: chart.float.as_ref().map(|f| format!("{:.2}cm", f.offset_y as f64 / EMU_PER_CM)),
+        wrap: Some(chart.wrap_mode.clone()),
+        float_align: chart.float.as_ref().map(|f| f.align.clone()),
+        chart: Some(wo_odf::chart::OdfChart {
+            chart_type: chart.chart_type.clone(),
+            title: chart.title.clone(),
+            series: chart
+                .series
+                .iter()
+                .map(|s| wo_odf::chart::OdfChartSeries {
+                    name: s.name.clone(),
+                    values: s.values.clone(),
+                })
+                .collect(),
+            categories: chart.categories.clone(),
+            show_title: chart.show_title,
+            show_legend: chart.show_legend,
+            legend_position: chart.legend_position.clone(),
+            show_axes: chart.show_axes,
+            show_data_labels: chart.show_data_labels,
+            show_percent: chart.show_percent,
+            show_axis_titles: chart.show_axis_titles,
+            axis_title: chart.axis_title.clone(),
+            show_error_bars: chart.show_error_bars,
+            show_trendline: chart.show_trendline,
+            show_up_down_bars: chart.show_up_down_bars,
+            gap_width: chart.gap_width,
+            rotation: wo_odf::chart::OdfChartRotation {
+                rot_x: chart.rotation.rot_x,
+                rot_y: chart.rotation.rot_y,
+                rot_z: chart.rotation.rot_z,
+                perspective: chart.rotation.perspective,
+            },
+        }),
     }
 }
 
