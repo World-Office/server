@@ -144,6 +144,12 @@ impl OdfChart {
             if self.show_title { "true" } else { "false" },
             escape(&self.title)
         ));
+        // The engine's EXACT position token, empty included (the insert op's
+        // fresh chart carries no position at all): ODF's vocabulary has no
+        // empty spelling, so the verbatim token rides the wo: carrier
+        // attribute — always present — and the read half takes it as
+        // authoritative.
+        let carried_position = format!(" wo:legend-pos=\"{}\"", escape(&self.legend_position));
         xml.push_str(&format!(
             "    <chart:legend chart:legend-position=\"{}\"{}{} />\n",
             escape(if self.legend_position.is_empty() {
@@ -151,12 +157,7 @@ impl OdfChart {
             } else {
                 &self.legend_position
             }),
-            // The engine's EXACT position token, empty included (the insert
-            // op's fresh chart carries no position at all): ODF's vocabulary
-            // has no empty spelling, so the verbatim token rides the wo:
-            // carrier attribute — always present — and the read half takes
-            // it as authoritative.
-            format!(" wo:legend-pos=\"{}\"", escape(&self.legend_position)),
+            carried_position,
             if self.show_legend {
                 ""
             } else {

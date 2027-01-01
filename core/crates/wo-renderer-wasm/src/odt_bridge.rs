@@ -38,10 +38,6 @@ use wo_ooxml::model::{
     TextAlignment, UnderlineType, VerticalAlignment,
 };
 
-/// The tracked-change span boundary keys on a run carrier: the OOXML
-/// revision metadata has no inline slot in ODF, so it rides the style table
-/// the same way the field/comment markers do, and the read half resolves the
-/// exact marker back off the carrier.
 // The tracked-change span boundary keys live on the wo-odf style table
 // (`styling::keys::REVISION_*`): the carrier machinery both halves share.
 
