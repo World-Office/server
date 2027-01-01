@@ -90,6 +90,17 @@ pub(crate) fn cloud_tab() -> Tab {
                         "openHistory",
                         None,
                     ),
+                    // P5: the collab restore surface — the newest durable CRDT
+                    // revision (or `?value=<rev>`) goes back through the
+                    // docserver's op path, so co-editors converge.
+                    btn(
+                        "cloud-restore",
+                        "Restore",
+                        "Restore the last collab version",
+                        "Undo2",
+                        "restoreVersion",
+                        None,
+                    ),
                 ],
             },
             // The spec's `cloud-info` group ("Session"): the live participant count only.
@@ -864,6 +875,46 @@ mod tests {
         assert!(
             cw.eval(&wopi) && !cw.eval(&plain),
             "cloud-collab-count is WOPI-gated"
+        );
+    }
+
+    /// P5: the fifth Cloud control — the collab restore surface. WOPI-gated
+    /// like its siblings, dispatching `restoreVersion` (cloud::OWNED), with
+    /// an icon icons.rs can render.
+    #[test]
+    fn cloud_tab_carries_the_restore_control() {
+        let t = super::cloud_tab();
+        let controls: Vec<_> = t.groups.iter().flat_map(|g| &g.controls).collect();
+        let c = controls
+            .iter()
+            .find(|c| c.id == "cloud-restore")
+            .expect("cloud-restore is ported (P5)");
+        let wopi = RibbonContext {
+            is_wopi: true,
+            ..Default::default()
+        };
+        let plain = RibbonContext {
+            is_edit_mode: true,
+            ..Default::default()
+        };
+        let cw = c.when.expect("control-level isWopi gate");
+        assert!(cw.eval(&wopi) && !cw.eval(&plain), "cloud-restore is WOPI-gated");
+        let crate::types::Kind::Button {
+            command,
+            icon,
+            value,
+            ..
+        } = &c.kind
+        else {
+            panic!("cloud-restore must stay a button");
+        };
+        assert_eq!(*command, "restoreVersion", "dispatches cloud::OWNED's restore");
+        assert_eq!(*icon, "Undo2", "an icon icons.rs can render");
+        assert!(value.is_none(), "no value = restore the newest archived revision");
+        // And the module really owns it (the dispatch discipline).
+        assert!(
+            crate::ribbon::ops::cloud::OWNED.contains(command),
+            "cloud.rs must own restoreVersion"
         );
     }
 }
