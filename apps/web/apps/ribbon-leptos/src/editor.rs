@@ -184,6 +184,39 @@ fn input_el() -> Option<HtmlTextAreaElement> {
         .ok()
 }
 
+/// The viewport point the context menu opens at for the keyboard (Shift+F10): the caret's
+/// own position when the overlay shows one, else the first page's centre — the menu is the
+/// canvas's own (`context_menu.rs`'s window `contextmenu` listener), so this only supplies
+/// WHERE, exactly like a right-click's client coordinates.
+#[cfg(target_arch = "wasm32")]
+fn ctx_menu_point() -> (f64, f64) {
+    let doc = window().document();
+    let rect = |sel: &str| {
+        doc.as_ref()
+            .and_then(|d| d.query_selector(sel).ok().flatten())
+            .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+            .map(|el| el.get_bounding_client_rect())
+    };
+    rect(".caret")
+        .map(|r| (r.x() + r.width() / 2.0, r.y() + r.height() / 2.0))
+        .or_else(|| {
+            rect(".page canvas").map(|r| (r.x() + r.width() / 2.0, r.y() + r.height() / 3.0))
+        })
+        .unwrap_or_else(|| {
+            let w = window();
+            (
+                w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(400.0) / 2.0,
+                w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(300.0) / 2.0,
+            )
+        })
+}
+
+/// Host twin: no DOM under `cargo test` — the lane is browser-only.
+#[cfg(not(target_arch = "wasm32"))]
+fn ctx_menu_point() -> (f64, f64) {
+    (200.0, 200.0)
+}
+
 /// Everything an input handler needs, by copy (all signals + the `u32` document handle).
 #[derive(Clone, Copy)]
 struct Host {
@@ -247,6 +280,17 @@ impl Host {
                 return;
             }
             self.cmd.set(Some(b.command()));
+            return;
+        }
+        // OO's OpenContextMenu (Shift+F10): the keyboard twin of the canvas's own
+        // contextmenu path — the menu opens through the SAME opener the right-click's
+        // window listener uses (context_menu.rs), so a shortcut and a right-click are ONE
+        // menu, never a second handler. The point is the caret's own viewport position
+        // (Word opens the menu where the caret is), falling back to the page centre.
+        if key == "F10" && e.shift_key() && !ctrl && !e.alt_key() {
+            e.prevent_default();
+            let (x, y) = ctx_menu_point();
+            crate::ribbon::context_menu::open_keyboard_at(self.doc, x, y);
             return;
         }
         if e.alt_key() {

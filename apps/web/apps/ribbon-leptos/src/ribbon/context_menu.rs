@@ -114,8 +114,10 @@
 //! the DOM, the same page-lifetime listener pattern the format painter uses.
 
 use crate::ribbon::control::{Cmd, Pressed};
+use crate::ribbon::engine::Doc;
 use crate::ribbon::ops::{self, Ui};
 use leptos::prelude::*;
+use std::cell::RefCell;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 
@@ -765,6 +767,12 @@ fn viewport() -> (f64, f64) {
 /// Show the popup at a clamped cursor position, for the item set the target calls for.
 fn open_at(e: &web_sys::MouseEvent, items: &[CtxItem]) {
     e.prevent_default();
+    open_at_point(e.client_x() as f64, e.client_y() as f64, items);
+}
+
+/// The point opener both paths share — the right-click's client coordinates and the
+/// keyboard's caret point (see [`open_keyboard_at`]).
+fn open_at_point(x: f64, y: f64, items: &[CtxItem]) {
     let Some(doc) = window().document() else {
         return;
     };
@@ -772,14 +780,7 @@ fn open_at(e: &web_sys::MouseEvent, items: &[CtxItem]) {
         return;
     };
     let (vw, vh) = viewport();
-    let (x, y) = clamp_to_viewport(
-        e.client_x() as f64,
-        e.client_y() as f64,
-        MENU_WIDTH,
-        menu_height_of(items),
-        vw,
-        vh,
-    );
+    let (x, y) = clamp_to_viewport(x, y, MENU_WIDTH, menu_height_of(items), vw, vh);
     let html = el.dyn_into::<web_sys::HtmlElement>().ok();
     if let Some(ref h) = html {
         let s = h.style();
@@ -789,6 +790,30 @@ fn open_at(e: &web_sys::MouseEvent, items: &[CtxItem]) {
     if let Some(ref h) = html {
         let _ = h.class_list().add_1("open");
     }
+}
+
+thread_local! {
+    /// The open menu's row set (`data-menu`), written by BOTH openers — the right-click's
+    /// event path and the keyboard's [`open_keyboard_at`] — so whichever way the menu
+    /// opens, its rows are re-derived for exactly that open.
+    static MENU_KIND: RefCell<Option<RwSignal<usize>>> = const { RefCell::new(None) };
+}
+
+/// The keyboard opener (OO's OpenContextMenu, Shift+F10 — `editor.rs`'s key lane): the SAME
+/// menu the right-click opens, at the caret's viewport point, its row set re-derived from
+/// the engine's selection exactly like the event path (`items_kind_for`). No-op when the
+/// menu element is not mounted (no `ContextMenu` in the tree).
+pub fn open_keyboard_at(doc_handle: u32, x: f64, y: f64) {
+    let kind = Doc::from_handle(doc_handle)
+        .model()
+        .map(|m| items_kind_for(&m))
+        .unwrap_or(0);
+    MENU_KIND.with(|k| {
+        if let Some(sig) = &*k.borrow() {
+            sig.set(kind);
+        }
+    });
+    open_at_point(x, y, items_of_kind(kind));
 }
 
 /// One `CtxItem` row: a `button.ctx-item[data-ctx=<command>]` dispatching [`cmd_of`] through
@@ -840,8 +865,11 @@ pub fn ContextMenu(ui: Ui) -> impl IntoView {
     // outside the pages closes the menu; a right-click inside a page opens it at the cursor.
     // Which set the open menu shows: decided at open time from the engine's selection (the
     // model's chart and shape `selected` flags — [`items_kind_for`]), so the rows re-render
-    // for exactly this right-click. The kind doubles as the `data-menu` value.
+    // for exactly this right-click. The kind doubles as the `data-menu` value. The signal
+    // registers with [`MENU_KIND`] so the keyboard opener (Shift+F10) sets the SAME kind —
+    // one menu, two openers.
     let menu_kind = RwSignal::new(0usize);
+    MENU_KIND.with(|k| *k.borrow_mut() = Some(menu_kind));
     let ctx_menu = Closure::wrap(Box::new(move |e: web_sys::MouseEvent| {
         if in_document_area(&e) {
             let kind = ui
