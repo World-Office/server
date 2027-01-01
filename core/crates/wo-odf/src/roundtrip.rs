@@ -1097,6 +1097,127 @@ mod fidelity_tests {
             "the footer text must come back off style:footer",
         );
     }
+
+    /// The embedded-chart package (X-CHART-WIRE / P6a): a body object with a
+    /// typed chart round-trips — the `Object N/content.xml` part is written
+    /// with the chart media type in the manifest, the parser re-reads the
+    /// typed chart field-exact, and the frame geometry comes back equal.
+    #[test]
+    fn fidelity_chart_object_package_roundtrips_field_exact() {
+        let chart = crate::chart::OdfChart {
+            chart_type: "column".to_string(),
+            title: "Revenue".to_string(),
+            series: vec![
+                crate::chart::OdfChartSeries {
+                    name: "2025".to_string(),
+                    values: vec![120.0, 90.0],
+                },
+                crate::chart::OdfChartSeries {
+                    name: "2026".to_string(),
+                    values: vec![140.0, 110.0],
+                },
+            ],
+            categories: vec!["Q1".to_string(), "Q2".to_string()],
+            show_title: true,
+            show_legend: true,
+            legend_position: "bottom".to_string(),
+            show_axes: true,
+            show_data_labels: true,
+            show_percent: false,
+            show_axis_titles: true,
+            axis_title: "Quarter".to_string(),
+            show_error_bars: false,
+            show_trendline: true,
+            show_up_down_bars: false,
+            gap_width: 150,
+            rotation: crate::chart::OdfChartRotation {
+                rot_x: 20,
+                rot_y: 30,
+                rot_z: 0,
+                perspective: 10,
+            },
+        };
+        let object = crate::model::OdfObject {
+            href: "./Object 1".to_string(),
+            width: Some("15.24cm".to_string()),
+            height: Some("8.89cm".to_string()),
+            anchor_type: Some("as-char".to_string()),
+            x: None,
+            y: None,
+            wrap: Some("square".to_string()),
+            float_align: None,
+            chart: Some(chart.clone()),
+        };
+        let doc = text_doc(
+            vec![
+                OdfTextContent::Paragraph(TextParagraph {
+                    text: "chart doc".to_string(),
+                    style_name: None,
+                    spans: vec![],
+                }),
+                OdfTextContent::Object(object),
+            ],
+            vec![],
+        );
+        let (xml, parsed) = &mut roundtrip(&doc);
+        // The package: a draw:frame + draw:object referencing the embedded
+        // chart document (the ODF mechanism); the manifest entry with the
+        // chart media type is the next test's contract.
+        assert!(
+            xml.contains("<draw:object"),
+            "the body must carry the draw:object frame — got: {}",
+            &xml[..xml.len().min(2000)]
+        );
+        if let OdfContent::Text { content, .. } = &parsed.content {
+            let obj = content.iter().find_map(|c| match c {
+                OdfTextContent::Object(o) => Some(o),
+                _ => None,
+            });
+            let obj = obj.expect("the embedded object must re-read");
+            assert_eq!(obj.href, "./Object 1");
+            assert_eq!(obj.width.as_deref(), Some("15.24cm"));
+            assert_eq!(obj.height.as_deref(), Some("8.89cm"));
+            assert_eq!(obj.anchor_type.as_deref(), Some("as-char"));
+            assert_eq!(obj.wrap.as_deref(), Some("square"));
+            let back = obj.chart.as_ref().expect("the chart must re-read");
+            assert_eq!(back, &chart, "the chart document reads back field-exact");
+        } else {
+            panic!("expected text content");
+        }
+    }
+
+    /// The manifest names every embedded chart document with the ODF chart
+    /// media type (the package contract a foreign reader walks).
+    #[test]
+    fn fidelity_chart_manifest_names_the_chart_part() {
+        let object = crate::model::OdfObject {
+            href: "./Object 1".to_string(),
+            width: None,
+            height: None,
+            anchor_type: Some("as-char".to_string()),
+            x: None,
+            y: None,
+            wrap: None,
+            float_align: None,
+            chart: Some(crate::chart::OdfChart {
+                chart_type: "pie".to_string(),
+                ..crate::chart::OdfChart::default()
+            }),
+        };
+        let doc = text_doc(vec![OdfTextContent::Object(object)], vec![]);
+        let bytes = OdfSerializer::new()
+            .serialize(&doc)
+            .expect("serialize the chart package");
+        let manifest = zip_entry_text(&bytes, "META-INF/manifest.xml");
+        assert!(
+            manifest.contains("Object 1/content.xml"),
+            "the manifest must name the chart document: {manifest}"
+        );
+        assert!(
+            manifest.contains("application/vnd.oasis.opendocument.chart"),
+            "the chart document must carry the ODF chart media type: {manifest}"
+        );
+    }
 }
 
 #[cfg(test)]

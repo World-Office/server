@@ -649,6 +649,52 @@ mod tests {
         }
     }
 
+    /// The extended span carrier (P6a's style rows): the underline SHAPE
+    /// (exact engine token + the ODF type beside it), the double strike,
+    /// the caps pair, the complex-script size — every key round-trips
+    /// through the carrier table, and an untouched style resolves to None
+    /// (no invented defaults).
+    #[test]
+    fn span_carrier_extended_style_classes_roundtrip_through_the_key_form() {
+        let props = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        let style_of = |props: Vec<(String, String)>| carrier("TS9", FAMILY_TEXT, None, props);
+        let read = |style: &OdfStyle| span_direct_from_styles(std::slice::from_ref(style), Some("TS9"));
+
+        // The underline shape: the carried engine token wins over the ODF
+        // type attribute; the explicit "none" style is the None underline.
+        let s = style_of(props(keys::WO_UNDERLINE, "Wave"));
+        let d = read(&s).expect("underline carrier must resolve");
+        assert_eq!(d.underline_type.as_deref(), Some("Wave"));
+        let s = style_of(props(keys::UNDERLINE_TYPE, "double"));
+        let d = read(&s).expect("underline type carrier must resolve");
+        assert_eq!(d.underline_type.as_deref(), Some("double"));
+        let s = style_of(props(keys::UNDERLINE_STYLE, "none"));
+        let d = read(&s).expect("underline none carrier must resolve");
+        assert_eq!(d.underline_style.as_deref(), Some("none"));
+        assert_eq!(d.underline_type, None, "no shape is invented for none");
+
+        // Double strike + the caps pair + the complex-script size.
+        let s = style_of(props(keys::LINE_THROUGH_TYPE, "double"));
+        let d = read(&s).expect("line-through carrier must resolve");
+        assert_eq!(d.line_through_type.as_deref(), Some("double"));
+        let s = style_of(props(keys::FONT_VARIANT, "small-caps"));
+        let d = read(&s).expect("font-variant carrier must resolve");
+        assert_eq!(d.font_variant.as_deref(), Some("small-caps"));
+        let s = style_of(props(keys::TEXT_TRANSFORM, "uppercase"));
+        let d = read(&s).expect("text-transform carrier must resolve");
+        assert_eq!(d.text_transform.as_deref(), Some("uppercase"));
+        let s = style_of(props(keys::FONT_SIZE_COMPLEX, "13pt"));
+        let d = read(&s).expect("cs-size carrier must resolve");
+        assert_eq!(d.font_size_complex.as_deref(), Some("13pt"));
+
+        // A style with NO text properties resolves to no direct at all.
+        let plain = carrier("TS8", FAMILY_TEXT, None, vec![]);
+        assert!(
+            read(&plain).is_none(),
+            "an empty carrier must not invent formatting"
+        );
+    }
+
     #[test]
     fn paragraph_carrier_parent_chain_resolves_child_over_parent() {
         let parent = ParagraphDirect {

@@ -880,3 +880,26 @@ fn the_paragraph_dialogs_bare_auto_rule_survives() {
         "the horizontal (ltr) direction reads back false"
     );
 }
+
+#[test]
+fn tmp_pkg() {
+    let chart = DocxChart {
+        chart_type: "column".to_string(),
+        title: "Revenue".to_string(),
+        series: vec![DocxChartSeries {
+            name: "2025".to_string(),
+            values: vec![1.0, 2.0],
+        }],
+        categories: vec!["Q1".to_string(), "Q2".to_string()],
+        width_emu: 5_486_400,
+        height_emu: 3_200_400,
+        wrap_mode: "square".to_string(),
+        ..DocxChart::default()
+    };
+    let body = DocxBody {
+        blocks: vec![text_paragraph("pkg")],
+        charts: vec![chart],
+        ..DocxBody::default()
+    };
+    std::fs::write("/tmp/chart-pkg.odt", serialize_body_to_odt(&body)).unwrap();
+}
