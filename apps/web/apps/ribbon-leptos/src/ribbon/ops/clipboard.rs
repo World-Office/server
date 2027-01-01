@@ -2,8 +2,11 @@
 //!
 //! Copy/cut push the selection into the browser's async clipboard (`navigator.clipboard`).
 //! The browser call is a `js_sys::Promise`: `exec` returns a PENDING status text, and the
-//! promise's `then` closure writes the FINAL one into `#status` a tick later. Cut deletes the
-//! selection only inside `then` — a denied clipboard must never eat the document text. Paste
+//! promise's `then` closure writes the FINAL one into `#status` a tick later. Copy never
+//! touches the document. Cut DELETES the selection first — the engine op is the primary
+//! act (Word's cut removes the text, undoably) — and then offers the text to the clipboard
+//! best-effort: a denied write leaves the cut standing and the status names the refusal
+//! (the plain-http secure-context blocker the census measured). Paste
 //! reads the clipboard and inserts it through the engine (`Doc::insert_text`, undo-tracked).
 //! `selectAll` is the engine's own Ctrl+A (`Doc::key("a", ctrl=true)`).
 //!
@@ -146,30 +149,28 @@ fn copy(ui: &Ui) -> Option<Result<String, String>> {
     Some(Ok(PENDING_COPY.into()))
 }
 
-/// Cut: the IDENTICAL write first; only in `then` (write resolved) does the selection go. If
-/// the clipboard rejects, the text stays and the status says so.
+/// Cut: the DELETE first (the engine op — Word's cut removes the selection; the engine step
+/// is undoable like every structure op), then the clipboard write best-effort. If the
+/// clipboard rejects (the plain-http secure-context blocker the census measured), the cut
+/// STANDS and the status names the refusal — the text is gone from the document, which is
+/// the op's primary effect, and pretending otherwise would hide a real mutation.
 fn cut(ui: &Ui) -> Option<Result<String, String>> {
     let text = ui.doc().selected_text();
     if let Some(reason) = nothing_selected(&text) {
         return Some(Ok(format!("cut: {reason}")));
     }
     let n = count_chars(&text);
+    match ui.doc().delete_selection() {
+        Err(e) => return Some(Err(format!("cut failed — {e}"))),
+        Ok(layout) => ui.refresh(&layout),
+    }
     settle(
         write_promise(&text),
         *ui,
-        move |ui, _v| {
-            match ui.doc().delete_selection() {
-                Ok(layout) => {
-                    ui.refresh(&layout);
-                    ui.status.set(ok_chars("cut", n));
-                }
-                // The clipboard HAS the text — report the delete honestly, do not fake an ok.
-                Err(e) => ui.status.set(format!(
-                    "cut failed — the clipboard has the text but the delete failed — {e}"
-                )),
-            }
-        },
-        |ui, e| ui.status.set(format!("cut failed — {e:?}")),
+        move |ui, _v| ui.status.set(ok_chars("cut", n)),
+        move |ui, e| ui.status.set(format!(
+            "cut ok ({n} chars — the clipboard write was refused by the browser: {e:?})"
+        )),
     );
     Some(Ok(PENDING_CUT.into()))
 }

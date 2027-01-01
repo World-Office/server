@@ -76,8 +76,9 @@
 //! * SHAPE menu: while the engine's selection is a SHAPE (the Draw select tool's
 //!   `draw-select` hits, the model's `shapes[].selected` — [`shape_selected_in_model`]),
 //!   the right-click offers the object rows OO shows for a selected shape: the distribute
-//!   pair (honest engine `Err` — no distribute op), the z-order quartet, and the rows this
-//!   change adds — the vertical align trio on the Layout tab's own `alignObjects` control
+//!   pair (honest engine `Err` — no distribute op), the z-order quartet, Group (the Layout
+//!   tab's `groupObjects` — the engine's `group-shapes`, a real model rewrite for a real
+//!   multi-select), the vertical align trio on the Layout tab's own `alignObjects` control
 //!   (the engine's `align-shapes top|middle|bottom`, which moves the selected shapes' float
 //!   offsets in the model) and the wrap set on the Layout tab's `wrapping` control (the
 //!   engine's `set-wrap`: inline / square / tight / through / top-and-bottom land verbatim,
@@ -88,19 +89,24 @@
 //!   `updateToc` (the engine's `update-toc` rebuild — a real model rewrite when the headings
 //!   moved); Table of contents settings is the References tab's `tocDialog`; Bullets and
 //!   numbering is the Home tab's `listSettings` dialog; Text direction is the Home tab's
-//!   `setTextDirection` (the model's one direction flag — `rtl` flips `bidi`; OO's
-//!   Horizontal / Rotate down / Rotate up cell rotations have no engine token and stay
-//!   deferred); Spelling / Ignore all / Add to dictionary ride `ops::spell`'s REAL surface —
+//!   `setTextDirection` — BOTH values the control carries, `rtl` (Text direction) and `ltr`
+//!   (Horizontal, the engine's `set-text-direction-ltr` flipping `bidi` back); OO's Rotate
+//!   down / Rotate up are CELL rotations the model has no field for and stay deferred;
+//!   Spelling / Ignore all / Add to dictionary ride `ops::spell`'s REAL surface —
 //!   the engine's own `spell_add_to_user_dict` call with the word at the caret, and a panel
 //!   that shows the session user dictionary the checker honours (`spell_check_word` reads it
 //!   first). Ignore (the one-occurrence suppression) has no engine token — not shipped.
+//!   Cut deletes the selection FIRST (the engine op — Word's cut removes the text) and then
+//!   offers the text to the clipboard best-effort: on a plain-http origin the write is
+//!   refused by the browser's secure-context rule and the status says so while the cut
+//!   stands (`ops::clipboard`).
 //! * The named deferrals stand: edit points / edit wrap boundary (no point or contour model
 //!   — Phase 5 / WO-22, LOUD parks, never re-tiered), distribute (the engine has no
 //!   distribute op — the rows ship and answer its honest `Err`), crop / rotate / actual
 //!   size / save as picture / replace image / convert to shape (no image-editing ops),
 //!   Behind text (no behind flag), the table-menu family (no table ops in the engine),
 //!   the field trio beyond insert (update / toggle codes / clear — insert-only family),
-//!   Ignore (no per-occurrence op).
+//!   Ignore (no per-occurrence op), ungroup (no ungroup op).
 //!
 //! Opening: a `window` `contextmenu` listener shows the menu at the cursor when the event is
 //! in the document area (OO shows it there only) and suppresses the native menu; any left
@@ -321,12 +327,19 @@ pub const ITEMS: &[CtxItem] = &[
     },
     // X-CTX3-WIRE: Text direction — the Home tab's `setTextDirection` carrying `rtl`, the
     // model's one direction flag (paragraph `bidi`). OO's table-menu submenu rotates CELL
-    // text (Horizontal / Rotate down / Rotate up) — no engine token for those, so the row
-    // ships the flag the model really has and says so in the module doc.
+    // text (Horizontal / Rotate down / Rotate up) — the engine's own `set-text-direction-*`
+    // structure ops carry the flag both ways: `Horizontal` lands `ltr` (the pair below is
+    // the Home tab control's two values), while Rotate down / Rotate up are vertical text
+    // the model has no field for — not shipped, named in the module doc.
     CtxItem::Valued {
         label: "Text direction",
         command: "setTextDirection",
         value: "rtl",
+    },
+    CtxItem::Valued {
+        label: "Horizontal",
+        command: "setTextDirection",
+        value: "ltr",
     },
     CtxItem::Sep,
     // X-CTX3-WIRE: the spell family — Spelling opens `ops::spell`'s REAL surface (the
@@ -503,6 +516,16 @@ pub const SHAPE_ITEMS: &[CtxItem] = &[
     CtxItem::Cmd {
         label: "Distribute vertically",
         command: "distributeVertically",
+    },
+    CtxItem::Sep,
+    // X-CTX3-WIRE: OO's `Group` — the Layout tab's Group control (`ops::shapes` → the
+    // engine's `group-shapes`): the selected shapes become one group shape (a real model
+    // rewrite — the members' bounding box spans them). Fewer than two selected shapes is
+    // the engine's own answer. `Ungroup` is NOT shipped — the engine has no ungroup op
+    // (the module doc names it).
+    CtxItem::Cmd {
+        label: "Group",
+        command: "groupObjects",
     },
     CtxItem::Sep,
     CtxItem::Cmd {

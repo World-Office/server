@@ -62,7 +62,6 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "updateToc",
             "tocDialog",
             "listSettings",
-            "setTextDirection",
             "spellCheck",
             "ignoreAll",
             "addToDictionary",
@@ -99,7 +98,6 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "Update entire table",
             "Table of contents settings",
             "Bullets and numbering",
-            "Text direction",
             "Spelling",
             "Ignore all",
             "Add to dictionary",
@@ -115,9 +113,30 @@ fn items_are_the_oo_text_menu_in_oo_order() {
         [
             "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep",
             "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep",
-            "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "cmd", "cmd", "sep",
-            "cmd", "valued", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep",
+            "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd",
+            "valued", "valued", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep",
             "cmd",
+        ]
+    );
+    // The text menu's two valued rows (X-CTX3-WIRE) are Text direction — the Home tab
+    // control's BOTH values (`rtl` flips `bidi` on, `Horizontal` lands `ltr`); the
+    // value-carrying chart ops live on the object menu.
+    let valued: Vec<(&str, &str, &str)> = ITEMS
+        .iter()
+        .filter_map(|it| match it {
+            CtxItem::Valued {
+                label,
+                command,
+                value,
+            } => Some((*label, *command, *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        valued,
+        [
+            ("Text direction", "setTextDirection", "rtl"),
+            ("Horizontal", "setTextDirection", "ltr"),
         ]
     );
 }
@@ -492,12 +511,13 @@ fn undo_redo_rows_revert_and_reapply_through_the_engine() {
 }
 
 /// Geometry: OO's 210px popup; the height estimate covers every row and separator.
-/// X1-WIRE: the text menu carries the Undo / Redo pair. X-CTX3-WIRE: 32 rows, 13
-/// separators — the TOC trio, the list/direction pair and the spell trio joined.
+/// X1-WIRE: the text menu carries the Undo / Redo pair. X-CTX3-WIRE: 33 rows, 14
+/// separators — the TOC trio, the list/direction pair, the spell trio and the direction
+/// pair's second value joined.
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    assert!((menu_height() - (32.0 * 26.0 + 13.0 * 9.0 + 8.0)).abs() < 1e-9);
+    assert!((menu_height() - (33.0 * 26.0 + 14.0 * 9.0 + 8.0)).abs() < 1e-9);
     assert!((menu_height_of(ITEMS) - menu_height()).abs() < 1e-9);
 }
 
@@ -508,7 +528,8 @@ fn clamps_into_the_viewport() {
     assert_eq!(x, 1280.0 - MENU_WIDTH);
     assert_eq!(y, 1024.0 - menu_height());
     let (x, y) = clamp_to_viewport(200.0, 200.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
-    assert_eq!((x, y), (200.0, 200.0));
+    // The 33-row menu no longer fits under y=200 at a 1024px viewport — the clamp lifts it.
+    assert_eq!((x, y), (200.0, 1024.0 - menu_height()));
     // A viewport smaller than the menu never goes negative.
     let (x, y) = clamp_to_viewport(50.0, 50.0, MENU_WIDTH, menu_height(), 100.0, 100.0);
     assert_eq!((x, y), (0.0, 0.0));
