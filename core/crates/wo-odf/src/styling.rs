@@ -50,6 +50,15 @@ pub mod keys {
     pub const LINE_HEIGHT_AT_LEAST: &str = "paragraph-properties:line-height-at-least";
     /// `style:line-spacing` — proportional (Auto) line spacing.
     pub const LINE_SPACING: &str = "paragraph-properties:line-spacing";
+    /// `style:wo-line-rule-auto` — the engine's annotation for an Auto line
+    /// rule stated WITHOUT a `w:line` value (the Paragraph dialog writes
+    /// `lineRule auto` alone; ODF's proportional spelling needs a number,
+    /// so the bare rule rides its own carrier key and restores
+    /// `spacing_line_rule=Auto` with `spacing_line` left unset).
+    pub const LINE_RULE_AUTO: &str = "paragraph-properties:wo-line-rule-auto";
+    /// `fo:text-direction` — the paragraph's writing direction, the ODF
+    /// spelling of `w:bidi` ("rtl" carries it; absent = left-to-right).
+    pub const TEXT_DIRECTION: &str = "paragraph-properties:text-direction";
     pub const KEEP_TOGETHER: &str = "paragraph-properties:keep-together";
     pub const KEEP_WITH_NEXT: &str = "paragraph-properties:keep-with-next";
     pub const WIDOWS: &str = "paragraph-properties:widows";
@@ -59,14 +68,62 @@ pub mod keys {
     pub const TEXT_POSITION: &str = "text-properties:text-position";
     pub const HREF: &str = "text-properties:href";
     pub const TOOLTIP: &str = "text-properties:tooltip";
+    /// `text-properties:wo-hyperlink-rid` — the OOXML relationship id a
+    /// linked run carried (`w:hyperlink/@r:id`). ODF hyperlinks carry the
+    /// target URL but not the package relationship id, so the exact `rId8`
+    /// the op wrote rides the link carrier — the open half reuses it (and
+    /// mints the body relationship once per id), so the model's
+    /// `hyperlink_rid` / `hyperlink_rels` read back byte-equal.
+    pub const RID: &str = "text-properties:wo-hyperlink-rid";
     /// Character highlighting (`fo:background-color` on the text family —
     /// the ODF spelling of the editor's `w:highlight`).
     pub const BACKGROUND: &str = "text-properties:background-color";
+    /// `style:text-underline-type` verbatim ("single", "double", …) — the
+    /// underline SHAPE beside the `text-underline-style` on/off switch.
+    pub const UNDERLINE_TYPE: &str = "text-properties:text-underline-type";
+    /// `style:text-underline-style` — the underline on/off switch ("solid",
+    /// "none"); "none" is the engine's EXPLICIT no-underline.
+    pub const UNDERLINE_STYLE: &str = "text-properties:text-underline-style";
+    /// `style:text-line-through-style` — the strike on/off switch ("solid").
+    pub const LINE_THROUGH_STYLE: &str = "text-properties:text-line-through-style";
+    /// `text-properties:wo-underline` — the engine's exact underline token
+    /// (`UnderlineType::as_str`): ODF's underline vocabulary and the engine
+    /// token set do not map 1:1 (thick, dashDot), so the exact token rides
+    /// its own carrier key and the read half takes it as authoritative.
+    pub const WO_UNDERLINE: &str = "text-properties:wo-underline";
+    /// `style:text-line-through-type` verbatim ("single", "double") — the
+    /// strike-through shape ("double" is the engine's double strike).
+    pub const LINE_THROUGH_TYPE: &str = "text-properties:text-line-through-type";
+    /// `fo:font-variant` ("small-caps") — the ODF spelling of the engine's
+    /// small caps.
+    pub const FONT_VARIANT: &str = "text-properties:font-variant";
+    /// `fo:text-transform` ("uppercase") — the ODF spelling of the engine's
+    /// all caps.
+    pub const TEXT_TRANSFORM: &str = "text-properties:text-transform";
+    /// `style:font-size-complex` — the complex-script run size (the engine's
+    /// `font_size_cs`, `w:szCs`), a real ODF text-properties attribute
+    /// beside the western `fo:font-size`.
+    pub const FONT_SIZE_COMPLEX: &str = "text-properties:font-size-complex";
     /// Synthetic marker on `list` carriers (written as a real
     /// `text:list-style` with a number/bullet level style, never as XML).
     pub const LIST_ORDERED: &str = "list:ordered";
     /// The run-marker payload of an `MK{n}` carrier: one of the
     /// [`crate::model::TextSpanMarker`] kind names.
+    /// `text-properties:wo-revision` — the tracked-change span boundary
+    /// stage on a run carrier: "start" opens a revision span, "end" closes
+    /// it (the read half resolves the exact marker back off the carrier).
+    pub const REVISION_STAGE: &str = "text-properties:wo-revision";
+    /// `text-properties:wo-revision-kind` — insertion / deletion (the
+    /// local spelling `RevisionKind::as_str` produces).
+    pub const REVISION_KIND: &str = "text-properties:wo-revision-kind";
+    /// `text-properties:wo-revision-id` — the revision's id.
+    pub const REVISION_ID: &str = "text-properties:wo-revision-id";
+    /// `text-properties:wo-revision-author` — the revision's author.
+    pub const REVISION_AUTHOR: &str = "text-properties:wo-revision-author";
+    /// `text-properties:wo-revision-date` — the revision's date.
+    pub const REVISION_DATE: &str = "text-properties:wo-revision-date";
+    /// `text-properties:wo-marker` — a run marker (complex-field boundary
+    /// or comment anchor) riding a span carrier.
     pub const MARKER: &str = "text-properties:wo-marker";
     /// The marker's string payload (a field instruction chunk, or a
     /// comment id).
@@ -143,6 +200,12 @@ pub struct ParagraphDirect {
     /// `(key, value)` — one of `LINE_HEIGHT_EXACT`, `LINE_HEIGHT_AT_LEAST`,
     /// `LINE_SPACING`.
     pub line_height: Option<(String, String)>,
+    /// The bare Auto line rule (`w:lineRule="auto"` with no `w:line`):
+    /// restores `spacing_line_rule=Auto` on a paragraph whose model carries
+    /// no `spacing_line` at all.
+    pub line_rule_auto: bool,
+    /// Right-to-left paragraph (`w:bidi`), carried as `fo:text-direction`.
+    pub rtl: bool,
     pub keep_together: bool,
     pub keep_with_next: bool,
     /// `Some(true)` — widows/orphans 2 (control on); `Some(false)` — 1/1
@@ -178,6 +241,12 @@ impl ParagraphDirect {
         push(keys::MARGIN_BOTTOM, &self.margin_bottom);
         if let Some((k, v)) = &self.line_height {
             props.push((k.clone(), v.clone()));
+        }
+        if self.line_rule_auto {
+            props.push((keys::LINE_RULE_AUTO.to_string(), "auto".to_string()));
+        }
+        if self.rtl {
+            props.push((keys::TEXT_DIRECTION.to_string(), "rtl".to_string()));
         }
         if self.keep_together {
             props.push((keys::KEEP_TOGETHER.to_string(), "always".to_string()));
@@ -283,6 +352,13 @@ pub fn paragraph_direct_from_styles(
     } else if let Some(v) = resolve_prop(styles, name, keys::LINE_SPACING) {
         direct.line_height = Some((keys::LINE_SPACING.to_string(), v));
     }
+    // The bare Auto rule (no proportional value beside it) — the Paragraph
+    // dialog's `lineRule auto` without a `w:line`.
+    direct.line_rule_auto = resolve_prop(styles, name, keys::LINE_RULE_AUTO)
+        .is_some_and(|v| v == "auto");
+    // `fo:text-direction="rtl"` is the ODF spelling of `w:bidi`.
+    direct.rtl =
+        resolve_prop(styles, name, keys::TEXT_DIRECTION).is_some_and(|v| v == "rtl");
     direct.keep_together =
         resolve_prop(styles, name, keys::KEEP_TOGETHER).is_some_and(|v| v == "always");
     direct.keep_with_next =
@@ -342,6 +418,25 @@ pub struct SpanDirect {
     /// Character highlighting fill, `#RRGGBB` (`fo:background-color` —
     /// the ODF spelling of the editor's `w:highlight`).
     pub background: Option<String>,
+    /// The underline shape: the `style:text-underline-type` verbatim
+    /// ("single", "double", …) or the carried engine token
+    /// ([`keys::WO_UNDERLINE`], authoritative when present). `None` = the
+    /// style says nothing about the underline shape.
+    pub underline_type: Option<String>,
+    /// The underline on/off switch (`style:text-underline-style`): "none"
+    /// is the engine's EXPLICIT no-underline (`UnderlineType::None`), not
+    /// the absence of a value.
+    pub underline_style: Option<String>,
+    /// The strike-through shape (`style:text-line-through-type` verbatim —
+    /// "single" is the plain strike, "double" the double strike).
+    pub line_through_type: Option<String>,
+    /// Small caps (`fo:font-variant="small-caps"`).
+    pub font_variant: Option<String>,
+    /// All caps (`fo:text-transform="uppercase"`).
+    pub text_transform: Option<String>,
+    /// The complex-script run size verbatim (`style:font-size-complex` —
+    /// the engine's `font_size_cs`).
+    pub font_size_complex: Option<String>,
 }
 
 /// Read extended span properties off the span's referenced style.
@@ -354,8 +449,15 @@ pub fn span_direct_from_styles(
         font_size: resolve_prop(styles, name, keys::FONT_SIZE),
         text_position: resolve_prop(styles, name, keys::TEXT_POSITION),
         background: resolve_prop(styles, name, keys::BACKGROUND),
+        underline_type: resolve_prop(styles, name, keys::WO_UNDERLINE)
+            .or_else(|| resolve_prop(styles, name, keys::UNDERLINE_TYPE)),
+        underline_style: resolve_prop(styles, name, keys::UNDERLINE_STYLE),
+        line_through_type: resolve_prop(styles, name, keys::LINE_THROUGH_TYPE),
+        font_variant: resolve_prop(styles, name, keys::FONT_VARIANT),
+        text_transform: resolve_prop(styles, name, keys::TEXT_TRANSFORM),
+        font_size_complex: resolve_prop(styles, name, keys::FONT_SIZE_COMPLEX),
     };
-    if direct.font_size.is_none() && direct.text_position.is_none() && direct.background.is_none() {
+    if direct == SpanDirect::default() {
         None
     } else {
         Some(direct)
@@ -545,6 +647,52 @@ mod tests {
                 "{kind} must round-trip"
             );
         }
+    }
+
+    /// The extended span carrier (P6a's style rows): the underline SHAPE
+    /// (exact engine token + the ODF type beside it), the double strike,
+    /// the caps pair, the complex-script size — every key round-trips
+    /// through the carrier table, and an untouched style resolves to None
+    /// (no invented defaults).
+    #[test]
+    fn span_carrier_extended_style_classes_roundtrip_through_the_key_form() {
+        let props = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        let style_of = |props: Vec<(String, String)>| carrier("TS9", FAMILY_TEXT, None, props);
+        let read = |style: &OdfStyle| span_direct_from_styles(std::slice::from_ref(style), Some("TS9"));
+
+        // The underline shape: the carried engine token wins over the ODF
+        // type attribute; the explicit "none" style is the None underline.
+        let s = style_of(props(keys::WO_UNDERLINE, "Wave"));
+        let d = read(&s).expect("underline carrier must resolve");
+        assert_eq!(d.underline_type.as_deref(), Some("Wave"));
+        let s = style_of(props(keys::UNDERLINE_TYPE, "double"));
+        let d = read(&s).expect("underline type carrier must resolve");
+        assert_eq!(d.underline_type.as_deref(), Some("double"));
+        let s = style_of(props(keys::UNDERLINE_STYLE, "none"));
+        let d = read(&s).expect("underline none carrier must resolve");
+        assert_eq!(d.underline_style.as_deref(), Some("none"));
+        assert_eq!(d.underline_type, None, "no shape is invented for none");
+
+        // Double strike + the caps pair + the complex-script size.
+        let s = style_of(props(keys::LINE_THROUGH_TYPE, "double"));
+        let d = read(&s).expect("line-through carrier must resolve");
+        assert_eq!(d.line_through_type.as_deref(), Some("double"));
+        let s = style_of(props(keys::FONT_VARIANT, "small-caps"));
+        let d = read(&s).expect("font-variant carrier must resolve");
+        assert_eq!(d.font_variant.as_deref(), Some("small-caps"));
+        let s = style_of(props(keys::TEXT_TRANSFORM, "uppercase"));
+        let d = read(&s).expect("text-transform carrier must resolve");
+        assert_eq!(d.text_transform.as_deref(), Some("uppercase"));
+        let s = style_of(props(keys::FONT_SIZE_COMPLEX, "13pt"));
+        let d = read(&s).expect("cs-size carrier must resolve");
+        assert_eq!(d.font_size_complex.as_deref(), Some("13pt"));
+
+        // A style with NO text properties resolves to no direct at all.
+        let plain = carrier("TS8", FAMILY_TEXT, None, vec![]);
+        assert!(
+            read(&plain).is_none(),
+            "an empty carrier must not invent formatting"
+        );
     }
 
     #[test]

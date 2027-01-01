@@ -34,6 +34,9 @@ const MATH_NS: &str = "http://www.w3.org/1998/Math/MathML";
 /// The OOXML word-processing namespace: the bridge's `w:sectPr` children ride
 /// the `style:page-layout` as foreign elements in exactly this namespace.
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+/// The wo: carrier namespace (the chart/field fields the ODF vocabulary
+/// cannot spell) — written and read only by this crate.
+const WO_NS: &str = "urn:worldoffice:odf:chart:1.0";
 
 /// ODF parser.
 pub struct OdfParser;
@@ -403,6 +406,14 @@ impl OdfParser {
                     link_carriers,
                     &mut link_counter,
                 )));
+            } else if node.has_tag_name((DRAW_NS, "frame"))
+                && node.descendants().any(|n| n.has_tag_name((DRAW_NS, "object")))
+            {
+                // An embedded object (a chart): the frame's geometry plus
+                // the typed chart its `Object N/content.xml` carries.
+                if let Some(obj) = self.parse_object(node, archive) {
+                    content.push(OdfTextContent::Object(obj));
+                }
             } else if node.has_tag_name((DRAW_NS, "image")) || node.has_tag_name((DRAW_NS, "frame"))
             {
                 // The serializer (and LibreOffice) wrap draw:image in a
@@ -702,6 +713,33 @@ impl OdfParser {
                         tooltip.to_string(),
                     ));
                 }
+                // The package relationship id the save half carried
+                // (`wo-hyperlink-rid` on the referenced carrier): reused as-is
+                // by the open half, so the model's hyperlink_rid reads back
+                // the exact id the document had (never a fresh mint). A
+                // linked run can also be a marker run (comment anchor /
+                // field boundary) or a tracked-change boundary — the same
+                // carrier held the link beside it, so those props ride the
+                // synthesized carrier unchanged.
+                let carried = |key: &str| -> Option<String> {
+                    link_style_ref
+                        .as_deref()
+                        .and_then(|sn| Self::resolve_style_property(styles, sn, key))
+                };
+                for key in [
+                    crate::styling::keys::RID,
+                    crate::styling::keys::MARKER,
+                    crate::styling::keys::MARKER_VALUE,
+                    crate::styling::keys::REVISION_STAGE,
+                    crate::styling::keys::REVISION_KIND,
+                    crate::styling::keys::REVISION_ID,
+                    crate::styling::keys::REVISION_AUTHOR,
+                    crate::styling::keys::REVISION_DATE,
+                ] {
+                    if let Some(value) = carried(key) {
+                        props.push((key.to_string(), value));
+                    }
+                }
                 link_carriers.push(crate::styling::carrier(
                     &carrier_name,
                     crate::styling::FAMILY_LINK,
@@ -728,7 +766,13 @@ impl OdfParser {
                     font,
                     color,
                     field: None,
-                    marker: None,
+                    // A linked run can be a marker run too (comment anchor /
+                    // field boundary linked by the link op): the marker rides
+                    // the referenced carrier beside the href.
+                    marker: crate::styling::span_marker_from_styles(
+                        styles,
+                        link_style_ref.as_deref(),
+                    ),
                     math: None,
                 });
             }
@@ -825,6 +869,50 @@ impl OdfParser {
             continue_numbering,
             start_value,
         }
+    }
+
+    /// Parse an embedded object (a chart) from a draw:frame → draw:object
+    /// chain: the frame geometry plus the typed chart its referenced
+    /// `Object N/content.xml` carries.
+    fn parse_object(
+        &self,
+        frame_node: roxmltree::Node,
+        archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    ) -> Option<crate::model::OdfObject> {
+        let object_node = frame_node
+            .children()
+            .find(|n| n.has_tag_name((DRAW_NS, "object")))?;
+        let href = object_node
+            .attribute((XLINK_NS, "href"))
+            .map(|s| s.to_string())?;
+        let mut obj = crate::model::OdfObject {
+            href: href.clone(),
+            width: frame_node.attribute((SVG_NS, "width")).map(|s| s.to_string()),
+            height: frame_node
+                .attribute((SVG_NS, "height"))
+                .map(|s| s.to_string()),
+            anchor_type: frame_node
+                .attribute((TEXT_NS, "anchor-type"))
+                .map(|s| s.to_string()),
+            x: frame_node.attribute((SVG_NS, "x")).map(|s| s.to_string()),
+            y: frame_node.attribute((SVG_NS, "y")).map(|s| s.to_string()),
+            wrap: frame_node.attribute((WO_NS, "wrap")).map(|s| s.to_string()),
+            float_align: frame_node
+                .attribute((WO_NS, "float-align"))
+                .map(|s| s.to_string()),
+            chart: None,
+        };
+        // The embedded chart document: read the part the href points at.
+        let part = format!("{}/content.xml", href.trim_start_matches("./").trim_start_matches('/'));
+        if let Ok(mut file) = archive.by_name(&part) {
+            let mut buf = Vec::new();
+            if std::io::Read::read_to_end(&mut file, &mut buf).is_ok() {
+                if let Ok(xml) = String::from_utf8(buf) {
+                    obj.chart = crate::chart::OdfChart::from_xml(&xml);
+                }
+            }
+        }
+        Some(obj)
     }
 
     fn parse_image(

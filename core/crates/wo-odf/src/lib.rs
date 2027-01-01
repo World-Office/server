@@ -4,6 +4,7 @@
 //! Supports ODT (text), ODS (spreadsheet), ODP (presentation).
 //! ODF is a ZIP-based format using XML defined by OASIS/ISO 26300.
 
+pub mod chart;
 pub mod model;
 pub mod parser;
 pub mod roundtrip;

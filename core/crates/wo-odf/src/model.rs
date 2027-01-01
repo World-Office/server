@@ -361,7 +361,33 @@ pub enum OdfTextContent {
     Heading(TextHeading),
     List(OdfList),
     Image(OdfImage),
+    /// An embedded object — a chart (`draw:frame` + `draw:object` referencing
+    /// an `Object N/content.xml` chart document). The typed chart the
+    /// embedded document carries lives in [`OdfObject::chart`].
+    Object(OdfObject),
     Table(OdfTable),
+}
+
+/// An embedded object in the document body: the frame geometry (the
+/// `draw:frame` attributes) plus the embedded chart document it references.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OdfObject {
+    /// The package path the `xlink:href` points at (e.g. `./Object 1`).
+    pub href: String,
+    /// The frame's `svg:width` / `svg:height`.
+    pub width: Option<String>,
+    pub height: Option<String>,
+    /// The frame's `text:anchor-type` (`as-char` = inline, else floated).
+    pub anchor_type: Option<String>,
+    /// The floated frame's `svg:x` / `svg:y` offsets.
+    pub x: Option<String>,
+    pub y: Option<String>,
+    /// The engine's text-wrap token the frame carries (`wo:wrap`).
+    pub wrap: Option<String>,
+    /// The engine's float alignment token (`wo:float-align`).
+    pub float_align: Option<String>,
+    /// The typed chart the embedded document carries.
+    pub chart: Option<crate::chart::OdfChart>,
 }
 
 /// An image reference in the document.

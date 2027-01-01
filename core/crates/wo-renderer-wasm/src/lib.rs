@@ -7571,6 +7571,8 @@ mod links_tests;
 #[cfg(test)]
 mod navigation_tests;
 #[cfg(test)]
+mod odt_census_tests;
+#[cfg(test)]
 mod odt_fidelity_tests;
 #[cfg(test)]
 mod odt_open_tests;
