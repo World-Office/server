@@ -760,6 +760,16 @@ const PINNED_ROUTES: &[&str] = &[
     "/api/auth/status",
     "/api/plugins",
     "/api/upload",
+    // P5: version history + restore over the durable collab snapshots
+    "/api/collab/history",
+    "/api/documents/{id}/collab/history",
+    "/api/documents/{id}/collab/history/{rev}",
+    "/api/documents/{id}/collab/restore",
+    // P5: service-side WOPI lock / check-in–check-out surface
+    "/api/wopi/lock",
+    "/api/wopi/lock/refresh",
+    "/api/wopi/checkout",
+    "/api/wopi/checkin",
     "/api/documents/{id}/collab/state",
     "/api/documents/{id}/collab/ops",
     "/api/documents/{id}/collab/sync",
@@ -797,6 +807,7 @@ fn probe_uri(pattern: &str) -> String {
         .replace("{file_id}", "demo.docx")
         .replace("{id}", "probe-doc")
         .replace("{page}", "1")
+        .replace("{rev}", "1")
         .replace("{ts}", "1")
         .replace("{run_id}", "probe-run")
         .replace("{type}", "word")
@@ -826,7 +837,7 @@ async fn test_editor_route_table_pinned() {
 
     assert_eq!(
         PINNED_ROUTES.len(),
-        62,
+        70,
         "route count drifted — update PINNED_ROUTES together with create_app"
     );
 
@@ -1928,7 +1939,7 @@ fn lib_rs_is_router_shell_and_core_routes_still_serve() {
 /// must not grow or shrink silently.
 #[test]
 fn test_route_table_inventory_count() {
-    assert_eq!(PINNED_ROUTES.len(), 62);
+    assert_eq!(PINNED_ROUTES.len(), 70);
     assert!(PINNED_ROUTES.iter().all(|p| p.starts_with('/')));
     assert!(
         PINNED_ROUTES.iter().any(|p| p.starts_with("/word/")),
@@ -3232,4 +3243,260 @@ fn x19_accept_encoding_negotiation_matches_the_rfc_br_over_gzip() {
     assert_eq!(got(&ae("identity")), "none");
     assert_eq!(got(&ae("")), "none");
     assert_eq!(got(&axum::http::HeaderMap::new()), "none");
+}
+
+// ── P5: version history + restore over the durable collab snapshots, and
+//    the service-side WOPI lock / check-in–check-out surface ────────────────
+
+/// One Json POST/GET against the shared router; returns (status, body bytes).
+async fn api_call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    json_body: Option<String>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    builder = if json_body.is_some() {
+        builder.header("content-type", "application/json")
+    } else {
+        builder
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            builder
+                .body(Body::from(json_body.unwrap_or_default()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    (status, body)
+}
+
+/// A config whose data dir (and therefore the collab hub's snapshot dir) is
+/// isolated per test — no process-global env races.
+fn p5_config(tag: &str) -> DocServerConfig {
+    let mut cfg = test_config();
+    cfg.data_dir = std::env::temp_dir()
+        .join(format!("wo-p5-{tag}-{}", std::process::id()))
+        .to_str()
+        .unwrap()
+        .into();
+    cfg
+}
+
+/// The durable collab history answers end to end: syncs archive revisions,
+/// `/api/collab/history` indexes them, `/history/{rev}` returns the text,
+/// `/restore` puts it back through the op path (live state converges, the
+/// revision grows), and an unknown revision is an honest 404.
+#[tokio::test]
+async fn p5_collab_history_and_restore_roundtrip() {
+    let tag = "hist";
+    let app = create_app(p5_config(tag));
+    let body = |t: &str| serde_json::json!({ "client_id": "c1", "text": t }).to_string();
+
+    // Two checkpoints → at least two archived revisions.
+    let (s, _) = api_call(
+        &app,
+        "POST",
+        "/api/documents/p5doc/collab/sync",
+        Some(body("first draft")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = api_call(
+        &app,
+        "POST",
+        "/api/documents/p5doc/collab/sync",
+        Some(body("second draft, longer")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // The GLOBAL index lists the document (no id required — the gate probes
+    // exactly this route).
+    let (s, idx) = api_call(&app, "GET", "/api/collab/history", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        idx["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["doc_id"] == "p5doc")
+            .count(),
+        1,
+        "the syncs persisted a durable snapshot: {idx}"
+    );
+
+    // The per-document history lists the revisions, newest first.
+    let (s, h) = api_call(&app, "GET", "/api/documents/p5doc/collab/history", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let versions = h["versions"].as_array().unwrap();
+    assert!(versions.len() >= 2, "both checkpoints archived: {h}");
+    let newest = versions[0]["rev"].as_u64().unwrap();
+    assert_eq!(h["rev"], newest, "the live revision rides the history");
+    let oldest = versions.last().unwrap()["rev"].as_u64().unwrap();
+
+    // A version's full text is retrievable.
+    let (s, v) = api_call(
+        &app,
+        "GET",
+        &format!("/api/documents/p5doc/collab/history/{oldest}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["text"], "first draft", "{v}");
+
+    // Restore the oldest revision: live state converges, the log grows.
+    let (s, r) = api_call(
+        &app,
+        "POST",
+        "/api/documents/p5doc/collab/restore",
+        Some(serde_json::json!({ "rev": oldest }).to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["restored_from"], oldest);
+    let (s, state) = api_call(&app, "GET", "/api/documents/p5doc/collab/state", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(state["text"], "first draft", "live state must converge: {state}");
+    assert!(
+        state["rev"].as_u64().unwrap() > newest,
+        "the restore rides the op path (rev grew)"
+    );
+
+    // Restore with NO rev → the newest archived revision, honestly 404 when
+    // a revision does not exist.
+    let (s, _) = api_call(&app, "POST", "/api/documents/p5doc/collab/restore", Some("{}".into())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = api_call(
+        &app,
+        "POST",
+        "/api/documents/p5doc/collab/restore",
+        Some(serde_json::json!({ "rev": 9999 }).to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    std::fs::remove_dir_all(
+        std::env::temp_dir().join(format!("wo-p5-{tag}-{}", std::process::id())),
+    )
+    .ok();
+}
+
+/// The `/api/wopi/lock` surface round-trips against the SAME store the
+/// MS-WOPI `/wopi/files/{id}` endpoints use: a lock taken through either
+/// view shows in the other; conflicts name the holder; checkout/checkin
+/// reserve and release the write reservation.
+#[tokio::test]
+async fn p5_wopi_lock_surface_roundtrip() {
+    let app = create_app(test_config());
+    let lock_body = |f: &str, l: &str| serde_json::json!({ "file_id": f, "lock_id": l }).to_string();
+
+    // Acquire, conflict, list.
+    let (s, r) = api_call(&app, "POST", "/api/wopi/lock", Some(lock_body("f1", "a"))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, r) = api_call(&app, "POST", "/api/wopi/lock", Some(lock_body("f1", "b"))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(r["holder"], "a", "the conflict names the holder: {r}");
+    assert!(r["reason"].as_str().unwrap().contains("locked by another"), "{r}");
+
+    let (s, idx) = api_call(&app, "GET", "/api/wopi/lock", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(idx["locks"].as_array().unwrap().len(), 1, "{idx}");
+    assert_eq!(idx["locks"][0]["file_id"], "f1");
+    assert_eq!(idx["locks"][0]["lock_id"], "a");
+    assert!(idx["ttl_sec"].as_u64().unwrap() > 0);
+
+    // Refresh (foreign id refused), release (holder-only).
+    let (s, _) = api_call(&app, "POST", "/api/wopi/lock/refresh", Some(lock_body("f1", "b"))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = api_call(&app, "POST", "/api/wopi/lock/refresh", Some(lock_body("f1", "a"))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = api_call(
+        &app,
+        "DELETE",
+        "/api/wopi/lock?file_id=f1&lock_id=b",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = api_call(
+        &app,
+        "DELETE",
+        "/api/wopi/lock?file_id=f1&lock_id=a",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, idx) = api_call(&app, "GET", "/api/wopi/lock", None).await;
+    assert_eq!(idx["locks"].as_array().unwrap().len(), 0, "{idx}");
+
+    // Check-out (no lock yet: the reservation takes the lock) and check-in.
+    let (s, _) = api_call(&app, "POST", "/api/wopi/checkout", Some(lock_body("f2", "w"))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, r) = api_call(&app, "POST", "/api/wopi/checkout", Some(lock_body("f2", "v"))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "already checked out: {r}");
+    let (s, idx) = api_call(&app, "GET", "/api/wopi/lock", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(idx["checkouts"].as_array().unwrap().len(), 1, "{idx}");
+    let (s, _) = api_call(&app, "POST", "/api/wopi/checkin", Some(lock_body("f2", "v"))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = api_call(&app, "POST", "/api/wopi/checkin", Some(lock_body("f2", "w"))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Cross-authority: a lock taken through the MS-WOPI header endpoint
+    // shows up in the service listing, and CHECKOUT over the headers works.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/wopi/files/mswopi?access_token={}", valid_jwt()))
+                .header("x-wopi-override", "LOCK")
+                .header("x-wopi-lock", "ms-lock")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/wopi/files/mswopi?access_token={}", valid_jwt()))
+                .header("x-wopi-override", "CHECKOUT")
+                .header("x-wopi-lock", "ms-lock")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "MS-WOPI CheckOutFile");
+    let (_, idx) = api_call(&app, "GET", "/api/wopi/lock", None).await;
+    let locks = idx["locks"].as_array().unwrap();
+    assert!(
+        locks.iter().any(|l| l["file_id"] == "mswopi" && l["lock_id"] == "ms-lock"),
+        "one authority, two views: {idx}"
+    );
+    assert!(
+        idx["checkouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["file_id"] == "mswopi"),
+        "the header checkout lands in the service listing"
+    );
 }

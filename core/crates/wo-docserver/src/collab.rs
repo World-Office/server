@@ -249,6 +249,24 @@ impl CollabHub {
             .ok()
             .filter(|d| !d.is_empty())
             .map(|d| PathBuf::from(d).join("collab"));
+        Self::with_persist_dir(persist_dir)
+    }
+
+    /// Hub persisting under `{data_dir}/collab` — the AppState constructor's
+    /// entry point: the config already resolved DOCSERVER_DATA_DIR (or its
+    /// default), and taking it as a parameter keeps the hub testable without
+    /// process-global env races.
+    pub fn with_data_dir(data_dir: &str) -> Self {
+        let persist_dir = if data_dir.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(data_dir).join("collab"))
+        };
+        Self::with_persist_dir(persist_dir)
+    }
+
+    /// Shared constructor (memory-only when `persist_dir` is `None`).
+    fn with_persist_dir(persist_dir: Option<PathBuf>) -> Self {
         Self {
             docs: Mutex::new(HashMap::new()),
             tx: Mutex::new(HashMap::new()),

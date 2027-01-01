@@ -240,6 +240,108 @@ pub async fn collab_presence_list(
     Ok(Json(state.collab.clients(&id)))
 }
 
+// ── P5: version history + restore over the durable collab snapshots ─────
+
+/// GET /api/collab/history — the GLOBAL index: every document with a durable
+/// collab snapshot under `{DOCSERVER_DATA_DIR}/collab`, with its live
+/// revision, snapshot time, text size and archived-version count. This is the
+/// service-side answer to "what has the CRDT kept" — no document id required.
+pub async fn collab_history_index(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let documents = state.collab.persisted_documents().await;
+    let count = documents.len();
+    Ok(Json(json!({ "documents": documents, "count": count })))
+}
+
+/// GET /api/documents/{id}/collab/history — one document's durable version
+/// history (live revision + one row per archived snapshot, newest first).
+/// The durable snapshot is restored into the hub first so the live revision
+/// reflects disk, not an empty in-memory doc.
+pub async fn collab_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    if !valid_doc_id(&id) {
+        return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    state.collab.restore(&id).await;
+    Ok(Json(state.collab.history(&id).await))
+}
+
+/// GET /api/documents/{id}/collab/history/{rev} — the full text one archived
+/// revision held (the restore preview payload).
+pub async fn collab_version(
+    State(state): State<AppState>,
+    Path((id, rev)): Path<(String, usize)>,
+) -> Result<Json<Value>, AppError> {
+    if !valid_doc_id(&id) {
+        return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    let Some(text) = state.collab.version_text(&id, rev).await else {
+        return Err(AppError::NotFound(format!(
+            "no collab version {rev} archived for {id}"
+        )));
+    };
+    Ok(Json(json!({
+        "doc_id": id,
+        "rev": rev,
+        "text": text,
+        "chars": text.chars().count(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct CollabRestoreReq {
+    /// The revision to restore. Omitted → the NEWEST archived revision (the
+    /// editor's one-click "restore last version" path).
+    #[serde(default)]
+    rev: Option<usize>,
+}
+
+/// POST /api/documents/{id}/collab/restore `{"rev": N}` — restore the
+/// collaboration to an archived revision. The restored text rides the normal
+/// op path (`sync_text` under the `restore` site), so live editors converge
+/// over the SSE stream, the op log keeps its continuity, and the restore is
+/// itself undoable (it archives as a new revision of its own).
+pub async fn collab_restore(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    if !valid_doc_id(&id) {
+        return Err(AppError::BadRequest("Invalid file id".into()));
+    }
+    let payload: CollabRestoreReq = if body.is_empty() {
+        CollabRestoreReq { rev: None }
+    } else {
+        serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("invalid JSON".into()))?
+    };
+    let rev = match payload.rev {
+        Some(r) => r,
+        None => {
+            // Newest archived revision — 404 when nothing is archived yet.
+            let history = state.collab.history(&id).await;
+            history["versions"][0]["rev"]
+                .as_u64()
+                .map(|r| r as usize)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("no collab versions archived for {id}"))
+                })?
+        }
+    };
+    let Some(reply) = state.collab.restore_version(&id, rev).await else {
+        return Err(AppError::NotFound(format!(
+            "no collab version {rev} archived for {id}"
+        )));
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "doc_id": id,
+        "restored_from": rev,
+        "rev": reply["rev"],
+        "text": reply["text"],
+    })))
+}
+
 /// Seed a collab doc from the stored document's plain text (best-effort),
 /// mirroring Python `_collab_base_text`.
 async fn seed_collab(state: &AppState, doc_id: &str) {
