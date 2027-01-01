@@ -527,6 +527,14 @@ pub const SHAPE_ITEMS: &[CtxItem] = &[
         label: "Group",
         command: "groupObjects",
     },
+    // X-CTX3-WIRE: OO's `Merge shapes` on the SHAPE menu (the X-CTX2-WIRE text-menu row
+    // stays — OO carries the control in both places): the engine's `merge-shapes` replaces
+    // the selected shapes with ONE combined shape — a real multi-select rewrite (one
+    // selected shape is the engine's own honest answer, said, never faked).
+    CtxItem::Cmd {
+        label: "Merge shapes",
+        command: "mergeShapes",
+    },
     CtxItem::Sep,
     CtxItem::Cmd {
         label: "Bring forward",
