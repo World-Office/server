@@ -1294,9 +1294,13 @@ mod tests {
         }
 
         // A non-empty audit: we are asserting against the taxonomy, not past
-        // ourselves. The set shrinks only as converters are added.
+        // ourselves. The set shrinks only as converters are added — the P5
+        // ConvertService families moved twelve members of this list onto real
+        // pipelines (mht, csv, docm/dotx/dotm, xlsm/xltx/xltm,
+        // ppsx/ppsm/pptm/potx/potm; htmlz is not in OO's taxonomy), so the
+        // floor follows them down from 70.
         assert!(
-            loud_unsupported.len() > 70,
+            loud_unsupported.len() > 60,
             "expected an overwhelming majority of OO's ~106 formats to be loud-unsupported, got {}: {loud_unsupported:?}",
             loud_unsupported.len()
         );
