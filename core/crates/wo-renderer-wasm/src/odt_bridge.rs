@@ -33,9 +33,17 @@ use wo_odf::model::{
 use wo_odf::styling::{self, keys, ParagraphDirect};
 use wo_ooxml::model::{
     DocxBlock, DocxBody, DocxChart, DocxChartRotation, DocxChartSeries, DocxField, DocxImage,
-    DocxImageFloat, DocxMath, DocxParagraph, DocxParagraphProperties, DocxRun, DocxTable,
-    FieldMarker, HeaderFooter, Relationship, TextAlignment, UnderlineType, VerticalAlignment,
+    DocxImageFloat, DocxMath, DocxParagraph, DocxParagraphProperties, DocxRevision, DocxRun,
+    DocxTable, FieldMarker, HeaderFooter, Relationship, RevisionKind, RevisionMarker,
+    TextAlignment, UnderlineType, VerticalAlignment,
 };
+
+/// The tracked-change span boundary keys on a run carrier: the OOXML
+/// revision metadata has no inline slot in ODF, so it rides the style table
+/// the same way the field/comment markers do, and the read half resolves the
+/// exact marker back off the carrier.
+// The tracked-change span boundary keys live on the wo-odf style table
+// (`styling::keys::REVISION_*`): the carrier machinery both halves share.
 
 /// One EMU per cm (1 in = 914400 EMU = 2.54 cm).
 const EMU_PER_CM: f64 = 360_000.0;
@@ -456,9 +464,34 @@ fn spans_to_runs(
             // A marker span restores ONE marker run (complex-field
             // boundary or comment anchor) — the exact run the save half
             // carried, so the paragraph's run sequence keeps its indices.
+            // A marker run can sit inside a hyperlink (the link op linked a
+            // selection spanning comment anchors / field boundaries): the
+            // carrier's link values restore the run's hyperlink fields too,
+            // or the reload half reads a null hyperlink_rid at that index.
             if let Some(marker) = &span.marker {
-                return vec![marker_run(marker, span)];
+                let mut run = marker_run(marker, span);
+                apply_span_direct(&mut run, span, styles);
+                apply_span_link(&mut run, span, styles, hyperlink_rels, rid_counter);
+                return vec![run];
             }
+            // A tracked-change span boundary: the carrier's wo-revision keys
+            // restore the exact marker (kind + author/date/id) the save half
+            // carried, so accept/reject act on the same revision spans.
+            let revision = span.style_name.as_deref().and_then(|name| {
+                let stage = styling::resolve_prop(styles, name, styling::keys::REVISION_STAGE)?;
+                let kind = styling::resolve_prop(styles, name, styling::keys::REVISION_KIND)
+                    .and_then(|k| RevisionKind::from_local_name(&k))
+                    .unwrap_or(RevisionKind::Insertion);
+                Some(match stage.as_str() {
+                    "end" => RevisionMarker::End(kind),
+                    _ => RevisionMarker::Start(DocxRevision {
+                        kind,
+                        id: styling::resolve_prop(styles, name, styling::keys::REVISION_ID),
+                        author: styling::resolve_prop(styles, name, styling::keys::REVISION_AUTHOR),
+                        date: styling::resolve_prop(styles, name, styling::keys::REVISION_DATE),
+                    }),
+                })
+            });
             let mut run = DocxRun {
                 text: span.text.clone(),
                 bold: span.bold,
@@ -474,46 +507,130 @@ fn spans_to_runs(
                     .color
                     .as_deref()
                     .map(|c| c.trim_start_matches('#').to_string()),
+                revision,
                 ..DocxRun::default()
             };
-            if let Some(direct) =
-                styling::span_direct_from_styles(styles, span.style_name.as_deref())
-            {
-                if let Some(fs) = direct.font_size.as_deref().and_then(pt_to_half_points) {
-                    run.font_size = Some(fs);
-                }
-                if let Some(va) = direct
-                    .text_position
-                    .as_deref()
-                    .and_then(text_position_to_vertical_alignment)
-                {
-                    run.vertical_alignment = Some(va);
-                }
-                if let Some(bg) = direct.background.as_deref() {
-                    run.highlight = Some(bg.trim_start_matches('#').to_string());
-                }
-            }
-            if let Some((href, tooltip)) =
-                styling::link_direct_from_styles(styles, span.style_name.as_deref())
-            {
-                if let Some(anchor) = href.strip_prefix('#') {
-                    run.hyperlink_anchor = Some(anchor.to_string());
-                } else if !href.is_empty() {
-                    *rid_counter += 1;
-                    let id = format!("rIdOdt{}", *rid_counter);
-                    hyperlink_rels.push(Relationship {
-                        id: id.clone(),
-                        rel_type: HYPERLINK_REL_TYPE.to_string(),
-                        target: href,
-                        target_mode: Some("External".to_string()),
-                    });
-                    run.hyperlink_rid = Some(id);
-                }
-                run.hyperlink_tooltip = tooltip;
-            }
+            apply_span_link(&mut run, span, styles, hyperlink_rels, rid_counter);
+            apply_span_direct(&mut run, span, styles);
+            apply_span_link(&mut run, span, styles, hyperlink_rels, rid_counter);
             vec![run]
         })
         .collect()
+}
+
+/// The carrier's extended text-properties -> the run's formatting fields:
+/// font size (western + complex script), sub/superscript, highlight, the
+/// underline SHAPE (the engine's exact token — never collapsed to single),
+/// the strike-through shape (double strike), small caps and all caps.
+/// Every class the run formatting ops write reads back off the same carrier
+/// the save half wrote it on.
+fn apply_span_direct(run: &mut DocxRun, span: &TextSpan, styles: &[OdfStyle]) {
+    let Some(direct) = styling::span_direct_from_styles(styles, span.style_name.as_deref()) else {
+        return;
+    };
+    if let Some(fs) = direct.font_size.as_deref().and_then(pt_to_half_points) {
+        run.font_size = Some(fs);
+    }
+    if let Some(fs) = direct
+        .font_size_complex
+        .as_deref()
+        .and_then(pt_to_half_points)
+    {
+        run.font_size_cs = Some(fs);
+    }
+    if let Some(va) = direct
+        .text_position
+        .as_deref()
+        .and_then(text_position_to_vertical_alignment)
+    {
+        run.vertical_alignment = Some(va);
+    }
+    if let Some(bg) = direct.background.as_deref() {
+        run.highlight = Some(bg.trim_start_matches('#').to_string());
+    }
+    // The underline shape: the carried engine token is authoritative; the
+    // ODF type attribute is the fallback; an explicit "none" style is the
+    // engine's EXPLICIT no-underline (`UnderlineType::None`), which is a
+    // value — the model carries it, so the reboot reads it back.
+    let carried = direct
+        .underline_type
+        .as_deref()
+        .and_then(underline_from_token);
+    if let Some(ul) = carried {
+        run.underline = Some(ul);
+    } else if carried.is_none()
+        && direct.underline_type.is_none()
+        && direct.underline_style.as_deref() == Some("none")
+    {
+        run.underline = Some(UnderlineType::None);
+    }
+    // The strike shape: "double" is the engine's double strike (the plain
+    // strike stays on the typed flag the parse leg already set).
+    if let Some(lt) = direct.line_through_type.as_deref() {
+        if lt.eq_ignore_ascii_case("double") {
+            run.double_strikethrough = true;
+            run.strikethrough = false;
+        } else if lt.eq_ignore_ascii_case("single") && !run.strikethrough {
+            // A foreign producer's plain strike stated as a type alone.
+            run.strikethrough = true;
+        }
+    }
+    if direct.font_variant.as_deref() == Some("small-caps") {
+        run.small_caps = true;
+    }
+    if direct.text_transform.as_deref() == Some("uppercase") {
+        run.all_caps = true;
+    }
+}
+
+/// The link carrier's values -> the run's hyperlink fields. The carried
+/// relationship id (`wo-hyperlink-rid`) comes back as the run's exact
+/// `hyperlink_rid` (the body relationship restored once per id); a span with
+/// no carried id still mints a fresh one, exactly as before.
+fn apply_span_link(
+    run: &mut DocxRun,
+    span: &TextSpan,
+    styles: &[OdfStyle],
+    hyperlink_rels: &mut Vec<Relationship>,
+    rid_counter: &mut usize,
+) {
+    let Some((href, tooltip)) =
+        styling::link_direct_from_styles(styles, span.style_name.as_deref())
+    else {
+        return;
+    };
+    let carried_rid = span
+        .style_name
+        .as_deref()
+        .and_then(|name| styling::resolve_prop(styles, name, keys::RID));
+    if let Some(anchor) = href.strip_prefix('#') {
+        run.hyperlink_anchor = Some(anchor.to_string());
+    } else if !href.is_empty() {
+        let mut relationship = |id: String, href: String| {
+            if !hyperlink_rels.iter().any(|r| r.id == id) {
+                hyperlink_rels.push(Relationship {
+                    id,
+                    rel_type: HYPERLINK_REL_TYPE.to_string(),
+                    target: href,
+                    target_mode: Some("External".to_string()),
+                });
+            }
+        };
+        let id = match carried_rid {
+            Some(rid) => {
+                relationship(rid.clone(), href.clone());
+                rid
+            }
+            None => {
+                *rid_counter += 1;
+                let id = format!("rIdOdt{}", *rid_counter);
+                relationship(id.clone(), href);
+                id
+            }
+        };
+        run.hyperlink_rid = Some(id);
+    }
+    run.hyperlink_tooltip = tooltip;
 }
 
 /// One marker span -> the marker run the save half carried (a complex-field
@@ -716,6 +833,12 @@ fn pt_to_half_points(value: &str) -> Option<u32> {
 /// style:text-position -> sub/superscript ("-% sub; -% sup" form).
 fn text_position_to_vertical_alignment(value: &str) -> Option<VerticalAlignment> {
     let trimmed = value.trim();
+    // The baseline spelling the save half writes (0% rise, full text size —
+    // the ODF mechanism's own "not raised, not lowered"): an EXPLICIT
+    // Baseline value the model carries, never demoted to superscript.
+    if trimmed == "0% 100%" {
+        return Some(VerticalAlignment::Baseline);
+    }
     if trimmed.starts_with('-') {
         Some(VerticalAlignment::Subscript)
     } else if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
@@ -1002,8 +1125,9 @@ impl OdfSaveCtx {
         run: &DocxRun,
         href: Option<(String, Option<String>)>,
         marker: Option<TextSpanMarker>,
+        extra: Vec<(String, String)>,
     ) -> Option<String> {
-        let mut props: Vec<(String, String)> = Vec::new();
+        let mut props: Vec<(String, String)> = extra;
         if let Some(marker) = &marker {
             let (kind, value) = styling::marker_to_props(marker);
             props.push((keys::MARKER.to_string(), kind.to_string()));
@@ -1016,9 +1140,19 @@ impl OdfSaveCtx {
             if let Some(tip) = tooltip {
                 props.push((keys::TOOLTIP.to_string(), tip));
             }
+            // The exact relationship id the run carried (`w:hyperlink/@r:id`)
+            // — ODF's text:a carries only the target URL, so the id rides the
+            // carrier and the open half restores the model's hyperlink_rid
+            // byte-equal (the ctx.link family).
+            if let Some(rid) = &run.hyperlink_rid {
+                props.push((keys::RID.to_string(), rid.clone()));
+            }
         }
         if let Some(fs) = run.font_size {
             props.push((keys::FONT_SIZE.to_string(), half_points_to_pt(fs)));
+        }
+        if let Some(fs) = run.font_size_cs {
+            props.push((keys::FONT_SIZE_COMPLEX.to_string(), half_points_to_pt(fs)));
         }
         if let Some(va) = run.vertical_alignment {
             props.push((
@@ -1041,25 +1175,50 @@ impl OdfSaveCtx {
                 "italic".to_string(),
             ));
         }
-        if run.underline.is_some() {
+        if let Some(underline) = run.underline {
+            // The underline shape rides the real ODF vocabulary
+            // (style/text-underline-type) with the engine's EXACT token on
+            // the wo- carrier key beside it — the read half takes the
+            // carried token as authoritative, so Single..Wave come back
+            // equal (never collapsed to single). `None` is the explicit
+            // no-underline: it saves a "none" style, never a solid one.
             props.push((
-                "text-properties:text-underline-style".to_string(),
-                "solid".to_string(),
+                keys::UNDERLINE_STYLE.to_string(),
+                if matches!(underline, UnderlineType::None) {
+                    "none".to_string()
+                } else {
+                    "solid".to_string()
+                },
             ));
             props.push((
-                "text-properties:text-underline-type".to_string(),
-                "single".to_string(),
+                keys::UNDERLINE_TYPE.to_string(),
+                underline_type_to_odf(underline).to_string(),
+            ));
+            props.push((
+                keys::WO_UNDERLINE.to_string(),
+                underline_token(underline).to_string(),
             ));
         }
-        if run.strikethrough {
+        if run.strikethrough || run.double_strikethrough {
             props.push((
-                "text-properties:text-line-through-style".to_string(),
+                keys::LINE_THROUGH_STYLE.to_string(),
                 "solid".to_string(),
             ));
             props.push((
-                "text-properties:text-line-through-type".to_string(),
-                "single".to_string(),
+                keys::LINE_THROUGH_TYPE.to_string(),
+                if run.double_strikethrough {
+                    "double"
+                } else {
+                    "single"
+                }
+                .to_string(),
             ));
+        }
+        if run.small_caps {
+            props.push((keys::FONT_VARIANT.to_string(), "small-caps".to_string()));
+        }
+        if run.all_caps {
+            props.push((keys::TEXT_TRANSFORM.to_string(), "uppercase".to_string()));
         }
         if let Some(font) = &run.font {
             props.push(("text-properties:font-name".to_string(), font.clone()));
@@ -1099,7 +1258,12 @@ impl OdfSaveCtx {
     /// carrier. Marker spans keep the paragraph's marker-run sequence —
     /// and with it every run index — addressable across the package.
     fn marker_span(&mut self, marker: TextSpanMarker, run: &DocxRun) -> TextSpan {
-        let style_name = self.span_carrier(run, None, Some(marker));
+        // A marker run can sit INSIDE a hyperlink (the link op linked a
+        // selection spanning comment anchors / field boundaries — those runs
+        // carry hyperlink_rid too): the link rides the same carrier, or the
+        // reload half reads a null hyperlink_rid at that run index.
+        let link = self.run_link(run);
+        let style_name = self.span_carrier(run, link, Some(marker), Vec::new());
         TextSpan {
             text: sanitize_xml_text(&run.text),
             style_name,
@@ -1269,6 +1433,54 @@ fn half_points_to_pt(half_points: u32) -> String {
         format!("{}pt", half_points / 2)
     } else {
         format!("{:.1}pt", half_points as f64 / 2.0)
+    }
+}
+
+/// The engine's exact underline token (`UnderlineType` debug/serde spelling
+/// the model dump reads) — the carried authoritative shape.
+fn underline_token(underline: UnderlineType) -> &'static str {
+    match underline {
+        UnderlineType::Single => "Single",
+        UnderlineType::Double => "Double",
+        UnderlineType::Thick => "Thick",
+        UnderlineType::Dotted => "Dotted",
+        UnderlineType::Dashed => "Dashed",
+        UnderlineType::DashDot => "DashDot",
+        UnderlineType::Wave => "Wave",
+        UnderlineType::None => "None",
+    }
+}
+
+/// The engine token -> the model's underline value (the carried
+/// `wo-underline` attribute is authoritative; the ODF attribute is the
+/// fallback for documents written by other producers).
+fn underline_from_token(token: &str) -> Option<UnderlineType> {
+    match token {
+        "Single" => Some(UnderlineType::Single),
+        "Double" => Some(UnderlineType::Double),
+        "Thick" => Some(UnderlineType::Thick),
+        "Dotted" => Some(UnderlineType::Dotted),
+        "Dashed" => Some(UnderlineType::Dashed),
+        "DashDot" => Some(UnderlineType::DashDot),
+        "Wave" => Some(UnderlineType::Wave),
+        "None" => Some(UnderlineType::None),
+        _ => None,
+    }
+}
+
+/// The engine underline -> the ODF `style:text-underline-type` vocabulary
+/// (single/double/dotted/dash/dot-dash/wave/heavy; the tokens ODF spells
+/// differently keep their nearest neighbour — the exact shape rides the
+/// wo- carrier key beside it).
+fn underline_type_to_odf(underline: UnderlineType) -> &'static str {
+    match underline {
+        UnderlineType::Single | UnderlineType::None => "single",
+        UnderlineType::Double => "double",
+        UnderlineType::Thick => "heavy",
+        UnderlineType::Dotted => "dotted",
+        UnderlineType::Dashed => "dash",
+        UnderlineType::DashDot => "dot-dash",
+        UnderlineType::Wave => "wave",
     }
 }
 
@@ -1506,6 +1718,53 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
     // cannot spell (TOC, ...) keep their exact run structure.
     let mut pending_field: Option<TextSpanField> = None;
     for run in runs {
+        // Tracked-change span boundaries ride carrier keys: the OOXML
+        // revision metadata (kind + author/date/id) has no inline slot in
+        // ODF, so it travels the same way the field/comment markers do.
+        // The exact run sequence the revisions engine wrote comes back —
+        // kind, author, date, id and the span's position — so the
+        // accept/reject ops read the same revisions after the reboot.
+        if let Some(rev) = &run.revision {
+            let mut extra = Vec::new();
+            match rev {
+                RevisionMarker::Start(meta) => {
+                    extra.push((styling::keys::REVISION_STAGE.to_string(), "start".to_string()));
+                    extra.push((
+                        styling::keys::REVISION_KIND.to_string(),
+                        meta.kind.as_str().to_string(),
+                    ));
+                    if let Some(id) = &meta.id {
+                        extra.push((styling::keys::REVISION_ID.to_string(), id.clone()));
+                    }
+                    if let Some(author) = &meta.author {
+                        extra.push((styling::keys::REVISION_AUTHOR.to_string(), author.clone()));
+                    }
+                    if let Some(date) = &meta.date {
+                        extra.push((styling::keys::REVISION_DATE.to_string(), date.clone()));
+                    }
+                }
+                RevisionMarker::End(kind) => {
+                    extra.push((styling::keys::REVISION_STAGE.to_string(), "end".to_string()));
+                    extra.push((styling::keys::REVISION_KIND.to_string(), kind.as_str().to_string()));
+                }
+            }
+            let link = ctx.run_link(run);
+            let style_name = ctx.span_carrier(run, link, None, extra);
+            spans.push(TextSpan {
+                text: sanitize_xml_text(&run.text),
+                style_name,
+                bold: run.bold,
+                italic: run.italic,
+                underline: run.underline.is_some(),
+                strike: run.strikethrough,
+                font: run.font.clone(),
+                color: run.color.as_deref().map(|c| format!("#{c}")),
+                field: None,
+                marker: None,
+                math: None,
+            });
+            continue;
+        }
         // Comment anchors ride marker spans, run for run.
         if let Some(anchor) = &run.comment_anchor {
             let marker = match anchor {
@@ -1592,7 +1851,7 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             None
         } else {
             let link = ctx.run_link(run);
-            ctx.span_carrier(run, link, None)
+            ctx.span_carrier(run, link, None, Vec::new())
         };
         // A plain empty run without a carrier (or a field) would serialize
         // to nothing — collapse it, exactly as before. Everything else

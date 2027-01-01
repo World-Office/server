@@ -145,12 +145,18 @@ impl OdfChart {
             escape(&self.title)
         ));
         xml.push_str(&format!(
-            "    <chart:legend chart:legend-position=\"{}\"{} />\n",
+            "    <chart:legend chart:legend-position=\"{}\"{}{} />\n",
             escape(if self.legend_position.is_empty() {
                 "right"
             } else {
                 &self.legend_position
             }),
+            // The engine's EXACT position token, empty included (the insert
+            // op's fresh chart carries no position at all): ODF's vocabulary
+            // has no empty spelling, so the verbatim token rides the wo:
+            // carrier attribute — always present — and the read half takes
+            // it as authoritative.
+            format!(" wo:legend-pos=\"{}\"", escape(&self.legend_position)),
             if self.show_legend {
                 ""
             } else {
@@ -276,7 +282,11 @@ impl OdfChart {
                     .to_string();
             } else if node.has_tag_name((CHART_NS, "legend")) {
                 out.show_legend = node.attribute((WO_NS, "hidden")) != Some("true");
-                if let Some(pos) = node.attribute((CHART_NS, "legend-position")) {
+                // The carried exact token (empty included) is authoritative;
+                // the ODF attribute is the fallback for foreign producers.
+                if let Some(pos) = node.attribute((WO_NS, "legend-pos")) {
+                    out.legend_position = pos.to_string();
+                } else if let Some(pos) = node.attribute((CHART_NS, "legend-position")) {
                     out.legend_position = pos.to_string();
                 }
             } else if node.has_tag_name((CHART_NS, "plot-area")) {

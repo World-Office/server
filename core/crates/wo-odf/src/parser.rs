@@ -713,6 +713,33 @@ impl OdfParser {
                         tooltip.to_string(),
                     ));
                 }
+                // The package relationship id the save half carried
+                // (`wo-hyperlink-rid` on the referenced carrier): reused as-is
+                // by the open half, so the model's hyperlink_rid reads back
+                // the exact id the document had (never a fresh mint). A
+                // linked run can also be a marker run (comment anchor /
+                // field boundary) or a tracked-change boundary — the same
+                // carrier held the link beside it, so those props ride the
+                // synthesized carrier unchanged.
+                let carried = |key: &str| -> Option<String> {
+                    link_style_ref
+                        .as_deref()
+                        .and_then(|sn| Self::resolve_style_property(styles, sn, key))
+                };
+                for key in [
+                    crate::styling::keys::RID,
+                    crate::styling::keys::MARKER,
+                    crate::styling::keys::MARKER_VALUE,
+                    crate::styling::keys::REVISION_STAGE,
+                    crate::styling::keys::REVISION_KIND,
+                    crate::styling::keys::REVISION_ID,
+                    crate::styling::keys::REVISION_AUTHOR,
+                    crate::styling::keys::REVISION_DATE,
+                ] {
+                    if let Some(value) = carried(key) {
+                        props.push((key.to_string(), value));
+                    }
+                }
                 link_carriers.push(crate::styling::carrier(
                     &carrier_name,
                     crate::styling::FAMILY_LINK,
@@ -739,7 +766,13 @@ impl OdfParser {
                     font,
                     color,
                     field: None,
-                    marker: None,
+                    // A linked run can be a marker run too (comment anchor /
+                    // field boundary linked by the link op): the marker rides
+                    // the referenced carrier beside the href.
+                    marker: crate::styling::span_marker_from_styles(
+                        styles,
+                        link_style_ref.as_deref(),
+                    ),
                     math: None,
                 });
             }

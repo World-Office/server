@@ -68,14 +68,62 @@ pub mod keys {
     pub const TEXT_POSITION: &str = "text-properties:text-position";
     pub const HREF: &str = "text-properties:href";
     pub const TOOLTIP: &str = "text-properties:tooltip";
+    /// `text-properties:wo-hyperlink-rid` — the OOXML relationship id a
+    /// linked run carried (`w:hyperlink/@r:id`). ODF hyperlinks carry the
+    /// target URL but not the package relationship id, so the exact `rId8`
+    /// the op wrote rides the link carrier — the open half reuses it (and
+    /// mints the body relationship once per id), so the model's
+    /// `hyperlink_rid` / `hyperlink_rels` read back byte-equal.
+    pub const RID: &str = "text-properties:wo-hyperlink-rid";
     /// Character highlighting (`fo:background-color` on the text family —
     /// the ODF spelling of the editor's `w:highlight`).
     pub const BACKGROUND: &str = "text-properties:background-color";
+    /// `style:text-underline-type` verbatim ("single", "double", …) — the
+    /// underline SHAPE beside the `text-underline-style` on/off switch.
+    pub const UNDERLINE_TYPE: &str = "text-properties:text-underline-type";
+    /// `style:text-underline-style` — the underline on/off switch ("solid",
+    /// "none"); "none" is the engine's EXPLICIT no-underline.
+    pub const UNDERLINE_STYLE: &str = "text-properties:text-underline-style";
+    /// `style:text-line-through-style` — the strike on/off switch ("solid").
+    pub const LINE_THROUGH_STYLE: &str = "text-properties:text-line-through-style";
+    /// `text-properties:wo-underline` — the engine's exact underline token
+    /// (`UnderlineType::as_str`): ODF's underline vocabulary and the engine
+    /// token set do not map 1:1 (thick, dashDot), so the exact token rides
+    /// its own carrier key and the read half takes it as authoritative.
+    pub const WO_UNDERLINE: &str = "text-properties:wo-underline";
+    /// `style:text-line-through-type` verbatim ("single", "double") — the
+    /// strike-through shape ("double" is the engine's double strike).
+    pub const LINE_THROUGH_TYPE: &str = "text-properties:text-line-through-type";
+    /// `fo:font-variant` ("small-caps") — the ODF spelling of the engine's
+    /// small caps.
+    pub const FONT_VARIANT: &str = "text-properties:font-variant";
+    /// `fo:text-transform` ("uppercase") — the ODF spelling of the engine's
+    /// all caps.
+    pub const TEXT_TRANSFORM: &str = "text-properties:text-transform";
+    /// `style:font-size-complex` — the complex-script run size (the engine's
+    /// `font_size_cs`, `w:szCs`), a real ODF text-properties attribute
+    /// beside the western `fo:font-size`.
+    pub const FONT_SIZE_COMPLEX: &str = "text-properties:font-size-complex";
     /// Synthetic marker on `list` carriers (written as a real
     /// `text:list-style` with a number/bullet level style, never as XML).
     pub const LIST_ORDERED: &str = "list:ordered";
     /// The run-marker payload of an `MK{n}` carrier: one of the
     /// [`crate::model::TextSpanMarker`] kind names.
+    /// `text-properties:wo-revision` — the tracked-change span boundary
+    /// stage on a run carrier: "start" opens a revision span, "end" closes
+    /// it (the read half resolves the exact marker back off the carrier).
+    pub const REVISION_STAGE: &str = "text-properties:wo-revision";
+    /// `text-properties:wo-revision-kind` — insertion / deletion (the
+    /// local spelling `RevisionKind::as_str` produces).
+    pub const REVISION_KIND: &str = "text-properties:wo-revision-kind";
+    /// `text-properties:wo-revision-id` — the revision's id.
+    pub const REVISION_ID: &str = "text-properties:wo-revision-id";
+    /// `text-properties:wo-revision-author` — the revision's author.
+    pub const REVISION_AUTHOR: &str = "text-properties:wo-revision-author";
+    /// `text-properties:wo-revision-date` — the revision's date.
+    pub const REVISION_DATE: &str = "text-properties:wo-revision-date";
+    /// `text-properties:wo-marker` — a run marker (complex-field boundary
+    /// or comment anchor) riding a span carrier.
     pub const MARKER: &str = "text-properties:wo-marker";
     /// The marker's string payload (a field instruction chunk, or a
     /// comment id).
@@ -370,6 +418,25 @@ pub struct SpanDirect {
     /// Character highlighting fill, `#RRGGBB` (`fo:background-color` —
     /// the ODF spelling of the editor's `w:highlight`).
     pub background: Option<String>,
+    /// The underline shape: the `style:text-underline-type` verbatim
+    /// ("single", "double", …) or the carried engine token
+    /// ([`keys::WO_UNDERLINE`], authoritative when present). `None` = the
+    /// style says nothing about the underline shape.
+    pub underline_type: Option<String>,
+    /// The underline on/off switch (`style:text-underline-style`): "none"
+    /// is the engine's EXPLICIT no-underline (`UnderlineType::None`), not
+    /// the absence of a value.
+    pub underline_style: Option<String>,
+    /// The strike-through shape (`style:text-line-through-type` verbatim —
+    /// "single" is the plain strike, "double" the double strike).
+    pub line_through_type: Option<String>,
+    /// Small caps (`fo:font-variant="small-caps"`).
+    pub font_variant: Option<String>,
+    /// All caps (`fo:text-transform="uppercase"`).
+    pub text_transform: Option<String>,
+    /// The complex-script run size verbatim (`style:font-size-complex` —
+    /// the engine's `font_size_cs`).
+    pub font_size_complex: Option<String>,
 }
 
 /// Read extended span properties off the span's referenced style.
@@ -382,8 +449,15 @@ pub fn span_direct_from_styles(
         font_size: resolve_prop(styles, name, keys::FONT_SIZE),
         text_position: resolve_prop(styles, name, keys::TEXT_POSITION),
         background: resolve_prop(styles, name, keys::BACKGROUND),
+        underline_type: resolve_prop(styles, name, keys::WO_UNDERLINE)
+            .or_else(|| resolve_prop(styles, name, keys::UNDERLINE_TYPE)),
+        underline_style: resolve_prop(styles, name, keys::UNDERLINE_STYLE),
+        line_through_type: resolve_prop(styles, name, keys::LINE_THROUGH_TYPE),
+        font_variant: resolve_prop(styles, name, keys::FONT_VARIANT),
+        text_transform: resolve_prop(styles, name, keys::TEXT_TRANSFORM),
+        font_size_complex: resolve_prop(styles, name, keys::FONT_SIZE_COMPLEX),
     };
-    if direct.font_size.is_none() && direct.text_position.is_none() && direct.background.is_none() {
+    if direct == SpanDirect::default() {
         None
     } else {
         Some(direct)
