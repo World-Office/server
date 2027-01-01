@@ -1,0 +1,15 @@
+[package]
+name = "wo-omml"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "OMML (Office Math Markup Language) parser, linear-notation parser and MathML renderer for the World-Office equation editor"
+repository = "https://codeberg.org/World-Office/server"
+keywords = ["omml", "math", "equation", "ooxml", "mathml"]
+categories = ["parser-implementations"]
+
+[dependencies]
+
+# standalone: the crate owns its tiny XML subset outright — no workspace
+# inheritance, no dependency to pin (the strongest pin there is).
+[workspace]
