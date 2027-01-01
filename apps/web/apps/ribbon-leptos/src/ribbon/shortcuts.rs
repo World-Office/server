@@ -13,19 +13,14 @@
 //! the worst failure here.
 //!
 //! Combos deliberately NOT in the table (honest records, see the task's summary):
-//! * the OO mac-only bindings (Meta combos, `Alt+Meta+A`) — the census keeps them as mac
-//!   records;
-//! * `Ctrl+Alt+C` (CopyFormat = the Format Painter's arm): a correct binding changes only the
-//!   body class and the cursor, which the keyboard probe's verdict classes cannot see;
-//! * `Ctrl+Escape` (CloseMenu), `Shift+F10` (OpenContextMenu — the ctx menu opens through the
-//!   canvas's own event path, not a bus command), `F1` (OpenHelpMenu), `F9` (UpdateFields —
-//!   no update-fields op), `Ctrl+Alt+=` (InsertEquation), `Ctrl+T`
+//! * the remaining mac-only bindings (`Meta+O`, `Meta+W`, `Meta+Arrow*` — `Alt+Meta+A` IS
+//!   wired below: the lookup folds ⌘ into Ctrl, so the same row answers on Linux too);
+//! * `Ctrl+Escape` (CloseMenu), `F1` (OpenHelpMenu — no help surface yet), `Ctrl+T`
 //!   (SpecialOptionsKeepTextOnly — the browser owns the paste-only clipboard),
-//!   `Ctrl+Alt+Z` (SpeechWorker): no op answers them yet;
-//! * the Tab / Shift+Tab family (StartIndent, StartUnIndent, InsertTab, MixedIndent,
-//!   MoveToNext/PreviousCell, AddNewRow) and the Enter rows (VisitHyperlink, EditShape,
-//!   EditChart): the combo's MEANING is contextual (table cell, list indent, link click,
-//!   session state) — the engine's own key lanes own it, a global binding would hijack them;
+//!   `Ctrl+Alt+Z` (SpeechWorker — no TTS op yet): no op answers them yet;
+//! * the Tab family's TABLE lanes (MoveToNext/PreviousCell, AddNewRow, InsertTab — the
+//!   literal tab character) stay engine/contextual: Tab itself is wired below as the
+//!   paragraph indent (StartIndent), the document op a plain paragraph answers;
 //! * the Alt+PageUp/Down / Ctrl+Shift+PageUp/Down page and selection movement rows: engine
 //!   navigation keys, no bus command names them.
 //!
@@ -129,6 +124,93 @@ pub const BINDINGS: &[Binding] = &[
         edits: true,
         id: "shortcut-paste-style",
         command: "pasteStyle",
+        value: None,
+    },
+    // Home > Clipboard: CopyFormat — the Format Painter's ARM (`ops::clipboard` copyStyle
+    // copies the caret run's formatting and arms the painter; its Ctrl+Alt+V twin paints it).
+    Binding {
+        combo: "Ctrl+Alt+C",
+        oo_type: "CopyFormat",
+        key: "c",
+        ctrl: true,
+        alt: true,
+        shift: false,
+        edits: false,
+        id: "shortcut-copy-style",
+        command: "copyStyle",
+        value: None,
+    },
+    // Home > Paragraph: the Tab indent family's document op — OO's StartIndent (Tab at the
+    // paragraph) is the SAME increase-indent op its ribbon button dispatches (`ops::structure`
+    // / the engine's `indent`). The table-contextual Tab lanes (next cell, new row) stay the
+    // engine's contextual lanes (module docs) — this is the paragraph answer.
+    Binding {
+        combo: "Tab",
+        oo_type: "StartIndent",
+        key: "tab",
+        ctrl: false,
+        alt: false,
+        shift: false,
+        edits: true,
+        id: "shortcut-indent",
+        command: "indent",
+        value: None,
+    },
+    // Home > Paragraph: OO's StartUnIndent (Shift+Tab) — the decrease-indent op.
+    Binding {
+        combo: "Shift+Tab",
+        oo_type: "StartUnIndent",
+        key: "tab",
+        ctrl: false,
+        alt: false,
+        shift: true,
+        edits: true,
+        id: "shortcut-outdent",
+        command: "outdent",
+        value: None,
+    },
+    // References > TOC: OO's UpdateFields (F9) — the update-field op the field family answers
+    // with is `ops::toc`'s updateToc (the TOC field IS the document's field; F9 on it is
+    // Word's update-the-field-at-the-caret).
+    Binding {
+        combo: "F9",
+        oo_type: "UpdateFields",
+        key: "f9",
+        ctrl: false,
+        alt: false,
+        shift: false,
+        edits: true,
+        id: "shortcut-update-fields",
+        command: "updateToc",
+        value: None,
+    },
+    // Insert > Text: OO's InsertEquation (Ctrl+Alt+=) — the Equation button's own command
+    // (`ops::shapes` `equation`): bare it opens the equation input (the Apply inserts OMML).
+    Binding {
+        combo: "Ctrl+Alt+Equal",
+        oo_type: "InsertEquation",
+        key: "=",
+        ctrl: true,
+        alt: true,
+        shift: false,
+        edits: false,
+        id: "shortcut-insert-equation",
+        command: "equation",
+        value: None,
+    },
+    // Review > Comments: OO's OpenCommentField (Alt+⌘A — the lookup folds ⌘ into Ctrl, so the
+    // same row answers Ctrl+Alt+A on the Linux probe surface) — the Add Comment button's own
+    // command: bare it opens the comment input at the caret (Enter commits the thread).
+    Binding {
+        combo: "Alt+Meta+A",
+        oo_type: "OpenCommentField",
+        key: "a",
+        ctrl: true,
+        alt: true,
+        shift: false,
+        edits: false,
+        id: "shortcut-comment-field",
+        command: "addComment",
         value: None,
     },
     // Insert > Text: the horizontal ellipsis — Insert > Symbol's `…` glyph (`ops::insert_text`
@@ -261,7 +343,8 @@ mod tests {
 
     /// The census combo, parsed: modifiers before the final `+`, the key spelled as
     /// `KeyboardEvent::key()` would (BracketRight → `]`, BracketLeft → `[`, Semicolon → `;`,
-    /// a single letter lower-case).
+    /// Equal → `=`, a single letter lower-case). `Meta` is the mac Ctrl — the lookup folds
+    /// `meta_key()` into its ctrl flag, so an `Alt+Meta+A` row tests as ctrl+alt.
     fn parts(combo: &str) -> (Vec<&str>, String) {
         let mut t = combo.split('+').collect::<Vec<_>>();
         let key = t.pop().unwrap_or("").to_string();
@@ -269,6 +352,7 @@ mod tests {
             "BracketRight" => "]".to_string(),
             "BracketLeft" => "[".to_string(),
             "Semicolon" => ";".to_string(),
+            "Equal" => "=".to_string(),
             k => k.to_ascii_lowercase(),
         };
         (t, key)
@@ -293,12 +377,17 @@ mod tests {
         for b in BINDINGS {
             let (mods, key) = parts(b.combo);
             assert_eq!(b.key, key, "{}: key", b.combo);
-            assert_eq!(b.ctrl, mods.contains(&"Ctrl"), "{}: ctrl", b.combo);
+            assert_eq!(
+                b.ctrl,
+                mods.contains(&"Ctrl") || mods.contains(&"Meta"),
+                "{}: ctrl",
+                b.combo
+            );
             assert_eq!(b.alt, mods.contains(&"Alt"), "{}: alt", b.combo);
             assert_eq!(b.shift, mods.contains(&"Shift"), "{}: shift", b.combo);
             for m in &mods {
                 assert!(
-                    ["Ctrl", "Alt", "Shift"].contains(m),
+                    ["Ctrl", "Alt", "Shift", "Meta"].contains(m),
                     "{}: `{m}` is not a modifier this surface can see",
                     b.combo
                 );
@@ -307,18 +396,21 @@ mod tests {
     }
 
     /// The OO types are the census's (census-shortcuts.json) — one row per type, no
-    /// invention. The wired set is exactly the eleven below; the other matched dead combos
+    /// invention. The wired set is exactly the seventeen below; the other dead combos
     /// are declared in the module docs, not half-wired.
     #[test]
-    fn the_table_is_the_wired_eleven() {
+    fn the_table_is_the_wired_seventeen() {
         let mut combos: Vec<&str> = BINDINGS.iter().map(|b| b.combo).collect();
         combos.sort_unstable();
         assert_eq!(
             combos,
             [
+                "Alt+Meta+A",
                 "Alt+Semicolon",
                 "Ctrl+0",
                 "Ctrl+A",
+                "Ctrl+Alt+C",
+                "Ctrl+Alt+Equal",
                 "Ctrl+Alt+Q",
                 "Ctrl+Alt+V",
                 "Ctrl+BracketLeft",
@@ -327,6 +419,9 @@ mod tests {
                 "Ctrl+K",
                 "Ctrl+Shift+H",
                 "Ctrl+Shift+P",
+                "F9",
+                "Shift+Tab",
+                "Tab",
             ]
         );
         let mut types: Vec<&str> = BINDINGS.iter().map(|b| b.oo_type).collect();
@@ -353,12 +448,18 @@ mod tests {
     /// (`Ctrl+Shift+P` arrives as `"P"`); modifiers are exact — a near-miss is nobody's.
     #[test]
     fn lookup_resolves_the_wired_combos_and_nothing_else() {
-        let cases: [(&str, bool, bool, bool, Option<&str>); 15] = [
+        let cases: [(&str, bool, bool, bool, Option<&str>); 20] = [
             ("]", true, false, false, Some("increaseFontSize")),
             ("[", true, false, false, Some("decreaseFontSize")),
             ("P", true, false, true, Some("insertPageNumber")),
             ("p", true, false, true, Some("insertPageNumber")),
             ("v", true, true, false, Some("pasteStyle")),
+            ("c", true, true, false, Some("copyStyle")),
+            ("=", true, true, false, Some("equation")),
+            ("a", true, true, false, Some("addComment")), // Alt+Meta+A (⌘ folded into Ctrl)
+            ("F9", false, false, false, Some("updateToc")),
+            ("Tab", false, false, false, Some("indent")),
+            ("Tab", false, false, true, Some("outdent")),
             (";", false, true, false, Some("symbol")),
             ("0", true, false, false, Some("zoomTo100")),
             ("H", true, false, true, Some("toggleComment")),
@@ -366,10 +467,9 @@ mod tests {
             ("k", true, false, false, Some("link")),
             ("a", true, false, false, Some("selectAll")),
             // near-misses
-            ("v", true, false, false, None),  // Ctrl+V: the native clipboard paste
-            ("c", true, true, false, None),   // Ctrl+Alt+C: declared unwired (module docs)
-            ("p", true, false, false, None),  // Ctrl+P: the browser's print
-            (";", false, true, true, None),   // Alt+Shift+; is `:`, not the ellipsis
+            ("v", true, false, false, None), // Ctrl+V: the native clipboard paste
+            ("p", true, false, false, None), // Ctrl+P: the browser's print
+            (";", false, true, true, None),  // Alt+Shift+; is `:`, not the ellipsis
         ];
         for (key, ctrl, alt, shift, want) in cases {
             let got = lookup(key, ctrl, alt, shift)
@@ -410,6 +510,9 @@ mod tests {
                 "Ctrl+BracketLeft",
                 "Ctrl+BracketRight",
                 "Ctrl+Shift+P",
+                "F9",
+                "Shift+Tab",
+                "Tab",
             ]
         );
         for b in BINDINGS.iter().filter(|b| b.edits) {
