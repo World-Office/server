@@ -579,20 +579,20 @@ pub fn Panel(ui: Ui) -> impl IntoView {
                 }
                 let typed = value.get();
                 let linear = typed.trim().to_string();
-                if linear.is_empty() {
-                    return Some(view! {
-                        <div class="sh-preview" id="shapes-preview">
-                            <div class="sh-math">" "</div>
-                            <p class="sh-linear">" "</p>
-                        </div>
-                    });
-                }
-                let equation = wo_renderer_wasm::wo_omml::parse_linear(&linear);
-                let mathml = wo_renderer_wasm::wo_omml::to_mathml(&equation, true);
+                // one view shape for both arms (the empty input previews
+                // an empty line)
+                let (mathml, linear_text) = if linear.is_empty() {
+                    (" ".to_string(), " ".to_string())
+                } else {
+                    let equation = wo_renderer_wasm::wo_omml::parse_linear(&linear);
+                    let mathml = wo_renderer_wasm::wo_omml::to_mathml(&equation, true);
+                    let linear_text = wo_renderer_wasm::wo_omml::mathml_linear(&mathml);
+                    (mathml, linear_text)
+                };
                 Some(view! {
                     <div class="sh-preview" id="shapes-preview">
-                        <div class="sh-math" inner_html=mathml.clone()></div>
-                        <p class="sh-linear">{wo_renderer_wasm::wo_omml::mathml_linear(&mathml)}</p>
+                        <div class="sh-math" inner_html=mathml></div>
+                        <p class="sh-linear">{linear_text}</p>
                     </div>
                 })
             }}
