@@ -204,6 +204,11 @@ struct CollabDoc {
 /// Snapshot written to disk under `{DOCSERVER_DATA_DIR}/collab/<doc_id>.json`
 /// so a docserver restart can restore the collab session instead of
 /// re-seeding from the (older) stored document.
+///
+/// P5 (version history): every revision that advances the op log is
+/// additionally archived under
+/// `{DOCSERVER_DATA_DIR}/collab/versions/<doc_id>/<rev>.json` — the durable
+/// version history the `/api/collab/history` + restore surface reads.
 #[derive(Debug, Serialize, Deserialize)]
 struct CollabSnapshot {
     doc_id: String,
@@ -211,6 +216,10 @@ struct CollabSnapshot {
     /// Written time (informational; presence is pruned on restore).
     saved_at: f64,
 }
+
+/// How many per-revision version files one document keeps (the doc store's
+/// MAX_VERSIONS discipline, applied to the collab history).
+const MAX_VERSIONS: usize = 50;
 
 fn now_f64() -> f64 {
     SystemTime::now()
@@ -256,22 +265,28 @@ impl CollabHub {
 
     /// Write the document's durable snapshot (RGA + text + op log) to disk.
     /// Best-effort: an I/O failure must never fail the collab request.
+    ///
+    /// P5 (version history): every snapshot whose revision advanced past the
+    /// newest archived one is ALSO rolled into the durable version history
+    /// (`{collab}/versions/<doc_id>/<rev>.json`), so the history endpoint and
+    /// the restore surface ride real files, not memory.
     pub async fn persist(&self, doc_id: &str) {
         let Some(path) = self.persist_path(doc_id) else {
             return;
         };
-        let snapshot = {
+        let (rev, snapshot) = {
             let docs = self.docs.lock().unwrap();
             let Some(doc) = docs.get(doc_id) else {
                 return;
             };
+            let rev = doc.rev;
             let snap = CollabSnapshot {
                 doc_id: doc_id.to_string(),
                 doc: doc.clone(),
                 saved_at: now_f64(),
             };
             match serde_json::to_string_pretty(&snap) {
-                Ok(json) => json,
+                Ok(json) => (rev, json),
                 Err(e) => {
                     tracing::warn!("collab persist serialize {doc_id}: {e}");
                     return;
@@ -284,8 +299,100 @@ impl CollabHub {
                 return;
             }
         }
-        if let Err(e) = tokio::fs::write(&path, snapshot).await {
+        if let Err(e) = tokio::fs::write(&path, &snapshot).await {
             tracing::warn!("collab persist write {doc_id}: {e}");
+        }
+        self.archive_version(doc_id, rev, &snapshot).await;
+    }
+
+    /// Roll one revision into the durable version history — idempotent
+    /// (same rev, same bytes) and pruned to [`MAX_VERSIONS`] files.
+    async fn archive_version(&self, doc_id: &str, rev: usize, snapshot: &str) {
+        if rev == 0 {
+            return;
+        }
+        let Some(vdir) = self.versions_dir(doc_id) else {
+            return;
+        };
+        if Self::max_archived_rev(&vdir) >= rev {
+            return;
+        }
+        if let Err(e) = tokio::fs::create_dir_all(&vdir).await {
+            tracing::warn!("collab version mkdir {doc_id}: {e}");
+            return;
+        }
+        let file = vdir.join(format!("{rev}.json"));
+        if let Err(e) = tokio::fs::write(&file, snapshot).await {
+            tracing::warn!("collab version write {doc_id}@{rev}: {e}");
+            return;
+        }
+        Self::prune_versions(&vdir, MAX_VERSIONS);
+    }
+
+    /// `{collab}/versions/<doc_id>` — the durable per-revision history of one
+    /// document. `None` for ids that cannot name a directory (path-traversal
+    /// guard: the hub's ids come from `valid_doc_id`, this re-checks anyway).
+    fn versions_dir(&self, doc_id: &str) -> Option<PathBuf> {
+        if !Self::safe_id(doc_id) {
+            return None;
+        }
+        self.persist_dir
+            .as_ref()
+            .map(|d| d.join("versions").join(doc_id))
+    }
+
+    /// An id that can safely name a snapshot/versions file or directory.
+    fn safe_id(doc_id: &str) -> bool {
+        !doc_id.is_empty()
+            && doc_id.len() <= 255
+            && !doc_id.starts_with('.')
+            && !doc_id.contains('/')
+            && !doc_id.contains('\\')
+    }
+
+    /// Highest revision already archived under `vdir` (0 = none).
+    fn max_archived_rev(vdir: &PathBuf) -> usize {
+        std::fs::read_dir(vdir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .strip_suffix(".json")
+                            .and_then(|s| s.parse::<usize>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Keep the newest `max` version files, drop the rest. Revisions sort
+    /// NUMERICALLY (a lexicographic file-name sort would drop "10" before
+    /// "9" — the oldest revision must be the one to go).
+    fn prune_versions(vdir: &PathBuf, max: usize) {
+        let Ok(rd) = std::fs::read_dir(vdir) else {
+            return;
+        };
+        let mut revs: Vec<(usize, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let rev = e
+                    .file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".json")?
+                    .parse::<usize>()
+                    .ok()?;
+                Some((rev, e.path()))
+            })
+            .collect();
+        if revs.len() <= max {
+            return;
+        }
+        revs.sort_by_key(|(rev, _)| *rev);
+        let excess = revs.len() - max;
+        for (_, p) in revs.into_iter().take(excess) {
+            std::fs::remove_file(p).ok();
         }
     }
 
@@ -315,6 +422,137 @@ impl CollabHub {
         let mut restored = doc.clone();
         docs.insert(doc_id.to_string(), std::mem::take(&mut restored));
         true
+    }
+
+    // ── Version history + restore (P5) ──────────────────────────────────
+
+    /// The durable version history of one document: the live revision plus a
+    /// row per archived snapshot (`{collab}/versions/<doc_id>/<rev>.json`),
+    /// newest first. Rows carry the revision, the snapshot time, the live
+    /// char count and a short preview — the shape the editor's restore
+    /// surface lists.
+    pub async fn history(&self, doc_id: &str) -> Value {
+        let live_rev = self.rev(doc_id);
+        let mut versions: Vec<Value> = Vec::new();
+        if let Some(vdir) = self.versions_dir(doc_id) {
+            let mut rows: Vec<(usize, PathBuf)> = std::fs::read_dir(&vdir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            let rev = e
+                                .file_name()
+                                .to_string_lossy()
+                                .strip_suffix(".json")
+                                .and_then(|s| s.parse::<usize>().ok())?;
+                            Some((rev, e.path()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            rows.sort_by_key(|(rev, _)| std::cmp::Reverse(*rev));
+            for (rev, path) in rows {
+                let Ok(bytes) = tokio::fs::read(&path).await else {
+                    continue;
+                };
+                let Ok(snap) = serde_json::from_slice::<CollabSnapshot>(&bytes) else {
+                    continue;
+                };
+                versions.push(json!({
+                    "rev": rev,
+                    "ts": snap.saved_at,
+                    "chars": snap.doc.text.chars().count(),
+                    "preview": Self::preview(&snap.doc.text),
+                }));
+            }
+        }
+        json!({ "doc_id": doc_id, "rev": live_rev, "versions": versions })
+    }
+
+    /// The full text one archived revision held — the restore payload.
+    pub async fn version_text(&self, doc_id: &str, rev: usize) -> Option<String> {
+        let vdir = self.versions_dir(doc_id)?;
+        let bytes = tokio::fs::read(vdir.join(format!("{rev}.json"))).await.ok()?;
+        let snap = serde_json::from_slice::<CollabSnapshot>(&bytes).ok()?;
+        Some(snap.doc.text)
+    }
+
+    /// Restore the collaboration to an archived revision. The restored text
+    /// rides the SAME op path a client edit rides (`sync_text` under the
+    /// `restore` site): live subscribers converge via the SSE stream, the op
+    /// log and the tombstone-RGA keep their continuity, and the restore is
+    /// itself undoable — the pre-restore head is already in the archive and
+    /// the restore lands as a new archived revision of its own. Returns the
+    /// post-restore snapshot (`None` = unknown revision).
+    pub async fn restore_version(&self, doc_id: &str, rev: usize) -> Option<Value> {
+        let text = self.version_text(doc_id, rev).await?;
+        let snap = self.sync_text(doc_id, "restore", &text);
+        self.persist(doc_id).await;
+        Some(snap)
+    }
+
+    /// Every document with a durable collab snapshot under
+    /// `{DOCSERVER_DATA_DIR}/collab` — the global history index
+    /// (`GET /api/collab/history`): doc id, live revision, snapshot time,
+    /// text size and how many revisions are archived.
+    pub async fn persisted_documents(&self) -> Vec<Value> {
+        let Some(dir) = self.persist_dir.clone() else {
+            return Vec::new();
+        };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        files.sort();
+        let mut docs = Vec::new();
+        for path in files {
+            let Some(doc_id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let Ok(bytes) = tokio::fs::read(&path).await else {
+                continue;
+            };
+            let Ok(snap) = serde_json::from_slice::<CollabSnapshot>(&bytes) else {
+                continue;
+            };
+            let versions = self
+                .versions_dir(&doc_id)
+                .map(|vdir| {
+                    std::fs::read_dir(&vdir)
+                        .map(|rd| {
+                            rd.flatten()
+                                .filter_map(|e| {
+                                    e.file_name()
+                                        .to_string_lossy()
+                                        .strip_suffix(".json")
+                                        .and_then(|s| s.parse::<usize>().ok())
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            docs.push(json!({
+                "doc_id": doc_id,
+                "rev": snap.doc.rev,
+                "saved_at": snap.saved_at,
+                "chars": snap.doc.text.chars().count(),
+                "versions": versions,
+            }));
+        }
+        docs
+    }
+
+    /// A short human preview of a version's text (the history row's glimpse).
+    fn preview(text: &str) -> String {
+        let mut out: String = text.chars().take(80).collect();
+        if text.chars().count() > out.chars().count() {
+            out.push('…');
+        }
+        out
     }
 
     fn ensure_locked<'a>(
@@ -824,6 +1062,187 @@ mod tests {
         assert_eq!(r["applied"].as_array().unwrap().len(), 0);
         assert_eq!(hub2.rev("doc-d"), 2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── P5: durable version history + restore ───────────────────────────
+
+    /// A hub with its own temp persist dir (the restart-test pattern).
+    fn versioned_hub(tag: &str) -> (CollabHub, std::path::PathBuf) {
+        let dir = std::env::temp_dir()
+            .join("wo-collab-test")
+            .join(format!("{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hub = CollabHub {
+            docs: Mutex::new(HashMap::new()),
+            tx: Mutex::new(HashMap::new()),
+            persist_dir: Some(dir.join("collab")),
+        };
+        (hub, dir)
+    }
+
+    /// Every synced checkpoint rolls into the durable version history: one
+    /// file per archived revision, listed newest first with ts/chars/preview,
+    /// and the live revision riding alongside. (The second sync lands two ops
+    /// — the "first draft"→"second, expanded draft" diff is delete+insert — so
+    /// revisions are op counts, not sync counts; the archive tracks whatever
+    /// revision the snapshot carried.)
+    #[tokio::test]
+    async fn version_archive_tracks_sync_checkpoints() {
+        let (hub, dir) = versioned_hub("vh");
+        hub.sync_text("doc-v", "c1", "first draft");
+        hub.persist("doc-v").await;
+        hub.sync_text("doc-v", "c2", "second, expanded draft");
+        hub.persist("doc-v").await;
+        let vdir = dir.join("collab").join("versions").join("doc-v");
+        let mut files: Vec<usize> = std::fs::read_dir(&vdir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".json")
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, vec![1, 3], "each archived revision keeps its file");
+        let h = hub.history("doc-v").await;
+        assert_eq!(h["doc_id"], "doc-v");
+        let live = hub.rev("doc-v");
+        assert_eq!(h["rev"], live, "the live revision rides the history");
+        let versions = h["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 2, "two archived revisions");
+        assert_eq!(versions[0]["rev"], live, "newest first");
+        let second = "second, expanded draft";
+        assert_eq!(versions[0]["chars"], second.chars().count());
+        assert_eq!(versions[1]["rev"], 1);
+        assert_eq!(versions[1]["preview"], "first draft");
+        assert_eq!(
+            hub.version_text("doc-v", 1).await.as_deref(),
+            Some("first draft"),
+            "the archived text is recoverable"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document with no archived revisions lists an EMPTY history (an
+    /// honest empty, not an error) and `version_text` answers None.
+    #[tokio::test]
+    async fn history_is_honestly_empty_without_archives() {
+        let (hub, dir) = versioned_hub("ve");
+        hub.sync_text("doc-e", "c1", "never persisted");
+        let h = hub.history("doc-e").await;
+        assert_eq!(h["versions"].as_array().unwrap().len(), 0);
+        assert_eq!(h["rev"], 1);
+        assert!(hub.version_text("doc-e", 1).await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Restore rides the normal op path: the text goes back, the log keeps
+    /// its continuity (rev grows — deletes and re-inserts, tombstones stay),
+    /// live subscribers get the ops event, and the restore itself archives
+    /// as a new revision.
+    #[tokio::test]
+    async fn restore_version_converges_live_state_and_stays_undoable() {
+        let (hub, dir) = versioned_hub("vr");
+        hub.sync_text("doc-r", "c1", "the original text");
+        hub.persist("doc-r").await;
+        hub.sync_text("doc-r", "c2", "the original text, heavily edited");
+        hub.persist("doc-r").await;
+        let mut rx = hub.subscribe("doc-r");
+
+        let snap = hub.restore_version("doc-r", 1).await.expect("rev 1 archived");
+        assert_eq!(snap["text"], "the original text", "the version text is back");
+        assert_eq!(
+            hub.state("doc-r")["text"],
+            "the original text",
+            "the live state must converge to the restored text"
+        );
+        // The restore is an EDIT: rev grew past 2 (delete + re-insert ops).
+        let new_rev = hub.rev("doc-r");
+        assert!(new_rev > 2, "restore must land as new ops, got {new_rev}");
+        // And a subscriber saw it.
+        let evt = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+            .await
+            .expect("an event")
+            .expect("a payload");
+        assert!(evt.contains("\"ops\""), "live editors get the ops: {evt}");
+        // The restore itself is archived (undoable), pruning the head if at cap.
+        hub.persist("doc-r").await;
+        let vdir = dir.join("collab").join("versions").join("doc-r");
+        assert!(
+            vdir.join(format!("{new_rev}.json")).exists(),
+            "the restore lands in the archive too"
+        );
+        // Unknown revision → honest None.
+        assert!(hub.restore_version("doc-r", 99).await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The archive prunes to MAX_VERSIONS files, oldest revisions dropped
+    /// first (the store's version discipline).
+    #[tokio::test]
+    async fn version_archive_prunes_to_the_cap() {
+        let (hub, dir) = versioned_hub("vp");
+        for i in 0..8 {
+            // A growing prefix: every sync is a fresh insert at a fresh
+            // offset, so each checkpoint advances the revision exactly once
+            // (no dedup collapse) and archives its own version file.
+            hub.sync_text("doc-p", "c1", &"a".repeat(i + 1));
+            hub.persist("doc-p").await;
+        }
+        let vdir = dir.join("collab").join("versions").join("doc-p");
+        CollabHub::prune_versions(&vdir, 3);
+        let mut left: Vec<usize> = std::fs::read_dir(&vdir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".json")
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .collect();
+        left.sort_unstable();
+        assert_eq!(left, vec![6, 7, 8], "the newest revisions survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The global index lists every persisted document snapshot with its
+    /// live revision, size and archived-version count — the shape
+    /// `/api/collab/history` serves.
+    #[tokio::test]
+    async fn persisted_documents_lists_every_snapshot() {
+        let (hub, dir) = versioned_hub("vi");
+        hub.sync_text("doc-a", "c1", "alpha document text");
+        hub.persist("doc-a").await;
+        hub.sync_text("doc-b", "c1", "bravo");
+        hub.persist("doc-b").await;
+        let docs = hub.persisted_documents().await;
+        let ids: Vec<&str> = docs
+            .iter()
+            .filter_map(|d| d["doc_id"].as_str())
+            .collect();
+        assert!(ids.contains(&"doc-a") && ids.contains(&"doc-b"), "{ids:?}");
+        let a = docs.iter().find(|d| d["doc_id"] == "doc-a").unwrap();
+        assert_eq!(a["rev"], 1);
+        assert_eq!(a["chars"], "alpha document text".chars().count());
+        assert_eq!(a["versions"], 1, "one archived revision so far");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Path-traversal guard: an id that cannot name a file gets no versions
+    /// dir (the API layer's valid_doc_id re-checked at the file seam).
+    #[test]
+    fn unsafe_doc_ids_get_no_versions_dir() {
+        let (hub, dir) = versioned_hub("vs");
+        for evil in ["../evil", "a/b", "a\\b", ".hidden", ""] {
+            assert!(
+                hub.versions_dir(evil).is_none(),
+                "{evil:?} must not name a directory"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
