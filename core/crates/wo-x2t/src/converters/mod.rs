@@ -20,6 +20,7 @@ mod djvu;
 mod docx;
 mod epub;
 mod fb2;
+mod families;
 mod helpers;
 mod html;
 mod hwp;
@@ -37,6 +38,8 @@ mod xps;
 pub(crate) use helpers::docx_runs_to_odf_spans;
 
 #[cfg(test)]
+mod families_tests;
+#[cfg(test)]
 mod tests;
 
 pub use djvu::{DjvuToDocxConverter, DjvuToTxtConverter};
@@ -48,7 +51,10 @@ pub use epub::{
     DocxToEpubConverter, EpubToDocxConverter, EpubToHtmlConverter, EpubToTxtConverter,
     HtmlToEpubConverter, TxtToEpubConverter,
 };
-pub use fb2::{Fb2ToDocxConverter, Fb2ToTxtConverter, HtmlToFb2Converter, TxtToFb2Converter};
+pub use families::{
+    CsvToWoSpreadsheetConverter, HtmlzToHtmlConverter, MhtToHtmlConverter, OpcFamilyConverter,
+    WoSpreadsheetToCsvConverter,
+};pub use fb2::{Fb2ToDocxConverter, Fb2ToTxtConverter, HtmlToFb2Converter, TxtToFb2Converter};
 pub use html::{HtmlToTxtConverter, TxtToHtmlConverter};
 pub use hwp::{HwpToDocxConverter, HwpToTxtConverter};
 pub use odt::{
@@ -91,3 +97,9 @@ pub(crate) use fb2::{fb2_formatting_to_docx_runs, fb2_section_to_docx_paragraphs
 // modules pull them in via this glob.
 #[allow(unused_imports)]
 pub(crate) use helpers::*;
+
+// The variant-family content-type rewrite tables the router registers the
+// `OpcFamilyConverter` instances with (ConvertService matrix, P5).
+pub(crate) use families::{
+    DOC_FAMILY_REWRITES, SHEET_FAMILY_REWRITES, SLIDES_FAMILY_REWRITES,
+};
