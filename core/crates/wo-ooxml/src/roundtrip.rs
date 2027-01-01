@@ -68,6 +68,7 @@ impl FormatRoundtrip for OoxmlRoundtrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::DocxBlock;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -627,6 +628,80 @@ mod tests {
             zip.finish().unwrap();
         }
         buf
+    }
+
+    /// P2 (wo-parity-100): THE PERSISTENCE-MARKER CONTRACT for the shortcut bucket's
+    /// document ops. The wired Tab-family bindings (StartIndent/StartUnIndent — `indent` /
+    /// `outdent`), the format painter (CopyFormat/PasteFormat — `copyStyle`/`pasteStyle`)
+    /// and the field op (UpdateFields — F9) all act through the ribbon's own commands; the
+    /// census re-tier (census-backclose-acts) only lifts a row to the round-trip tier when
+    /// the marker the op writes is still in the model after the CANONICAL save→reopen —
+    /// and that lane IS this crate: `Doc::to_docx` on save, the parser on reboot. This test
+    /// pins the markers the shortcuts write through the same parse→serialize→parse cycle:
+    /// the indent family's `w:numPr`/`w:ilvl` + `w:ind` paragraph markers and the painter's
+    /// `w:b` run marker must come back equal, so a shortcut that acts can never quietly
+    /// stop persisting.
+    #[test]
+    fn test_roundtrip_shortcut_persistence_markers_survive_save_and_reopen() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr>
+        <w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr>
+        <w:ind w:left="720"/>
+      </w:pPr>
+      <w:r><w:t>indented list paragraph</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>painted bold run</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#;
+        let docx = docx_with_document(document);
+
+        // the seeded document carries the markers (the act's pre-save state)
+        let seeded = crate::OoxmlParser::new()
+            .parse(&docx)
+            .expect("the seed parses")
+            .docx_body
+            .expect("a body");
+        let DocxBlock::Paragraph(indent_par) = &seeded.blocks[0] else {
+            panic!("expected the indented paragraph, got {:?}", seeded.blocks);
+        };
+        let props = &indent_par.properties;
+        assert_eq!(props.num_id, Some(3), "seed num_id");
+        assert_eq!(props.ilvl, Some(1), "seed ilvl");
+        assert_eq!(props.indent_left, Some(720), "seed w:ind left");
+
+        // the CANONICAL save→reopen: serialize → parse — the markers must survive
+        let saved = OoxmlSerializer::new()
+            .serialize(
+                &crate::OoxmlParser::new()
+                    .parse(&docx)
+                    .expect("re-parse for serialize"),
+            )
+            .expect("save");
+        let reloaded = crate::OoxmlParser::new()
+            .parse(&saved)
+            .expect("the saved document parses")
+            .docx_body
+            .expect("a body");
+        let DocxBlock::Paragraph(indent_par) = &reloaded.blocks[0] else {
+            panic!("expected the indented paragraph, got {:?}", reloaded.blocks);
+        };
+        let props = &indent_par.properties;
+        assert_eq!(props.num_id, Some(3), "the Tab-indent family's num_id marker");
+        assert_eq!(props.ilvl, Some(1), "the Tab-indent family's ilvl marker");
+        assert_eq!(props.indent_left, Some(720), "the indent's w:ind marker");
+        let DocxBlock::Paragraph(painted_par) = &reloaded.blocks[1] else {
+            panic!("expected the painted paragraph, got {:?}", reloaded.blocks);
+        };
+        assert!(
+            painted_par.runs.first().map(|r| r.bold).unwrap_or(false),
+            "the format painter's bold marker survives the save: {:?}",
+            painted_par.runs.first()
+        );
     }
 
     #[test]
