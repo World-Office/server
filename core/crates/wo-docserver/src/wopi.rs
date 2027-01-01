@@ -11,11 +11,12 @@ use anyhow::{Context, Result};
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::Json,
+    response::{IntoResponse, Json},
 };
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::AppError;
 use crate::AppState;
@@ -1632,6 +1633,17 @@ struct WopiLock {
     expires_at: Instant,
 }
 
+/// A held check-out (MS-WOPI CheckOutFile): the lock id that holds the write
+/// reservation and when it was taken. A checkout lives exactly as long as
+/// its lock — an expired/dropped lock silently releases the checkout (the
+/// file becomes writable for a new editor again, and a later check-in
+/// answers honestly that nothing is checked out).
+#[derive(Debug, Clone)]
+struct WopiCheckout {
+    by: String,
+    since: Instant,
+}
+
 /// Outcome of a lock operation against [`WopiLockStore`].
 #[derive(Debug, PartialEq)]
 pub(crate) enum LockOutcome {
@@ -1654,10 +1666,17 @@ pub(crate) enum LockOutcome {
 /// to the OCIS collaboration service (which only knows the proxy's own
 /// PutFile lock dance). Expired locks are dropped lazily on every access, so
 /// a stale holder cannot block a new editor forever.
+///
+/// P5: the same registry carries the check-in / check-out state
+/// ([`WopiCheckout`]) — a checkout is a lock that survives the editing
+/// session's own lock churn and names who holds the write reservation, and
+/// the `/api/wopi/*` service surface (plus the MS-WOPI
+/// CheckOutFile/CheckInFile operations) reads and writes it here.
 #[derive(Clone)]
 pub struct WopiLockStore {
     locks: Arc<Mutex<HashMap<String, WopiLock>>>,
     ttl: Duration,
+    checkouts: Arc<Mutex<HashMap<String, WopiCheckout>>>,
 }
 
 impl Default for WopiLockStore {
@@ -1678,7 +1697,33 @@ impl WopiLockStore {
         Self {
             locks: Arc::new(Mutex::new(HashMap::new())),
             ttl,
+            checkouts: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The registry's TTL, seconds — the service surface reports it so a
+    /// client knows how often to refresh.
+    pub fn ttl_secs(&self) -> u64 {
+        self.ttl.as_secs()
+    }
+
+    /// Every live lock: (file id, lock id, seconds until expiry).
+    pub(crate) fn list(&self) -> Vec<(String, String, u64)> {
+        let mut guard = self.locks.lock().unwrap();
+        guard.retain(|_, lock| lock.expires_at > Instant::now());
+        let now = Instant::now();
+        let mut rows: Vec<_> = guard
+            .iter()
+            .map(|(id, lock)| {
+                (
+                    id.clone(),
+                    lock.lock_id.clone(),
+                    lock.expires_at.saturating_duration_since(now).as_secs(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
     }
 
     /// Drop expired locks, then return the live lock for `file_id` if any.
@@ -1711,10 +1756,14 @@ impl WopiLockStore {
 
     /// POST X-WOPI-Override: UNLOCK — release the lock, but only when the
     /// presented id is the holder. Unlocking an unlocked file is a conflict.
+    /// Releasing the lock also releases THAT HOLDER's checkout (an unlocked
+    /// file has no editing session left to reserve; an orphan checkout could
+    /// never be checked in).
     pub(crate) fn release(&self, file_id: &str, lock_id: &str) -> LockOutcome {
         match self.live(file_id) {
             Some(lock) if lock.lock_id == lock_id => {
                 self.locks.lock().unwrap().remove(file_id);
+                self.checkouts.lock().unwrap().remove(file_id);
                 LockOutcome::Ok
             }
             Some(lock) => LockOutcome::Conflict {
@@ -1756,6 +1805,100 @@ impl WopiLockStore {
         self.live(file_id).map(|lock| lock.lock_id)
     }
 
+    // ── Check-in / check-out (MS-WOPI CheckOutFile / CheckInFile) ─────────
+
+    /// Check the file out: only the holder of the live lock may hold the
+    /// write reservation, so the presented id must match the live lock (a
+    /// file with NO live lock takes the presented id as its lock first — the
+    /// editor's Lock → CheckOut sequence collapses into one atomic call on
+    /// the same authority). A checkout by a different holder answers the
+    /// conflict with that holder's id.
+    pub(crate) fn checkout(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        match self.acquire(file_id, lock_id) {
+            LockOutcome::Ok => {}
+            conflict => return conflict,
+        }
+        let mut guard = self.checkouts.lock().unwrap();
+        if let Some(existing) = guard.get(file_id) {
+            if existing.by != lock_id {
+                return LockOutcome::Conflict {
+                    current: Some(existing.by.clone()),
+                    reason: "file is already checked out",
+                };
+            }
+            return LockOutcome::Ok; // same holder: reaffirm
+        }
+        guard.insert(
+            file_id.to_string(),
+            WopiCheckout {
+                by: lock_id.to_string(),
+                since: Instant::now(),
+            },
+        );
+        LockOutcome::Ok
+    }
+
+    /// Check the file back in: only the checkout's holder may release it.
+    /// Nothing checked out (or the checkout's lock expired underneath) is an
+    /// honest conflict, never a fake success.
+    pub(crate) fn checkin(&self, file_id: &str, lock_id: &str) -> LockOutcome {
+        self.drop_stale_checkout(file_id);
+        let mut guard = self.checkouts.lock().unwrap();
+        match guard.get(file_id) {
+            Some(existing) if existing.by == lock_id => {
+                guard.remove(file_id);
+                LockOutcome::Ok
+            }
+            Some(existing) => LockOutcome::Conflict {
+                current: Some(existing.by.clone()),
+                reason: "file is checked out by another holder",
+            },
+            None => LockOutcome::Conflict {
+                current: self.current(file_id),
+                reason: "file is not checked out",
+            },
+        }
+    }
+
+    /// The live checkout of `file_id`: (holder lock id, seconds held).
+    pub(crate) fn checkout_of(&self, file_id: &str) -> Option<(String, u64)> {
+        self.drop_stale_checkout(file_id);
+        let guard = self.checkouts.lock().unwrap();
+        guard.get(file_id).map(|co| {
+            (
+                co.by.clone(),
+                Instant::now().saturating_duration_since(co.since).as_secs(),
+            )
+        })
+    }
+
+    /// Every live checkout: (file id, holder, seconds held).
+    pub(crate) fn list_checkouts(&self) -> Vec<(String, String, u64)> {
+        let files: Vec<String> = {
+            let guard = self.checkouts.lock().unwrap();
+            guard.keys().cloned().collect()
+        };
+        let mut rows: Vec<_> = files
+            .into_iter()
+            .filter_map(|f| self.checkout_of(&f).map(|(by, secs)| (f, by, secs)))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// A checkout whose lock is gone (expired or released) is stale: drop it
+    /// so the file is writable again and check-in answers honestly.
+    fn drop_stale_checkout(&self, file_id: &str) {
+        let mut checkouts = self.checkouts.lock().unwrap();
+        let Some(co) = checkouts.get(file_id) else {
+            return;
+        };
+        let live = self.current(file_id);
+        if live.as_deref() != Some(co.by.as_str()) {
+            checkouts.remove(file_id);
+        }
+    }
+
     fn fresh_lock(&self, lock_id: &str) -> WopiLock {
         WopiLock {
             lock_id: lock_id.to_string(),
@@ -1768,12 +1911,15 @@ impl WopiLockStore {
 ///
 /// Dispatches on `X-WOPI-Override`:
 ///   LOCK         → acquire/reaffirm (200 + echo X-WOPI-Lock)
-///   UNLOCK       → release (validates the presented lock id)
+///   UNLOCK       → release (validates the presented lock id; releases that
+///                  holder's checkout too)
 ///   REFRESH_LOCK → extend expiry (validates the presented lock id)
 ///   GET_LOCK     → report the current lock id in X-WOPI-Lock (always 200)
+///   CHECKOUT     → MS-WOPI CheckOutFile: take the write reservation
+///   CHECKIN      → MS-WOPI CheckInFile: release the write reservation
 ///
-/// A mismatched or missing lock on LOCK/UNLOCK/REFRESH_LOCK answers
-/// `409 Conflict` with the CURRENT lock id in `X-WOPI-Lock` and a
+/// A mismatched or missing lock on LOCK/UNLOCK/REFRESH_LOCK/CHECKOUT/CHECKIN
+/// answers `409 Conflict` with the CURRENT lock id in `X-WOPI-Lock` and a
 /// human-readable `X-WOPI-LockFailureReason`.
 pub(crate) async fn wopi_file_lock(
     State(state): State<AppState>,
@@ -1813,6 +1959,19 @@ pub(crate) async fn wopi_file_lock(
             state.wopi_locks.refresh(&file_id, &presented),
             &presented,
         )),
+        "CHECKOUT" | "CHECKIN" => {
+            if presented.is_empty() {
+                return Err(AppError::BadRequest(format!(
+                    "X-WOPI-Lock header is required for {override_op}"
+                )));
+            }
+            let outcome = if override_op == "CHECKOUT" {
+                state.wopi_locks.checkout(&file_id, &presented)
+            } else {
+                state.wopi_locks.checkin(&file_id, &presented)
+            };
+            Ok(lock_response(outcome, &presented))
+        }
         "GET_LOCK" => {
             let current = state.wopi_locks.current(&file_id).unwrap_or_default();
             Ok(lock_response(
@@ -1859,4 +2018,236 @@ fn header_value(headers: &HeaderMap, name: &str) -> String {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string()
+}
+
+// ── Service-side WOPI lock / check-in–check-out surface (P5) ─────────────
+//
+// The MS-WOPI endpoints above speak headers (X-WOPI-Override / X-WOPI-Lock);
+// the service's OWN api speaks Json. The `/api/wopi/*` routes share the SAME
+// [`WopiLockStore`] authority — a lock taken over `/wopi/files/{id}` shows up
+// in `/api/wopi/lock` and vice versa — so hosts, agents and the editor's
+// cloud tab get one honest view of who holds which file, and can lock /
+// check-out / check-in without re-implementing the header dance.
+
+/// The Json body of the `/api/wopi/*` POST operations.
+#[derive(Debug, Deserialize)]
+pub struct WopiLockReq {
+    pub file_id: String,
+    pub lock_id: String,
+}
+
+/// Validate the request ids: both are required, and a file id must be
+/// file-shaped (the same guard the document API applies).
+fn valid_wopi_ids(req: &WopiLockReq) -> Result<(), AppError> {
+    if req.file_id.is_empty() {
+        return Err(AppError::BadRequest("file_id is required".into()));
+    }
+    if req.lock_id.is_empty() {
+        return Err(AppError::BadRequest("lock_id is required".into()));
+    }
+    if req.file_id.len() > 255 || req.file_id.contains('/') {
+        return Err(AppError::BadRequest("invalid file_id".into()));
+    }
+    Ok(())
+}
+
+/// GET /api/wopi/lock — the whole surface status: every live lock and every
+/// held checkout this docserver is the authority for, plus the lock TTL.
+pub async fn api_wopi_lock_index(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let locks: Vec<Value> = state
+        .wopi_locks
+        .list()
+        .into_iter()
+        .map(|(file_id, lock_id, expires_in)| {
+            json!({ "file_id": file_id, "lock_id": lock_id, "expires_in_sec": expires_in })
+        })
+        .collect();
+    let checkouts: Vec<Value> = state
+        .wopi_locks
+        .list_checkouts()
+        .into_iter()
+        .map(|(file_id, by, held)| {
+            json!({ "file_id": file_id, "lock_id": by, "held_sec": held })
+        })
+        .collect();
+    Ok(Json(json!({
+        "locks": locks,
+        "checkouts": checkouts,
+        "ttl_sec": state.wopi_locks.ttl_secs(),
+    })))
+}
+
+/// Build the Json reply for one lock-store outcome: 200 `{ok:true, …}` or
+/// 409 `{ok:false, holder, reason}` — the header dance's honest Json twin.
+fn api_lock_reply(op: &str, file_id: &str, outcome: LockOutcome, lock_id: &str) -> axum::response::Response {
+    match outcome {
+        LockOutcome::Ok => (
+            axum::http::StatusCode::OK,
+            Json(json!({ "ok": true, "op": op, "file_id": file_id, "lock_id": lock_id })),
+        )
+            .into_response(),
+        LockOutcome::Conflict { current, reason } => (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "op": op,
+                "file_id": file_id,
+                "holder": current,
+                "reason": reason,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/wopi/lock — acquire (or reaffirm) a lock. Json in, Json out;
+/// the MS-WOPI LOCK operation's service twin.
+pub async fn api_wopi_lock_acquire(
+    State(state): State<AppState>,
+    Json(req): Json<WopiLockReq>,
+) -> Result<axum::response::Response, AppError> {
+    valid_wopi_ids(&req)?;
+    Ok(api_lock_reply(
+        "LOCK",
+        &req.file_id,
+        state.wopi_locks.acquire(&req.file_id, &req.lock_id),
+        &req.lock_id,
+    ))
+}
+
+/// DELETE /api/wopi/lock?file_id=…&lock_id=… — release a lock (the holder's
+/// checkout releases with it).
+pub async fn api_wopi_lock_release(
+    State(state): State<AppState>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<axum::response::Response, AppError> {
+    let file_id = params.get("file_id").cloned().unwrap_or_default();
+    let lock_id = params.get("lock_id").cloned().unwrap_or_default();
+    if file_id.is_empty() || lock_id.is_empty() {
+        return Err(AppError::BadRequest("file_id and lock_id are required".into()));
+    }
+    Ok(api_lock_reply(
+        "UNLOCK",
+        &file_id,
+        state.wopi_locks.release(&file_id, &lock_id),
+        &lock_id,
+    ))
+}
+
+/// POST /api/wopi/lock/refresh — extend the holder's expiry (the editor's
+/// renewal beat; a stale or foreign id never takes the lock over).
+pub async fn api_wopi_lock_refresh(
+    State(state): State<AppState>,
+    Json(req): Json<WopiLockReq>,
+) -> Result<axum::response::Response, AppError> {
+    valid_wopi_ids(&req)?;
+    Ok(api_lock_reply(
+        "REFRESH_LOCK",
+        &req.file_id,
+        state.wopi_locks.refresh(&req.file_id, &req.lock_id),
+        &req.lock_id,
+    ))
+}
+
+/// POST /api/wopi/checkout — MS-WOPI CheckOutFile: take the write
+/// reservation (takes the lock first when the file is unlocked).
+pub async fn api_wopi_checkout(
+    State(state): State<AppState>,
+    Json(req): Json<WopiLockReq>,
+) -> Result<axum::response::Response, AppError> {
+    valid_wopi_ids(&req)?;
+    Ok(api_lock_reply(
+        "CHECKOUT",
+        &req.file_id,
+        state.wopi_locks.checkout(&req.file_id, &req.lock_id),
+        &req.lock_id,
+    ))
+}
+
+/// POST /api/wopi/checkin — MS-WOPI CheckInFile: the holder releases the
+/// write reservation (the lock itself stays until UNLOCK).
+pub async fn api_wopi_checkin(
+    State(state): State<AppState>,
+    Json(req): Json<WopiLockReq>,
+) -> Result<axum::response::Response, AppError> {
+    valid_wopi_ids(&req)?;
+    Ok(api_lock_reply(
+        "CHECKIN",
+        &req.file_id,
+        state.wopi_locks.checkin(&req.file_id, &req.lock_id),
+        &req.lock_id,
+    ))
+}
+
+#[cfg(test)]
+mod lock_surface_tests {
+    use super::*;
+
+    /// Check-out/check-in lifecycle: only the lock holder can check out, a
+    /// second holder conflicts with the first's id, check-in releases, and
+    /// an unlock sweeps the checkout with it.
+    #[test]
+    fn checkout_lifecycle_is_holder_only() {
+        let store = WopiLockStore::new();
+        assert_eq!(store.acquire("f1", "a"), LockOutcome::Ok);
+        // b does not hold the lock: no checkout, honest conflict naming a.
+        assert_eq!(
+            store.checkout("f1", "b"),
+            LockOutcome::Conflict {
+                current: Some("a".into()),
+                reason: "file is locked by another holder",
+            }
+        );
+        assert_eq!(store.checkout("f1", "a"), LockOutcome::Ok);
+        assert_eq!(store.checkout_of("f1"), Some(("a".into(), 0)));
+        // b cannot check a's checkout in; a can.
+        assert!(matches!(store.checkin("f1", "b"), LockOutcome::Conflict { .. }));
+        assert_eq!(store.checkin("f1", "a"), LockOutcome::Ok);
+        assert_eq!(store.checkout_of("f1"), None, "checked in");
+        // A checkout survives an UNRELATED unlock attempt, then dies with its
+        // holder's unlock.
+        assert_eq!(store.checkout("f2", "x"), LockOutcome::Ok);
+        assert!(matches!(
+            store.release("f2", "wrong"),
+            LockOutcome::Conflict { .. }
+        ));
+        assert!(store.checkout_of("f2").is_some());
+        assert_eq!(store.release("f2", "x"), LockOutcome::Ok);
+        assert!(store.checkout_of("f2").is_none(), "unlock sweeps the checkout");
+    }
+
+    /// A checkout whose lock expired underneath is stale: dropped lazily, the
+    /// file writable again, check-in honest about nothing being checked out.
+    #[test]
+    fn stale_checkout_dies_with_its_lock() {
+        let store = WopiLockStore::with_ttl(Duration::from_millis(30));
+        assert_eq!(store.checkout("s1", "a"), LockOutcome::Ok);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(store.checkout_of("s1").is_none(), "lock expired → checkout gone");
+        assert_eq!(
+            store.checkin("s1", "a"),
+            LockOutcome::Conflict {
+                current: None,
+                reason: "file is not checked out",
+            }
+        );
+    }
+
+    /// The surface listing reports both registries (locks with their
+    /// remaining TTL, checkouts with their holder).
+    #[test]
+    fn the_surface_lists_locks_and_checkouts() {
+        let store = WopiLockStore::new();
+        assert_eq!(store.acquire("doc1", "l1"), LockOutcome::Ok);
+        assert_eq!(store.checkout("doc2", "l2"), LockOutcome::Ok);
+        let locks = store.list();
+        assert_eq!(locks.len(), 2, "the checkout's auto-lock is a real lock");
+        assert!(
+            locks.iter().any(|(f, l, _)| f == "doc1" && l == "l1"),
+            "{locks:?}"
+        );
+        let checkouts = store.list_checkouts();
+        assert_eq!(checkouts, vec![("doc2".into(), "l2".into(), 0)]);
+        assert_eq!(store.ttl_secs(), 15 * 60);
+    }
 }

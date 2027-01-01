@@ -95,7 +95,7 @@ impl AppState {
         );
         Self {
             store: DocStore::new(&config.data_dir),
-            collab: Arc::new(collab::CollabHub::new()),
+            collab: Arc::new(collab::CollabHub::with_data_dir(&config.data_dir)),
             agent_runs: Arc::new(api_ext::AgentRunStore::new()),
             plugins: Arc::new(plugins::PluginStore::new(std::path::Path::new(
                 &config.data_dir,
@@ -335,8 +335,32 @@ pub fn create_app(config: DocServerConfig) -> Router {
             "/api/plugins/{id}",
             axum::routing::delete(plugins::uninstall),
         )
-        // upload (octet-stream; filename via query)
+        // upload (octet-stream, filename via query)
         .route("/api/upload", post(editor_docs::upload_document))
+        // ── P5: version history + restore over the durable collab snapshots ──
+        .route("/api/collab/history", get(api_ext::collab_history_index))
+        .route(
+            "/api/documents/{id}/collab/history",
+            get(api_ext::collab_history),
+        )
+        .route(
+            "/api/documents/{id}/collab/history/{rev}",
+            get(api_ext::collab_version),
+        )
+        .route(
+            "/api/documents/{id}/collab/restore",
+            post(api_ext::collab_restore),
+        )
+        // ── P5: service-side WOPI lock / check-in–check-out surface ──
+        .route(
+            "/api/wopi/lock",
+            get(wopi::api_wopi_lock_index)
+                .post(wopi::api_wopi_lock_acquire)
+                .delete(wopi::api_wopi_lock_release),
+        )
+        .route("/api/wopi/lock/refresh", post(wopi::api_wopi_lock_refresh))
+        .route("/api/wopi/checkout", post(wopi::api_wopi_checkout))
+        .route("/api/wopi/checkin", post(wopi::api_wopi_checkin))
         // ── Collaboration (CRDT hub, SSE) ──
         .route(
             "/api/documents/{id}/collab/state",

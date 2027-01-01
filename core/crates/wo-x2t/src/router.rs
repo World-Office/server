@@ -13,23 +13,26 @@ use std::time::Instant;
 
 use crate::converter::{error_result, success_result, unsupported_result, ConverterRegistry};
 use crate::converters::{
-    DjvuToDocxConverter, DjvuToTxtConverter, DocxToEpubConverter, DocxToHtmlConverter,
-    DocxToOdtConverter, DocxToPdfConverter, DocxToTxtConverter, DocxToXpsConverter,
-    EpubToDocxConverter, EpubToHtmlConverter, EpubToTxtConverter, Fb2ToDocxConverter,
-    Fb2ToTxtConverter, HtmlToDocxConverter, HtmlToEpubConverter, HtmlToFb2Converter,
-    HtmlToOdtConverter, HtmlToRtfConverter, HtmlToTxtConverter, HwpToDocxConverter,
-    HwpToTxtConverter, OdpToWoPresentationConverter, OdsToWoSpreadsheetConverter,
-    OdtToDocxConverter, OdtToHtmlConverter, OdtToTxtConverter, OfdToDocxConverter,
-    OfdToHtmlConverter, OfdToTxtConverter, PdfToWoPdfConverter, PptToWoPresentationConverter,
+    CsvToWoSpreadsheetConverter, DjvuToDocxConverter, DjvuToTxtConverter, DocxToEpubConverter,
+    DocxToHtmlConverter, DocxToOdtConverter, DocxToPdfConverter, DocxToTxtConverter,
+    DocxToXpsConverter, EpubToDocxConverter, EpubToHtmlConverter, EpubToTxtConverter,
+    Fb2ToDocxConverter, Fb2ToTxtConverter, HtmlToDocxConverter, HtmlToEpubConverter,
+    HtmlToFb2Converter, HtmlToOdtConverter, HtmlToRtfConverter, HtmlToTxtConverter,
+    HtmlzToHtmlConverter, HwpToDocxConverter, HwpToTxtConverter,
+    OdpToWoPresentationConverter, OdsToWoSpreadsheetConverter, OdtToDocxConverter,
+    OdtToHtmlConverter, OdtToTxtConverter, OfdToDocxConverter, OfdToHtmlConverter,
+    OfdToTxtConverter, PdfToWoPdfConverter, PptToWoPresentationConverter,
     PptxToWoPresentationConverter, RtfToDocxConverter, RtfToHtmlConverter, RtfToTxtConverter,
+    DOC_FAMILY_REWRITES, MhtToHtmlConverter, OpcFamilyConverter, SHEET_FAMILY_REWRITES,
+    SLIDES_FAMILY_REWRITES,
     TxtToDocxConverter, TxtToEpubConverter, TxtToFb2Converter, TxtToHtmlConverter,
     TxtToOdtConverter, TxtToRtfConverter, VsdmToVsdxConverter, VsdxToPngConverter,
     VsdxToSvgConverter, VsdxToVsdmConverter, VsdxToWoDiagramConverter, WoDiagramToVsdxConverter,
     WoPdfToPdfConverter, WoPresentationToHtmlConverter, WoPresentationToOdpConverter,
-    WoPresentationToPptxConverter, WoSpreadsheetToHtmlConverter, WoSpreadsheetToOdsConverter,
-    WoSpreadsheetToPdfConverter, WoSpreadsheetToXlsxConverter, Word2003XmlToDocxConverter,
-    XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter, XlsxToWoSpreadsheetConverter,
-    XpsToDocxConverter, XpsToHtmlConverter, XpsToTxtConverter,
+    WoPresentationToPptxConverter, WoSpreadsheetToCsvConverter, WoSpreadsheetToHtmlConverter,
+    WoSpreadsheetToOdsConverter, WoSpreadsheetToPdfConverter, WoSpreadsheetToXlsxConverter,
+    Word2003XmlToDocxConverter, XlsToWoSpreadsheetConverter, XlsbToWoSpreadsheetConverter,
+    XlsxToWoSpreadsheetConverter, XpsToDocxConverter, XpsToHtmlConverter, XpsToTxtConverter,
 };
 use crate::model::{ConversionOutput, ConversionResult, ConversionStatus};
 use crate::FormatConverter;
@@ -126,6 +129,40 @@ impl ConversionRouter {
         registry.register(PdfToWoPdfConverter);
         registry.register(WoPdfToPdfConverter);
         registry.register(Word2003XmlToDocxConverter);
+        // P5 / ConvertService matrix: the missing cloud-format families. Each
+        // registered pair is a REAL conversion (see converters/families.rs):
+        //   csv — delimited text into the frontend spreadsheet bridge, and
+        //         back out; every spreadsheet target becomes reachable.
+        //   docm/dotx/dotm, xlsm/xltx/xltm, ppsx/ppsm/pptm/potx/potm — the
+        //         OOXML variant families normalized onto the plain family
+        //         packages, which the existing parsers then run.
+        //   mht/htmlz — the MHTML and zip-of-HTML wrappers unwrapped onto the
+        //         html pipeline.
+        registry.register(CsvToWoSpreadsheetConverter);
+        registry.register(WoSpreadsheetToCsvConverter);
+        for source in ["docm", "dotx", "dotm"] {
+            registry.register(OpcFamilyConverter {
+                source,
+                target: "docx",
+                rewrites: DOC_FAMILY_REWRITES,
+            });
+        }
+        for source in ["xlsm", "xltx", "xltm"] {
+            registry.register(OpcFamilyConverter {
+                source,
+                target: "xlsx",
+                rewrites: SHEET_FAMILY_REWRITES,
+            });
+        }
+        for source in ["ppsx", "ppsm", "pptm", "potx", "potm"] {
+            registry.register(OpcFamilyConverter {
+                source,
+                target: "pptx",
+                rewrites: SLIDES_FAMILY_REWRITES,
+            });
+        }
+        registry.register(MhtToHtmlConverter);
+        registry.register(HtmlzToHtmlConverter);
         Self { registry }
     }
 
@@ -719,10 +756,26 @@ mod tests {
         assert!(pairs.contains(&("docx", "pdf")));
         // Word 2003 flat XML -> DOCX (F-401)
         assert!(pairs.contains(&("xml", "docx")));
+        // P5 / ConvertService matrix: the new family pairs (direct one-step
+        // converters; the chains they unlock are asserted in
+        // `reachable_pairs_keep_every_baseline_pair_and_add_the_families`).
+        assert!(pairs.contains(&("csv", "wo-spreadsheet")));
+        assert!(pairs.contains(&("wo-spreadsheet", "csv")));
+        for source in ["docm", "dotx", "dotm"] {
+            assert!(pairs.contains(&(source, "docx")), "{source}->docx");
+        }
+        for source in ["xlsm", "xltx", "xltm"] {
+            assert!(pairs.contains(&(source, "xlsx")), "{source}->xlsx");
+        }
+        for source in ["ppsx", "ppsm", "pptm", "potx", "potm"] {
+            assert!(pairs.contains(&(source, "pptx")), "{source}->pptx");
+        }
+        assert!(pairs.contains(&("mht", "html")));
+        assert!(pairs.contains(&("htmlz", "html")));
         assert_eq!(
             pairs.len(),
-            62,
-            "expected 62 registered converters, got {}",
+            77,
+            "expected 77 registered converters, got {}",
             pairs.len()
         );
     }
@@ -1241,9 +1294,13 @@ mod tests {
         }
 
         // A non-empty audit: we are asserting against the taxonomy, not past
-        // ourselves. The set shrinks only as converters are added.
+        // ourselves. The set shrinks only as converters are added — the P5
+        // ConvertService families moved twelve members of this list onto real
+        // pipelines (mht, csv, docm/dotx/dotm, xlsm/xltx/xltm,
+        // ppsx/ppsm/pptm/potx/potm; htmlz is not in OO's taxonomy), so the
+        // floor follows them down from 70.
         assert!(
-            loud_unsupported.len() > 70,
+            loud_unsupported.len() > 60,
             "expected an overwhelming majority of OO's ~106 formats to be loud-unsupported, got {}: {loud_unsupported:?}",
             loud_unsupported.len()
         );
