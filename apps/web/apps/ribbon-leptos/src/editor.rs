@@ -342,6 +342,15 @@ impl Host {
     }
 
     fn click(self, page: usize, e: &MouseEvent, c: &HtmlCanvasElement) {
+        // The click gestures are LEFT-button work (Word's rule): a right-click
+        // opens the context menu WITHOUT acting — the text selection and the
+        // engine's chart/shape selection survive it, which is exactly what the
+        // menu rows then act on. (X-CTX3-WIRE: the right-click's mousedown used
+        // to run the caret click too and collapsed a selected range before the
+        // menu opened — the menu rows saw "nothing selected".)
+        if e.button() != 0 {
+            return;
+        }
         let (x, y) = Self::page_xy(e, c);
         let d = Doc::from_handle(self.doc);
         // The chart click gesture (X-CHART-WIRE): a hit on a chart's painted rect selects the

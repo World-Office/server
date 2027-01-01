@@ -1,20 +1,23 @@
 //! The OO surfaces' parity tests — one `#[path]` module of `context_menu.rs` (the icons.rs
 //! pattern), kept as the last `.rs` of the change set (see a89de959).
 use crate::ribbon::context_menu::{
-    chart_selected_in_model, clamp_to_viewport, cmd_of, items_for, menu_height, menu_height_of,
-    toggle_on, CtxItem, ITEMS, MENU_WIDTH, OBJECT_ITEMS,
+    chart_selected_in_model, clamp_to_viewport, cmd_of, items_for, items_kind_for, items_of_kind,
+    menu_height, menu_height_of, shape_selected_in_model, toggle_on, CtxItem, ITEMS, MENU_WIDTH,
+    OBJECT_ITEMS, SHAPE_ITEMS,
 };
 use crate::ribbon::control::Cmd;
 use crate::ribbon::engine::Doc;
-use crate::ribbon::ops::{comments, reason};
+use crate::ribbon::ops::{comments, list_settings, reason, spell, toc};
 use crate::ribbon::sidebar::comment_rows;
 use leptos::prelude::RwSignal;
 
 /// The menu is the census's 11 OO items, in OO order, with OO's labels and separators, plus
 /// the five X-CTX-WIRE rows (OO captions, see `docs/ctx-menu-wiring.md`): the align trio
-/// right after the paragraph block, the z-order pair as its own group — and the six
+/// right after the paragraph block, the z-order pair as its own group — the six
 /// X-CTX2-WIRE rows (Justify after the trio, Merge shapes with the z-order pair, the review
-/// pair as its own group, Insert caption and Edit header as single rows before the tail).
+/// pair as its own group, Insert caption and Edit header as single rows before the tail) —
+/// and the eight X-CTX3-WIRE rows (the TOC trio, Bullets and numbering + Text direction as
+/// a pair, and the spell trio as its own group, ahead of Edit header).
 #[test]
 fn items_are_the_oo_text_menu_in_oo_order() {
     let (mut commands, mut labels, mut shape) = (Vec::new(), Vec::new(), Vec::new());
@@ -26,7 +29,8 @@ fn items_are_the_oo_text_menu_in_oo_order() {
                 labels.push(*label);
                 shape.push("cmd");
             }
-            // The text menu carries no valued row (the value-carrying ops are the chart's).
+            // The text menu's one valued row (X-CTX3-WIRE) is Text direction — the
+            // value-carrying chart ops live on the object menu.
             CtxItem::Valued { .. } | CtxItem::Toggle { .. } => shape.push("valued"),
         }
     }
@@ -54,6 +58,13 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "addComment",
             "link",
             "insertCaption",
+            "updateToc",
+            "updateToc",
+            "tocDialog",
+            "listSettings",
+            "spellCheck",
+            "ignoreAll",
+            "addToDictionary",
             "editHeader",
             "formattingAsStyle",
             "ai-assistant",
@@ -83,6 +94,13 @@ fn items_are_the_oo_text_menu_in_oo_order() {
             "Add comment",
             "Link",
             "Insert caption",
+            "Update table of contents",
+            "Update entire table",
+            "Table of contents settings",
+            "Bullets and numbering",
+            "Spelling",
+            "Ignore all",
+            "Add to dictionary",
             "Edit header",
             "Formatting as style",
             "AI",
@@ -95,7 +113,30 @@ fn items_are_the_oo_text_menu_in_oo_order() {
         [
             "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep",
             "cmd", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "cmd", "sep",
-            "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd",
+            "cmd", "sep", "cmd", "sep", "cmd", "sep", "cmd", "cmd", "cmd", "sep", "cmd",
+            "valued", "valued", "sep", "cmd", "cmd", "cmd", "sep", "cmd", "sep", "cmd", "sep",
+            "cmd",
+        ]
+    );
+    // The text menu's two valued rows (X-CTX3-WIRE) are Text direction — the Home tab
+    // control's BOTH values (`rtl` flips `bidi` on, `Horizontal` lands `ltr`); the
+    // value-carrying chart ops live on the object menu.
+    let valued: Vec<(&str, &str, &str)> = ITEMS
+        .iter()
+        .filter_map(|it| match it {
+            CtxItem::Valued {
+                label,
+                command,
+                value,
+            } => Some((*label, *command, *value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        valued,
+        [
+            ("Text direction", "setTextDirection", "rtl"),
+            ("Horizontal", "setTextDirection", "ltr"),
         ]
     );
 }
@@ -124,6 +165,11 @@ fn every_item_dispatches_to_an_answer() {
                 || crate::ribbon::ops::revisions::OWNED.contains(&c)
                 || crate::ribbon::ops::fields::OWNED.contains(&c)
                 || crate::ribbon::ops::headers::OWNED.contains(&c)
+                // X-CTX3-WIRE: the spell surface, the list dialog, the TOC family.
+                || spell::OWNED.contains(&c)
+                || list_settings::OWNED.contains(&c)
+                || toc::OWNED.contains(&c)
+                || crate::ribbon::ops::para_text::OWNED.contains(&c)
                 // The ENGINE's own undo/redo ops (X1-WIRE) — `Doc::exec` answers them, the
                 // same arm `dispatch`'s fallthrough rides.
                 || c == "undo"
@@ -465,11 +511,13 @@ fn undo_redo_rows_revert_and_reapply_through_the_engine() {
 }
 
 /// Geometry: OO's 210px popup; the height estimate covers every row and separator.
-/// X1-WIRE: the text menu carries the Undo / Redo pair — 24 rows, 11 separators.
+/// X1-WIRE: the text menu carries the Undo / Redo pair. X-CTX3-WIRE: 33 rows, 14
+/// separators — the TOC trio, the list/direction pair, the spell trio and the direction
+/// pair's second value joined.
 #[test]
 fn menu_geometry_matches_oo() {
     assert_eq!(MENU_WIDTH, 210.0);
-    assert!((menu_height() - (24.0 * 26.0 + 11.0 * 9.0 + 8.0)).abs() < 1e-9);
+    assert!((menu_height() - (33.0 * 26.0 + 14.0 * 9.0 + 8.0)).abs() < 1e-9);
     assert!((menu_height_of(ITEMS) - menu_height()).abs() < 1e-9);
 }
 
@@ -480,7 +528,8 @@ fn clamps_into_the_viewport() {
     assert_eq!(x, 1280.0 - MENU_WIDTH);
     assert_eq!(y, 1024.0 - menu_height());
     let (x, y) = clamp_to_viewport(200.0, 200.0, MENU_WIDTH, menu_height(), 1280.0, 1024.0);
-    assert_eq!((x, y), (200.0, 200.0));
+    // The 33-row menu no longer fits under y=200 at a 1024px viewport — the clamp lifts it.
+    assert_eq!((x, y), (200.0, 1024.0 - menu_height()));
     // A viewport smaller than the menu never goes negative.
     let (x, y) = clamp_to_viewport(50.0, 50.0, MENU_WIDTH, menu_height(), 100.0, 100.0);
     assert_eq!((x, y), (0.0, 0.0));
