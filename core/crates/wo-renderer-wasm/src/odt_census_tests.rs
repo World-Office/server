@@ -881,6 +881,82 @@ fn the_paragraph_dialogs_bare_auto_rule_survives() {
     );
 }
 
+/// The plain multi-run paragraph: the replace op splits the run it rewrites
+/// (formatting.replace-ctrl-h) and the accepted revision leaves its per-char
+/// runs behind (ctx.accept-change / review.accept) — a paragraph of SEVERAL
+/// carrier-less plain runs. Bare text is significant but unstructured in
+/// ODF, so without a span boundary the adjacent plain runs merged into one
+/// character run on re-open and every runs[N] path beyond the first read
+/// null. Each plain run now references the identity carrier (an empty TS
+/// style), and the exact run sequence reads back run for run.
+#[test]
+fn a_plain_multi_run_paragraph_reads_back_run_for_run() {
+    // The replace op's shape: the run the replace rewrote, the replacement
+    // run (explicit default flags, exactly what the op writes), the tail.
+    let body = DocxBody {
+        blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+            runs: vec![
+                DocxRun {
+                    text: "a ruPersist probe alpha ".to_string(),
+                    ..DocxRun::default()
+                },
+                DocxRun {
+                    text: "BRAVO".to_string(),
+                    bold: false,
+                    all_caps: false,
+                    double_strikethrough: false,
+                    ..DocxRun::default()
+                },
+                DocxRun {
+                    text: " charlie delta. Echo foxtrot golf.".to_string(),
+                    ..DocxRun::default()
+                },
+            ],
+            ..DocxParagraph::default()
+        })],
+        ..DocxBody::default()
+    };
+    let reloaded = reboot_through_odt(&body);
+    let runs = reloaded["blocks"][0]["runs"].as_array().expect("runs");
+    assert_eq!(
+        runs.len(),
+        3,
+        "the three plain runs read back as three runs, never merged"
+    );
+    assert_eq!(runs[0]["text"], serde_json::json!("a ruPersist probe alpha "));
+    assert_eq!(runs[1]["text"], serde_json::json!("BRAVO"));
+    assert_eq!(
+        runs[1]["all_caps"], serde_json::json!(false),
+        "the replacement run's explicit default flags read back"
+    );
+    assert_eq!(runs[2]["text"], serde_json::json!(" charlie delta. Echo foxtrot golf."));
+    // The accepted revision's shape: the per-char runs acceptance leaves.
+    let per_char = DocxBody {
+        blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+            runs: "tracked"
+                .chars()
+                .map(|c| DocxRun {
+                    text: c.to_string(),
+                    ..DocxRun::default()
+                })
+                .collect(),
+            ..DocxParagraph::default()
+        })],
+        ..DocxBody::default()
+    };
+    let reloaded = reboot_through_odt(&per_char);
+    let runs = reloaded["blocks"][0]["runs"].as_array().expect("runs");
+    let text: String = runs
+        .iter()
+        .map(|r| r["text"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        (runs.len(), text.as_str()),
+        (7, "tracked"),
+        "the per-char runs the accept op leaves read back one per character"
+    );
+}
+
 #[test]
 fn tmp_pkg() {
     let chart = DocxChart {

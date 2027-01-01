@@ -1062,6 +1062,9 @@ struct OdfSaveCtx {
     unordered_n: usize,
     span_carriers: HashMap<Vec<(String, String)>, String>,
     list_carriers: HashMap<bool, String>,
+    /// The deduped identity carrier a multi-span paragraph's plain runs
+    /// reference (minted once per save, see `plain_carrier`).
+    plain_carrier_name: Option<String>,
     /// The body's hyperlink relationships (rId -> URL) the save resolves.
     hyperlink_rels: Vec<Relationship>,
 }
@@ -1078,6 +1081,7 @@ impl OdfSaveCtx {
             unordered_n: 0,
             span_carriers: HashMap::new(),
             list_carriers: HashMap::new(),
+            plain_carrier_name: None,
             hyperlink_rels: hyperlink_rels.to_vec(),
         }
     }
@@ -1247,6 +1251,26 @@ impl OdfSaveCtx {
             .push(styling::carrier(&name, family, None, props.clone()));
         self.span_carriers.insert(props, name.clone());
         Some(name)
+    }
+
+    /// The identity text carrier: one deduped, intentionally EMPTY `TS{n}`
+    /// style a plain run references when its paragraph carries several
+    /// spans — bare text is significant but unstructured in ODF, so the
+    /// empty style is the only way to keep two plain runs' boundary an
+    /// element boundary across the package. It carries no property, so the
+    /// run reads back exactly the formatting it saved with (the auto-style
+    /// collection skips style-referencing spans, keeping the T-counter in
+    /// lockstep).
+    fn plain_carrier(&mut self) -> String {
+        if let Some(name) = &self.plain_carrier_name {
+            return name.clone();
+        }
+        self.span_n += 1;
+        let name = format!("TS{}", self.span_n);
+        self.styles
+            .push(styling::carrier(&name, styling::FAMILY_TEXT, None, Vec::new()));
+        self.plain_carrier_name = Some(name.clone());
+        name
     }
 
     /// One marker span: the marker payload (and any classic character
@@ -1868,6 +1892,24 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             marker: None,
             math: None,
         });
+    }
+    // Bare text inside text:p is SIGNIFICANT but UNSTRUCTURED: two adjacent
+    // bare-text runs arrive at the re-open as ONE character node, so a
+    // multi-run plain paragraph came back with fewer runs than it saved
+    // (the replace op's split and the accepted revision's per-char runs
+    // both landed merged). When more than one span survives, every
+    // carrier-less raw-text span — a span with no marker/link carrier and
+    // no field/math element of its own — references the identity carrier:
+    // an intentionally EMPTY TS{n} style that changes nothing about the
+    // run's formatting but keeps every run boundary an element boundary,
+    // so the exact run sequence the ops wrote reads back run for run.
+    if spans.len() > 1 {
+        let plain = ctx.plain_carrier();
+        for sp in spans.iter_mut() {
+            if sp.style_name.is_none() && sp.field.is_none() && sp.math.is_none() {
+                sp.style_name = Some(plain.clone());
+            }
+        }
     }
     spans
 }
