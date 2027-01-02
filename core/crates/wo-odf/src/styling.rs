@@ -122,6 +122,14 @@ pub mod keys {
     pub const REVISION_AUTHOR: &str = "text-properties:wo-revision-author";
     /// `text-properties:wo-revision-date` — the revision's date.
     pub const REVISION_DATE: &str = "text-properties:wo-revision-date";
+    /// `text-properties:wo-revision-pair` — the ODF `text:change-id` token
+    /// the save half pairs a Start/End boundary with (the engine's own id
+    /// when it minted one, a synthetic `rvt{n}` when it did not — the
+    /// pair token NEVER becomes the model's revision id, so a model whose
+    /// boundary carried no id reads back with none). The real
+    /// `text:changed-region` lane keys its regions and its body
+    /// `text:change-start` / `text:change-end` elements on it.
+    pub const REVISION_PAIR: &str = "text-properties:wo-revision-pair";
     /// `text-properties:wo-marker` — a run marker (complex-field boundary
     /// or comment anchor) riding a span carrier.
     pub const MARKER: &str = "text-properties:wo-marker";

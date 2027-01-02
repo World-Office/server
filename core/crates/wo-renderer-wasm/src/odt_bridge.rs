@@ -1737,6 +1737,16 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
     // run-for-run as marker spans, so instructions the ODF field vocabulary
     // cannot spell (TOC, ...) keep their exact run structure.
     let mut pending_field: Option<TextSpanField> = None;
+    // The tracked-change boundary pairing: the change id a Start boundary
+    // opens (the engine's own revision id when it minted one, a synthetic
+    // `rvt{n}` token when it did not — a lane-internal pairing key that
+    // NEVER becomes the model's revision id) is stamped beside its
+    // metadata, and the matching End boundary carries the SAME token. The
+    // serializer turns carrier-keyed empty boundary spans into the real
+    // `text:change-start` / `text:change-end` elements and keys the
+    // office:text preamble's `text:changed-region` records on the token.
+    let mut open_revisions: Vec<(RevisionKind, String)> = Vec::new();
+    let mut synthetic_pairs: usize = 0;
     for run in runs {
         // Tracked-change span boundaries ride carrier keys: the OOXML
         // revision metadata (kind + author/date/id) has no inline slot in
@@ -1748,6 +1758,15 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
             let mut extra = Vec::new();
             match rev {
                 RevisionMarker::Start(meta) => {
+                    let pair = meta.id.clone().unwrap_or_else(|| {
+                        synthetic_pairs += 1;
+                        format!("rvt{}", synthetic_pairs)
+                    });
+                    open_revisions.push((meta.kind, pair.clone()));
+                    extra.push((
+                        styling::keys::REVISION_PAIR.to_string(),
+                        pair,
+                    ));
                     extra.push((styling::keys::REVISION_STAGE.to_string(), "start".to_string()));
                     extra.push((
                         styling::keys::REVISION_KIND.to_string(),
@@ -1766,6 +1785,15 @@ fn runs_to_spans(runs: &[DocxRun], ctx: &mut OdfSaveCtx) -> Vec<TextSpan> {
                 RevisionMarker::End(kind) => {
                     extra.push((styling::keys::REVISION_STAGE.to_string(), "end".to_string()));
                     extra.push((styling::keys::REVISION_KIND.to_string(), kind.as_str().to_string()));
+                    // The open Start's pairing token — the same one its
+                    // region record and change-start element are keyed on.
+                    // An End with no open Start (a foreign shape the ops
+                    // never write) stays pair-less and rides the carrier
+                    // lane on reload, exactly as before.
+                    if let Some(pos) = open_revisions.iter().rposition(|(k, _)| k == kind) {
+                        let (_, pair) = open_revisions.remove(pos);
+                        extra.push((styling::keys::REVISION_PAIR.to_string(), pair));
+                    }
                 }
             }
             let link = ctx.run_link(run);
@@ -2135,6 +2163,379 @@ mod tests {
         assert_eq!(back.linear_text, "matrix(a,b;c,d)");
         assert!(back.display, "display math stays display");
         assert_eq!(para.runs[0].text, "matrix(a,b;c,d)", "the renderable text is the linear form");
+    }
+
+    /// The tracked-change family's ODT lane (P6b, the office:change-region
+    /// mechanism — the census's four revision rows): a typed revision's
+    /// marker run sequence — Start (kind + author/date/id), the inner run,
+    /// End — rides the real `text:tracked-changes` preamble and its
+    /// `text:change-start` / `text:change-end` boundary elements, and comes
+    /// home RUN FOR RUN, so accept/reject act on the same revision spans
+    /// the ops wrote. The census judge's contract: the flattened DocxBody
+    /// model reads back equal after the ODT save→reboot.
+    #[test]
+    fn revision_marker_runs_survive_the_odt_save_reboot() {
+        let body = DocxBody {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![
+                    DocxRun {
+                        revision: Some(RevisionMarker::Start(DocxRevision {
+                            kind: RevisionKind::Insertion,
+                            id: Some("r1".to_string()),
+                            author: Some("Ada".to_string()),
+                            date: Some("2027-01-02T10:00:00Z".to_string()),
+                        })),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        text: "typed revision".to_string(),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        revision: Some(RevisionMarker::End(RevisionKind::Insertion)),
+                        ..DocxRun::default()
+                    },
+                ],
+                ..DocxParagraph::default()
+            })],
+            ..DocxBody::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        let DocxBlock::Paragraph(para) = &rt.blocks[0] else {
+            panic!("the revision paragraph is a paragraph");
+        };
+        assert_eq!(para.runs.len(), 3, "three runs in, three runs back");
+        let Some(RevisionMarker::Start(meta)) = para.runs[0].revision.as_ref() else {
+            panic!("the Start boundary came back");
+        };
+        assert_eq!(meta.kind, RevisionKind::Insertion, "the insertion kind");
+        assert_eq!(meta.id.as_deref(), Some("r1"), "the engine's own revision id");
+        assert_eq!(meta.author.as_deref(), Some("Ada"), "the author");
+        assert_eq!(meta.date.as_deref(), Some("2027-01-02T10:00:00Z"), "the date");
+        assert_eq!(para.runs[1].text, "typed revision", "the inner run");
+        assert_eq!(
+            para.runs[1].revision, None,
+            "the inner run carries no marker"
+        );
+        assert_eq!(
+            para.runs[2].revision,
+            Some(RevisionMarker::End(RevisionKind::Insertion)),
+            "the End boundary came back"
+        );
+    }
+
+    /// The block-mapping family's ODT lane (P6b — the page.breaks /
+    /// ctx.page-break-before / insert.breaks rows): the body's BLOCK ORDER
+    /// (heading, list, page-broken paragraph, table) and the blocks'
+    /// distinguishing properties read back in the same order through the
+    /// ODT save→reboot, so a page break inserted before the caret is still
+    /// the Nth block's `fo:break-before` after it.
+    #[test]
+    fn blocks_map_in_document_order_with_their_page_break_through_the_odt_save_reboot() {
+        let body = DocxBody {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    style_id: Some("Heading1".to_string()),
+                    runs: vec![DocxRun {
+                        text: "Persist probe".to_string(),
+                        ..DocxRun::default()
+                    }],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    properties: DocxParagraphProperties {
+                        num_id: Some(1),
+                        ilvl: Some(0),
+                        ..DocxParagraphProperties::default()
+                    },
+                    runs: vec![DocxRun {
+                        text: "bullet".to_string(),
+                        ..DocxRun::default()
+                    }],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    properties: DocxParagraphProperties {
+                        page_break_before: true,
+                        ..DocxParagraphProperties::default()
+                    },
+                    runs: vec![DocxRun {
+                        text: "after the break".to_string(),
+                        ..DocxRun::default()
+                    }],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Table(DocxTable {
+                    rows: vec![wo_ooxml::model::DocxTableRow {
+                        cells: vec![wo_ooxml::model::DocxTableCell {
+                            paragraphs: vec![DocxParagraph {
+                                runs: vec![DocxRun {
+                                    text: "cell".to_string(),
+                                    ..DocxRun::default()
+                                }],
+                                ..DocxParagraph::default()
+                            }],
+                            ..wo_ooxml::model::DocxTableCell::default()
+                        }],
+                        height: None,
+                        is_header: false,
+                    }],
+                    ..DocxTable::default()
+                }),
+            ],
+            ..DocxBody::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        assert_eq!(rt.blocks.len(), 4, "four blocks in, four blocks back");
+        let DocxBlock::Paragraph(heading) = &rt.blocks[0] else {
+            panic!("block 0 is the heading");
+        };
+        assert_eq!(heading.style_id.as_deref(), Some("Heading1"), "the heading level");
+        let DocxBlock::Paragraph(item) = &rt.blocks[1] else {
+            panic!("block 1 is the list item");
+        };
+        assert_eq!(item.properties.num_id, Some(1), "the unordered list");
+        assert_eq!(item.properties.ilvl, Some(0), "the nesting level");
+        let DocxBlock::Paragraph(broken) = &rt.blocks[2] else {
+            panic!("block 2 is the page-broken paragraph");
+        };
+        assert!(
+            broken.properties.page_break_before,
+            "the page break survives the reboot (fo:break-before)"
+        );
+        assert_eq!(broken.runs[0].text, "after the break");
+        let DocxBlock::Table(table) = &rt.blocks[3] else {
+            panic!("block 3 is the table");
+        };
+        assert_eq!(
+            table.rows[0].cells[0].paragraphs[0].runs[0].text, "cell",
+            "the table is still the last block"
+        );
+    }
+
+    /// The draw:frame family's ODT lane (P6b — the insert.text-box /
+    /// insert.text-art rows): the text box's bordered-paragraph shape (the
+    /// engine lands it as the model's own `w:pBdr`) and the text art's
+    /// display type (36-pt bold coloured) read back through the ODT
+    /// save→reboot — the box is still a box, the art is still 36-pt bold
+    /// coloured.
+    #[test]
+    fn text_box_and_text_art_ride_the_odt_save_reboot() {
+        let body = DocxBody {
+            blocks: vec![
+                DocxBlock::Paragraph(DocxParagraph {
+                    properties: DocxParagraphProperties {
+                        borders: Some(wo_ooxml::model::DocxParagraphBorders {
+                            top: Some(wo_ooxml::model::DocxBorder {
+                                style: "single".to_string(),
+                                size: Some(4),
+                                color: Some("4472C4".to_string()),
+                                space: Some(1),
+                            }),
+                            bottom: Some(wo_ooxml::model::DocxBorder {
+                                style: "single".to_string(),
+                                size: Some(4),
+                                color: Some("4472C4".to_string()),
+                                space: Some(1),
+                            }),
+                            left: Some(wo_ooxml::model::DocxBorder {
+                                style: "single".to_string(),
+                                size: Some(4),
+                                color: Some("4472C4".to_string()),
+                                space: Some(1),
+                            }),
+                            right: Some(wo_ooxml::model::DocxBorder {
+                                style: "single".to_string(),
+                                size: Some(4),
+                                color: Some("4472C4".to_string()),
+                                space: Some(1),
+                            }),
+                        }),
+                        ..DocxParagraphProperties::default()
+                    },
+                    runs: vec![DocxRun {
+                        text: "Persist probe text box".to_string(),
+                        ..DocxRun::default()
+                    }],
+                    ..DocxParagraph::default()
+                }),
+                DocxBlock::Paragraph(DocxParagraph {
+                    runs: vec![DocxRun {
+                        text: "PersistArt".to_string(),
+                        bold: true,
+                        font_size: Some(72), // 36 pt in half-points
+                        color: Some("9C27B0".to_string()),
+                        ..DocxRun::default()
+                    }],
+                    ..DocxParagraph::default()
+                }),
+            ],
+            ..DocxBody::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        assert_eq!(rt.blocks.len(), 2, "two blocks in, two blocks back");
+        let DocxBlock::Paragraph(boxed) = &rt.blocks[0] else {
+            panic!("block 0 is the text box");
+        };
+        let borders = boxed.properties.borders.as_ref().expect("the box borders");
+        for (name, side) in [
+            ("top", borders.top.as_ref()),
+            ("bottom", borders.bottom.as_ref()),
+            ("left", borders.left.as_ref()),
+            ("right", borders.right.as_ref()),
+        ] {
+            let Some(side) = side else {
+                panic!("the {name} border survives the reboot");
+            };
+            assert_eq!(side.style, "single", "the {name} border's style");
+            assert_eq!(side.size, Some(4), "the {name} border's size");
+            assert_eq!(side.color.as_deref(), Some("4472C4"), "the {name} border's color");
+        }
+        let DocxBlock::Paragraph(art) = &rt.blocks[1] else {
+            panic!("block 1 is the text art");
+        };
+        assert!(art.runs[0].bold, "the art stays bold");
+        assert_eq!(art.runs[0].font_size, Some(72), "the art stays 36 pt");
+        assert_eq!(
+            art.runs[0].color.as_deref(),
+            Some("9C27B0"),
+            "the art keeps its colour"
+        );
+    }
+
+    /// The sectPr page-layout family's ODT lane (P6b — the file.insert /
+    /// blank-page row's section setup): the body's verbatim `w:sectPr` rides
+    /// the `style:page-layout`'s foreign `w:` children and rebuilds
+    /// `raw_sect_pr` byte-for-byte after the ODT save→reboot — page size,
+    /// margins and the header/footer bands included.
+    #[test]
+    fn raw_sect_pr_survives_the_odt_save_reboot_byte_exact() {
+        let raw = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1800\" w:bottom=\"1440\" w:left=\"1800\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+        let body = DocxBody {
+            raw_sect_pr: Some(raw.to_string()),
+            ..DocxBody::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        // The save half carries the sectPr children verbatim on the page
+        // layout (the ODF spelling of the section setup).
+        let OdfContent::Text { page_layouts, .. } = &odf.content else {
+            panic!("text content");
+        };
+        assert_eq!(page_layouts.len(), 1, "one page layout");
+        let layout = &page_layouts[0];
+        assert!(
+            !layout.sect_children.is_empty(),
+            "the sectPr children ride the layout verbatim"
+        );
+        assert_eq!(layout.page_width.as_deref(), Some("21.0009cm"), "A4 width in cm");
+        assert_eq!(layout.page_height.as_deref(), Some("29.7004cm"), "A4 height in cm");
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        assert_eq!(
+            rt.raw_sect_pr.as_deref(),
+            Some(raw),
+            "the sectPr fragment rebuilds byte-for-byte"
+        );
+    }
+
+    /// The fields family's ODT lane (P6b — the references.cross-reference
+    /// row): a REF complex field's run sequence — Begin, the instruction
+    /// chunk, Separate, the cached result, End — rides the marker-span lane
+    /// run for run (PAGE/NUMPAGES fold to `text:page-number` /
+    /// `text:page-count`; every other instruction keeps its exact run
+    /// structure), so the reloaded model reads the same field the dialog
+    /// inserted.
+    #[test]
+    fn ref_field_run_sequence_survives_the_odt_save_reboot() {
+        let body = DocxBody {
+            blocks: vec![DocxBlock::Paragraph(DocxParagraph {
+                runs: vec![
+                    DocxRun {
+                        field: Some(FieldMarker::Begin {
+                            dirty: false,
+                            locked: false,
+                        }),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        field: Some(FieldMarker::Instruction(" REF FirstHeading ".to_string())),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        field: Some(FieldMarker::Separate),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        text: "Persist probe".to_string(),
+                        ..DocxRun::default()
+                    },
+                    DocxRun {
+                        field: Some(FieldMarker::End),
+                        ..DocxRun::default()
+                    },
+                ],
+                ..DocxParagraph::default()
+            })],
+            ..DocxBody::default()
+        };
+        let odf = docx_body_to_odf(&body, OdfMetadata::default());
+        let bytes = wo_odf::OdfSerializer::new()
+            .serialize(&odf)
+            .expect("serialize ODT");
+        let reopened = wo_odf::OdfParser::new()
+            .parse(&bytes)
+            .expect("re-open the saved ODT");
+        let rt = odf_to_docx_body(&reopened);
+        let DocxBlock::Paragraph(para) = &rt.blocks[0] else {
+            panic!("the field paragraph is a paragraph");
+        };
+        assert_eq!(para.runs.len(), 5, "five runs in, five runs back");
+        assert_eq!(
+            para.runs[0].field,
+            Some(FieldMarker::Begin {
+                dirty: false,
+                locked: false,
+            }),
+            "the Begin boundary"
+        );
+        assert_eq!(
+            para.runs[1].field,
+            Some(FieldMarker::Instruction(" REF FirstHeading ".to_string())),
+            "the REF instruction rides verbatim"
+        );
+        assert_eq!(para.runs[2].field, Some(FieldMarker::Separate), "the Separate");
+        assert_eq!(
+            para.runs[3].field, None,
+            "the cached result is a plain run"
+        );
+        assert_eq!(para.runs[3].text, "Persist probe", "the cached result's text");
+        assert_eq!(para.runs[4].field, Some(FieldMarker::End), "the End boundary");
     }
 
     #[test]

@@ -423,6 +423,99 @@ fn walk_objects(item: &OdfTextContent, f: &mut dyn FnMut(&crate::model::OdfObjec
 // content.xml
 // ---------------------------------------------------------------------------
 
+/// One tracked change a document carries, in `text:changed-region` form:
+/// the ODF change id the body's `text:change-start` / `text:change-end`
+/// boundary elements reference, the revision kind (the
+/// `RevisionKind::as_str` local spelling — "ins" insertion, "del"
+/// deletion), and the `office:change-info` metadata.
+#[derive(Debug, Clone)]
+struct OdfChangeRegion {
+    pair_id: String,
+    kind: Option<String>,
+    author: Option<String>,
+    date: Option<String>,
+}
+
+/// The revision stage + ODF change id a span's carrier names (the pair
+/// token the save half wrote, or the engine's own revision id).
+fn span_revision_pair(styles: &[OdfStyle], style_name: Option<&str>) -> Option<(String, Option<String>)> {
+    let name = style_name?;
+    let stage = crate::styling::resolve_prop(styles, name, crate::styling::keys::REVISION_STAGE)?;
+    let pair = crate::styling::resolve_prop(styles, name, crate::styling::keys::REVISION_PAIR)
+        .or_else(|| crate::styling::resolve_prop(styles, name, crate::styling::keys::REVISION_ID))?;
+    Some((pair, Some(stage)))
+}
+
+/// Collect the tracked changes a text document carries: every span whose
+/// carrier style names a revision boundary contributes its region. The
+/// engine's own revision id doubles as the ODF change id when it minted
+/// one; the save half's synthetic pair token
+/// ([`crate::styling::keys::REVISION_PAIR`]) is the fallback. Deleted
+/// content stays in the body between its Start/End boundaries (the run
+/// sequence the accept/reject ops act on), so the region record carries the
+/// change metadata only.
+fn revision_regions(content: &[OdfTextContent], styles: &[OdfStyle]) -> Vec<OdfChangeRegion> {
+    let mut regions: Vec<OdfChangeRegion> = Vec::new();
+    fn walk_item(
+        item: &OdfTextContent,
+        styles: &[OdfStyle],
+        regions: &mut Vec<OdfChangeRegion>,
+    ) {
+        let walk_spans = |spans: &[TextSpan], regions: &mut Vec<OdfChangeRegion>| {
+            for span in spans {
+                let Some((pair, _)) = span_revision_pair(styles, span.style_name.as_deref())
+                else {
+                    continue;
+                };
+                let kind = crate::styling::resolve_prop(
+                    styles,
+                    span.style_name.as_deref().unwrap_or_default(),
+                    crate::styling::keys::REVISION_KIND,
+                );
+                if let Some(region) = regions.iter_mut().find(|r| r.pair_id == pair) {
+                    // A boundary of the same change may be the one that
+                    // names the kind (an End carrier always does).
+                    if region.kind.is_none() {
+                        region.kind = kind;
+                    }
+                    continue;
+                }
+                let name = span.style_name.as_deref().unwrap_or_default();
+                regions.push(OdfChangeRegion {
+                    pair_id: pair,
+                    kind,
+                    author: crate::styling::resolve_prop(
+                        styles,
+                        name,
+                        crate::styling::keys::REVISION_AUTHOR,
+                    ),
+                    date: crate::styling::resolve_prop(
+                        styles,
+                        name,
+                        crate::styling::keys::REVISION_DATE,
+                    ),
+                });
+            }
+        };
+        match item {
+            OdfTextContent::Paragraph(p) => walk_spans(&p.spans, regions),
+            OdfTextContent::Heading(h) => walk_spans(&h.spans, regions),
+            OdfTextContent::List(list) => {
+                for li in &list.items {
+                    for sub in &li.content {
+                        walk_item(sub, styles, regions);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in content {
+        walk_item(item, styles, &mut regions);
+    }
+    regions
+}
+
 fn build_content_xml(doc: &OdfDocument) -> String {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 
@@ -445,6 +538,7 @@ fn build_content_xml(doc: &OdfDocument) -> String {
          xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" \
          xmlns:presentation=\"urn:oasis:names:tc:opendocument:xmlns:presentation:1.0\" \
          xmlns:math=\"http://www.w3.org/1998/Math/MathML\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
          xmlns:wo=\"urn:worldoffice:odf:chart:1.0\" \
          office:version=\"{}\">",
@@ -517,6 +611,44 @@ fn build_content_xml(doc: &OdfDocument) -> String {
 
     match &doc.content {
         OdfContent::Text { content, .. } => {
+            // The tracked-change record (office:change-region): one
+            // `text:changed-region` per revision the document carries, as
+            // the FIRST child of office:text (the ODF schema's position —
+            // the body's `text:change-start` / `text:change-end` boundary
+            // elements reference these regions by `text:change-id`). The
+            // metadata (kind / creator / date / the engine's own revision
+            // id) rides the region's `office:change-info`, where ODF keeps
+            // it; a boundary span's carrier no longer has to.
+            let regions = revision_regions(content, &doc.styles);
+            if !regions.is_empty() {
+                xml.push_str("   <text:tracked-changes>\n");
+                for region in &regions {
+                    write!(
+                        xml,
+                        "    <text:changed-region text:id=\"{}\">",
+                        escape_xml(&region.pair_id)
+                    )
+                    .unwrap();
+                    match region.kind.as_deref() {
+                        Some("del") | Some("moveFrom") => xml.push_str("<text:deletion>"),
+                        _ => xml.push_str("<text:insertion>"),
+                    }
+                    xml.push_str("<office:change-info>");
+                    if let Some(author) = &region.author {
+                        write!(xml, "<dc:creator>{}</dc:creator>", escape_xml(author)).unwrap();
+                    }
+                    if let Some(date) = &region.date {
+                        write!(xml, "<dc:date>{}</dc:date>", escape_xml(date)).unwrap();
+                    }
+                    xml.push_str("</office:change-info>");
+                    match region.kind.as_deref() {
+                        Some("del") | Some("moveFrom") => xml.push_str("</text:deletion>"),
+                        _ => xml.push_str("</text:insertion>"),
+                    }
+                    xml.push_str("</text:changed-region>\n");
+                }
+                xml.push_str("   </text:tracked-changes>\n");
+            }
             // The body must reference the auto style the collection pass
             // assigned to the Nth formatted span — count formatted spans in
             // the same traversal order (not the style_idx emission counter).
@@ -697,6 +829,55 @@ fn emit_span_style(xml: &mut String, idx: &mut u32, span: &TextSpan) {
 /// 3. fall back to the positional `T{n}` auto style generated from the
 ///    span's typed formatting.
 fn serialize_span(span: &TextSpan, xml: &mut String, style_idx: &mut u32, styles: &[OdfStyle]) {
+    // A tracked-change boundary rides the real ODF change elements: an
+    // EMPTY span whose (non-link) carrier names a revision stage becomes
+    // `text:change-start` / `text:change-end`, keyed on the carrier's
+    // change id — the same token the office:text preamble's
+    // `text:changed-region` record is keyed on. A boundary span with text
+    // of its own keeps the carrier lane (the change elements are empty in
+    // ODF; the run's text must not drop), and a link-carried boundary
+    // stays a text:a (the parser reads the revision off the referenced
+    // carrier beside the href). Boundary spans reference style-table
+    // carriers, so neither pass consumes a positional style for them —
+    // the numbering stays in lockstep.
+    if span.text.is_empty()
+        && span.math.is_none()
+        && span.field.is_none()
+        && span.marker.is_none()
+        && !span_is_formatted(span)
+    {
+        let is_link = span
+            .style_name
+            .as_deref()
+            .and_then(|sn| styles.iter().find(|s| s.name == sn))
+            .and_then(|s| s.family.as_deref())
+            == Some(crate::styling::FAMILY_LINK);
+        if !is_link {
+            if let Some((pair, stage)) = span_revision_pair(styles, span.style_name.as_deref()) {
+                match stage.as_deref() {
+                    Some("start") => {
+                        write!(
+                            xml,
+                            "<text:change-start text:change-id=\"{}\"/>",
+                            escape_xml(&pair)
+                        )
+                        .unwrap();
+                        return;
+                    }
+                    Some("end") => {
+                        write!(
+                            xml,
+                            "<text:change-end text:change-id=\"{}\"/>",
+                            escape_xml(&pair)
+                        )
+                        .unwrap();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     // A math span wraps the ODF math element — the element IS the content,
     // no character style (and no positional auto style: both passes skip
     // math spans, so the T-counter stays in lockstep). The OMML verbatim

@@ -27,6 +27,9 @@ const MANIFEST_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const SVG_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+/// The Dublin Core namespace: `office:change-info` names the tracked
+/// change's author (`dc:creator`) and date (`dc:date`).
+const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const PRESENTATION_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 /// The MathML namespace: ODF spells equations as `math:math` in exactly this
 /// namespace (the ODT lane's equation family).
@@ -40,6 +43,29 @@ const WO_NS: &str = "urn:worldoffice:odf:chart:1.0";
 
 /// ODF parser.
 pub struct OdfParser;
+
+/// One parsed `text:changed-region` record: the revision kind (the
+/// `RevisionKind::as_str` local spelling) and the `office:change-info`
+/// metadata — the table the body's `text:change-start` /
+/// `text:change-end` / `text:change` boundary elements resolve against
+/// by their `text:change-id`.
+#[derive(Debug, Default, Clone)]
+struct RevRegion {
+    kind: Option<&'static str>,
+    author: Option<String>,
+    date: Option<String>,
+}
+
+/// The change id -> region record.
+type RevRegions = BTreeMap<String, RevRegion>;
+
+/// This crate's synthetic pair token (`rvtN`): the change id minted for a
+/// revision the model carried WITHOUT an engine id. The read half resolves
+/// it back to no id — a synthetic token is a lane-internal pairing key,
+/// never the model's revision id.
+fn is_synthetic_pair_id(id: &str) -> bool {
+    id.starts_with("rvt") && id["rvt".len()..].chars().all(|c| c.is_ascii_digit())
+}
 
 impl OdfParser {
     pub fn new() -> Self {
@@ -365,13 +391,68 @@ impl OdfParser {
             });
         };
 
+        // The tracked-change record (`text:tracked-changes`, the
+        // office:change-region mechanism): the region table the body's
+        // `text:change-start` / `text:change-end` / `text:change` boundary
+        // elements reference by change-id. Metadata only — the node is
+        // never body content, so the child walk below skips it.
+        let mut revisions: RevRegions = RevRegions::new();
+        for node in body_text
+            .children()
+            .filter(|n| n.has_tag_name((TEXT_NS, "tracked-changes")))
+        {
+            for region in node
+                .children()
+                .filter(|n| n.has_tag_name((TEXT_NS, "changed-region")))
+            {
+                let Some(id) = region.attribute((TEXT_NS, "id")).map(String::from) else {
+                    continue;
+                };
+                let kind = if region
+                    .children()
+                    .any(|n| n.has_tag_name((TEXT_NS, "insertion")))
+                {
+                    Some("ins")
+                } else if region
+                    .children()
+                    .any(|n| n.has_tag_name((TEXT_NS, "deletion")))
+                {
+                    Some("del")
+                } else {
+                    None
+                };
+                let info = region
+                    .descendants()
+                    .find(|n| n.has_tag_name((OFFICE_NS, "change-info")));
+                let author = info.as_ref().and_then(|i| {
+                    i.children()
+                        .find(|n| n.has_tag_name((DC_NS, "creator")))
+                        .map(|n| Self::collect_text(n))
+                });
+                let date = info.as_ref().and_then(|i| {
+                    i.children()
+                        .find(|n| n.has_tag_name((DC_NS, "date")))
+                        .map(|n| Self::collect_text(n))
+                });
+                revisions.insert(
+                    id,
+                    RevRegion {
+                        kind,
+                        author,
+                        date,
+                    },
+                );
+            }
+        }
+
         for node in body_text.children() {
             if node.has_tag_name((TEXT_NS, "p")) {
                 let text = Self::collect_text(node);
                 let style_name = node
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(node, styles, link_carriers, &mut link_counter);
+                let spans =
+                    Self::collect_spans(node, styles, link_carriers, &mut link_counter, &revisions);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
@@ -389,7 +470,8 @@ impl OdfParser {
                 // Styled runs inside the heading: text:span children, the
                 // same machinery as text:p (ODF allows inline content in
                 // text:h). A span-less heading keeps the plain-text form.
-                let spans = Self::collect_spans(node, styles, link_carriers, &mut link_counter);
+                let spans =
+                    Self::collect_spans(node, styles, link_carriers, &mut link_counter, &revisions);
                 content.push(OdfTextContent::Heading(TextHeading {
                     text,
                     level,
@@ -405,6 +487,7 @@ impl OdfParser {
                     0,
                     link_carriers,
                     &mut link_counter,
+                    &revisions,
                 )));
             } else if node.has_tag_name((DRAW_NS, "frame"))
                 && node.descendants().any(|n| n.has_tag_name((DRAW_NS, "object")))
@@ -429,7 +512,13 @@ impl OdfParser {
                     content.push(OdfTextContent::Image(img));
                 }
             } else if node.has_tag_name((TEXT_NS, "section")) {
-                sections.push(self.parse_section(node, styles, link_carriers, &mut link_counter));
+                sections.push(self.parse_section(
+                    node,
+                    styles,
+                    link_carriers,
+                    &mut link_counter,
+                    &revisions,
+                ));
             }
         }
 
@@ -499,6 +588,76 @@ impl OdfParser {
             || node.has_tag_name((TEXT_NS, "bookmark-end"))
     }
 
+    /// A `text:change-start` / `text:change-end` / `text:change` boundary
+    /// element -> one empty span whose synthesized `RV{n}` carrier names
+    /// the revision (stage + kind + the region record's
+    /// `office:change-info` metadata + the engine's own revision id), the
+    /// exact run the save half carried — accept/reject act on the same
+    /// revision spans after the reboot. A `text:change` (the deletion
+    /// spelling foreign producers put at the deletion point) opens its
+    /// region's stage: the model's boundary pair is Start/End, and deleted
+    /// content a foreign producer keeps inside the region stays metadata —
+    /// the body's runs are never re-inlined from it.
+    fn revision_boundary_span(
+        node: roxmltree::Node,
+        revisions: &RevRegions,
+        link_carriers: &mut Vec<OdfStyle>,
+        link_counter: &mut usize,
+    ) -> Option<TextSpan> {
+        let id = node
+            .attribute((TEXT_NS, "change-id"))
+            .or_else(|| node.attribute((TEXT_NS, "id")))?;
+        let stage = if node.has_tag_name((TEXT_NS, "change-end")) {
+            "end"
+        } else {
+            "start"
+        };
+        let region = revisions.get(id);
+        let mut props: Vec<(String, String)> =
+            vec![(crate::styling::keys::REVISION_STAGE.to_string(), stage.to_string())];
+        if let Some(kind) = region.and_then(|r| r.kind) {
+            props.push((
+                crate::styling::keys::REVISION_KIND.to_string(),
+                kind.to_string(),
+            ));
+        }
+        // The engine's own revision id: the file's change-id — except this
+        // crate's synthetic pair token, which resolves back to no id.
+        if !is_synthetic_pair_id(id) {
+            props.push((
+                crate::styling::keys::REVISION_ID.to_string(),
+                id.to_string(),
+            ));
+        }
+        if let Some(author) = region.and_then(|r| r.author.clone()) {
+            props.push((crate::styling::keys::REVISION_AUTHOR.to_string(), author));
+        }
+        if let Some(date) = region.and_then(|r| r.date.clone()) {
+            props.push((crate::styling::keys::REVISION_DATE.to_string(), date));
+        }
+        *link_counter += 1;
+        let name = format!("RV{}", link_counter);
+        link_carriers.push(crate::styling::carrier(
+            &name,
+            crate::styling::FAMILY_TEXT,
+            None,
+            props,
+        ));
+        Some(TextSpan {
+            text: String::new(),
+            style_name: Some(name),
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            font: None,
+            color: None,
+            field: None,
+            marker: None,
+            math: None,
+        })
+    }
+
     /// The significant text of one bare text node inside text:p / text:h.
     ///
     /// Whitespace inside a paragraph is significant (the space between
@@ -542,6 +701,7 @@ impl OdfParser {
         styles: &[OdfStyle],
         link_carriers: &mut Vec<OdfStyle>,
         link_counter: &mut usize,
+        revisions: &RevRegions,
     ) -> Vec<TextSpan> {
         let mut spans = Vec::new();
         // A paragraph whose children are all bare text keeps the plain-text
@@ -677,6 +837,24 @@ impl OdfParser {
                         }),
                     });
                 }
+            } else if child.has_tag_name((TEXT_NS, "change-start"))
+                || child.has_tag_name((TEXT_NS, "change-end"))
+                || child.has_tag_name((TEXT_NS, "change"))
+            {
+                // A tracked-change boundary (the office:change-region
+                // mechanism's body half): one empty span whose synthesized
+                // `RV{n}` carrier names the revision — stage, kind and the
+                // region record's `office:change-info` metadata — so the
+                // bridge restores the exact marker run (index included) the
+                // save half carried.
+                if let Some(span) = Self::revision_boundary_span(
+                    child,
+                    revisions,
+                    link_carriers,
+                    link_counter,
+                ) {
+                    spans.push(span);
+                }
             } else if child.has_tag_name((TEXT_NS, "a")) {
                 // Hyperlink. The href/tooltip sit on the ELEMENT, not on a
                 // style — synthesize a `link`-family carrier for them so
@@ -787,6 +965,7 @@ impl OdfParser {
         depth: u32,
         link_carriers: &mut Vec<OdfStyle>,
         link_counter: &mut usize,
+        revisions: &RevRegions,
     ) -> OdfList {
         let list_style_name = list_node
             .attribute((TEXT_NS, "style-name"))
@@ -839,7 +1018,8 @@ impl OdfParser {
                     let style_name = child
                         .attribute((TEXT_NS, "style-name"))
                         .map(|s| s.to_string());
-                    let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
+                    let spans =
+                        Self::collect_spans(child, styles, link_carriers, link_counter, revisions);
                     item_content.push(OdfTextContent::Paragraph(TextParagraph {
                         text,
                         style_name,
@@ -852,6 +1032,7 @@ impl OdfParser {
                         depth + 1,
                         link_carriers,
                         link_counter,
+                        revisions,
                     )));
                 }
             }
@@ -989,6 +1170,7 @@ impl OdfParser {
         styles: &[OdfStyle],
         link_carriers: &mut Vec<OdfStyle>,
         link_counter: &mut usize,
+        revisions: &RevRegions,
     ) -> OdfSection {
         let name = section_node
             .attribute((TEXT_NS, "name"))
@@ -1008,7 +1190,8 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
+                let spans =
+                    Self::collect_spans(child, styles, link_carriers, link_counter, revisions);
                 content.push(OdfTextContent::Paragraph(TextParagraph {
                     text,
                     style_name,
@@ -1023,7 +1206,8 @@ impl OdfParser {
                 let style_name = child
                     .attribute((TEXT_NS, "style-name"))
                     .map(|s| s.to_string());
-                let spans = Self::collect_spans(child, styles, link_carriers, link_counter);
+                let spans =
+                    Self::collect_spans(child, styles, link_carriers, link_counter, revisions);
                 content.push(OdfTextContent::Heading(TextHeading {
                     text,
                     level,
@@ -1765,6 +1949,10 @@ impl OdfParser {
                                         &styles,
                                         link_carriers,
                                         &mut link_counter,
+                                        // Master-page furniture carries no
+                                        // tracked-change record (the region
+                                        // table lives in content.xml).
+                                        &RevRegions::new(),
                                     ),
                                 }));
                             }

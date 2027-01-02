@@ -1218,6 +1218,280 @@ mod fidelity_tests {
             "the chart document must carry the ODF chart media type: {manifest}"
         );
     }
+
+    /// The tracked-change record (P6b, the office:change-region family): a
+    /// revision the save half carried rides the REAL `text:tracked-changes`
+    /// preamble — one `text:changed-region` per change, keyed on the ODF
+    /// change id, with the `office:change-info` metadata inside — and the
+    /// body's boundary elements (`text:change-start` / `text:change-end`)
+    /// reference the same id. The read half synthesizes the revision
+    /// carriers back off the regions, so the engine's marker runs — kind,
+    /// id, author, date, and their run indices — come home.
+    #[test]
+    fn fidelity_tracked_change_region_roundtrips_with_its_metadata() {
+        let boundary_span = |name: &str| TextSpan {
+            text: String::new(),
+            style_name: Some(name.to_string()),
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            font: None,
+            color: None,
+            field: None,
+            marker: None,
+            math: None,
+        };
+        let rev = |extra: Vec<(String, String)>| {
+            crate::styling::carrier(
+                "REVX",
+                crate::styling::FAMILY_TEXT,
+                None,
+                extra,
+            )
+        };
+        let start = rev(vec![
+            (
+                crate::styling::keys::REVISION_STAGE.to_string(),
+                "start".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_KIND.to_string(),
+                "ins".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_ID.to_string(),
+                "r1".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_AUTHOR.to_string(),
+                "Ada".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_DATE.to_string(),
+                "2027-01-02T10:00:00Z".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_PAIR.to_string(),
+                "r1".to_string(),
+            ),
+        ]);
+        let end = rev(vec![
+            (
+                crate::styling::keys::REVISION_STAGE.to_string(),
+                "end".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_KIND.to_string(),
+                "ins".to_string(),
+            ),
+            (
+                crate::styling::keys::REVISION_PAIR.to_string(),
+                "r1".to_string(),
+            ),
+        ]);
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(TextParagraph {
+                text: "inserted".to_string(),
+                style_name: None,
+                spans: vec![
+                    boundary_span("REVSTART"),
+                    plain_span("inserted"),
+                    boundary_span("REVEND"),
+                ],
+            })],
+            vec![
+                {
+                    let mut s = start;
+                    s.name = "REVSTART".to_string();
+                    s
+                },
+                {
+                    let mut s = end;
+                    s.name = "REVEND".to_string();
+                    s
+                },
+            ],
+        );
+        let (xml, parsed) = &mut roundtrip(&doc);
+        // The package: the region record keyed on the change id, the
+        // office:change-info metadata inside, and the body's boundary
+        // elements referencing the same id.
+        assert!(
+            xml.contains("<text:tracked-changes>"),
+            "the preamble must carry the tracked-change record: {xml}"
+        );
+        assert!(
+            xml.contains("<text:changed-region text:id=\"r1\"><text:insertion>"),
+            "the insertion region must be keyed on the change id: {xml}"
+        );
+        assert!(
+            xml.contains("<dc:creator>Ada</dc:creator>"),
+            "the change-info must name the author: {xml}"
+        );
+        assert!(
+            xml.contains("<dc:date>2027-01-02T10:00:00Z</dc:date>"),
+            "the change-info must carry the date: {xml}"
+        );
+        assert!(
+            xml.contains("<text:change-start text:change-id=\"r1\"/>"),
+            "the body must open the change by id: {xml}"
+        );
+        assert!(
+            xml.contains("<text:change-end text:change-id=\"r1\"/>"),
+            "the body must close the change by id: {xml}"
+        );
+        // The read half: the boundary spans come back with their metadata
+        // resolved off the region record (stage/kind/id/author/date).
+        if let OdfContent::Text { content, .. } = &parsed.content {
+            let OdfTextContent::Paragraph(p) = &content[0] else {
+                panic!("expected a paragraph");
+            };
+            assert_eq!(p.spans.len(), 3, "every run keeps its index");
+            let resolve = |span: &TextSpan, key: &str| {
+                span.style_name
+                    .as_deref()
+                    .and_then(|n| crate::styling::resolve_prop(&parsed.styles, n, key))
+            };
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_STAGE).as_deref(),
+                Some("start"),
+                "the Start boundary reads back"
+            );
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_KIND).as_deref(),
+                Some("ins"),
+                "the insertion kind reads back"
+            );
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_ID).as_deref(),
+                Some("r1"),
+                "the engine's own revision id reads back"
+            );
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_AUTHOR).as_deref(),
+                Some("Ada"),
+                "the author reads back off the region record"
+            );
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_DATE).as_deref(),
+                Some("2027-01-02T10:00:00Z"),
+                "the date reads back off the region record"
+            );
+            assert_eq!(
+                resolve(&p.spans[2], crate::styling::keys::REVISION_STAGE).as_deref(),
+                Some("end"),
+                "the End boundary reads back"
+            );
+            assert_eq!(
+                resolve(&p.spans[2], crate::styling::keys::REVISION_KIND).as_deref(),
+                Some("ins"),
+                "the End boundary's kind reads back"
+            );
+        } else {
+            panic!("expected text content");
+        }
+    }
+
+    /// The deletion half of the family: a deletion region
+    /// (`text:deletion`) reads back the deletion kind, and a synthetic
+    /// pair token (`rvtN` — minted for a revision the model carried
+    /// WITHOUT an engine id) resolves back to NO id: the token is a
+    /// lane-internal pairing key, never the model's revision id.
+    #[test]
+    fn fidelity_deletion_region_reads_back_and_the_synthetic_pair_stays_anonymous() {
+        let boundary_span = |name: &str| TextSpan {
+            text: String::new(),
+            style_name: Some(name.to_string()),
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            font: None,
+            color: None,
+            field: None,
+            marker: None,
+            math: None,
+        };
+        let rev = |name: &str, extra: Vec<(String, String)>| {
+            let mut s = crate::styling::carrier(
+                "REVX",
+                crate::styling::FAMILY_TEXT,
+                None,
+                extra,
+            );
+            s.name = name.to_string();
+            s
+        };
+        let start = rev(
+            "REVSTART",
+            vec![
+                (
+                    crate::styling::keys::REVISION_STAGE.to_string(),
+                    "start".to_string(),
+                ),
+                (
+                    crate::styling::keys::REVISION_KIND.to_string(),
+                    "del".to_string(),
+                ),
+                (
+                    crate::styling::keys::REVISION_PAIR.to_string(),
+                    "rvt1".to_string(),
+                ),
+            ],
+        );
+        let end = rev(
+            "REVEND",
+            vec![
+                (
+                    crate::styling::keys::REVISION_STAGE.to_string(),
+                    "end".to_string(),
+                ),
+                (
+                    crate::styling::keys::REVISION_KIND.to_string(),
+                    "del".to_string(),
+                ),
+                (
+                    crate::styling::keys::REVISION_PAIR.to_string(),
+                    "rvt1".to_string(),
+                ),
+            ],
+        );
+        let doc = text_doc(
+            vec![OdfTextContent::Paragraph(TextParagraph {
+                text: "deleted words".to_string(),
+                style_name: None,
+                spans: vec![boundary_span("REVSTART"), plain_span("gone"), boundary_span("REVEND")],
+            })],
+            vec![start, end],
+        );
+        let (xml, parsed) = &mut roundtrip(&doc);
+        assert!(
+            xml.contains("<text:changed-region text:id=\"rvt1\"><text:deletion>"),
+            "a deletion change must ride a deletion region: {xml}"
+        );
+        if let OdfContent::Text { content, .. } = &parsed.content {
+            let OdfTextContent::Paragraph(p) = &content[0] else {
+                panic!("expected a paragraph");
+            };
+            let resolve = |span: &TextSpan, key: &str| {
+                span.style_name
+                    .as_deref()
+                    .and_then(|n| crate::styling::resolve_prop(&parsed.styles, n, key))
+            };
+            assert_eq!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_KIND).as_deref(),
+                Some("del"),
+                "the deletion kind reads back"
+            );
+            assert!(
+                resolve(&p.spans[0], crate::styling::keys::REVISION_ID).is_none(),
+                "the synthetic pair token must NOT become the model's revision id"
+            );
+        } else {
+            panic!("expected text content");
+        }
+    }
 }
 
 #[cfg(test)]
