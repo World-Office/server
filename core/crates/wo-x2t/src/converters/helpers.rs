@@ -3323,6 +3323,9 @@ pub(crate) fn odf_to_ooxml(doc: &OdfDocument) -> OoxmlDocument {
                 OdfTextContent::Image(_) => {
                     // Images are not supported in cross-format conversion; skip
                 }
+                OdfTextContent::Object(_) => {
+                    // Embedded objects (charts) have no DOCX paragraph carrier in this leg; skip
+                }
             }
         }
     }
@@ -3605,6 +3608,9 @@ pub(crate) fn odf_content_to_text_lines(content: &OdfContent) -> Vec<String> {
             OdfTextContent::Image(_) => {
                 // Images have no text representation; skip
             }
+            OdfTextContent::Object(_) => {
+                // Embedded objects have no plain-text representation; skip
+            }
         }
     }
 
@@ -3738,6 +3744,9 @@ pub(crate) fn odf_content_to_html_blocks(
             }
             OdfTextContent::Image(_) => {
                 // Images have no HTML representation in this simple converter; skip
+            }
+            OdfTextContent::Object(_) => {
+                // Embedded objects have no HTML representation in this simple converter; skip
             }
         }
     }

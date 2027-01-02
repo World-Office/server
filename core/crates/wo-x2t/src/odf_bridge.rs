@@ -406,6 +406,9 @@ pub fn odf_to_docx_body(doc: &OdfDocument) -> DocxBody {
                     float: None,
                 }));
             }
+            OdfTextContent::Object(_) => {
+                // Embedded objects (charts) ride the chart lane, not the block list; skip
+            }
         }
     }
 
